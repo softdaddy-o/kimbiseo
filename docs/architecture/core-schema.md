@@ -193,8 +193,11 @@ Columns: the number of open waits (W) and open questions (Q) after the transitio
 | `granted` | heartbeat | the holding run is alive | `granted` (`expiresAt` extended) |
 | `granted` | expiry | `now > expiresAt` | `expired` + a reclaim event. The process that a run (`runs`) started is killed by pid by `sessions`. A resource process outside a run (an editor and so on) gets a release directive (4.6). A user-protected resource is not terminated |
 | `granted` | return | the holding run ended | `released` |
+| `requested` | withdraw | the requester gives up a lease that was never granted (saga compensation, S1 failure after the lease step) | `released` (`endReason=withdrawn`) |
 
 - In the sort-key computation, a value whose lookup failed has the lowest priority (it does not block the head of the queue).
+- Lease authority per machine: a resource that has a `machine` can be leased only while this server holds the authority of that machine (`claimAuthority`: one row per machine, so only one authority can exist). A request for such a resource is refused with `no-authority` or `authority-elsewhere`. Moving a machine to KimBiseo is claiming its authority.
+- Observation and grant: a lease is granted only when `observe` says `available` (and every resource named in `gatedBy` says so). If the reading of the user's presence fails, a resource that has a `machine` or a `gatedBy` is not leased (`blockedReason=presence-unknown`, fail-closed, a `resources.observe.failed` trace is written), because a lease on a PC the user is using breaks the rule that `available=false` means no lease. For any other resource a failed observation does not stop the grant (fail-open).
 - Every process that holds a resource is recorded in `runs` with pid and bornAt. Ownership is decided by looking up this record, and no text is parsed.
 
 ### 5.6 Dispatcher round (`tick`)
