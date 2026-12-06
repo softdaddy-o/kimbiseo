@@ -1,6 +1,6 @@
 {
   "module": "tokens",
-  "description": "stub reserve, record once, replay writes nothing",
+  "description": "unmeasured permit, observe and its merge rule, budget permit and refusal, model refusal, status, post-run model check, record once",
   "steps": [
     {
       "op": "reserve",
@@ -14,9 +14,9 @@
       },
       "res": {
         "allow": true,
-        "account": "default",
+        "account": "main",
         "reservationId": "tok-0001",
-        "reasonCode": "stub-allow",
+        "reasonCode": "unmeasured",
         "retryAt": null
       }
     },
@@ -32,10 +32,171 @@
       },
       "res": {
         "allow": true,
-        "account": "default",
+        "account": "main",
         "reservationId": "tok-0001",
-        "reasonCode": "stub-allow",
+        "reasonCode": "unmeasured",
         "retryAt": null
+      }
+    },
+    {
+      "op": "observe",
+      "req": {
+        "account": "main",
+        "kind": "5h",
+        "usedPct": 50,
+        "resetAt": "2030-01-01T05:00:00Z",
+        "source": "manual",
+        "at": "2030-01-01T00:00:00.000Z"
+      },
+      "res": {
+        "ok": true,
+        "applied": true,
+        "reason": "applied"
+      }
+    },
+    {
+      "op": "observe",
+      "req": {
+        "account": "main",
+        "kind": "5h",
+        "usedPct": 60,
+        "resetAt": "2030-01-01T05:00:00Z",
+        "source": "manual",
+        "at": "2030-01-01T00:00:00.000Z"
+      },
+      "res": {
+        "ok": true,
+        "applied": false,
+        "reason": "older"
+      }
+    },
+    {
+      "op": "observe",
+      "req": {
+        "account": "nobody",
+        "kind": "5h",
+        "usedPct": 10,
+        "source": "manual"
+      },
+      "res": {
+        "ok": true,
+        "applied": false,
+        "reason": "unknown-account"
+      }
+    },
+    {
+      "op": "reserve",
+      "req": {
+        "commandId": "r2",
+        "runKey": "task-0002:1:0",
+        "taskId": "task-0002",
+        "provider": "p",
+        "tier": "small",
+        "estimate": 400
+      },
+      "res": {
+        "allow": true,
+        "account": "main",
+        "reservationId": "tok-0002",
+        "reasonCode": "ok",
+        "retryAt": null
+      }
+    },
+    {
+      "op": "reserve",
+      "req": {
+        "commandId": "r3",
+        "runKey": "task-0003:1:0",
+        "taskId": "task-0003",
+        "provider": "p",
+        "tier": "small",
+        "estimate": 1
+      },
+      "res": {
+        "allow": false,
+        "account": null,
+        "reservationId": null,
+        "reasonCode": "budget-exhausted",
+        "retryAt": "2030-01-01T05:00:00.000Z"
+      }
+    },
+    {
+      "op": "reserve",
+      "req": {
+        "commandId": "r4",
+        "runKey": "task-0004:1:0",
+        "taskId": "task-0004",
+        "provider": "p",
+        "tier": "small",
+        "estimate": 1,
+        "model": "big",
+        "allowModels": [
+          {
+            "model": "small"
+          }
+        ]
+      },
+      "res": {
+        "allow": false,
+        "account": null,
+        "reservationId": null,
+        "reasonCode": "model-not-allowed",
+        "retryAt": null
+      }
+    },
+    {
+      "op": "status",
+      "req": {},
+      "res": [
+        {
+          "account": "main",
+          "provider": "p",
+          "status": "available",
+          "ceilingPct": 100,
+          "windows": [
+            {
+              "kind": "5h",
+              "state": "measured",
+              "usedPct": 50,
+              "resetAt": "2030-01-01T05:00:00.000Z",
+              "source": "manual",
+              "observedAt": "2030-01-01T00:00:00.000Z",
+              "heldPct": 50,
+              "headroomPct": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "op": "checkModels",
+      "req": {
+        "models": [
+          "small",
+          "big"
+        ],
+        "allowModels": [
+          {
+            "model": "small",
+            "to": "2029-01-01T00:00:00Z"
+          },
+          {
+            "model": "big",
+            "from": "2031-01-01T00:00:00Z"
+          }
+        ]
+      },
+      "res": {
+        "violations": [
+          {
+            "model": "small",
+            "reason": "expired"
+          },
+          {
+            "model": "big",
+            "reason": "not-yet"
+          }
+        ]
       }
     },
     {

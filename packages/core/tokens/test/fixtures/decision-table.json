@@ -1,0 +1,256 @@
+{
+  "description": "The budget decision of tokens.reserve, one row per case (core 4.15.16). Steps run in order against a real tokens module with a clock the test moves. Every step with `expect` is checked.",
+  "start": "2030-01-01T00:00:00.000Z",
+  "rows": [
+    {
+      "row": "D1", "name": "a model that is not listed is refused",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "estimate": 10, "model": "m2", "allowModels": [{ "model": "m1" }] }, "expect": { "allow": false, "account": null, "reasonCode": "model-not-allowed", "retryAt": null } }]
+    },
+    {
+      "row": "D1", "name": "a permission that has not started says when it starts",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "estimate": 10, "model": "m1", "allowModels": [{ "model": "m1", "from": "2030-03-01T00:00:00Z" }] }, "expect": { "allow": false, "reasonCode": "model-not-allowed", "retryAt": "2030-03-01T00:00:00Z" } }]
+    },
+    {
+      "row": "D1", "name": "a permission whose period has passed is refused",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "estimate": 10, "model": "m1", "allowModels": [{ "model": "m1", "to": "2029-12-31T00:00:00Z" }] }, "expect": { "allow": false, "reasonCode": "model-not-allowed", "retryAt": null } }]
+    },
+    {
+      "row": "D1", "name": "a permission inside its period passes on to the budget decision, and then expires with time",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "reserve": { "estimate": 10, "model": "m1", "allowModels": [{ "model": "m1", "from": "2029-01-01T00:00:00Z", "to": "2030-01-01T01:00:00Z" }] }, "expect": { "allow": true, "account": "a", "reasonCode": "unmeasured" } },
+        { "advance": 3601 },
+        { "reserve": { "estimate": 10, "model": "m1", "allowModels": [{ "model": "m1", "from": "2029-01-01T00:00:00Z", "to": "2030-01-01T01:00:00Z" }] }, "expect": { "allow": false, "reasonCode": "model-not-allowed" } }
+      ]
+    },
+    {
+      "row": "D1", "name": "a permission for another task does not count",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "estimate": 10, "taskId": "t1", "model": "m1", "allowModels": [{ "model": "m1", "scope": { "task": "t9" } }] }, "expect": { "allow": false, "reasonCode": "model-not-allowed" } }]
+    },
+    {
+      "row": "D2", "name": "a provider with no account in the settings is an unmeasured permit",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "provider": "other", "estimate": 10 }, "expect": { "allow": true, "account": "default", "reasonCode": "unmeasured", "retryAt": null } }]
+    },
+    {
+      "row": "D3", "name": "a disabled account is not used",
+      "accounts": [{ "id": "a", "provider": "p", "enabled": false, "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "estimate": 10 }, "expect": { "allow": false, "account": null, "reasonCode": "no-account" } }]
+    },
+    {
+      "row": "D3", "name": "an excluded account is not used",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "estimate": 10, "excludeAccounts": ["a"] }, "expect": { "allow": false, "reasonCode": "no-account" } }]
+    },
+    {
+      "row": "D4", "name": "a reservation that reaches exactly the ceiling is permitted",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50 } },
+        { "reserve": { "estimate": 500 }, "expect": { "allow": true, "account": "a", "reasonCode": "ok", "retryAt": null } }
+      ]
+    },
+    {
+      "row": "D5", "name": "one token over the ceiling is refused, with the reset time",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50, "resetAt": "2030-01-01T05:00:00Z" } },
+        { "reserve": { "estimate": 501 }, "expect": { "allow": false, "account": null, "reasonCode": "budget-exhausted", "retryAt": "2030-01-01T05:00:00.000Z" } }
+      ]
+    },
+    {
+      "row": "D5", "name": "a ceiling below 100 leaves a share to others",
+      "accounts": [{ "id": "a", "provider": "p", "ceilingPct": 80, "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50 } },
+        { "reserve": { "estimate": 400 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } },
+        { "reserve": { "estimate": 300 }, "expect": { "allow": true, "reasonCode": "ok" } }
+      ]
+    },
+    {
+      "row": "D5", "name": "several runs reserving in one round never pass the remaining budget",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50 } },
+        { "reserve": { "estimate": 200 }, "expect": { "allow": true, "reasonCode": "ok" } },
+        { "reserve": { "estimate": 200 }, "expect": { "allow": true, "reasonCode": "ok" } },
+        { "reserve": { "estimate": 200 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } },
+        { "reserve": { "estimate": 100 }, "expect": { "allow": true, "reasonCode": "ok" } },
+        { "reserve": { "estimate": 1 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } }
+      ]
+    },
+    {
+      "row": "D5", "name": "tokens recorded after the measurement count until the next measurement",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50 } },
+        { "advance": 1 },
+        { "record": { "account": "a", "input": 300, "output": 100 } },
+        { "reserve": { "estimate": 200 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } },
+        { "reserve": { "estimate": 100 }, "expect": { "allow": true, "reasonCode": "ok" } },
+        { "advance": 1 },
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 20 } },
+        { "reserve": { "estimate": 300 }, "expect": { "allow": true, "reasonCode": "ok" } }
+      ]
+    },
+    {
+      "row": "D5", "name": "a released reservation gives its budget back",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50 } },
+        { "reserve": { "key": "k1", "estimate": 500 }, "expect": { "allow": true } },
+        { "reserve": { "estimate": 100 }, "expect": { "allow": false } },
+        { "release": "k1" },
+        { "reserve": { "estimate": 100 }, "expect": { "allow": true } }
+      ]
+    },
+    {
+      "row": "D5", "name": "a reservation past its end does not count",
+      "accounts": [{ "id": "a", "provider": "p", "staleAfterSec": 100000, "reservationTtlSec": 60, "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50 } },
+        { "reserve": { "estimate": 500 }, "expect": { "allow": true } },
+        { "reserve": { "estimate": 500 }, "expect": { "allow": false } },
+        { "advance": 61 },
+        { "reserve": { "estimate": 500 }, "expect": { "allow": true } }
+      ]
+    },
+    {
+      "row": "D6", "name": "a window that was never measured does not limit, and the permit says unmeasured",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [{ "reserve": { "estimate": 999999 }, "expect": { "allow": true, "account": "a", "reasonCode": "unmeasured" } }]
+    },
+    {
+      "row": "D6", "name": "a stale measurement is not used",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 100 } },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } },
+        { "advance": 901 },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": true, "reasonCode": "unmeasured" } }
+      ]
+    },
+    {
+      "row": "D6", "name": "a measurement past its reset time is not used",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 100, "resetAt": "2030-01-01T00:01:00Z" } },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": false, "reasonCode": "budget-exhausted", "retryAt": "2030-01-01T00:01:00.000Z" } },
+        { "advance": 61 },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": true, "reasonCode": "unmeasured" } }
+      ]
+    },
+    {
+      "row": "D6", "name": "one unmeasured window does not hide a measured window that is over the limit",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 }, "weekly": { "capacityTokens": 10000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 10 } },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": true, "reasonCode": "unmeasured" } },
+        { "observe": { "account": "a", "kind": "weekly", "usedPct": 100, "resetAt": "2030-01-05T00:00:00Z" } },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": false, "reasonCode": "budget-exhausted", "retryAt": "2030-01-05T00:00:00.000Z" } }
+      ]
+    },
+    {
+      "row": "D6", "name": "every window measured and under the limit is an ok permit",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 }, "weekly": { "capacityTokens": 10000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 10 } },
+        { "observe": { "account": "a", "kind": "weekly", "usedPct": 10 } },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": true, "reasonCode": "ok" } }
+      ]
+    },
+    {
+      "row": "D7", "name": "an account with no window in the settings is an unmeasured permit",
+      "accounts": [{ "id": "a", "provider": "p" }],
+      "steps": [{ "reserve": { "estimate": 10 }, "expect": { "allow": true, "account": "a", "reasonCode": "unmeasured" } }]
+    },
+    {
+      "row": "D8", "name": "the account with the larger headroom is chosen",
+      "accounts": [
+        { "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } },
+        { "id": "b", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }
+      ],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 50 } },
+        { "observe": { "account": "b", "kind": "5h", "usedPct": 20 } },
+        { "reserve": { "estimate": 100 }, "expect": { "allow": true, "account": "b", "reasonCode": "ok" } }
+      ]
+    },
+    {
+      "row": "D8", "name": "a tie goes to the first account in the settings",
+      "accounts": [
+        { "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } },
+        { "id": "b", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }
+      ],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 30 } },
+        { "observe": { "account": "b", "kind": "5h", "usedPct": 30 } },
+        { "reserve": { "estimate": 100 }, "expect": { "allow": true, "account": "a" } }
+      ]
+    },
+    {
+      "row": "D8", "name": "a measured account is chosen over an unmeasured one, even with less headroom",
+      "accounts": [
+        { "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } },
+        { "id": "b", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }
+      ],
+      "steps": [
+        { "observe": { "account": "b", "kind": "5h", "usedPct": 85 } },
+        { "reserve": { "estimate": 100 }, "expect": { "allow": true, "account": "b", "reasonCode": "ok" } }
+      ]
+    },
+    {
+      "row": "D8", "name": "an excluded account leaves the other one",
+      "accounts": [
+        { "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } },
+        { "id": "b", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }
+      ],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 10 } },
+        { "observe": { "account": "b", "kind": "5h", "usedPct": 60 } },
+        { "reserve": { "estimate": 100, "excludeAccounts": ["a"] }, "expect": { "allow": true, "account": "b" } }
+      ]
+    },
+    {
+      "row": "D9", "name": "when every account is over, the earliest reset time is given",
+      "accounts": [
+        { "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } },
+        { "id": "b", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }
+      ],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 90, "resetAt": "2030-01-01T04:00:00Z" } },
+        { "observe": { "account": "b", "kind": "5h", "usedPct": 95, "resetAt": "2030-01-01T03:00:00Z" } },
+        { "reserve": { "estimate": 200 }, "expect": { "allow": false, "account": null, "reasonCode": "budget-exhausted", "retryAt": "2030-01-01T03:00:00.000Z" } }
+      ]
+    },
+    {
+      "row": "D9", "name": "an account over in two windows waits for the later reset",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 }, "weekly": { "capacityTokens": 10000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 95, "resetAt": "2030-01-01T05:00:00Z" } },
+        { "observe": { "account": "a", "kind": "weekly", "usedPct": 99, "resetAt": "2030-01-05T00:00:00Z" } },
+        { "reserve": { "estimate": 600 }, "expect": { "allow": false, "retryAt": "2030-01-05T00:00:00.000Z" } },
+        { "advance": 1 },
+        { "observe": { "account": "a", "kind": "weekly", "usedPct": 10, "resetAt": "2030-01-05T00:00:00Z" } },
+        { "reserve": { "estimate": 600 }, "expect": { "allow": false, "retryAt": "2030-01-01T05:00:00.000Z" } }
+      ]
+    },
+    {
+      "row": "D9", "name": "providers are decided independently",
+      "accounts": [
+        { "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } },
+        { "id": "c", "provider": "q", "windows": { "5h": { "capacityTokens": 1000 } } }
+      ],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 100, "resetAt": "2030-01-01T05:00:00Z" } },
+        { "observe": { "account": "c", "kind": "5h", "usedPct": 10 } },
+        { "reserve": { "provider": "p", "estimate": 10 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } },
+        { "reserve": { "provider": "q", "estimate": 10 }, "expect": { "allow": true, "account": "c", "reasonCode": "ok" } }
+      ]
+    }
+  ]
+}

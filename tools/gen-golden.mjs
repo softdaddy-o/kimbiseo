@@ -4,7 +4,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ledgerContract, nullLogger, systemClock, tokensContract } from '@kimbiseo/contracts';
+import { AccountConfig, ledgerContract, nullLogger, systemClock, tokensContract } from '@kimbiseo/contracts';
 import { createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createLedger } from '@kimbiseo/ledger';
 import { createTokens } from '@kimbiseo/tokens';
@@ -56,13 +56,27 @@ await generate(
 await generate(
   'tokens',
   tokensContract,
-  (storage) => createTokens({ storage, clock: clock(), ids: sequentialIds('tok') }),
+  (storage) =>
+    createTokens({
+      storage,
+      clock: clock(),
+      ids: sequentialIds('tok'),
+      accounts: [AccountConfig.parse({ id: 'main', provider: 'p', windows: { '5h': { capacityTokens: 1000 } } })],
+    }),
   [
     { op: 'reserve', req: { commandId: 'r1', runKey: 'task-0001:1:0', taskId: 'task-0001', provider: 'p', tier: 'small', estimate: 100 } },
     { op: 'reserve', req: { commandId: 'r1', runKey: 'task-0001:1:0', taskId: 'task-0001', provider: 'p', tier: 'small', estimate: 100 } },
+    { op: 'observe', req: { account: 'main', kind: '5h', usedPct: 50, resetAt: '2030-01-01T05:00:00Z', source: 'manual', at: '2030-01-01T00:00:00.000Z' } },
+    { op: 'observe', req: { account: 'main', kind: '5h', usedPct: 60, resetAt: '2030-01-01T05:00:00Z', source: 'manual', at: '2030-01-01T00:00:00.000Z' } },
+    { op: 'observe', req: { account: 'nobody', kind: '5h', usedPct: 10, source: 'manual' } },
+    { op: 'reserve', req: { commandId: 'r2', runKey: 'task-0002:1:0', taskId: 'task-0002', provider: 'p', tier: 'small', estimate: 400 } },
+    { op: 'reserve', req: { commandId: 'r3', runKey: 'task-0003:1:0', taskId: 'task-0003', provider: 'p', tier: 'small', estimate: 1 } },
+    { op: 'reserve', req: { commandId: 'r4', runKey: 'task-0004:1:0', taskId: 'task-0004', provider: 'p', tier: 'small', estimate: 1, model: 'big', allowModels: [{ model: 'small' }] } },
+    { op: 'status', req: {} },
+    { op: 'checkModels', req: { models: ['small', 'big'], allowModels: [{ model: 'small', to: '2029-01-01T00:00:00Z' }, { model: 'big', from: '2031-01-01T00:00:00Z' }] } },
     { op: 'record', req: { commandId: 'u1', runId: 'run-1', taskId: 'task-0001', reservationId: 'tok-0001', provider: 'p', model: 'm', usage: { input: 12, cachedInput: 5, output: 3, costUsd: 0.5 } } },
     { op: 'record', req: { commandId: 'u1', runId: 'run-1', taskId: 'task-0001', reservationId: 'tok-0001', provider: 'p', model: 'm', usage: { input: 12, cachedInput: 5, output: 3, costUsd: 0.5 } } },
     { op: 'usage', req: { taskId: 'task-0001' } },
   ],
-  'stub reserve, record once, replay writes nothing',
+  'unmeasured permit, observe and its merge rule, budget permit and refusal, model refusal, status, post-run model check, record once',
 );

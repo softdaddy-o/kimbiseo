@@ -13,7 +13,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "prices.default.json"
   ],
   "dependencies": {
     "@kimbiseo/contracts": "*",

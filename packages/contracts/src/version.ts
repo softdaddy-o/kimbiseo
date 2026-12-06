@@ -22,7 +22,7 @@ export const FORMAT_VERSIONS = {
 export const SCHEMA_VERSIONS: Record<string, number> = {
   ledger: 1,
   sessions: 1,
-  tokens: 1,
+  tokens: 2,
   trace: 1,
   dispatcher: 1,
   tracker: 1,

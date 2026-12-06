@@ -172,7 +172,7 @@ interface Channel {
 | D2 | the provider has no account in settings | permit as account `default`, `unmeasured` |
 | D3 | accounts exist but all are disabled or excluded | refuse, `no-account` |
 | D4 | a window has an effective value and `usedPct` + (held reservations + tokens recorded since the value + estimate) ÷ `capacityTokens` × 100 is at most `ceilingPct` (default 100) | this window permits |
-| D5 | the same, but the sum is over `ceilingPct` | the account is refused for this window, `budget-exhausted`, `retryAt` = that window's `resetAt` |
+| D5 | the same, but the sum is over `ceilingPct` | the account is refused for this window, `budget-exhausted`, `retryAt` = the `resetAt` of the refusing window (the latest one when several refuse) |
 | D6 | a window has no effective value (never observed, stale, or past its reset) | this window does not limit, and the permit is marked `unmeasured` |
 | D7 | the account has no window in settings | `unmeasured` permit |
 | D8 | several accounts permit | choose the one with the largest remaining headroom over its measured windows. A measured account wins over an unmeasured one. A tie goes to the first account in settings order |
@@ -181,6 +181,8 @@ interface Channel {
   - A held reservation counts only until its `expiresAt` (default now + 1 hour, the setting `reservationTtlSec`). The remaining headroom shown to people is never below 0.
   - Within one round the reservations are serial and each one sees the earlier ones as held, so the total never passes the remaining budget (5.6 step 8).
   - Fail-open applies only to D2, D6 and D7 (measurement is impossible). A measured value over the limit is always refused.
+  - The same `commandId` gives a permit the same answer and writes nothing. A refusal is not remembered: the same `commandId` is decided again, because the budget changes with time (the dispatcher repeats the same command for a task until a run starts).
+  - `reserve` does not read an account again for 30 seconds after an attempt that failed or returned nothing (`refreshBackoffSec`).
 - Post-run check: `tokens.checkModels({models, taskId?, project?, allowModels})` uses the same decision function as D1 and returns the models that were not allowed (including a permission whose period has passed). Sessions or the dispatcher call it with `ParsedRun.modelsUsed`.
 - Price table: a data file (`prices.default.json`, per model, USD per million tokens, a user file overlays it). A usage row with a reported cost is `reported`. Without one, a known model is `priced` and an unknown model is `none`.
 - Stored data (versioned, 4.18): `accounts/*.json` has `schemaVersion`; the `tokens` namespace has `_schema` (version 2 adds `windows` rows with `source`, and `provider`, `tier` and `expiresAt` on reservations).

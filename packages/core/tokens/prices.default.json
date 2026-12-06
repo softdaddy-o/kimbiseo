@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "unit": "USD per million tokens",
+  "note": "Example list prices. Check the provider's price page, and put your own values in prices.json in the settings folder to overlay these.",
+  "models": [
+    { "match": "claude-haiku", "input": 1, "cachedInput": 0.1, "output": 5 },
+    { "match": "claude-sonnet", "input": 3, "cachedInput": 0.3, "output": 15 },
+    { "match": "claude-opus", "input": 5, "cachedInput": 0.5, "output": 25 }
+  ]
+}
