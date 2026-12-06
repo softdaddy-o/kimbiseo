@@ -91,6 +91,7 @@ describe('import boundary check', () => {
       'packages/sdk/src/testing.ts': src("export { a } from '@kimbiseo/provider-foo';"),
       'packages/core/sessions/package.json': pkg('sessions', { '@kimbiseo/contracts': '*' }),
       'packages/core/sessions/src/b.ts': src("import { a } from '@kimbiseo/contracts';"),
+      'packages/core/sessions/src/c.test.ts': src("import { a } from '@kimbiseo/provider-foo';"),
       'packages/core/sessions/test/b.test.ts': src("import { a } from '@kimbiseo/provider-foo';", "import { b } from '@kimbiseo/sdk';", "import { c } from '@kimbiseo/sdk/testing';"),
     });
     try {
@@ -100,7 +101,8 @@ describe('import boundary check', () => {
       expect(r.out).not.toContain('packages/sdk/src/testing.ts');
       expect(r.out).toContain('packages/core/sessions/test/b.test.ts: test-import: @kimbiseo/provider-foo');
       expect(r.out).toContain('packages/core/sessions/test/b.test.ts: test-import: @kimbiseo/sdk');
-      expect(r.out.match(/test-import/g)?.length).toBe(2);
+      expect(r.out).toContain('packages/core/sessions/src/c.test.ts: test-import: @kimbiseo/provider-foo');
+      expect(r.out.match(/test-import/g)?.length).toBe(3);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

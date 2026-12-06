@@ -36,6 +36,10 @@ jobs:
         env:
           KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}
       - name: public gate (commit messages and author emails)
-        run: node tools/public-gate.mjs --commits "$(git rev-list --max-parents=0 HEAD | tail -1)..HEAD"
+        run: node tools/public-gate.mjs --commits HEAD
+        env:
+          KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}
+      - name: public gate (every added or removed line in history)
+        run: node tools/public-gate.mjs --history HEAD
         env:
           KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}

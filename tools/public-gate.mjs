@@ -3,11 +3,14 @@
 // Modes:
 //   --tree                   scan every tracked (and staged) text file
 //   --commits <range>        scan commit messages and author emails in a git range
+//   --history <range>        scan every added and removed line of every commit patch in a git range
 //   --message-file <file>    scan one commit message (used by the commit-msg hook)
 // General rules live in this file. A private deny-list (one case-insensitive
 // substring per line) is read from KIM_DENYLIST (env, newline separated),
 // KIM_DENYLIST_FILE (path), or `git config kimbiseo.denylistFile`. The deny-list
 // itself is never stored in the repository and matches are reported by index only.
+// In CI (the CI variable is set) an empty deny-list fails the gate: publishing cannot be undone, so the
+// gate must not pass just because the secret is missing. Locally it only warns.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 
@@ -88,6 +91,14 @@ if (mode === '--tree') {
     scanText(`commit ${short} message`, body ?? '');
     scanText(`commit ${short} author`, `${an}\n${cn}`);
   }
+} else if (mode === '--history') {
+  const range = argv[1];
+  if (!range) { console.error('usage: --history <range>'); process.exit(2); }
+  const out = execFileSync('git', ['log', '-p', '--no-color', '--format=@@commit %H', range], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+  for (const chunk of out.split(/^@@commit /m).filter(Boolean)) {
+    const [head, ...rest] = chunk.split('\n');
+    scanText(`history ${head.slice(0, 8)}`, rest.join('\n'));
+  }
 } else if (mode === '--message-file') {
   const file = argv[1];
   if (!file) { console.error('usage: --message-file <file>'); process.exit(2); }
@@ -97,8 +108,13 @@ if (mode === '--tree') {
   if (!email) { try { email = git(['config', '--get', 'user.email']).trim(); } catch { email = ''; } }
   if (!NOREPLY.test(email)) findings.push('author email is not a noreply address');
 } else {
-  console.error('usage: public-gate.mjs --tree | --commits <range> | --message-file <file>');
+  console.error('usage: public-gate.mjs --tree | --commits <range> | --history <range> | --message-file <file>');
   process.exit(2);
+}
+
+if (deny.length === 0) {
+  if (process.env.CI) findings.push('private deny-list is empty in CI (set the KIM_DENYLIST secret); refusing to pass without it');
+  else console.warn('warning: no private deny-list loaded; only the general rules were applied');
 }
 
 if (findings.length) {

@@ -91,6 +91,16 @@ function specifiers(text) {
 const packages = listPackages();
 const byName = new Map(packages.map((p) => [p.manifest.name, p]));
 
+function testImportOk(pkg, name, sub) {
+  const target = byName.get(name);
+  return (
+    name === '@kimbiseo/contracts' ||
+    name === pkg.manifest.name ||
+    (name === '@kimbiseo/sdk' && sub === 'testing') ||
+    (pkg.kind === 'app' && target?.kind === 'core')
+  );
+}
+
 const isHost = (pkg) => pkg.rel === 'packages/core/host';
 
 function layerCheck(file, pkg, targetName, how) {
@@ -126,13 +136,7 @@ for (const pkg of packages) {
         const m = SPEC.exec(spec);
         if (!m) continue;
         const [, name, sub] = m;
-        const target = byName.get(name);
-        const ok =
-          name === '@kimbiseo/contracts' ||
-          name === pkg.manifest.name ||
-          (name === '@kimbiseo/sdk' && sub === 'testing') ||
-          (pkg.kind === 'app' && target?.kind === 'core');
-        if (!ok) fail(file, 'test-import', spec);
+        if (!testImportOk(pkg, name, sub)) fail(file, 'test-import', spec);
       }
     }
   }
@@ -157,7 +161,11 @@ for (const pkg of packages) {
         continue;
       }
       if (sub && !(target.kind === 'sdk' && sub === 'testing')) fail(file, 'no-deep-import', spec);
-      if (isTest) continue;
+      if (isTest) {
+        // a test file that lives under src/ follows the test rules, not the source rules
+        if (!testImportOk(pkg, name, sub)) fail(file, 'test-import', spec);
+        continue;
+      }
       layerCheck(file, pkg, name, 'import');
     }
     if (pkg.kind !== 'plugin' && !isTest) {
