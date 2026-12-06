@@ -91,6 +91,8 @@ export function create(ctx: PluginContext): JiraTracker {
   const o = OptionsSchema.parse(ctx.options);
   const mapping = resolveMapping(o.mapping);
   const http: Client = createClient({ baseUrl: o.baseUrl, auth: o.auth, timeoutMs: o.timeoutMs });
+  /** The site the issues live in: the host (and a non-default port) of the configured address, lower case. */
+  const site = new URL(o.baseUrl).host.toLowerCase();
   const issuePath = (key: string): string => `/rest/api/3/issue/${encodeURIComponent(key)}`;
 
   const getIssue = async (key: string): Promise<JiraIssue | null> => {
@@ -157,6 +159,7 @@ export function create(ctx: PluginContext): JiraTracker {
         state: status,
         assignBlock: closed || status === null || isAssignable(mapping, status) ? null : `the issue is ${status}`,
         url: `${http.baseUrl}/browse/${encodeURIComponent(id)}`,
+        site,
       };
     },
 

@@ -39,7 +39,7 @@ interface H {
   comments(key: string): string[];
 }
 
-async function boot(o: { policy: boolean; second?: boolean }): Promise<H> {
+async function boot(o: { policy: boolean; second?: boolean; otherSite?: FakeJira }): Promise<H> {
   const jira = await startFakeJira();
   open.push(jira);
   const storage = await createMemoryStorage();
@@ -50,7 +50,7 @@ async function boot(o: { policy: boolean; second?: boolean }): Promise<H> {
   const registry = await createTestRegistry({
     plugins: [
       { id: 'jira', package: '@kimbiseo/tracker-jira', options: opts },
-      ...(o.second ? [{ id: 'jira-b', package: '@kimbiseo/tracker-jira', options: opts }] : []),
+      ...(o.second ? [{ id: 'jira-b', package: '@kimbiseo/tracker-jira', options: o.otherSite ? { ...opts, baseUrl: o.otherSite.url } : opts }] : []),
       ...(o.policy ? [{ id: 'content-policy', package: '@kimbiseo/policy-content', options: { rules } }] : []),
     ],
   });
@@ -261,5 +261,19 @@ describe('one Jira issue through one tracker', () => {
     expect(h.world.writes()).toHaveLength(before);
     expect((await h.tracker.links({})).filter((l) => l.externalId === key)).toHaveLength(1);
     expect(await h.tracker.assignments({ state: 'assigning' })).toEqual([]);
+  });
+
+  it('the same key on a different site is a different issue and may be linked; on the same site it may not', async () => {
+    const other = await startFakeJira();
+    open.push(other);
+    const h = await boot({ policy: false, second: true, otherSite: other });
+    const { key } = await taken(h);
+    other.world.addIssue({ key });
+    expect(await h.assign(key, 'jira-b')).toMatchObject({ ok: true });
+    expect((await h.tracker.links({})).filter((l) => l.externalId === key)).toHaveLength(2);
+    const same = await boot({ policy: false, second: true });
+    const t = await taken(same);
+    delete same.world.get(t.key).props['kimbiseo.link'];
+    expect(await same.assign(t.key, 'jira-b')).toMatchObject({ ok: false, reason: expect.stringMatching(/already linked through/) });
   });
 });

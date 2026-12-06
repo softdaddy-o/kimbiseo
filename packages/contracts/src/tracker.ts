@@ -42,6 +42,8 @@ export const RemoteViewSchema = z.object({
   /** A reason the issue cannot be handed over now (a live session in another system, not `ready` or `backlog`, and so on); null when it can. */
   assignBlock: z.string().nullable().default(null),
   url: z.string().nullable().default(null),
+  /** Which installation of the tracker the issue lives in (for example the normalized host of a Jira site), or null when the plugin has one. Two issues with the same id on different sites are different issues. */
+  site: z.string().nullable().default(null),
 });
 export type RemoteView = z.output<typeof RemoteViewSchema>;
 export type RemoteViewInput = z.input<typeof RemoteViewSchema>;

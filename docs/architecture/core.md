@@ -594,7 +594,7 @@ interface TrackerPlugin {
 }
 ```
 
-- One external issue is worked through one tracker only: a chat assignment (and a relink) is refused when an active (not `unlinked`) link of another tracker plugin already holds the same external id.
+- One external issue is worked through one tracker only: a chat assignment (and a relink) is refused when an active (not `unlinked`) link of another tracker plugin already holds the same external id on the same site (`RemoteView.site`; a plugin that names no site counts as the same site).
 - `RemoteView.state` is the external state value as it is now (compared with what `mapState` produced; this is how a change by someone else is seen). `RemoteView.assignBlock` is a reason the issue cannot be handed over now (a live session in another system, not `ready` or `backlog`), or null.
 - One standard interface: the interface above is fixed first, and each plugin implements it. When building a plugin shows that something is missing, add an optional method then and raise the minor contract version. Differences between trackers (webhooks, conditional import, external precedence relations and so on) are not designed in advance.
 - Writes: the core can write status and comments automatically and has no write-ban rule. Which environment writes to which tracker is an adapter or user setting (1.5).

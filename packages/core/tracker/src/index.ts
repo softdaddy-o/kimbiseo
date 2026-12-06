@@ -462,16 +462,26 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     if (view.linkMark && view.linkMark !== commandId) return 'the issue already carries a link mark';
     const existing = await getLink(linkId(tracker, view.id));
     if (existing) return 'the issue is already linked';
-    return otherTrackerHolding(tracker, view.id);
+    return otherTrackerHolding(tracker, view.id, view.site);
   }
 
   /**
    * One external issue is worked through one tracker only (core 4.10): the same external id held by an active link of a
    * different tracker plugin refuses the new link. An `unlinked` link has let go of the issue, so it does not hold it.
    */
-  async function otherTrackerHolding(tracker: string, externalId: string): Promise<string | null> {
-    const held = (await allLinks()).find((l) => l.externalId === externalId && l.tracker !== tracker && l.syncState !== 'unlinked');
-    return held ? `the issue is already linked through the tracker ${held.tracker}` : null;
+  async function otherTrackerHolding(tracker: string, externalId: string, site: string | null): Promise<string | null> {
+    const same = (await allLinks()).filter((l) => l.externalId === externalId && l.tracker !== tracker && l.syncState !== 'unlinked');
+    for (const l of same) {
+      // Two sites may use the same id for different issues. Only when both sides name their site and the names differ are they different issues;
+      // when a site is unknown, or the other side cannot be read now, the issue is treated as the same one (the safe side).
+      if (site !== null) {
+        const plugin = pluginFor(l.tracker);
+        const other = plugin ? await readView(plugin, l.externalId).catch(() => null) : null;
+        if (other?.site && other.site !== site) continue;
+      }
+      return `the issue is already linked through the tracker ${l.tracker}`;
+    }
+    return null;
   }
 
   async function cancelAssign(a: AssignRow, reason: string, plugin: TrackerPlugin | undefined, marked: boolean): Promise<AssignResult> {
@@ -654,7 +664,9 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     if (!link) return { ok: false, reason: 'no such link' };
     if (nextLinkState(link.syncState, 'relink') === null) return link.syncState === 'ok' ? { ok: true } : { ok: false, reason: `a ${link.syncState} link cannot be relinked` };
     if (link.syncState === 'unlinked') {
-      const other = await otherTrackerHolding(link.tracker, link.externalId);
+      const own = pluginFor(link.tracker);
+      const site = own ? ((await readView(own, link.externalId).catch(() => null))?.site ?? null) : null;
+      const other = await otherTrackerHolding(link.tracker, link.externalId, site);
       if (other) return { ok: false, reason: other };
     }
     const plugin = pluginFor(link.tracker);
