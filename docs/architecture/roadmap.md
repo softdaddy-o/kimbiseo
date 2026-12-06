@@ -20,6 +20,46 @@ This document lists the milestones, deliverables and success criteria of KimBise
 - The first slice, built right after the repository exists, is the thinnest end-to-end path: CLI input → a task → one short run through one provider plugin → result recording, completion and tracing. It brings forward parts of M0 to M4, and the rest is stubbed.
 - Open questions Q2 and Q3 (core, "Decisions and open questions") are not decided by this roadmap.
 
+## 0. First slice
+
+Goal:
+- Once the repository exists, build first the thinnest end-to-end path that does real work: CLI input → a task in the ledger → the dispatcher runs one short run through one provider plugin (`provider-claude`) that the registry selected → the result is recorded → the task becomes `done` → every step leaves a trace event.
+
+Deliverables:
+- `kim do "<task>"`: starts the module host inside one process, performs the startup cleanup (below), **first drains any `ready` tasks that already exist**, creates the new task (V1, `lane=fast`, `actor=user`, `ack=auto`), runs rounds until it ends, prints the result and the trace chain, and exits. Chat input joins in M6 through the same `ledger.create` contract.
+- `kim run`: creates no new task. It performs the same startup cleanup and rounds to finish the remaining `ready` and `running` tasks, then exits (for continuing after an interruption).
+- Startup cleanup (the minimal reattachment, only items (1) and (2) of `adopt` in 5.4): for each `launching` or `running` run: (1) if `exit.json` exists, apply the result (S2, `apply:<runId>`); (2) if the wrapper is alive (pid and bornAt match), reattach and wait until it ends; (3) if there is positive evidence that the wrapper and child died and there is no `exit.json`, `lost` → V10. Termination uses only a fallback path: for a `launching` run past the receipt deadline that cannot be recovered, kill only the pid tree of our own wrapper named in that run's receipt, by pid, and mark it `lost`. Nothing is terminated by process name.
+- `kim show <id>` and `kim trace --task <id>`: read the same database file (refused if another process holds it open).
+
+What it brings forward (what the slice builds is widened in the milestone, not rebuilt):
+
+| Milestone | Brought forward |
+|---|---|
+| M0 | the repository skeleton (1.3 folder hierarchy) and workspaces, Windows CI, the public gate, the `contracts` interfaces Storage, Provider, Clock, Logger and `TraceEvent`, `defineContract` and the `inproc` transport, the default placement (one host, no placement file), a minimal plugin registry (default-list data file, manifest zod for the `provider` and `storage` slots, the `no-core-to-plugin` and id-literal CI checks), a minimal `storage-pglite` (open, define, transaction, exclusive lock, no backup) |
+| M1 | the `tasks`, `transitions` and `events` of `ledger`, idempotent commands, transitions V1, V4, V6, V10 and V15 (failure cap → `held`), per-module `trace_outbox` and the pulling and querying of `trace` (`taskId`, `runId`) |
+| M2 | `runs`, detached execution, receipt, result files, waiting for the end, and the minimal `adopt` ((1) apply `exit.json`, (2) wait if alive) in `sessions`; one `provider-claude` (`claude -p` `stream-json`, structured result, usage parsing, hidden window); one run profile `worker-small`; fake CLI fixtures |
+| M3 | `tokens.record` (usage rows only) |
+| M4 | a minimal `dispatcher` (round loop, one `ready` candidate, concurrency 1, sagas S1 and S2 with deterministic commandIds), the startup cleanup above, and `do`, `run`, `show` and `trace` of `apps/cli` |
+| M5 | only the V1 condition of the fast-track definition (`lane=fast` only for `actor=user`) |
+
+Stubbed in the slice:
+- `tokens.reserve`: always permits (the contract is the same as the real one). Budget decisions are M3.
+- `resources`: none. The lease step of S1 is skipped (M7).
+- Waits, questions, judgment runs, `notify`, `health`, `tracker`, `hookd`: none. When the failure cap is exceeded, the task goes to V15 `held` (reason `failed`) instead of V11 (judgment wait). Here the actor of V15 is `dispatcher`. This is an **exception only for the first slice**, because `dispatcher` is not in the actor column of V15 in 5.3, and it is removed in M6 when V11 replaces it.
+- The `socket`, `stdio` and `http` transports, a resident server, and the coordinator: none (only startup cleanup). `adopt` has only the minimal version above, and recovery from result events in (3) and re-requests are added in M2 and M4.
+- Transport registry: the minimal registry has only the `provider` and `storage` slots. The `inproc` transport connects directly without going through the registry. This is an **exception only for the first slice** to the rule "default plugins also go only through the registry" (core 4.12), and it is removed when the `transport` slot arrives in M0.
+- Authentication and safety devices: while open question Q2 is undecided, use the subscription login and the user's default hooks as they are, and do not use `--bare`.
+
+Success definition:
+- On Windows, `kim do "<short task>"` creates one task, runs one run with the `provider-claude` that the registry selected by capability, and the task becomes `done` through V6. The result summary and usage are left on the run and the task.
+- `kim trace --task <id>` shows the chain V1 → candidate selection → run start (V4) → run end → V6 on one screen.
+- If the `kim` process is killed during a run and `kim run` is started, it either reattaches to the live wrapper and waits, or applies the result from `exit.json`. If the wrapper also died, it runs once more as `lost` → V10. In every case the result is applied only once, and `kim run` and `kim do` drain the remaining `ready` tasks first.
+- Sending the same commandId twice writes nothing the second time.
+- With a fake CLI the same path passes in CI (CI does not call the real Claude). No console window opens during a run.
+- Core sources contain zero provider id literals, zero static plugin imports and zero imports of another module's internals. The public gate is green.
+
+Depends on: creation of the repository. Followed by: the rest of M0 to M4.
+
 ## Milestones
 
 Every module milestone includes, in its deliverables, that module's versioned contract (zod requests, responses and events), golden JSON contract tests, and a standalone CLI `kim-<module>` (`apps/kim-tools`). Its success definition includes "the golden tests give the same result over the `inproc`, `socket` and `stdio` transports" (core 4.13). This is not repeated under each milestone below. The acceptance scenarios (generalized problem statements) are part of the success definitions.

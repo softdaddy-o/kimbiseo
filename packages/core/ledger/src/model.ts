@@ -301,7 +301,7 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'resolve-judgment': ['judgment', 'dispatcher'],
   // A judgment run relays a user's answer as actor `user` (`via` names the post), so it never sends `answer` as itself.
   answer: ['user'],
-  // `dispatcher` holding a failed task is the first slice's exception (11 section 0). It goes away when V11 replaces it.
+  // `dispatcher` holding a failed task is the first slice's exception (roadmap, section 0 "First slice"). It goes away when V11 replaces it.
   hold: ['user', 'judgment', 'tracker', 'dispatcher'],
   resume: ['user'],
   'hold-expired': ['dispatcher'],
