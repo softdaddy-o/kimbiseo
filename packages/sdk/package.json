@@ -1,0 +1,28 @@
+{
+  "name": "@kimbiseo/sdk",
+  "version": "0.0.0",
+  "description": "Testing kit for plugin and module authors",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "default": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist",
+    "fixtures"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "@kimbiseo/registry": "*",
+    "@kimbiseo/storage-pglite": "*"
+  }
+}

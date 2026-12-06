@@ -1,0 +1,23 @@
+{
+  "name": "@kimbiseo/registry",
+  "version": "0.0.0",
+  "description": "Plugin registry and in-process transport",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "plugins.default.json"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "zod": "4.6.7"
+  }
+}

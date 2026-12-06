@@ -1,0 +1,21 @@
+{
+  "name": "@kimbiseo/provider-claude",
+  "version": "0.0.0",
+  "description": "Claude CLI provider plugin",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "plugins": [
+    {
+      "id": "claude",
+      "slot": "provider",
+      "package": "@kimbiseo/provider-claude"
+    },
+    {
+      "id": "main-db",
+      "slot": "storage",
+      "package": "@kimbiseo/storage-pglite"
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "@kimbiseo/host",
+  "version": "0.0.0",
+  "description": "Module host: opens storage, loads plugins and mounts the modules in one process",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "profiles.default.json"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "@kimbiseo/registry": "*",
+    "@kimbiseo/ledger": "*",
+    "@kimbiseo/trace": "*",
+    "@kimbiseo/tokens": "*",
+    "@kimbiseo/sessions": "*",
+    "@kimbiseo/dispatcher": "*",
+    "pino": "10.4.0",
+    "zod": "4.6.7"
+  }
+}

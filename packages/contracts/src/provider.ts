@@ -1,0 +1,163 @@
+import { z } from 'zod';
+import type { Logger, Clock } from './util.js';
+import type { Storage } from './storage.js';
+
+// ---- Provider plugin interface -------------------------------------------------------------
+
+export interface Enforces {
+  hooks: boolean;
+  denyCommands: boolean;
+  allowTools: boolean;
+  allowModels: boolean;
+}
+
+export interface ProviderCapabilities {
+  structuredOutput: 'native' | 'validated' | 'none';
+  sessionId: boolean;
+  resume: boolean;
+  reportsCostUsd: boolean;
+  hooks: 'command' | 'http' | 'none';
+  enforces: Enforces;
+  /** Names of the budget windows this provider reports. */
+  windows: string[];
+}
+
+export interface Guards {
+  hooks: string[];
+  allowTools: string[];
+  denyCommands: string[];
+  allowModels: string[];
+}
+
+export interface RunSpec {
+  prompt: string;
+  cwd: string;
+  model: string;
+  profile: string;
+  guards: Guards;
+  timeoutSec: number;
+  runId: string;
+  effort?: string;
+  resumeSessionId?: string;
+}
+
+export interface CommandSpec {
+  /** Executable name or path. The sessions module resolves it. */
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  stdin?: string;
+}
+
+export interface Usage {
+  input: number;
+  cachedInput: number;
+  output: number;
+  costUsd?: number;
+}
+
+export interface ParsedRun {
+  /** Final text answer, empty when none was produced. */
+  text: string;
+  sessionId?: string;
+  /** Model names that actually appeared in the output (includes automatic fallbacks). */
+  modelsUsed: string[];
+  usage?: Usage;
+  /** Present when the provider itself reported a failed run. */
+  error?: { message: string; status?: number };
+}
+
+export type ErrorClass = 'quota' | 'rate' | 'auth' | 'api' | 'tool' | 'crash' | 'none';
+
+export interface Provider {
+  /** Opaque plugin id chosen in the plugin list. Core code never branches on it. */
+  id: string;
+  capabilities: ProviderCapabilities;
+  command(spec: RunSpec): CommandSpec;
+  parse(stdout: string, stderr: string, exitCode: number): ParsedRun;
+  classifyError(p: ParsedRun, exitCode: number): { class: ErrorClass; retryAfterSec?: number };
+}
+
+// ---- Plugin manifests ------------------------------------------------------------------------
+
+export const API_VERSION_MAJOR = '1';
+
+const enforcesSchema = z.object({
+  hooks: z.boolean(),
+  denyCommands: z.boolean(),
+  allowTools: z.boolean(),
+  allowModels: z.boolean(),
+});
+
+export const ProviderManifestSchema = z.object({
+  slot: z.literal('provider'),
+  apiVersion: z.string(),
+  capabilities: z.object({
+    structuredOutput: z.enum(['native', 'validated', 'none']),
+    sessionId: z.boolean(),
+    resume: z.boolean(),
+    reportsCostUsd: z.boolean(),
+    hooks: z.enum(['command', 'http', 'none']),
+    enforces: enforcesSchema,
+    windows: z.array(z.string()),
+  }),
+});
+
+export const StorageManifestSchema = z.object({
+  slot: z.literal('storage'),
+  apiVersion: z.string(),
+  capabilities: z.object({ durable: z.boolean(), exclusiveLock: z.boolean(), readOnly: z.boolean() }),
+});
+
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema]);
+export type Manifest = z.infer<typeof ManifestSchema>;
+
+export interface PluginContext {
+  id: string;
+  options: Record<string, unknown>;
+  clock: Clock;
+  logger: Logger;
+}
+
+export interface ProviderPlugin {
+  manifest: z.infer<typeof ProviderManifestSchema>;
+  create(ctx: PluginContext): Promise<Provider> | Provider;
+}
+
+export interface StoragePlugin {
+  manifest: z.infer<typeof StorageManifestSchema>;
+  create(ctx: PluginContext): Promise<Storage>;
+}
+
+export interface ProviderCatalogEntry {
+  id: string;
+  capabilities: ProviderCapabilities;
+}
+
+/** Looks up a loaded provider by its plugin id. */
+export interface ProviderLookup {
+  get(id: string): Provider | undefined;
+  list(): ProviderCatalogEntry[];
+}
+
+// ---- Run outcome (what a finished run reports) ---------------------------------------------------
+
+export const RunStatus = z.enum(['reserved', 'launching', 'running', 'ended', 'lost', 'cancelled']);
+export type RunStatus = z.infer<typeof RunStatus>;
+export const ACTIVE_RUN_STATUSES: RunStatus[] = ['reserved', 'launching', 'running'];
+
+export const RunOutcomeKind = z.enum(['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy']);
+export type RunOutcomeKind = z.infer<typeof RunOutcomeKind>;
+
+export const RunResultSchema = z.object({
+  summary: z.string(),
+  text: z.string(),
+  artifact: z.string().nullable().default(null),
+  ack: z.enum(['user', 'auto']).default('auto'),
+});
+
+export const RunFailSchema = z.object({
+  reason: z.enum(['quota', 'rate', 'auth', 'api', 'tool', 'crash', 'timeout', 'other']),
+  retryable: z.boolean(),
+  detail: z.string(),
+});

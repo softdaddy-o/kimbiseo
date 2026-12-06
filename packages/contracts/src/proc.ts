@@ -1,0 +1,122 @@
+// Small process helpers: liveness with identity (pid + start time), command line search, tree kill.
+// Nothing here ever kills by name. Windows helpers run hidden.
+import { execFile, spawnSync } from 'node:child_process';
+import { basename } from 'node:path';
+
+const IS_WIN = process.platform === 'win32';
+/** Two start-time readings of the same process may differ by this much (different clocks/resolution). */
+export const START_TOLERANCE_MS = 3000;
+
+function run(file: string, args: string[], timeoutMs = 15000): Promise<{ ok: boolean; stdout: string }> {
+  return new Promise((resolve) => {
+    execFile(file, args, { windowsHide: true, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+      resolve({ ok: !err, stdout: String(stdout ?? '') });
+    });
+  });
+}
+
+function powershell(command: string): Promise<{ ok: boolean; stdout: string }> {
+  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]);
+}
+
+/** True when a process with this pid exists (signal 0 probe). */
+export function pidExists(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Process start time as epoch milliseconds, or null when it cannot be read. */
+export async function processStartTime(pid: number): Promise<number | null> {
+  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (IS_WIN) {
+    const r = await powershell(
+      `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`,
+    );
+    const t = Date.parse(r.stdout.trim());
+    return r.ok && Number.isFinite(t) ? t : null;
+  }
+  const r = await run('ps', ['-o', 'etimes=', '-p', String(pid)]);
+  const secs = Number.parseInt(r.stdout.trim(), 10);
+  return r.ok && Number.isFinite(secs) ? Date.now() - secs * 1000 : null;
+}
+
+export type ProcessState = 'alive' | 'dead' | 'unknown';
+
+/**
+ * Is the process (pid, bornAt) still the same live process?
+ * `dead` is positive evidence (no such pid, or the pid now belongs to a different process).
+ * `unknown` means the evidence is missing; callers must not treat it as dead.
+ */
+export async function processState(pid: number, bornAtMs: number | null): Promise<ProcessState> {
+  if (!pidExists(pid)) return 'dead';
+  if (bornAtMs === null) return 'alive';
+  const started = await processStartTime(pid);
+  if (started === null) return pidExists(pid) ? 'unknown' : 'dead';
+  return Math.abs(started - bornAtMs) <= START_TOLERANCE_MS ? 'alive' : 'dead';
+}
+
+export interface FoundProcess {
+  pid: number;
+  startedAt: number | null;
+}
+
+/** Finds processes of the current runtime whose command line contains `needle`. Null when the list is unavailable. */
+export async function findNodeProcessesByCommandLine(needle: string): Promise<FoundProcess[] | null> {
+  if (!/^[A-Za-z0-9_.:-]+$/.test(needle)) throw new Error('needle must be a plain token');
+  if (IS_WIN) {
+    const name = basename(process.execPath);
+    const r = await powershell(
+      `Get-CimInstance Win32_Process -Filter "Name='${name}'" | Where-Object { $_.CommandLine -like '*${needle}*' -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o'))" }`,
+    );
+    if (!r.ok) return null;
+    return r.stdout
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        const [pid, when] = l.split(' ');
+        const t = Date.parse(when ?? '');
+        return { pid: Number(pid), startedAt: Number.isFinite(t) ? t : null };
+      });
+  }
+  const r = await run('ps', ['-eo', 'pid=,args=']);
+  if (!r.ok) return null;
+  const out: FoundProcess[] = [];
+  for (const line of r.stdout.split('\n')) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (!m || !m[2].includes(needle) || !m[2].includes(basename(process.execPath)) || Number(m[1]) === process.pid) continue;
+    out.push({ pid: Number(m[1]), startedAt: await processStartTime(Number(m[1])) });
+  }
+  return out;
+}
+
+/** Ends a process and its children by pid. Never by name. Returns false when nothing could be signalled. */
+export function killTree(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  if (IS_WIN) {
+    const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    return r.status === 0;
+  }
+  try {
+    process.kill(-pid, 'SIGKILL');
+    return true;
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+let selfBorn: Promise<number> | undefined;
+/** Start time of the current process (OS reading when available, otherwise an uptime estimate). */
+export function selfBornAt(): Promise<number> {
+  selfBorn ??= processStartTime(process.pid).then((t) => t ?? Math.round(Date.now() - process.uptime() * 1000));
+  return selfBorn;
+}

@@ -1,0 +1,101 @@
+import { z } from 'zod';
+import { defineContract } from '../contract.js';
+import { traceOutboxOps } from '../trace.js';
+import { RunFailSchema, RunOutcomeKind, RunResultSchema, RunStatus } from '../provider.js';
+
+export const RunSpecSchema = z.object({
+  prompt: z.string(),
+  cwd: z.string(),
+  model: z.string(),
+  profile: z.string(),
+  guards: z.object({
+    hooks: z.array(z.string()),
+    allowTools: z.array(z.string()),
+    denyCommands: z.array(z.string()),
+    allowModels: z.array(z.string()),
+  }),
+  timeoutSec: z.number().int().min(1),
+  runId: z.string(),
+  effort: z.string().optional(),
+  resumeSessionId: z.string().optional(),
+});
+
+export const RunView = z.object({
+  id: z.string(),
+  taskId: z.string().nullable(),
+  taskRev: z.number().int(),
+  runKey: z.string(),
+  kind: z.enum(['work', 'judgment']),
+  status: RunStatus,
+  provider: z.string(),
+  model: z.string(),
+  profile: z.string(),
+  account: z.string().nullable(),
+  reservationId: z.string().nullable(),
+  runDir: z.string(),
+  /** Pid of the supervising wrapper. */
+  pid: z.number().int().nullable(),
+  childPid: z.number().int().nullable(),
+  bornAt: z.string().nullable(),
+  attempt: z.number().int(),
+  outcome: RunOutcomeKind.nullable(),
+  /** Result object for `result` outcomes, failure object for `fail`/`invalid`/`lost`. */
+  result: z.union([RunResultSchema, RunFailSchema]).nullable(),
+  usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable(),
+  modelsUsed: z.array(z.string()),
+  sessionId: z.string().nullable(),
+  reservedAt: z.string(),
+  startedAt: z.string().nullable(),
+  heartbeatAt: z.string().nullable(),
+  endedAt: z.string().nullable(),
+});
+export type RunView = z.infer<typeof RunView>;
+
+export const sessionsContract = defineContract({
+  module: 'sessions',
+  version: '1.0.0',
+  commands: {
+    reserveRun: {
+      req: z.object({
+        commandId: z.string(),
+        runKey: z.string(),
+        taskId: z.string().nullable(),
+        taskRev: z.number().int(),
+        provider: z.string(),
+        model: z.string(),
+        profile: z.string(),
+        account: z.string().nullable().default(null),
+        reservationId: z.string().nullable().default(null),
+        attempt: z.number().int().min(1),
+        spec: RunSpecSchema,
+      }),
+      res: z.object({ run: RunView, created: z.boolean() }),
+    },
+    /** Launches the supervising wrapper and waits for its receipt. */
+    start: {
+      req: z.object({ commandId: z.string(), runId: z.string() }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView }),
+    },
+    /**
+     * Converges the run row with the files in the run folder (receipt, heartbeat, exit file) and the
+     * liveness of the wrapper. This is also the re-attach step after a restart. Safe to repeat.
+     */
+    refresh: {
+      req: z.object({ runId: z.string() }),
+      res: z.object({ run: RunView.nullable() }),
+      naturallyIdempotent: true,
+    },
+    cancel: {
+      req: z.object({ commandId: z.string(), runId: z.string(), reason: z.string() }),
+      res: z.object({ run: RunView.nullable() }),
+    },
+    ...traceOutboxOps.commands,
+  },
+  queries: {
+    get: { req: z.object({ runId: z.string() }), res: RunView.nullable() },
+    active: { req: z.object({}).default({}), res: z.array(RunView) },
+    byTask: { req: z.object({ taskId: z.string() }), res: z.array(RunView) },
+    ...traceOutboxOps.queries,
+  },
+});
+

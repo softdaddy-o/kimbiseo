@@ -1,0 +1,420 @@
+import type { Clock, CollectionSchema, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
+import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
+import { dispatcherContract } from '@kimbiseo/contracts';
+
+
+export interface Profile {
+  model: string;
+  timeoutSec: number;
+  /** Provider plugin ids in order of preference. Data, not code. */
+  prefer: string[];
+  requires?: { structuredOutput?: string[] };
+  estimateTokens?: number;
+}
+
+export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema];
+
+export interface DispatcherOptions {
+  /** Storage handle scoped to this module (only holds its trace outbox). */
+  storage: Storage;
+  ledger: ContractClient<typeof ledgerContract>;
+  sessions: ContractClient<typeof sessionsContract>;
+  tokens: ContractClient<typeof tokensContract>;
+  /** Loaded provider plugins and their declared capabilities. */
+  providers: () => ProviderCatalogEntry[];
+  profiles: Record<string, Profile>;
+  /** Profile used per task tier. */
+  tierProfiles?: Record<string, string>;
+  /** Working directory handed to runs. */
+  workDir: string;
+  clock?: Clock;
+  logger?: Logger;
+  pollIntervalMs?: number;
+  /** Consecutive failed starts of one task before it is held. */
+  maxStartFailures?: number;
+  /** Called after every round (the host pulls trace outboxes here). */
+  afterTick?: () => Promise<void>;
+  /** Human-readable progress lines. */
+  onProgress?: (line: string) => void;
+}
+
+export interface DrainResult {
+  stalled: string | null;
+}
+
+const ACTOR = 'dispatcher';
+const TERMINAL: RunView['status'][] = ['ended', 'lost', 'cancelled'];
+
+export async function createDispatcher(opts: DispatcherOptions): Promise<{
+  handlers: Handlers<typeof dispatcherContract>;
+  tick(): Promise<{ applied: number; started: number; stalled: string | null }>;
+  drain(): Promise<DrainResult>;
+}> {
+  const { ledger, sessions, tokens } = opts;
+  const clock = opts.clock ?? systemClock;
+  const logger = opts.logger ?? nullLogger;
+  const pollMs = opts.pollIntervalMs ?? 500;
+  const maxStartFailures = opts.maxStartFailures ?? 3;
+  const tierProfiles = opts.tierProfiles ?? { small: 'worker-small', large: 'worker-large' };
+  const say = opts.onProgress ?? (() => {});
+  await opts.storage.define(dispatcherSchema);
+  const outbox = createOutbox(opts.storage, clock);
+  const startFailures = new Map<string, number>();
+
+  const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
+
+  // ---- S2: apply a finished run to the ledger, tokens (idempotent by command id) ----------------------
+
+  async function applyRun(run: RunView): Promise<boolean> {
+    if (!run.taskId) return false;
+    let task = await ledger.get({ id: run.taskId });
+    if (!task) return false;
+
+    // S1 was interrupted before the V4 transition: the run exists and has a receipt (or even a result).
+    if (task.state === 'ready' && task.rev === run.taskRev && run.pid !== null) {
+      const r = await ledger.transition({
+        commandId: `v4:${run.runKey}`,
+        taskId: task.id,
+        event: 'run-start',
+        rev: task.rev,
+        actor: ACTOR,
+        evidence: { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
+      });
+      if (r.ok) task = (await ledger.get({ id: task.id })) as TaskView;
+    }
+    if (task.state !== 'running' || task.runId !== run.id) {
+      // Never started (no receipt) or already applied: nothing to settle.
+      return false;
+    }
+
+    const attempt = run.attempt;
+    const evidenceBase = { runId: run.id, attempt, outcome: run.outcome, status: run.status };
+    let event: 'run-end:result' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost';
+    let evidence: Record<string, unknown>;
+    if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
+      event = 'run-end:result';
+      evidence = { ...evidenceBase, summary: run.result.summary, usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
+    } else if (run.status === 'ended' && run.outcome === 'fail' && run.result && 'retryable' in run.result) {
+      event = 'run-end:fail';
+      evidence = { ...evidenceBase, retryable: run.result.retryable, reason: run.result.reason, detail: run.result.detail };
+    } else if (run.status === 'ended') {
+      event = 'run-end:invalid';
+      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'invalid result' };
+    } else {
+      event = 'run-end:lost';
+      evidence = { ...evidenceBase, detail: run.status === 'cancelled' ? 'cancelled' : 'lost' };
+    }
+
+    let res = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event, rev: task.rev, actor: ACTOR, evidence });
+    let heldReason: string | null = null;
+    if (!res.ok && res.reason === 'retry-exhausted') {
+      heldReason = 'failed';
+      res = await ledger.transition({
+        commandId: `hold:${run.id}`,
+        taskId: task.id,
+        event: 'hold',
+        rev: task.rev,
+        actor: ACTOR,
+        evidence: { ...evidence, reason: 'failed' },
+      });
+      await trace({
+        kind: 'action',
+        name: 'dispatcher.task.held',
+        taskId: task.id,
+        runId: run.id,
+        reason: 'retry-exhausted',
+        inputs: { attempt, lastEvent: event },
+        outcome: res.ok ? 'held' : `rejected:${res.reason}`,
+      });
+    }
+
+    // Usage is recorded for every finished run that reported it (S2 step 3).
+    if (run.status === 'ended') {
+      await tokens.record({
+        commandId: `usage:${run.id}`,
+        runId: run.id,
+        taskId: task.id,
+        reservationId: run.reservationId,
+        provider: run.provider,
+        model: run.model,
+        account: run.account ?? 'default',
+        usage: run.usage ? { input: run.usage.input, cachedInput: run.usage.cachedInput, output: run.usage.output, ...(run.usage.costUsd !== undefined ? { costUsd: run.usage.costUsd } : {}) } : null,
+      });
+    }
+    await trace({
+      kind: res.ok ? 'action' : 'failure',
+      name: 'dispatcher.run.applied',
+      taskId: task.id,
+      runId: run.id,
+      commandId: `apply:${run.id}`,
+      reason: heldReason ?? event,
+      inputs: { attempt },
+      outcome: res.ok ? res.state : `rejected:${res.reason}`,
+    });
+    say(res.ok ? `run ${run.id} applied: task is now ${res.state}` : `run ${run.id} not applied (${res.reason})`);
+    return res.ok;
+  }
+
+  // ---- settle everything that is in flight ---------------------------------------------------------------
+
+  async function settle(): Promise<number> {
+    let applied = 0;
+    const active = await sessions.active({});
+    for (const run of active) {
+      const { run: fresh } = await sessions.refresh({ runId: run.id });
+      if (!fresh) continue;
+      if (fresh.status === 'reserved') {
+        const age = clock.now().getTime() - Date.parse(fresh.reservedAt);
+        if (age > 60_000) {
+          await sessions.cancel({ commandId: `cancel-stale:${fresh.id}`, runId: fresh.id, reason: 'stale-reservation' });
+        }
+        continue;
+      }
+      if (TERMINAL.includes(fresh.status) || fresh.status === 'running') {
+        // `running` with a ready task means V4 was interrupted: repair it. Otherwise nothing to do yet.
+        if (fresh.status === 'running') {
+          const task = fresh.taskId ? await ledger.get({ id: fresh.taskId }) : null;
+          if (task && task.state === 'ready' && task.rev === fresh.taskRev) {
+            await ledger.transition({
+              commandId: `v4:${fresh.runKey}`,
+              taskId: task.id,
+              event: 'run-start',
+              rev: task.rev,
+              actor: ACTOR,
+              evidence: { runId: fresh.id, pid: fresh.pid, bornAt: fresh.bornAt, repaired: true },
+            });
+          }
+          continue;
+        }
+        if (await applyRun(fresh)) applied++;
+      }
+    }
+    // A task can be `running` while its run is already terminal (apply interrupted), or have no run at all.
+    for (const task of await ledger.find({ states: ['running'], limit: 100 })) {
+      if (!task.runId) continue;
+      const run = await sessions.get({ runId: task.runId });
+      if (!run) {
+        const res = await ledger.transition({
+          commandId: `apply:${task.runId}`,
+          taskId: task.id,
+          event: 'run-end:lost',
+          rev: task.rev,
+          actor: ACTOR,
+          evidence: { runId: task.runId, attempt: 1, detail: 'run row missing' },
+        });
+        if (res.ok) applied++;
+      } else if (TERMINAL.includes(run.status) && (await applyRun(run))) applied++;
+    }
+    return applied;
+  }
+
+  // ---- S1: start one candidate ------------------------------------------------------------------------------
+
+  function pickProvider(profile: Profile): ProviderCatalogEntry[] {
+    const allowed = profile.requires?.structuredOutput;
+    const list = opts.providers().filter((p) => !allowed || allowed.includes(p.capabilities.structuredOutput));
+    const rank = (id: string) => {
+      const i = profile.prefer.indexOf(id);
+      return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+    };
+    return list.sort((a, b) => rank(a.id) - rank(b.id));
+  }
+
+  async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
+    const due = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
+    if (due.length === 0) return { started: false, stalled: null, applied: 0 };
+    due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
+    let stalled: string | null = null;
+    let applied = 0;
+
+    for (const task of due) {
+      // A result that was never applied (interrupted after the run ended) is applied before anything new starts.
+      const runs = await sessions.byTask({ taskId: task.id });
+      const unapplied = runs.find((r) => r.status === 'ended' && r.taskRev === task.rev);
+      if (unapplied && (await applyRun(unapplied))) {
+        applied++;
+        continue;
+      }
+
+      const profileName = tierProfiles[task.tier] ?? 'worker-small';
+      const profile = opts.profiles[profileName];
+      if (!profile) {
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-profile', inputs: { profile: profileName }, outcome: 'skipped' });
+        stalled = `no profile ${profileName}`;
+        continue;
+      }
+      const providers = pickProvider(profile);
+      if (providers.length === 0) {
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName }, outcome: 'skipped' });
+        stalled = 'no provider declares the capabilities this profile requires';
+        continue;
+      }
+
+      const attempt = runs.length + 1;
+      const runKey = `${task.id}:${task.rev}:0`;
+      let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
+      for (const provider of providers) {
+        const r = await tokens.reserve({
+          commandId: `reserve:${runKey}:${provider.id}`,
+          runKey: `${runKey}:${provider.id}`,
+          taskId: task.id,
+          provider: provider.id,
+          tier: task.tier,
+          estimate: profile.estimateTokens ?? 2000,
+        });
+        if (r.allow) {
+          reservation = { provider, reservationId: r.reservationId, account: r.account };
+          break;
+        }
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: r.reasonCode, inputs: { provider: provider.id }, outcome: 'denied' });
+      }
+      if (!reservation) {
+        stalled = 'no provider could reserve budget';
+        continue;
+      }
+
+      await trace({
+        kind: 'decision',
+        name: 'dispatcher.candidate.selected',
+        taskId: task.id,
+        reason: 'ready-and-due',
+        inputs: { lane: task.lane, priority: task.priority, due: due.length, provider: reservation.provider.id, profile: profileName, attempt, rev: task.rev },
+        outcome: 'selected',
+      });
+
+      const prompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
+      const reserved = await sessions.reserveRun({
+        commandId: `run:${runKey}`,
+        runKey,
+        taskId: task.id,
+        taskRev: task.rev,
+        provider: reservation.provider.id,
+        model: profile.model,
+        profile: profileName,
+        account: reservation.account,
+        reservationId: reservation.reservationId,
+        attempt,
+        spec: {
+          prompt,
+          cwd: opts.workDir,
+          model: profile.model,
+          profile: profileName,
+          guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] },
+          timeoutSec: profile.timeoutSec,
+          runId: 'assigned-by-sessions',
+        },
+      });
+      const run = reserved.run;
+      say(`starting run ${run.id} (attempt ${attempt})`);
+      const started = await sessions.start({ commandId: `start:${runKey}`, runId: run.id });
+      const sRun = started.run;
+
+      if (!started.ok && sRun.status !== 'ended') {
+        const n = (startFailures.get(task.id) ?? 0) + 1;
+        startFailures.set(task.id, n);
+        await trace({ kind: 'failure', name: 'dispatcher.run.start_failed', taskId: task.id, runId: run.id, reason: started.reason ?? 'start-failed', inputs: { failures: n }, outcome: 'failed' });
+        if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
+        if (sRun.status === 'launching' || sRun.status === 'running') await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
+        if (n >= maxStartFailures) {
+          const cur = await ledger.get({ id: task.id });
+          if (cur && cur.state === 'ready') {
+            await ledger.transition({ commandId: `hold-start:${task.id}:${cur.rev}`, taskId: task.id, event: 'hold', rev: cur.rev, actor: ACTOR, evidence: { reason: 'start-failed', detail: started.reason } });
+            await trace({ kind: 'action', name: 'dispatcher.task.held', taskId: task.id, runId: run.id, reason: 'start-failed', inputs: { failures: n }, outcome: 'held' });
+            say(`task ${task.id} held after ${n} failed starts: ${started.reason ?? ''}`);
+          }
+        }
+        stalled = `start failed: ${started.reason ?? 'unknown'}`;
+        continue;
+      }
+
+      const v4 = await ledger.transition({
+        commandId: `v4:${runKey}`,
+        taskId: task.id,
+        event: 'run-start',
+        rev: task.rev,
+        actor: ACTOR,
+        evidence: { runId: run.id, pid: sRun.pid, bornAt: sRun.bornAt },
+      });
+      if (!v4.ok) {
+        // The task changed while the run was starting (S1 step 5 rejected): undo the run.
+        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
+        if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
+        stalled = `task changed while starting (${v4.reason})`;
+        continue;
+      }
+      startFailures.delete(task.id);
+      return { started: true, stalled: null, applied };
+    }
+    return { started: false, stalled, applied };
+  }
+
+  async function tick(): Promise<{ applied: number; started: number; stalled: string | null }> {
+    let applied = await settle();
+    let started = 0;
+    let stalled: string | null = null;
+    const active = await sessions.active({});
+    if (active.length === 0) {
+      const r = await startOne();
+      applied += r.applied;
+      if (r.started) started = 1;
+      stalled = r.stalled;
+    }
+    if (opts.afterTick) {
+      try {
+        await opts.afterTick();
+      } catch (e) {
+        logger.warn('afterTick failed', { error: (e as Error).message });
+      }
+    }
+    return { applied, started, stalled };
+  }
+
+  /** Runs rounds until no task is `ready` or `running` (or nothing can make progress). */
+  async function drain(): Promise<DrainResult> {
+    let stalledRounds = 0;
+    for (;;) {
+      const t = await tick();
+      const pending = await ledger.find({ states: ['ready', 'running'], limit: 500 });
+      const active = await sessions.active({});
+      if (pending.length === 0 && active.length === 0) return { stalled: null };
+      if (t.started > 0 || t.applied > 0) stalledRounds = 0;
+      let wait = pollMs;
+      if (active.length === 0) {
+        const due = pending.filter((p) => p.state === 'ready' && (p.nextRunAt === null || p.nextRunAt <= iso(clock.now())));
+        if (due.length === 0 && pending.every((p) => p.state === 'ready')) {
+          // Everything is waiting for its retry time.
+          const next = Math.min(...pending.map((p) => Date.parse(p.nextRunAt as string)));
+          wait = Math.max(pollMs, Math.min(next - clock.now().getTime(), 30_000));
+          say(`waiting ${Math.ceil(wait / 1000)}s for the next retry time`);
+        } else if (t.started === 0 && t.applied === 0) {
+          if (++stalledRounds >= 3) return { stalled: t.stalled ?? 'no progress' };
+        }
+      }
+      await sleep(wait);
+    }
+  }
+
+  const handlers: Handlers<typeof dispatcherContract> = {
+    async tick() {
+      const r = await tick();
+      return { applied: r.applied, started: r.started, stalled: r.stalled };
+    },
+    async status() {
+      const [ready, running, active] = await Promise.all([
+        ledger.find({ states: ['ready'], limit: 1000 }),
+        ledger.find({ states: ['running'], limit: 1000 }),
+        sessions.active({}),
+      ]);
+      return { activeRuns: active.length, ready: ready.length, running: running.length };
+    },
+    async traceOutbox({ afterSeq, limit }) {
+      return (await outbox.read(afterSeq, limit)) as never;
+    },
+    async traceAck({ uptoSeq }) {
+      return { removed: await outbox.ack(uptoSeq) };
+    },
+  };
+
+  return { handlers, tick, drain };
+}

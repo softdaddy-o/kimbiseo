@@ -1,0 +1,19 @@
+{
+  "profiles": {
+    "worker-small": {
+      "model": "haiku",
+      "timeoutSec": 300,
+      "prefer": [
+        "claude"
+      ],
+      "requires": {
+        "structuredOutput": [
+          "none",
+          "validated",
+          "native"
+        ]
+      },
+      "estimateTokens": 2000
+    }
+  }
+}

@@ -1,0 +1,487 @@
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type {
+  Clock,
+  CollectionSchema,
+  Handlers,
+  IdFactory,
+  Logger,
+  ParsedRun,
+  Provider,
+  ProviderLookup,
+  Rec,
+  Storage,
+  Tx,
+  TraceInput,
+} from '@kimbiseo/contracts';
+import {
+  ACTIVE_RUN_STATUSES,
+  createOutbox,
+  findNodeProcessesByCommandLine,
+  iso,
+  killTree,
+  newId,
+  nullLogger,
+  pidExists,
+  processStartTime,
+  processState,
+  sleep,
+  systemClock,
+  traceOutboxSchema,
+} from '@kimbiseo/contracts';
+import type { RunView, sessionsContract } from '@kimbiseo/contracts';
+import { ExecutableNotFound, resolveExecutable } from './exe.js';
+
+export { resolveExecutable, ExecutableNotFound } from './exe.js';
+
+export const sessionsSchema: CollectionSchema[] = [
+  {
+    name: 'runs',
+    fields: {
+      taskId: { type: 'string', nullable: true },
+      taskRev: { type: 'int' },
+      runKey: { type: 'string' },
+      kind: { type: 'string', enum: ['work', 'judgment'] },
+      status: { type: 'string', enum: ['reserved', 'launching', 'running', 'ended', 'lost', 'cancelled'] },
+      provider: { type: 'string' },
+      model: { type: 'string' },
+      profile: { type: 'string' },
+      account: { type: 'string', nullable: true },
+      reservationId: { type: 'string', nullable: true },
+      runDir: { type: 'string' },
+      spec: { type: 'json' },
+      pid: { type: 'int', nullable: true },
+      childPid: { type: 'int', nullable: true },
+      bornAt: { type: 'timestamp', nullable: true },
+      attempt: { type: 'int' },
+      outcome: { type: 'string', nullable: true, enum: ['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy'] },
+      result: { type: 'json', nullable: true },
+      usage: { type: 'json', nullable: true },
+      modelsUsed: { type: 'json' },
+      sessionId: { type: 'string', nullable: true },
+      reservedAt: { type: 'timestamp' },
+      startedAt: { type: 'timestamp', nullable: true },
+      heartbeatAt: { type: 'timestamp', nullable: true },
+      endedAt: { type: 'timestamp', nullable: true },
+    },
+    unique: [['runKey']],
+    indexes: [['status'], ['taskId']],
+  },
+  { name: 'commands', fields: { result: { type: 'json' }, at: { type: 'timestamp' } } },
+  traceOutboxSchema,
+];
+
+export interface SessionsOptions {
+  storage: Storage;
+  providers: ProviderLookup;
+  /** Folder that holds one sub-folder per run. */
+  runRoot: string;
+  clock?: Clock;
+  ids?: IdFactory;
+  logger?: Logger;
+  /** How long `start` waits for the wrapper's receipt. */
+  receiptTimeoutMs?: number;
+  /** Override the wrapper script (defaults to the one next to this file). */
+  wrapperPath?: string;
+}
+
+interface RunRow extends Rec {
+  id: string;
+  status: RunView['status'];
+}
+
+const toView = (r: Rec): RunView => {
+  const { spec: _spec, ...rest } = r;
+  return rest as unknown as RunView;
+};
+
+function readJson<T>(path: string): T | null {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+function firstLine(text: string, max: number): string {
+  const line = text.trim().split(/\r?\n/)[0] ?? '';
+  return line.length > max ? line.slice(0, max - 1) + '…' : line;
+}
+
+interface ExitFile {
+  code: number | null;
+  signal: string | null;
+  endedAt: string;
+  timedOut: boolean;
+  error?: string;
+}
+
+export async function createSessions(opts: SessionsOptions): Promise<{ handlers: Handlers<typeof sessionsContract> }> {
+  const { storage, providers, runRoot } = opts;
+  const clock = opts.clock ?? systemClock;
+  const ids = opts.ids ?? newId;
+  const logger = opts.logger ?? nullLogger;
+  const receiptTimeoutMs = opts.receiptTimeoutMs ?? 30_000;
+  const wrapperPath = opts.wrapperPath ?? fileURLToPath(new URL('./wrapper.js', import.meta.url));
+  await storage.define(sessionsSchema);
+  const outbox = createOutbox(storage, clock);
+
+  const getRow = (id: string): Promise<RunRow | null> =>
+    storage.transaction((tx) => tx.get('runs', id)) as Promise<RunRow | null>;
+
+  /** Updates a run only while it is still in `expect` status, and records a trace event with the update. */
+  async function advance(runId: string, expect: RunView['status'][], patch: Rec, trace?: TraceInput): Promise<RunRow | null> {
+    return storage.transaction(async (tx: Tx) => {
+      const row = (await tx.get('runs', runId)) as RunRow | null;
+      if (!row || !expect.includes(row.status)) return null;
+      await tx.update('runs', runId, patch, { status: row.status });
+      if (trace) await outbox.record(tx, trace);
+      return { ...row, ...patch } as RunRow;
+    });
+  }
+
+  const traceFor = (row: Rec, t: Omit<TraceInput, 'component' | 'actor' | 'taskId' | 'runId'> & { actor?: string }): TraceInput => ({
+    component: 'sessions',
+    actor: t.actor ?? 'sessions',
+    taskId: (row.taskId as string | null) ?? null,
+    runId: row.id as string,
+    ...t,
+  });
+
+  function readReceipt(runDir: string): { wrapperPid: number; childPid: number | null; startedAt: string } | null {
+    return readJson(join(runDir, 'receipt.json'));
+  }
+
+  async function adoptReceipt(row: RunRow, receipt: { wrapperPid: number; childPid: number | null }, how: string): Promise<RunRow | null> {
+    const born = await processStartTime(receipt.wrapperPid);
+    const hb = heartbeatAt(row.runDir as string);
+    return advance(
+      row.id,
+      ['launching', 'reserved'],
+      { status: 'running', pid: receipt.wrapperPid, childPid: receipt.childPid, bornAt: born !== null ? iso(new Date(born)) : iso(clock.now()), heartbeatAt: hb },
+      traceFor(row, {
+        kind: 'action',
+        name: how === 'receipt' ? 'sessions.run.started' : 'sessions.run.adopted',
+        reason: how,
+        inputs: { wrapperPid: receipt.wrapperPid, childPid: receipt.childPid, provider: row.provider, model: row.model },
+        outcome: 'running',
+      }),
+    );
+  }
+
+  function heartbeatAt(runDir: string): string | null {
+    try {
+      return iso(statSync(join(runDir, 'heartbeat')).mtime);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The run finished (exit file present): parse, classify, write result.json and end the run. */
+  async function finalize(row: RunRow, exit: ExitFile): Promise<RunRow | null> {
+    const runDir = row.runDir as string;
+    const provider = providers.get(row.provider as string) as Provider | undefined;
+    let stdout = '';
+    let stderr = '';
+    try {
+      stdout = readFileSync(join(runDir, 'stdout.jsonl'), 'utf8');
+    } catch {
+      // empty output
+    }
+    try {
+      stderr = readFileSync(join(runDir, 'stderr.log'), 'utf8').slice(-4000);
+    } catch {
+      // no stderr
+    }
+    let parsed: ParsedRun | null = null;
+    let parseError: string | null = null;
+    try {
+      if (!provider) throw new Error(`provider ${String(row.provider)} is not loaded`);
+      parsed = provider.parse(stdout, stderr, exit.code ?? -1);
+    } catch (e) {
+      parseError = (e as Error).message;
+    }
+
+    let outcome: RunView['outcome'];
+    let result: Rec;
+    if (exit.timedOut) {
+      outcome = 'fail';
+      result = { reason: 'timeout', retryable: true, detail: `timed out after ${(row.spec as { timeoutSec: number }).timeoutSec}s` };
+    } else if (exit.error) {
+      outcome = 'fail';
+      result = { reason: 'tool', retryable: false, detail: exit.error };
+    } else if (parseError || !parsed) {
+      outcome = 'invalid';
+      result = { reason: 'other', retryable: true, detail: parseError ?? 'no parsed output' };
+    } else if (parsed.error || exit.code !== 0) {
+      const cls = provider!.classifyError(parsed, exit.code ?? -1);
+      outcome = 'fail';
+      const reason = cls.class === 'none' ? 'crash' : cls.class;
+      result = {
+        reason,
+        retryable: reason !== 'auth' && reason !== 'tool',
+        detail: parsed.error?.message ?? (stderr.trim().split(/\r?\n/).pop() || `exit code ${exit.code}`),
+      };
+    } else if (!parsed.text.trim()) {
+      outcome = 'invalid';
+      result = { reason: 'other', retryable: true, detail: 'provider returned no result text' };
+    } else {
+      outcome = 'result';
+      result = { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto' };
+    }
+
+    const usage = parsed?.usage ?? null;
+    const doc = { outcome, result, usage, sessionId: parsed?.sessionId ?? null, modelsUsed: parsed?.modelsUsed ?? [], exit };
+    const tmp = join(runDir, 'result.json.tmp');
+    writeFileSync(tmp, JSON.stringify(doc, null, 2));
+    renameSync(tmp, join(runDir, 'result.json'));
+
+    return advance(
+      row.id,
+      ['launching', 'running'],
+      {
+        status: 'ended',
+        outcome,
+        result,
+        usage,
+        modelsUsed: parsed?.modelsUsed ?? [],
+        sessionId: parsed?.sessionId ?? null,
+        endedAt: exit.endedAt,
+        heartbeatAt: heartbeatAt(runDir),
+      },
+      traceFor(row, {
+        kind: outcome === 'result' ? 'action' : 'failure',
+        name: 'sessions.run.ended',
+        reason: outcome === 'result' ? 'exit-file' : ((result.reason as string | undefined) ?? 'invalid'),
+        inputs: { exitCode: exit.code, timedOut: exit.timedOut, usage, models: parsed?.modelsUsed ?? [] },
+        outcome: outcome ?? null,
+      }),
+    );
+  }
+
+  async function markLost(row: RunRow, reason: string): Promise<RunRow | null> {
+    return advance(
+      row.id,
+      ['reserved', 'launching', 'running'],
+      { status: 'lost', outcome: null, endedAt: iso(clock.now()) },
+      traceFor(row, { kind: 'failure', name: 'sessions.run.lost', reason, inputs: { pid: row.pid ?? null, childPid: row.childPid ?? null }, outcome: 'lost' }),
+    );
+  }
+
+  async function refreshRow(row: RunRow): Promise<RunRow> {
+    if (!ACTIVE_RUN_STATUSES.includes(row.status)) return row;
+    const runDir = row.runDir as string;
+
+    if (row.status === 'reserved') return row;
+
+    // 1. A finished run always wins: its exit file is the source of truth.
+    const exit = readJson<ExitFile>(join(runDir, 'exit.json'));
+    if (exit) return (await finalize(row, exit)) ?? ((await getRow(row.id)) as RunRow);
+
+    // 2. Receipt: the wrapper is up.
+    if (row.status === 'launching') {
+      const receipt = readReceipt(runDir);
+      if (receipt) return (await adoptReceipt(row, receipt, 'receipt')) ?? ((await getRow(row.id)) as RunRow);
+      const age = clock.now().getTime() - Date.parse(row.startedAt as string);
+      if (age < receiptTimeoutMs) return row;
+      // Past the receipt deadline: look for our wrapper by its command line before declaring it lost.
+      const found = await findNodeProcessesByCommandLine(row.id as string);
+      if (found === null) return row; // no evidence either way
+      const mine = found[0];
+      if (mine) return (await adoptReceipt(row, { wrapperPid: mine.pid, childPid: null }, 'command-line')) ?? ((await getRow(row.id)) as RunRow);
+      return (await markLost(row, 'no-receipt')) ?? ((await getRow(row.id)) as RunRow);
+    }
+
+    // 3. Running: is the wrapper still the same live process?
+    const pid = row.pid as number;
+    const born = row.bornAt ? Date.parse(row.bornAt as string) : null;
+    const state = await processState(pid, born);
+    if (state === 'alive') {
+      const hb = heartbeatAt(runDir);
+      if (hb && hb !== row.heartbeatAt) {
+        await storage.transaction((tx) => tx.update('runs', row.id, { heartbeatAt: hb }, { status: 'running' }));
+      }
+      return row;
+    }
+    if (state === 'unknown') return row;
+
+    // The wrapper is gone. The exit file may have been written an instant ago.
+    const late = readJson<ExitFile>(join(runDir, 'exit.json'));
+    if (late) return (await finalize(row, late)) ?? ((await getRow(row.id)) as RunRow);
+
+    const childPid = row.childPid as number | null;
+    if (childPid && pidExists(childPid)) {
+      const childBorn = await processStartTime(childPid);
+      const wrapperBorn = born ?? 0;
+      const ours = childBorn !== null && childBorn >= wrapperBorn - 3000 && childBorn <= wrapperBorn + 120_000;
+      const ageMs = clock.now().getTime() - Date.parse(row.startedAt as string);
+      const timeoutMs = ((row.spec as { timeoutSec: number }).timeoutSec + 60) * 1000;
+      if (ours && ageMs < timeoutMs) return row; // child still working, wrapper gone: wait, do not guess
+      if (ours) killTree(childPid); // overdue orphan of our own run, ended by pid only
+    }
+    return (await markLost(row, 'wrapper-gone')) ?? ((await getRow(row.id)) as RunRow);
+  }
+
+  const handlers: Handlers<typeof sessionsContract> = {
+    async reserveRun(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await tx.get('commands', req.commandId);
+        if (prev) return prev.result as never;
+        const existing = await tx.find('runs', { where: { runKey: req.runKey }, limit: 1 });
+        const at = iso(clock.now());
+        let row: Rec;
+        let created = false;
+        if (existing[0]) row = existing[0];
+        else {
+          const id = ids();
+          row = {
+            id,
+            taskId: req.taskId,
+            taskRev: req.taskRev,
+            runKey: req.runKey,
+            kind: 'work',
+            status: 'reserved',
+            provider: req.provider,
+            model: req.model,
+            profile: req.profile,
+            account: req.account,
+            reservationId: req.reservationId,
+            runDir: join(runRoot, id),
+            spec: { ...req.spec, runId: id },
+            pid: null,
+            childPid: null,
+            bornAt: null,
+            attempt: req.attempt,
+            outcome: null,
+            result: null,
+            usage: null,
+            modelsUsed: [],
+            sessionId: null,
+            reservedAt: at,
+            startedAt: null,
+            heartbeatAt: null,
+            endedAt: null,
+          };
+          await tx.insert('runs', row);
+          created = true;
+          await outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.run.reserved', commandId: req.commandId, reason: 'reserved', inputs: { runKey: req.runKey, attempt: req.attempt, provider: req.provider, model: req.model }, outcome: 'reserved' }));
+        }
+        const result = { run: toView(row), created };
+        await tx.insert('commands', { id: req.commandId, result, at });
+        return result as never;
+      });
+    },
+
+    async start({ commandId, runId }) {
+      const row = await getRow(runId);
+      if (!row) throw new Error(`no such run: ${runId}`);
+      if (row.status !== 'reserved') return { ok: row.status === 'launching' || row.status === 'running', reason: `status-${row.status}`, run: toView(row) };
+      const provider = providers.get(row.provider as string);
+      if (!provider) {
+        const lost = await markLost(row, 'provider-not-loaded');
+        return { ok: false, reason: 'provider-not-loaded', run: toView((lost ?? row) as Rec) };
+      }
+      const spec = row.spec as Parameters<Provider['command']>[0];
+      const runDir = row.runDir as string;
+      let file: string;
+      const cmd = provider.command(spec);
+      try {
+        file = resolveExecutable(cmd.file);
+      } catch (e) {
+        const lost = await markLost(row, e instanceof ExecutableNotFound ? 'executable-not-found' : 'resolve-failed');
+        return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
+      }
+      mkdirSync(runDir, { recursive: true });
+      mkdirSync(spec.cwd, { recursive: true });
+      writeFileSync(
+        join(runDir, 'spec.json'),
+        JSON.stringify({ file, args: cmd.args, env: cmd.env, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
+      );
+
+      const startedAt = iso(clock.now());
+      const launching = await advance(runId, ['reserved'], { status: 'launching', startedAt });
+      if (!launching) return { ok: false, reason: 'raced', run: toView(((await getRow(runId)) ?? row) as Rec) };
+
+      let wrapperExited = false;
+      const wrapper = spawn(process.execPath, [wrapperPath, '--run-id', runId, '--run-dir', runDir], {
+        detached: true,
+        windowsHide: true,
+        stdio: 'ignore',
+        cwd: runDir,
+      });
+      wrapper.once('exit', () => (wrapperExited = true));
+      wrapper.once('error', () => (wrapperExited = true));
+      wrapper.unref();
+
+      const deadline = Date.now() + receiptTimeoutMs;
+      let receipt = readReceipt(runDir);
+      while (!receipt && Date.now() < deadline) {
+        if (wrapperExited && existsSync(join(runDir, 'exit.json'))) break;
+        await sleep(50);
+        receipt = readReceipt(runDir);
+      }
+      if (receipt) {
+        const adopted = await adoptReceipt(launching, receipt, 'receipt');
+        const cur = (adopted ?? (await getRow(runId))) as RunRow;
+        logger.info('run started', { runId, pid: receipt.wrapperPid });
+        return { ok: true, reason: null, run: toView(cur) };
+      }
+      // No receipt: it may have failed instantly (exit file) or be lost; refresh decides from the evidence.
+      const after = await refreshRow((await getRow(runId)) as RunRow);
+      const exited = existsSync(join(runDir, 'exit.json'));
+      return { ok: exited || after.status === 'running', reason: after.status === 'launching' ? 'no-receipt-yet' : null, run: toView(after) };
+    },
+
+    async refresh({ runId }) {
+      const row = await getRow(runId);
+      if (!row) return { run: null };
+      return { run: toView(await refreshRow(row)) };
+    },
+
+    async cancel({ runId, reason }) {
+      const row = await getRow(runId);
+      if (!row) return { run: null };
+      if (!ACTIVE_RUN_STATUSES.includes(row.status)) return { run: toView(row) };
+      const pid = row.pid as number | null;
+      if (pid) {
+        const born = row.bornAt ? Date.parse(row.bornAt as string) : null;
+        if ((await processState(pid, born)) === 'alive') killTree(pid);
+      }
+      const childPid = row.childPid as number | null;
+      if (childPid && pid && !pidExists(pid) && pidExists(childPid)) killTree(childPid);
+      const cur = await advance(
+        runId,
+        ACTIVE_RUN_STATUSES,
+        { status: 'cancelled', endedAt: iso(clock.now()) },
+        traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason, outcome: 'cancelled' }),
+      );
+      return { run: toView((cur ?? (await getRow(runId)) ?? row) as Rec) };
+    },
+
+    async get({ runId }) {
+      const row = await getRow(runId);
+      return row ? toView(row) : null;
+    },
+
+    async active() {
+      const rows = await storage.transaction((tx) => tx.find('runs', { where: { status: { in: ACTIVE_RUN_STATUSES } }, orderBy: [{ field: 'reservedAt' }] }));
+      return rows.map(toView);
+    },
+
+    async byTask({ taskId }) {
+      const rows = await storage.transaction((tx) => tx.find('runs', { where: { taskId }, orderBy: [{ field: 'reservedAt' }] }));
+      return rows.map(toView);
+    },
+
+    async traceOutbox({ afterSeq, limit }) {
+      return (await outbox.read(afterSeq, limit)) as never;
+    },
+    async traceAck({ uptoSeq }) {
+      return { removed: await outbox.ack(uptoSeq) };
+    },
+  };
+
+  return { handlers };
+}
