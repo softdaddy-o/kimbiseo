@@ -31,9 +31,9 @@ This file continues [core.md](core.md). It holds the data model (section 5), the
 | `tracker.assignments` | tracker | `commandId` (unique), `tracker`, `externalId`, `via` (user entry id), `state` (`assigning`, `done`, `cancelled`), `at`, `taskId` (after ③). The local intent record of a chat assignment (4.10, S5) |
 | `<module>.trace_outbox` | each module | `outboxSeq` and the `TraceEvent` fields (without `seq`). Deleted after `trace` moves them (4.4) |
 | `leases` | resources | `id`, `resource`, `holder`, `state` (`requested`, `granted`, `released`, `expired`, `revoked`), `priority`, `requestedAt`, `grantedAt`, `startBy`, `expiresAt`, `heartbeatAt`, `endedAt`, `endReason` |
-| `accounts` | tokens | `id`, `provider` (an opaque provider plugin id, no enumeration), `status` (`available`, `limited`, `disabled`), `observedAt` |
-| `reservations` | tokens | `id`, `runId`, `account`, `estimate` (tokens), `state` (`held`, `settled`, `released`), `at`, `expiresAt` |
-| `windows` | tokens | `account`, `kind` (an opaque name the provider plugin declared in `manifest.windows`, no enumeration), `usedPct`, `resetAt`, `observedAt`, `source` |
+| `accounts` | tokens | `id`, `provider` (an opaque provider plugin id, no enumeration), `status` (`available`, `limited`, `disabled`), `observedAt`. The account list itself is the settings file `accounts/*.json` (4.7), and this row is the observed state |
+| `reservations` | tokens | `id`, `runKey`, `taskId`, `account`, `provider`, `tier`, `estimate` (tokens), `state` (`held`, `settled`, `released`), `at`, `expiresAt` |
+| `windows` | tokens | `account`, `kind` (an opaque name the provider plugin declared in `manifest.windows`, no enumeration), `source`, `usedPct`, `resetAt`, `observedAt`. Unique: (`account`, `kind`, `source`). The effective value is derived (4.15.16) |
 | `usage` | tokens | `runId`, `account`, `provider`, `model`, `input`, `cachedInput`, `output`, `costUsd`, `costBasis` (`reported`, `priced`), `at` |
 
 - Invariants (the ledger checks them at the end of every write transaction, and a violation rolls back). "Open wait" = a `waits` row without `resolvedAt`. "Open question" = an `asks` row with `status='open'`.
@@ -373,7 +373,7 @@ sequenceDiagram
 - Rollback: turning off chat assignment in the adapter settings stops new issues from being linked (chat answers with the refusal reason). A task that has already come over either runs to the end in KimBiseo, or goes back to the other system by `/release` in chat, which removes the mark (the KimBiseo side becomes `held`). Since no data was moved, no rollback tool is needed.
 - Shared resources: machines and LLM accounts are used by both systems.
   - Machines: lease authority for each machine stays with one system. A lease request from the other system for a machine that has moved to KimBiseo is passed by the adapter as a KimBiseo lease request (`holder` = the reference to the other system's issue) ([roadmap.md](roadmap.md)).
-  - Accounts: both deciders read the same external observation (account usage). KimBiseo reserves only up to its own share of the account window (`tokens` setting `share`, default 50%).
+  - Accounts: both deciders read the same external observation (account usage). KimBiseo reserves only while the projected window use stays at or below the account setting `ceilingPct` (default 100; a lower value leaves a share of the window to the other decider, 4.15.16).
 - For flows such as fast track, run and resume, waits, resources and grants, tokens and budgets, mailbox and notification, web and chat, and reports and roadmap, the preconditions, conversion, link scope, rollback and verification are decided per flow in the adapter's migration plan.
 
 ## 12. Roadmap

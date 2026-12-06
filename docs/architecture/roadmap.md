@@ -169,16 +169,20 @@ Goal:
 - Put account availability and budget decisions in one place.
 
 Deliverables:
-- `tokens`: accounts (per provider plugin id; window kinds are declared by plugins), windows, reservations, usage, `reserve`, `record`, `release`, `observe`
+- `tokens`: accounts (per provider plugin id; window kinds are declared by plugins), windows, reservations, usage, `reserve`, `record`, `release`, `observe`, `refresh`, `checkModels`; the account settings `accounts/*.json` (versioned) and the `tokens` data version 2
+- The `usage` slot (core 4.15.16): the `UsageReader` interface, its manifest and conformance cases, and `usage-claude` (on by default). A reader for Codex follows `provider-codex` (M2). A manual `observe` stays and uses the same merge rule
+- The `available` plugin state (core 4.12): `kim plugin list --all` and `kim plugin add <id>` for a repository plugin that is not on by default
 - A price table data file
 - `trace` events for reservation, refusal and unmeasurable
-- Core extensions (core 4.15): the decision function for allowed models with scope and period, and `tokens.observe` and `kim tokens observe`
+- Core extensions (core 4.15): the decision function for allowed models with scope and period, and `tokens.observe`, `kim tokens observe` and `kim tokens status`
 
 Success definition:
 - Tests pass for independent decisions per provider, per-window reset times, buckets that never go negative, and handling of stale measurements.
 - When several runs reserve in one round, the total does not exceed the remaining budget. Fail-open applies only when measurement is impossible.
 - The acceptance scenarios for the token and account category pass.
 - A model permission whose period has passed is refused both at reservation and at the post-run check. Feeding an external observation changes the reservation decisions of the same account.
+- The usage slot: with two fake readers (the default one for the provider, and one named by the account), candidate selection and the merge of reader readings and `observe` follow the same rule, and a failing reader leaves the window unmeasured.
+- A repository plugin that is not on by default shows as `available`, `kim plugin add <id>` turns it on, and the default list stays the only truth of "on by default".
 
 Depends on: M0. Parallel: M1, M2.
 

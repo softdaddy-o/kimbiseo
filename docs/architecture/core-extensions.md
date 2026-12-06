@@ -129,7 +129,7 @@ interface Channel {
 
 #### 4.15.15 External observation input
 
-- `tokens.observe({account, kind, usedPct, resetAt, source})` (the same signature as the public API in section 3): puts usage outside KimBiseo (interactive sessions and so on) into the account window. `kim tokens observe`. Only a newer value from the same `source` is applied.
+- `tokens.observe({account, kind, usedPct, resetAt, source})` (the same signature as the public API in section 3): puts usage outside KimBiseo (interactive sessions and so on) into the account window. `kim tokens observe`. This is the manual input path. It stays when a usage reader exists (4.15.16), and it goes through the same merge rule as a reader's readings.
 - `health.signal({id, value, at, source})`: metrics from outside the modules, such as machine memory and disk and collection freshness. Only the latest values are kept in the namespace `health.external` (an input to the derived computation, 4.9). Thresholds are in `health.json`.
 
 | Extension point | Minimal version | The rest |
@@ -151,7 +151,39 @@ interface Channel {
 | profile `instructions` | M2 | — |
 | `secrets` slot | M6 (`secrets-env`, together with the Telegram channel) | private resolver M6 |
 | `tokens.observe` | M3 | — |
+| `usage` slot (`readUsage`) | M3 (`usage-claude` and the slot rules; a Codex reader follows `provider-codex`) | a reader for a team account (adapter) |
+| `available` plugin state | M3 | — |
 | `health.signal` | M7 (machine metrics) | collection freshness M10 |
+
+#### 4.15.16 Account usage reading slot `usage` and the budget decision
+
+- Purpose: `tokens` must know how full each account window is. A plugin in the slot `usage` reads it directly, so no person has to type it in. The slot is a plugin place because how to read it depends on the provider and on the environment (a team account needs its own lookup).
+- Interface (`contracts`): `interface UsageReader { id: string; readUsage(account: {id, provider, options}): Promise<Array<{kind, usedPct, resetAt, source, at}>> }`. `kind` is a window kind name, `usedPct` is 0 to 100, `resetAt` is a time or null, `source` names who measured (opaque), `at` is when it was measured. The manifest capabilities are `providers` and `windows` (4.12).
+- Which reader serves an account (candidate selection, decided by code):
+  1. The account setting `usage.reader` (a plugin id) names it: only that plugin is a candidate. If it is not loaded, the account is unmeasurable.
+  2. Otherwise the candidates are the loaded `usage` plugins whose manifest `providers` contains the account's provider, in plugin id order. The first one that answers is used. This is how the default plugin of a provider serves its accounts and a separate plugin serves a special environment.
+- Merge rule (one rule for readings from a reader and for `observe`): a reading is a row for (account, kind, source). It is applied only when its `at` is newer than the stored row of the same key. A reading with `at` more than 60 seconds in the future is refused. The effective value of (account, kind) is the newest `at` among the rows that are neither stale (older than the account's `staleAfterSec`, default 900) nor past their `resetAt`; on a tie the larger `usedPct` wins.
+- When it reads: `observe` is applied when it arrives. `tokens.refresh({account})` calls the reader. `reserve` calls it for an account that has no effective value for a window, with a time limit (`usage.timeoutSec`, default 10). A reader that fails, times out or returns nothing leaves that window **unmeasured** (fail-open, below). It never fails the reservation.
+- Budget decision of `tokens.reserve` (data: `packages/core/tokens/test/fixtures/decision-table.json`, one test per row). A window is a kind in the account setting `windows`, each with `capacityTokens`. For each candidate account of the provider (not disabled, not in `excludeAccounts`):
+
+| Row | Condition | Result |
+|---|---|---|
+| D1 | the model is not allowed (4.15.6) | refuse, `model-not-allowed`, `retryAt` = the next `from` of a matching entry, or null |
+| D2 | the provider has no account in settings | permit as account `default`, `unmeasured` |
+| D3 | accounts exist but all are disabled or excluded | refuse, `no-account` |
+| D4 | a window has an effective value and `usedPct` + (held reservations + tokens recorded since the value + estimate) ÷ `capacityTokens` × 100 is at most `ceilingPct` (default 100) | this window permits |
+| D5 | the same, but the sum is over `ceilingPct` | the account is refused for this window, `budget-exhausted`, `retryAt` = that window's `resetAt` |
+| D6 | a window has no effective value (never observed, stale, or past its reset) | this window does not limit, and the permit is marked `unmeasured` |
+| D7 | the account has no window in settings | `unmeasured` permit |
+| D8 | several accounts permit | choose the one with the largest remaining headroom over its measured windows. A measured account wins over an unmeasured one. A tie goes to the first account in settings order |
+| D9 | no account permits | refuse. `budget-exhausted` with the earliest `retryAt` |
+
+  - A held reservation counts only until its `expiresAt` (default now + 1 hour, the setting `reservationTtlSec`). The remaining headroom shown to people is never below 0.
+  - Within one round the reservations are serial and each one sees the earlier ones as held, so the total never passes the remaining budget (5.6 step 8).
+  - Fail-open applies only to D2, D6 and D7 (measurement is impossible). A measured value over the limit is always refused.
+- Post-run check: `tokens.checkModels({models, taskId?, project?, allowModels})` uses the same decision function as D1 and returns the models that were not allowed (including a permission whose period has passed). Sessions or the dispatcher call it with `ParsedRun.modelsUsed`.
+- Price table: a data file (`prices.default.json`, per model, USD per million tokens, a user file overlays it). A usage row with a reported cost is `reported`. Without one, a known model is `priced` and an unknown model is `none`.
+- Stored data (versioned, 4.18): `accounts/*.json` has `schemaVersion`; the `tokens` namespace has `_schema` (version 2 adds `windows` rows with `source`, and `provider`, `tier` and `expiresAt` on reservations).
 
 ### 4.16 Packs (installation unit and settings overlay)
 
