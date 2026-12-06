@@ -282,6 +282,21 @@ describe('sessions', () => {
     expect(fresh?.bornAt).not.toBeNull();
   });
 
+  it('a run whose exit file is of a newer or invalid version stays as it is: not lost, not finished', async () => {
+    for (const bad of [99, 'x']) {
+      const run = await reserve('[sleep=200]');
+      await sessions.start({ commandId: `s${bad}`, runId: run.id });
+      const exitFile = join(run.runDir, 'exit.json');
+      const end = Date.now() + 20_000;
+      while (!existsSync(exitFile) && Date.now() < end) await sleep(50);
+      writeFileSync(exitFile, JSON.stringify({ formatVersion: bad, code: 0, signal: null, endedAt: new Date().toISOString(), timedOut: false }));
+      await patchRun(run.id, { status: 'running' });
+      const { run: after } = await sessions.refresh({ runId: run.id });
+      expect(after?.status).toBe('running');
+      expect(after?.outcome ?? null).toBeNull();
+    }
+  });
+
   it('does not adopt a receipt whose pid now belongs to a different process, and never kills it', async () => {
     const run = await reserve('hi');
     const stranger = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { windowsHide: true, stdio: 'ignore' });

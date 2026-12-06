@@ -102,9 +102,21 @@ const toView = (r: Rec): RunView => {
 
 /**
  * Reads a run file. A missing `formatVersion` is an older file and is read as it is. A file of a newer version
- * (written by a newer wrapper or server) is not interpreted: it reads as absent, and the run is judged by the
- * process checks that already exist.
+ * (written by a newer wrapper or server) is not interpreted: it reads as absent here, and `refreshRow` leaves such a
+ * run as it is (unknown) instead of judging it lost, so it is never started again on a guess.
  */
+/** True when the file exists and is a run file of a version this program cannot interpret (newer, or not a version at all). */
+function isUnreadableVersion(path: string): boolean {
+  try {
+    const doc = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
+    if (!doc || typeof doc !== 'object') return false;
+    const status = checkVersion(doc.formatVersion, FORMAT_VERSIONS.runFile).status;
+    return status === 'newer' || status === 'invalid';
+  } catch {
+    return false;
+  }
+}
+
 function readJson<T>(path: string): T | null {
   try {
     const doc = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
@@ -337,6 +349,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const runDir = row.runDir as string;
 
     if (row.status === 'reserved') return row;
+
+    // A file written by a newer program cannot be read: the run's outcome is unknown, so it is neither finished nor lost nor retried.
+    if (isUnreadableVersion(join(runDir, 'exit.json')) || isUnreadableVersion(join(runDir, 'receipt.json'))) {
+      logger.warn('run file has a newer or invalid version; the run is left as it is', { event: 'sessions.run.unknown', runId: row.id });
+      return row;
+    }
 
     // 1. A finished run always wins: its exit file is the source of truth.
     const exit = readJson<ExitFile>(join(runDir, 'exit.json'));
