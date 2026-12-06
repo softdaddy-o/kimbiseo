@@ -1,0 +1,343 @@
+# KimBiseo Roadmap
+
+This document lists the milestones, deliverables and success criteria of KimBiseo. The core design is in [core.md](core.md) (with [core-extensions.md](core-extensions.md) and [core-schema.md](core-schema.md)), and the pack format is in [packs.md](packs.md). References such as "4.13" or "5.3" point to sections of the core design.
+
+## Status
+
+| Milestone | Status |
+|---|---|
+| M0 Foundation | done |
+| M1 Ledger | done |
+| M2 to M10 | planned |
+
+## Overview
+
+- There are ten milestones, M0 to M9, plus the hardening milestone M10.
+- The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
+- There are three parallel groups. After M0, {M1, M2, M3} run in parallel. After M4, {M5, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel.
+- Packs ([packs.md](packs.md)): the pack format and `kim pack` come in M4. Assistant-style functions move as packs in the milestone in which the function arrives (M5 to M9).
+- The ledger is never migrated. Work enters through tracker links (core NOD 10). There is no move tool, freeze, tombstone, reverse mapping, delegated number issuing or merged screen.
+- The first slice, built right after the repository exists, is the thinnest end-to-end path: CLI input → a task → one short run through one provider plugin → result recording, completion and tracing. It brings forward parts of M0 to M4, and the rest is stubbed.
+- Open questions Q2 and Q3 (core, "Decisions and open questions") are not decided by this roadmap.
+
+## Milestones
+
+Every module milestone includes, in its deliverables, that module's versioned contract (zod requests, responses and events), golden JSON contract tests, and a standalone CLI `kim-<module>` (`apps/kim-tools`). Its success definition includes "the golden tests give the same result over the `inproc`, `socket` and `stdio` transports" (core 4.13). This is not repeated under each milestone below. The acceptance scenarios (generalized problem statements) are part of the success definitions.
+
+```mermaid
+flowchart LR
+  M0 --> M1 & M2 & M3
+  M1 & M2 & M3 --> M4
+  M1 --> M7
+  M4 --> M5 --> M6
+  M5 --> M9
+  M4 --> M7
+  M4 --> M8
+  M6 & M7 & M8 & M9 --> M10
+```
+
+| Group | Milestones | Parallel condition |
+|---|---|---|
+| A | M0 | alone |
+| B | M1, M2, M3 | they do not import each other (they share only `contracts`) |
+| C | M4 | alone (the join point of B) |
+| D | M5→{M6, M9}, M7, M8 | the M7 packages can start right after M1, and only the dispatcher connection waits for M4. M8 is an optional front end and uses only module contracts (`http` transport). M9 adds a Jira plugin on top of the `tracker` of M5 |
+| E | M10 | items can start separately, once the minimal-version milestone of each item is finished |
+
+### M0. Foundation
+
+Goal:
+- Set up a repository skeleton that can be published and the Storage contract, and measure the PGlite risk first.
+
+Deliverables:
+- The repository, the core 1.3 folder hierarchy (`packages/contracts`, `packages/core/<module>`, `packages/plugins/<slot>/<name>`, `packages/sdk`, `apps/*`), workspaces, CI (Windows and Linux), a dependency-graph check, and the public gate (`gitleaks` + a private deny-list, a commit-message hook, an author noreply check)
+- The `contracts` interfaces (Storage, Provider, Channel, Clock, Logger, Metrics)
+- `storage-memory`, `storage-pglite` (Storage-owning process model, pid and bornAt exclusive lock, backup), the read-only `storage-remote`, and Storage contract tests
+- License file, a record of the name-collision check (KimBiseo, `@kimbiseo`, `kim`)
+- Loading and validating settings files (`~/.kimbiseo/config`, zod, secrets by reference only, core 4.7)
+- `kim backup` and `kim restore` (database `dumpDataDir` + settings folder, manual, core 4.8)
+- The `TraceEvent` contract in `contracts` (core 4.4)
+- The module contract frame (core 4.13): `defineContract`, the `inproc`, `stdio` and `socket` transport plugins (in M0 `socket` is loopback with a one-time token for child hosts; named pipes and the resident entrance come in M4), loading and validating the placement file `kimbiseo.topology.json`, the module host skeleton (`core/host`), the standalone CLI bundle `apps/kim-tools`, namespaced storage handles, the golden test frame (`packages/sdk/testing`), and the CI rule `contract-only` (by folder: `core/*` and `plugins/*` import only `contracts`, with the exceptions `core/host` → `contracts` + `core/registry`, `sdk/testing` → `contracts` + `core/registry`, `apps/*` → `contracts` + `core/*`)
+- The plugin registry (core 4.12): three sources (the default-list data file in `core/registry`, the drop-in folder `<KIMBISEO_HOME>/plugins/<id>/`, and the packages, paths and `pluginDirs` of `plugins.json`), priority, duplicate warnings and `enabled`, the `package.json` `kimbiseo` field with per-slot manifest zod and `apiVersion` major-version validation, dynamic loading, the `storage` and `transport` slots, `kim plugin list|add|remove|test`, the test registry `createTestRegistry` (tests also load only through the registry), the CI rule `no-core-to-plugin`, and a check for default plugin id literals
+
+Success definition:
+- Two Storage implementations pass the same contract tests.
+- On Windows, PGlite file persistence, restart, refusal of a second process, and `dumpDataDir` restore work.
+- Every write call of `storage-remote` is refused.
+- Write transaction p95 ≤ 20 ms (10,000 rows).
+- The public gate catches prohibited strings planted in files, history and commit messages, and an author email that is not noreply.
+- Two fake modules, run with only the placement file changed as one process (`inproc`) and as two processes (`stdio`), give the same golden test result. Zero imports of another module's internals (CI).
+- Zero static imports of plugins in core and app sources, and zero default plugin id literals (CI). A fake storage plugin added with one line in `plugins.json` loads with no code change, and a wrong manifest is refused. A plugin placed in the drop-in folder appears in `kim plugin list` at start, an explicit entry with the same id wins and leaves a warning, `enabled: false` prevents loading, and a different `apiVersion` major version is refused. Zero `plugins/*` imports in test code (CI).
+- A wrong settings file refuses server start and says where. After `kim backup`, `kim restore` into an empty folder brings back the same data and settings.
+
+Depends on: nothing.
+
+### M1. Ledger
+
+Goal:
+- Complete the mini bug-tracking system as a standalone package.
+
+Deliverables:
+- `ledger`: tasks, waits, questions, threads, inbox, transition log, event log, idempotent commands (core 5.1 to 5.3)
+- Application of the judgment run result actions (the core 4.3 table)
+- The collections for projects, milestones and deliverables (`projects`, `milestones`, `artifacts`)
+- A README and a standalone usage example (`ledger` + `storage-memory`)
+- The `trace` package (recording, retention cleanup), and the ledger's transition and rejection events (referencing `transitionSeq`)
+- Core extensions (core 4.15): the `tasks.needs` field, `artifacts.kind` `change` and `review` with `meta`, and the `artifacts.list` and `artifacts.get` contracts
+
+Success definition:
+- A test passes for every row of the transition table V1 to V22 (V19a to V19c and V20 were removed).
+- A write that violates an invariant is rolled back. Tests for wait release during `held` and for the V16 resume-state computation pass.
+- If a judgment run requests a transition outside the table (V4 to V11, V18, V22), it is refused.
+- Every transition and refusal leaves one `decision` or `failure` event and can be found by `taskId`.
+- The acceptance scenarios for ledger and state categories and for wait decisions pass.
+
+Depends on: M0. Parallel: M2, M3.
+
+### M2. Sessions and providers
+
+Goal:
+- The three default provider plugins (Claude, Codex, Gemini), registered through the registry, run one step through the same interface and return the result as a structured value.
+
+Deliverables:
+- `sessions` (detached runs, receipt and result files, `adopt`), `provider-claude`, `provider-codex` and `provider-gemini` (`stream-json`) with their manifests (structured output, session id, resume, hooks, enforces, window kinds), the `provider` slot zod schema and its contract test bundle (`kim plugin test`), and fake CLI fixtures
+- Per-provider interpretation of the run profiles (`worker-small`, `worker-large`, `judgment`) and the place for injecting `guards`
+- A start-context profile measurement report (the measurement plan below, including the "safety device works" column)
+- `trace` events for run start, end and failure (`runId`), and a survey of whether each provider supports processless hooks (HTTP and so on), which is an input to M5
+- Core extensions (core 4.15): the `workspace` slot and `workspace-none` and `workspace-git-worktree`; resolution of (`machineId`, project) → default workspace in `machines.json` and handling of a missing entry (`dispatcher.candidate.skipped` with `reason=workspace-unmapped`, core 4.15.1; this key is used even with one machine); the profile `instructions` and `RunSpec.instructions`
+- Context management (core 4.2 and 4.4): the profile `context` (settings sources, tools, MCP, skills, files to append, `mandatoryReads`) and per-role `startBudget`, and a `sessions.run.context` event per run (sizes per instruction source)
+
+Success definition:
+- Lifetime tests with a fake CLI (receipt, timeout, run-id command-line search, vanishing, pid kill, hidden window) pass.
+- On Windows, the combination of detached execution and a hidden window opens no console window (measured). If one does, it passes after switching to a hidden wrapper.
+- The same task is run with the three real CLIs and returns a structured result, a session id and usage.
+- A third-party provider plugin placed in the drop-in folder (a test example) passes `kim plugin test` and enters the candidates with no code change.
+- The re-request path after one validation failure passes for a `structuredOutput=validated` plugin (`provider-gemini` among the defaults).
+- With two fake provider plugins that differ only in capabilities, candidate selection follows capabilities and the preference list (no name branching).
+- Giving `--bare` to a profile that has a hook guard is refused at command assembly. If the actual model of the result is outside the allowed list, it becomes `invalid` and an alert is raised.
+- The acceptance scenarios for the run and session-lifetime category pass.
+- A git worktree is created for each run and `RunSpec.cwd` is that folder. After the run, `classify` shows leftover worktrees as `orphan` and does not delete them. A profile with `instructions=none` does not carry project instructions (measured).
+- The first-turn input per profile is at or below its `startBudget` (measured per provider). A provider that declares it cannot change a context item drops out of the candidates of profiles that require that item.
+
+Depends on: M0. Parallel: M1, M3.
+
+### M3. Tokens
+
+Goal:
+- Put account availability and budget decisions in one place.
+
+Deliverables:
+- `tokens`: accounts (per provider plugin id; window kinds are declared by plugins), windows, reservations, usage, `reserve`, `record`, `release`, `observe`
+- A price table data file
+- `trace` events for reservation, refusal and unmeasurable
+- Core extensions (core 4.15): the decision function for allowed models with scope and period, and `tokens.observe` and `kim tokens observe`
+
+Success definition:
+- Tests pass for independent decisions per provider, per-window reset times, buckets that never go negative, and handling of stale measurements.
+- When several runs reserve in one round, the total does not exceed the remaining budget. Fail-open applies only when measurement is impossible.
+- The acceptance scenarios for the token and account category pass.
+- A model permission whose period has passed is refused both at reservation and at the post-run check. Feeding an external observation changes the reservation decisions of the same account.
+
+Depends on: M0. Parallel: M1, M2.
+
+### M4. Dispatcher, server, CLI and packs
+
+Goal:
+- Assemble the packages into a minimal core in which a task runs from the ledger to execution with no human hands.
+
+Deliverables:
+- `dispatcher`: run transitions, rounds, the judgment-batch skeleton, periodic jobs (`schedules`)
+- `apps/server`: the module host (not a web server). It owns Storage, one local socket is the only write entrance, reattaches runs at start, outputs metrics, and is supervised by a hidden scheduled task
+- `apps/cli`: the default entrance to everything (tasks, answering questions, hold, close, trace, health, backup). A local retry queue while the server is down
+- Real use of the `socket` transport plugin (`kim` ↔ host, two hosts) and the switch from the M0 TCP loopback to named pipes (Windows) and Unix sockets (core 4.13); saga steps S1 to S8 and the coordinator (core 4.14); the health signal `saga.inconsistency_age`; the `dispatcher` as a thin policy that only composes contracts
+- Dispatcher decision events (candidates, selection, skip reasons), `kim trace --task|--run`
+- Periodic backup (database hourly with 24 kept and daily with 14 kept, settings on change and daily with 30 kept) and the weekly restore test (`server.backup.restore_test` event)
+- A minimal `health`: seven signals (round p95, queue age, stalled waits, run failure rate, budget block, backup freshness, recording failures), the `health` contract and `kim health` (core 4.9)
+- Fault-injection tests (kill in the middle of a round, Storage delay, process kill, run completing during a server restart) and an event replay test
+- Core extensions (core 4.15): `runs.kind=command`, `kim service install|uninstall|status|upgrade` (install, start, manual upgrade), local resource requests of `tasks.needs` (minimal version), the profile `review` and `excludeAuthor` with the review stage (minimal version), and the project `queuePolicy`
+- Packs (core 4.16, [packs.md](packs.md)): the manifest zod, the settings overlay (core defaults → pack layer → user files), values-file validation, `packs.lock.json`, `kim pack add|remove|upgrade|rollback|list|test|init-values`, git-address install (default, `kim pack add <git-url>`), folder and npm, `kim pack test --public` (public gate deny-list), the message list, per-host values, and the pack permission check for `command` runs
+- Five context signals (`context.*`, core 4.9)
+
+Success definition:
+- With a fake provider, V1→V4→V5→V14→done runs with `kim` commands alone (HTTP off).
+- Running a round twice on the same input writes nothing the second time.
+- Round p95 ≤ 2 seconds (with 5,000 tasks loaded).
+- After a fault injection, the next round continues by itself.
+- Even if the server is restarted during a run, that run's result is applied once and the same step is not run again.
+- The acceptance scenarios for the concurrency and lock category pass.
+- For every fault injection, `kim trace --run` shows the chain up to the cause event on one screen.
+- Saga fault injection: even if the host is killed between the steps of S1 and S2, after restart the coordinator removes the inconsistency within 15 minutes, with zero reservation or lease leaks and zero duplicate executions of the same step.
+- The same scenario passes in both the default placement (one host) and a split placement (two hosts, `socket`).
+- With a fake policy package, changing only `modules.dispatcher.package` makes that policy run with no code change.
+- The weekly restore test leaves a success event in a test environment. A failure raises an alert.
+- For each fault injection the relevant signal turns yellow or red and `kim health --why` shows the cause event ids. After recovery it turns green after two consecutive evaluations. There are zero `health` collections.
+- After `kim service install`, a reboot brings the server up with no console window. During a manual `upgrade`, a run that was running reattaches to the new server and its result is applied once. Tests and fault injection for the review-stage transitions (V7r, V7c, V5 and V6 after a review) pass. A `command` scheduled job leaves a receipt and `trace`. A review run does not use the same account or session as the authoring run.
+- A test pack (one schedule, one profile, one fake channel plugin) installed with `kim pack add` and one values file runs its schedule at the next start. After `kim pack remove` it no longer runs and the user settings files are unchanged. `rollback` returns to the previous lock. A pack containing a personal string is refused by `kim pack test --public`.
+
+Depends on: M1, M2, M3.
+
+### M5. Tracker integration and fast track
+
+Goal:
+- Fast-track tasks and issues that the user hands over by chat from an external tracker run to the end in KimBiseo. Any existing system keeps running.
+
+Deliverables:
+- An adapter package outside the repository: display names, rollback switches, version-control external signals, a safety-device policy file (`guards`)
+- The `tracker` package (standard interface, link table, chat assignment, push, pull, feedback-loop prevention, conflicts, disconnection, core 4.10), the `tracker` slot zod schema (core 4.12), and a fake tracker plugin contract test
+- A private tracker plugin for a local ledger (in the adapter): chat assignment (`/take`, `/release`, a link mark, core 4.10), a state projection table, comments and answer commands, periodic polling of linked issues. It uses only the core write commands of that system
+- The chat-assignment entrance: before M6, `kim take <id>` and `kim release <id>`; from M6, structured chat commands and the `assign` action of a judgment run (core 4.3)
+- The `tracker.assignments` intent record and the S5 row of the coordinator (core 4.14). The health signal `tracker.sync_lag`
+- The fast-track flow (core 10.2)
+- The minimal hook daemon (core 4.5): `@kimbiseo/hookd` (receiving inside the server) and `@kimbiseo/hook-client` (a thin connection piece), one provider plugin that declares the `hooks` capability (the default is `provider-claude`), the `observe` and `guard` kinds, local decisions with `guards.cache.json`, and the health signal `hookd.fallback`
+- Core extensions (core 4.15): the `policy` slot (the `command` action, called from `hookd` and `sessions`), the project `requireReview` and its policy link, git commit registration as `artifacts.kind=change`. The public pack `git-workflow` with a general merge-gate policy + private values (check commands)
+- First packs (packs.md): a minimal `secretary` (task description template, profile presets), `git-workflow`, and personal values
+
+Success definition:
+- Chat assignment is atomic with respect to the linked system: a fault injection that terminates the assignment between the mark, the task and the link is continued by the coordinator or the mark is removed, with zero orphan marks.
+- Zero double executions: no linked task has a live session in the linked system and a KimBiseo run at the same time. This holds in the fault-injection test and in real operation.
+- Feedback test: with a fake plugin that keeps changing the external state, overwriting stops at 2 times per hour and a `conflict` alert is raised. If the plugin is turned off, tasks keep running and `tracker.sync_lag` turns yellow or red. After recovery, one projection catches up.
+- For 3 days, 10 fast-track tasks and 10 issues handed over by chat finish in KimBiseo with zero manual ledger edits. The state and comments on the tracker side match the projection.
+- Request → run start p50 ≤ 30 seconds.
+- Every run has a usage row.
+- This flow has zero judgment-run turns.
+- When the public gate is green, ask the owner whether to switch to public.
+- Hook call p95 ≤ 50 ms and no new Node process starts per hook. With the server off, `observe` passes and `guard` decides from the local cache. Without a cache, only built-in irreversible patterns are blocked and the rest pass, and a run found in violation after the server returns ends as `policy` and goes to V11. There are zero cases of a run left stopped.
+- The acceptance scenarios for the external integration category pass.
+- A merge command without a review `approve` is blocked by the policy plugin and a `policy` event is left. An `ask` decision during a run ends that run as one V9 question, and after the answer the next run passes the same command. If the policy plugin is turned off or raises an error, only built-in irreversible patterns are blocked.
+
+Depends on: M4. Parallel: M7, M8. Followed by: M6, M9.
+
+### M6. Wait engine, judgment, notification and chat
+
+Goal:
+- Work sent to KimBiseo finishes inside KimBiseo through waits, judgment and notification. Waits are released by code, and the assistant works only through judgment runs.
+
+Deliverables:
+- The full wait engine (core 5.2), judgment batches and the daily cap
+- The `notify` package (events → channels), the `channel` slot zod schema (core 4.12), the default `channel-webhook` (`send-only`) and the default `channel-telegram` (`conversation`; chat ids and so on are user values)
+- The chat entrance `kim chat` (entries without a task go to `inbox`, entries on a task go to `thread`), turning entries from channel plugins into events, the supervisor judgment run (`health.level_changed` → judgment → improvement task `create`), and the health signal `ledger.inbox_age`
+- Core extensions (core 4.15): the `Channel` interface (capability `mode` `send-only` and `conversation`, inbound entries, sending replies, button answers), project `onDone` and `onResult` follow-up tasks, the `secrets` slot with `secrets-env`, and an adapter secret resolver
+- Packs (packs.md): the full `secretary` (judgment prompts, notification rules), `supervisor`, `reports`, `roadmap`, `instruction-care` (instruction review, dreaming), `knowledge-harvest`, `usage-collectors`, and the bundle pack `secretary-kit`
+- The built-in persona and the judgment slot (core 4.17): the `kimbiseo` persona data (identity, common rules, site prompts J1 to J3), `persona.json` (layer 1), overriding site prompts by packs (layer 3), the `judgment` slot and the default `judgment-llm`, pack roles (`provides.roles`) and binding a role to a channel
+
+Success definition:
+- For 7 days, all work sent to KimBiseo (created directly plus through tracker plugins) runs to the end in KimBiseo.
+- Zero double executions are kept for 7 days.
+- Zero cases of `tracker.sync_lag` staying red for more than an hour.
+- The share of waits that resolved without user action after escalation was measured, and the `escalateAfter` multiple was adjusted (core 5.2).
+- The share of non-`judgment` waits released by code is ≥ 90%.
+- The assistant's LLM turns per day ≤ 300.
+- The acceptance scenarios for human questions and answers and for notification pass.
+- A Telegram reply enters the thread of the corresponding task, and a button enters as a V14 answer. Entries from senders that are not allowed are discarded. A follow-up task is created exactly once per completion.
+- From an empty settings folder, `kim pack add secretary-kit` and a values file alone make morning reports, supervisor checks and Telegram notifications work.
+- Without packs, J1 to J3 run with the built-in persona. The name and tone in `persona.json` appear in the judgment run prompt, and if two packs override the same site prompt the later pack wins and `server.config.shadowed` is left. The start context of a judgment run is at or below the `judgment` `startBudget` (16K) (measured).
+
+Depends on: M5. Parallel: M9.
+
+### M7. Resources
+
+Goal:
+- Move lease authority for machines and editors to KimBiseo, machine by machine. An existing system requests the leases of such a machine from KimBiseo.
+
+Deliverables:
+- `resources` (core 5.5)
+- The `resource` slot zod schema (core 4.12)
+- The remote runner `apps/runner` (core section 9): receiving run assignments, local liveness decisions, reporting receipts, heartbeats and results
+- The resource plugin contract and `resource-process` (one-line registration in `resources.d/*.json`, existence only). The adapter registers machines and editors only by registration (core 4.6)
+- The minimal release directive: from `requested`, `done` when `observe` sees it gone, and if nobody handles it, `expired → escalated` (a user question) after `ackBy`. The system does not kill processes. The `acked` and `failed` report APIs are M10
+- Attribution of remote runs, and the health signal `resources.lease_overrun`
+- An adapter connection that passes grant requests from an existing system to KimBiseo lease requests
+- Core extensions (core 4.15): `observe.available` and `busyReason`, machine placement and lease binding `bind`, `workspace-p4` of the pack `p4` and its general submission-scope policy (path classification values are private), version-control change-list state `external` signals, and `health.signal` with machine memory and disk metrics
+- Packs (packs.md): `desktop-editor`, `p4`, `desktop-presence`, `machine-health`, and the public pack `ci-routing` (CI and test results → tasks; address and job names are values)
+
+Success definition:
+- On a switched machine, for 7 days machine grants happen only as KimBiseo leases (requests from the existing system included).
+- Reclaim of a lease that was not started and reclaim on expiry work in tests and in measurement.
+- Zero forced terminations of the processes of user-protected resources.
+- Adding a new process resource with one line shows its existence with no code change.
+- A release directive that nobody handled turns into a user question after `ackBy`, and there are zero directives that stay in `requested` forever.
+- The acceptance scenarios for the resource and machine category pass.
+- While the user is using the PC (`available=false`), no lease on that PC's resources is granted. The context of a run that received an editor lease contains that editor's connection information. A submission outside the allowed scope is blocked by the policy plugin.
+
+Depends on: packages M1, connection M4. Parallel: M5, M6, M8.
+
+### M8. Web front end (optional)
+
+Goal:
+- Show on a screen, over the same contracts, what `kim` already does (tasks, runs, questions, reports, viewing and answering roadmaps). It is syntactic sugar and everything still works without it (core NOD 25).
+
+Deliverables:
+- A placement with the optional `http` transport (`transport-http`) turned on
+- `apps/web`: lists, task detail, answering questions, run state, token status, report list, roadmap view
+- Web chat: the default `channel-web` (`conversation`, core 4.15.7). Entries go to `inbox` and `thread`, and replies go to the thread on the same screen
+- Health tiles at the top of the first screen (overall and per-module level, moving from a signal's reason to an event query)
+- Connection to the adapter display settings
+- The screen part of the migration of linked tasks (showing external links on linked tasks)
+
+Success definition:
+- Answering an open question on screen causes V14. Every action on screen is the same contract call as the `kim` command of the same name (zero screen-only functions).
+- Every value on screen is derived from the ledger (no separate storage).
+- Screen path p95 ≤ 300 ms.
+
+Depends on: M4. Parallel: M5, M6, M7, M9.
+
+### M9. Jira plugin and wider integration
+
+Goal:
+- Connect Jira issues to KimBiseo with the public `tracker-jira`, and let Jira issues also be handed over by chat assignment. Any existing system keeps running.
+
+Deliverables:
+- `tracker-jira` (public): an implementation of the standard interface (chat assignment, state mapping table, status and comment writes, answer commands, periodic polling), and a fake Jira contract test. If a gap is found, widen the interface
+- Adapter Jira settings (address, account reference, whether to write), and a check that the same issue is not linked through both a private local-ledger plugin and `tracker-jira`
+- Core extensions (core 4.15): `tracker` calls `policy` (`tracker.write`) just before an external write. In the adapter, a content-policy plugin for a company Jira (refusing traces of a personal system; masking by `rewrite`). A `deny`ed write skips only that field with `tracker.sync_lag` reason `policy-deny`, and `ask` holds (`policy-ask`) with a notification. The core has no write-ban or content rules
+- Packs (packs.md): `jira` (mapping presets), and the public pack `content-policy` + private values (banned patterns)
+
+Success definition:
+- For 7 days, work handed over from Jira finishes in KimBiseo and the status and comments on the Jira side match the projection (in an environment where writes are turned on).
+- Zero cases where the same external issue came in through two trackers, and zero unhandled `conflict` links.
+- The assistant's (judgment run) LLM turns per day on the KimBiseo side ≤ 100.
+- The acceptance scenarios for external integration, observation and supervision, and operations pass.
+- A Jira write that contains a prohibited string is blocked by the policy plugin, and a `policy` event and an alert are left. In an environment without the policy plugin, the same write goes out unchanged.
+
+Depends on: M5. Parallel: M6, M7, M8.
+
+### M10. Hardening
+
+Goal:
+- Grow the minimal versions of the items above on the basis of operating records. Each item starts separately, beginning with the ones where operation revealed a gap.
+
+Deliverables:
+- Observation: `kim trace explain` (explaining reasons through event chains), screen dashboards, OpenTelemetry export
+- Hook daemon: the `context` and `notify` kinds, connecting other provider plugins that declare `hooks`, HTTP hooks where providers support them, policy hot reload
+- Resources: an external handler API for release directives, plugin `stop`, and the default `resource-app-editor` plugin
+- Settings: re-reading while running, viewing the change history
+- Backup: a remote copy (at a place the user chooses)
+- Health score: trends (recomputation per period), burn-rate alerts against targets, per-project scores, threshold calibration reports
+- Tracker: importing external precedence relations, exporting a KimBiseo task as a new external issue, a setting to redefine the field source of truth, a synchronization history screen
+- Core extensions (core 4.15): collection-freshness `health.signal`, and automatic rollback of `kim service upgrade`
+- Packs: git tag signature verification, the view declaration `views`, re-reading packs while running, and the remaining packs (`google-chat`, `obsidian`, `backup-extra`, `mail-sources`)
+
+Success definition:
+- For every item there is evidence that it solved at least one gap recorded during operation of M0 to M9.
+- The success criteria of the minimal versions still pass unchanged (zero regressions).
+
+Depends on: the minimal-version milestone of each item (observation and health score M4, hooks M5, tracker M5 and M9, resources M7, settings and backup M4).
+
+## Token goals and measurement
+
+| Metric | End of M6 | End of M9 |
+|---|---|---|
+| Assistant LLM turns per day (judgment runs) | ≤ 300 turns | ≤ 100 turns |
+| First-turn input of a short-lived run | ≤ 15k | ≤ 10k |
+| LLM turns for wait re-evaluation | 0 | 0 |
+| Dispatcher round | p95 ≤ 2 seconds | p95 ≤ 2 seconds |
+
+- The assistant turn target is measured on judgment runs on the KimBiseo side.
+- Every run leaves one line in `usage`. The daily total and the per-profile first-turn input are computed from it (derived values).
+- M2 profile measurement: run the same task three times per combination and measure the first-turn `input + cachedInput`. Also record the list of tools and MCP servers actually loaded and the actual model value of the result.
+  - Columns of the measurement table: combination, first-turn input, loaded tools and MCP, **whether safety devices work** (test tasks that deliberately violate the hooks, forbidden commands and allowed models of the profile `guards`, to see that they are blocked), and the actual model.
+  - A combination for which safety devices do not work is not adopted even if it uses fewer tokens.
+  - `provider-claude`: default, `--system-prompt-file`, plus restricted settings sources, plus `--strict-mcp-config`, plus a tool restriction, and `--bare` (only when an API key exists, and only for profiles without a hook guard).
+  - `provider-codex`: default, a dedicated `CODEX_HOME`.
+  - `provider-gemini`: default, a changed context file name.
+  - Measurement is done per default plugin. The results go into each plugin's profile interpretation and manifest, and not into core code.

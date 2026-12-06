@@ -1,0 +1,13 @@
+# KimBiseo Architecture
+
+This folder is the canonical design of KimBiseo. The design documents are the single source of truth for module boundaries, interfaces, schemas, transition tables, invariants and milestones. Code and tests follow them.
+
+| File | What it is |
+|---|---|
+| [core.md](core.md) | The core design: conclusion, non-obvious decisions, repository and package layout, module boundaries, interfaces (Storage, Provider, observation, hooks, resources, settings, backup, health, tracker, plugin registry, module contracts, sagas) |
+| [core-extensions.md](core-extensions.md) | Core extension points (workspace, policy, review, channel, secrets and more), packs, the built-in persona and judgment slot, and data versions |
+| [core-schema.md](core-schema.md) | The data model, release decisions for waits, the task transition table (V1 to V22) and invariants (I1 to I9), run and lease transitions, the dispatcher round, dependencies, reuse policy, fast track, coexistence with another ledger, risks |
+| [packs.md](packs.md) | The pack format: manifest, installation overlay, lifecycle commands, distribution, bundle packs, personas, and the list of public packs |
+| [roadmap.md](roadmap.md) | Milestones M0 to M10 with status, deliverables and success criteria, and the token goals and measurement plan |
+
+Section numbers (for example 4.13 or 5.3) are continuous across the three core files.
