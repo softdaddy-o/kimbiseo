@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ContractError, defineContract } from '@kimbiseo/contracts';
-import { client, createInprocTransport } from '@kimbiseo/registry';
+import { ContractError, client, defineContract } from '@kimbiseo/contracts';
+import { createInprocTransport } from '@kimbiseo/transport-inproc';
 
 describe('in-process transport', () => {
   const contract = defineContract({

@@ -54,8 +54,8 @@ describe('import boundary check', () => {
     try {
       const r = run(root);
       expect(r.code).toBe(1);
-      expect(r.out).toContain('core (packages/core/ledger) must not import @kimbiseo/provider-foo (plugin)');
-      expect(r.out).toContain('must not import @kimbiseo/sessions (core)');
+      expect(r.out).toContain('no-core-to-plugin: core (packages/core/ledger) must not import @kimbiseo/provider-foo (plugin)');
+      expect(r.out).toContain('contract-only: core (packages/core/ledger) must not import @kimbiseo/sessions (core)');
       expect(r.out).toContain('nothing may depend on an app');
       expect(r.out).toContain('id-literal');
       expect(r.out).toContain('relative-escape');
@@ -75,20 +75,22 @@ describe('import boundary check', () => {
     try {
       const r = run(root);
       expect(r.code).toBe(1);
-      expect(r.out).toContain('app (apps/cli) must not import @kimbiseo/provider-foo (plugin)');
+      expect(r.out).toContain('no-core-to-plugin: app (apps/cli) must not import @kimbiseo/provider-foo (plugin)');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('keeps built-in plugins out of tests and out of sdk sources other than testing', () => {
+  it('keeps plugins out of tests and out of every sdk file, and sdk to contracts and the registry', () => {
     const root = fakeRepo({
       'packages/contracts/package.json': pkg('contracts'),
       'packages/plugins/provider/foo/package.json': pkg('provider-foo', { '@kimbiseo/contracts': '*' }),
       'packages/plugins/provider/foo/src/index.ts': src('export const a = 1;'),
-      'packages/sdk/package.json': pkg('sdk', { '@kimbiseo/contracts': '*', '@kimbiseo/provider-foo': '*' }),
+      'packages/core/registry/package.json': pkg('registry', { '@kimbiseo/contracts': '*' }),
+      'packages/core/ledger/package.json': pkg('ledger', { '@kimbiseo/contracts': '*' }),
+      'packages/sdk/package.json': pkg('sdk', { '@kimbiseo/contracts': '*', '@kimbiseo/registry': '*', '@kimbiseo/provider-foo': '*' }),
       'packages/sdk/src/index.ts': src("import { a } from '@kimbiseo/provider-foo';"),
-      'packages/sdk/src/testing.ts': src("export { a } from '@kimbiseo/provider-foo';"),
+      'packages/sdk/src/testing.ts': src("export { a } from '@kimbiseo/provider-foo';", "export { r } from '@kimbiseo/registry';", "export { l } from '@kimbiseo/ledger';"),
       'packages/core/sessions/package.json': pkg('sessions', { '@kimbiseo/contracts': '*' }),
       'packages/core/sessions/src/b.ts': src("import { a } from '@kimbiseo/contracts';"),
       'packages/core/sessions/src/c.test.ts': src("import { a } from '@kimbiseo/provider-foo';"),
@@ -97,8 +99,10 @@ describe('import boundary check', () => {
     try {
       const r = run(root);
       expect(r.code).toBe(1);
-      expect(r.out).toContain('packages/sdk/src/index.ts: layer: sdk may import @kimbiseo/provider-foo (plugin) only from src/testing.ts');
-      expect(r.out).not.toContain('packages/sdk/src/testing.ts');
+      expect(r.out).toContain('packages/sdk/src/index.ts: no-core-to-plugin: sdk (packages/sdk) must not import @kimbiseo/provider-foo (plugin)');
+      expect(r.out).toContain('packages/sdk/src/testing.ts: no-core-to-plugin: sdk (packages/sdk) must not import @kimbiseo/provider-foo (plugin)');
+      expect(r.out).toContain('packages/sdk/src/testing.ts: layer: sdk (packages/sdk) may import only contracts and the registry, not @kimbiseo/ledger (core)');
+      expect(r.out).not.toContain('@kimbiseo/registry (core)');
       expect(r.out).toContain('packages/core/sessions/test/b.test.ts: test-import: @kimbiseo/provider-foo');
       expect(r.out).toContain('packages/core/sessions/test/b.test.ts: test-import: @kimbiseo/sdk');
       expect(r.out).toContain('packages/core/sessions/src/c.test.ts: test-import: @kimbiseo/provider-foo');

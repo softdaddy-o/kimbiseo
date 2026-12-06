@@ -6,6 +6,7 @@ import { z } from 'zod';
 import pino from 'pino';
 import type { ContractClient, Logger, Storage } from '@kimbiseo/contracts';
 import {
+  client,
   dispatcherContract,
   ledgerContract,
   monotonicClock,
@@ -14,7 +15,7 @@ import {
   tokensContract,
   traceContract,
 } from '@kimbiseo/contracts';
-import { client, createInprocTransport, loadPluginsFile, loadRegistry } from '@kimbiseo/registry';
+import { loadPluginsFile, loadRegistry } from '@kimbiseo/registry';
 import { createLedger } from '@kimbiseo/ledger';
 import { createTokens } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
@@ -36,6 +37,10 @@ export const ConfigSchema = z.object({
   strictIndexes: z.boolean().default(false),
 });
 export type Config = z.infer<typeof ConfigSchema>;
+
+/** Plugin ids the shipped plugin list gives to the default storage and the same-process transport. */
+const DEFAULT_STORAGE_ID = 'main-db';
+const DEFAULT_SAME_PROCESS_TRANSPORT = 'inproc';
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(env.KIMBISEO_HOME ?? join(homedir(), '.kimbiseo'));
@@ -108,17 +113,18 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
   const pluginsFile = loadPluginsFile(join(configDir, 'plugins.json'));
   const profilesFile = readJsonFile(join(configDir, 'profiles.json'), ProfilesFileSchema) ?? ProfilesFileSchema.parse(JSON.parse(readFileSync(new URL('../profiles.default.json', import.meta.url), 'utf8')));
 
-  const optionDefaults: Record<string, Record<string, unknown>> = {};
-  for (const e of pluginsFile.plugins) if (e.slot === 'storage') optionDefaults[e.id] = { dataDir, strictIndexes: config.strictIndexes };
-
+  const storageId = config.storagePlugin ?? DEFAULT_STORAGE_ID;
   const registry = await loadRegistry({
-    entries: pluginsFile.plugins,
+    explicit: pluginsFile.plugins,
+    pluginDirs: pluginsFile.pluginDirs,
+    dropInDir: join(home, 'plugins'),
     clock,
     logger,
-    optionDefaults,
+    optionDefaults: { [storageId]: { dataDir, strictIndexes: config.strictIndexes } },
     resolveFrom: dirname(fileURLToPath(import.meta.url)),
   });
-  const { storage } = await registry.openStorage(config.storagePlugin);
+  const { storage } = await registry.openStorage(storageId);
+  const inproc = (await registry.openTransport(DEFAULT_SAME_PROCESS_TRANSPORT)).kit;
 
   try {
     const scoped = (name: string): Storage => storage.namespace(name);
@@ -141,7 +147,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       receiptTimeoutMs: config.receiptTimeoutSec * 1000,
     });
 
-    const transport = createInprocTransport({ validateResponses: env.KIM_VALIDATE_RESPONSES === '1' });
+    const transport = (inproc.local as NonNullable<typeof inproc.local>)({ validateResponses: env.KIM_VALIDATE_RESPONSES === '1' });
     transport.mount(ledgerContract, ledger.handlers);
     transport.mount(tokensContract, tokens.handlers);
     transport.mount(sessionsContract, sessions.handlers);

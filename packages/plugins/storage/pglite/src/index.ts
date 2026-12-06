@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import type {
@@ -12,7 +12,8 @@ import type {
   StoragePlugin,
   Tx,
 } from '@kimbiseo/contracts';
-import { ConflictError, StorageLockedError, isOpObject, processState, selfBornAt } from '@kimbiseo/contracts';
+import { ConflictError, StorageLockedError, checkField, isOpObject, processState, selfBornAt } from '@kimbiseo/contracts';
+import type { BackupableStorage } from '@kimbiseo/contracts';
 
 export const manifest: StoragePlugin['manifest'] = {
   slot: 'storage',
@@ -21,7 +22,6 @@ export const manifest: StoragePlugin['manifest'] = {
 };
 
 const IDENT = /^[A-Za-z][A-Za-z0-9_]*$/;
-const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 
 interface Table {
   sql: string;
@@ -61,27 +61,8 @@ function colType(f: FieldDef): string {
 }
 
 function toDb(field: string, f: FieldDef, v: unknown): unknown {
-  if (v === undefined || v === null) {
-    if (!f.nullable) throw new Error(`field ${field} is required`);
-    return null;
-  }
-  switch (f.type) {
-    case 'string':
-      if (typeof v !== 'string') throw new Error(`field ${field} must be a string`);
-      if (f.enum && !f.enum.includes(v)) throw new Error(`field ${field}: ${v} is not one of ${f.enum.join(',')}`);
-      return v;
-    case 'timestamp':
-      if (typeof v !== 'string' || !ISO_TS.test(v)) throw new Error(`field ${field} must be an ISO UTC timestamp`);
-      return v;
-    case 'int':
-      if (typeof v !== 'number' || !Number.isInteger(v)) throw new Error(`field ${field} must be an integer`);
-      return v;
-    case 'bool':
-      if (typeof v !== 'boolean') throw new Error(`field ${field} must be a boolean`);
-      return v;
-    case 'json':
-      return JSON.stringify(v);
-  }
+  const checked = checkField(field, f, v);
+  return f.type === 'json' && checked !== null ? JSON.stringify(checked) : checked;
 }
 
 function placeholder(f: FieldDef, n: number): string {
@@ -136,7 +117,7 @@ function toDbCond(field: string, def: FieldDef, v: unknown): unknown {
   return toDb(field, { ...def, nullable: true }, v);
 }
 
-class PgStorage implements Storage {
+class PgStorage implements BackupableStorage {
   constructor(
     private readonly core: Core,
     private readonly prefix: string,
@@ -286,6 +267,12 @@ class PgStorage implements Storage {
     };
   }
 
+  async dumpDataDir(): Promise<Uint8Array> {
+    if (this.core.closed) throw new Error('storage is closed');
+    const blob = await this.core.db.dumpDataDir('gzip');
+    return new Uint8Array(await blob.arrayBuffer());
+  }
+
   async close(): Promise<void> {
     if (this.prefix) return; // namespace handles do not own the database
     if (this.core.closed) return;
@@ -383,15 +370,22 @@ export interface PgliteOptions {
   dataDir?: string;
   /** Reject finds that do not use an indexed field. Intended for tests and development. */
   strictIndexes?: boolean;
+  /** Path of a `dumpDataDir` archive to load into a new, empty data directory. */
+  restoreFrom?: string;
 }
 
-export async function create(ctx: PluginContext): Promise<Storage> {
+export async function create(ctx: PluginContext): Promise<BackupableStorage> {
   const options = ctx.options as PgliteOptions;
   const dir = options.dataDir && options.dataDir !== 'memory://' ? resolve(options.dataDir) : undefined;
   let release = () => {};
   if (dir) release = await acquireLock(`${dir}.lock`);
   try {
-    const db = await PGlite.create(dir ?? 'memory://');
+    let loadDataDir: File | undefined;
+    if (options.restoreFrom) {
+      if (dir && existsSync(dir) && readdirSync(dir).length > 0) throw new Error(`cannot restore into a data directory that is not empty: ${dir}`);
+      loadDataDir = new File([readFileSync(options.restoreFrom)], 'pgdata.tar.gz', { type: 'application/x-gtar' });
+    }
+    const db = await PGlite.create(dir ?? 'memory://', loadDataDir ? { loadDataDir } : {});
     return new PgStorage({ db, tables: new Map(), strictIndexes: options.strictIndexes === true, release, closed: false }, '');
   } catch (e) {
     release();

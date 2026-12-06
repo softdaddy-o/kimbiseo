@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it, afterEach } from 'vitest';
 import { ConflictError, StorageLockedError, nullLogger, systemClock } from '@kimbiseo/contracts';
 import type { CollectionSchema, Storage } from '@kimbiseo/contracts';
+import { storageCases } from '@kimbiseo/sdk/testing';
 import { create } from '@kimbiseo/storage-pglite';
 
 const schema: CollectionSchema[] = [
@@ -32,6 +33,12 @@ async function make(options: Record<string, unknown> = {}): Promise<Storage> {
 afterEach(async () => {
   for (const s of open.splice(0)) await s.close();
   for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
+
+describe('storage-pglite shares the Storage contract', () => {
+  for (const c of storageCases) {
+    it(c.name, () => c.run(() => create({ id: 'pg', options: {}, clock: systemClock, logger: nullLogger })));
+  }
 });
 
 describe('storage-pglite', () => {

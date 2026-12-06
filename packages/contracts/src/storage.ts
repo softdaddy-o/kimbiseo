@@ -71,6 +71,50 @@ export class StorageLockedError extends Error {
   override name = 'StorageLockedError';
 }
 
+export class ReadOnlyStorageError extends Error {
+  override name = 'ReadOnlyStorageError';
+}
+
+const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+/**
+ * The shared field rule every Storage implementation applies on write: returns the value to store
+ * (`null` for an absent nullable field) or throws. JSON values pass through unchanged.
+ */
+export function checkField(field: string, f: FieldDef, v: unknown): unknown {
+  if (v === undefined || v === null) {
+    if (!f.nullable) throw new Error(`field ${field} is required`);
+    return null;
+  }
+  switch (f.type) {
+    case 'string':
+      if (typeof v !== 'string') throw new Error(`field ${field} must be a string`);
+      if (f.enum && !f.enum.includes(v)) throw new Error(`field ${field}: ${v} is not one of ${f.enum.join(',')}`);
+      return v;
+    case 'timestamp':
+      if (typeof v !== 'string' || !ISO_TS.test(v)) throw new Error(`field ${field} must be an ISO UTC timestamp`);
+      return v;
+    case 'int':
+      if (typeof v !== 'number' || !Number.isInteger(v)) throw new Error(`field ${field} must be an integer`);
+      return v;
+    case 'bool':
+      if (typeof v !== 'boolean') throw new Error(`field ${field} must be a boolean`);
+      return v;
+    case 'json':
+      return v;
+  }
+}
+
+/** A storage that can dump its whole data directory (what `kim backup` needs). */
+export interface BackupableStorage extends Storage {
+  /** The whole database as a gzip-compressed tar archive. */
+  dumpDataDir(): Promise<Uint8Array>;
+}
+
+export function isBackupable(s: Storage): s is BackupableStorage {
+  return typeof (s as Partial<BackupableStorage>).dumpDataDir === 'function';
+}
+
 export function isOpObject(v: unknown): v is Op {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
   const keys = Object.keys(v as object);

@@ -3,7 +3,7 @@
 //
 // Layout and what each folder may import (from package sources and package.json dependencies):
 //   packages/contracts          nothing from this repo
-//   packages/sdk                contracts; only src/testing.ts may also import plugins and the registry
+//   packages/sdk                contracts and core/registry (plugins are reached only through the registry)
 //   packages/core/<module>      contracts only; core/host (the composition root) may also import core
 //   packages/plugins/<s>/<n>    contracts only
 //   apps/<app>                  contracts, core; plugins are loaded at run time through the registry, so an
@@ -12,7 +12,9 @@
 //   tests import only contracts, their own package and `@kimbiseo/sdk/testing` (app tests may also import core)
 //
 // Rules reported:
-//   layer          : an import or dependency that the table above does not allow
+//   no-core-to-plugin: contracts, core, sdk or an app importing a plugin statically
+//   contract-only  : a core module or plugin importing anything but contracts (host may also import core)
+//   layer          : any other import or dependency that the table above does not allow
 //   no-deep-import : `@kimbiseo/<pkg>/<internal path>` (`sdk/testing` excepted)
 //   test-import    : a test file importing anything but contracts, its own package or `sdk/testing`
 //   unknown-package: an `@kimbiseo/*` import that matches no package in the repository
@@ -30,7 +32,7 @@ const SPEC = /^(@kimbiseo\/[^/]+)(?:\/(.+))?$/;
 
 const ALLOWED = {
   contracts: new Set(),
-  sdk: new Set(['contracts', 'core', 'plugin']),
+  sdk: new Set(['contracts', 'core']),
   core: new Set(['contracts']),
   plugin: new Set(['contracts']),
   app: new Set(['contracts', 'core']),
@@ -106,18 +108,18 @@ const isHost = (pkg) => pkg.rel === 'packages/core/host';
 function layerCheck(file, pkg, targetName, how) {
   const target = byName.get(targetName);
   if (!target) return false;
-  if (pkg.kind === 'sdk' && target.kind !== 'contracts' && target.kind !== 'app' && basename(file) !== 'package.json' && basename(file) !== 'testing.ts') {
-    fail(file, 'layer', `sdk may import ${targetName} (${target.kind}) only from src/testing.ts`);
-    return true;
-  }
+  const isManifest = basename(file) === 'package.json';
   if (target.kind === 'app') {
     fail(file, 'layer', `${how} ${targetName}: nothing may depend on an app`);
   } else if (!pkg.kind) {
     fail(file, 'layer', `package is outside the known folders, ${how} ${targetName}`);
-  } else if (basename(file) === 'package.json' && pkg.kind === 'app' && target.kind === 'plugin') {
+  } else if (isManifest && pkg.kind === 'app' && target.kind === 'plugin') {
     // installation wiring only; sources are checked separately
+  } else if (pkg.kind === 'sdk' && target.kind === 'core' && target.manifest.name !== '@kimbiseo/registry') {
+    fail(file, 'layer', `sdk (${pkg.rel}) may import only contracts and the registry, not ${targetName} (core)`);
   } else if (!ALLOWED[pkg.kind].has(target.kind) && !(isHost(pkg) && target.kind === 'core')) {
-    fail(file, 'layer', `${pkg.kind} (${pkg.rel}) must not ${how} ${targetName} (${target.kind})`);
+    const rule = target.kind === 'plugin' ? 'no-core-to-plugin' : pkg.kind === 'core' || pkg.kind === 'plugin' ? 'contract-only' : 'layer';
+    fail(file, rule, `${pkg.kind} (${pkg.rel}) must not ${how} ${targetName} (${target.kind})`);
   }
   return true;
 }

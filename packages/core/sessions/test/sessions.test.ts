@@ -9,7 +9,7 @@ import {
   createFakeProvider,
   client,
   createInprocTransport,
-  createPgliteStorage as createStorage,
+  createTestStorage as createStorage,
   sequentialIds,
 } from '@kimbiseo/sdk/testing';
 import type { ContractClient, ProviderLookup, Storage } from '@kimbiseo/contracts';

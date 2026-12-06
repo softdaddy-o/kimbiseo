@@ -1,0 +1,71 @@
+import { z } from 'zod';
+import type { ContractDef, Handlers, Transport } from './contract.js';
+import type { Clock, Logger } from './util.js';
+import type { Storage } from './storage.js';
+import type { PluginContext, ProviderPlugin, StoragePlugin, TransportManifestSchema } from './provider.js';
+
+/** The slots the registry can load today. Slot names belong to core features; kinds inside a slot are open. */
+export const PluginSlot = z.enum(['provider', 'storage', 'transport']);
+export type PluginSlot = z.infer<typeof PluginSlot>;
+
+/** The `kimbiseo` field every plugin folder's package.json carries; read before the plugin is loaded. */
+export const PluginPackageMetaSchema = z.object({
+  slot: PluginSlot,
+  apiVersion: z.string().regex(/^\d+(\.\d+){0,2}$/, 'apiVersion must look like 1 or 1.2 or 1.2.3'),
+  entry: z.string().min(1),
+  id: z.string().min(1).optional(),
+});
+export type PluginPackageMeta = z.infer<typeof PluginPackageMetaSchema>;
+
+export interface MountableTransport extends Transport {
+  mount<C extends ContractDef>(contract: C, handlers: Handlers<C>): void;
+}
+
+export interface RemoteTransport extends Transport {
+  close(): Promise<void>;
+}
+
+/** How to start another host process that serves modules over its stdin and stdout. */
+export interface ChildTarget {
+  file: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+export interface StreamIo {
+  input: NodeJS.ReadableStream;
+  output: NodeJS.WritableStream;
+}
+
+/** What a transport plugin gives the host. Which parts exist is told by the manifest. */
+export interface TransportKit {
+  /** Same-process calls. */
+  local?(opts?: { validateResponses?: boolean }): MountableTransport;
+  /** Starts a child host and talks to it. */
+  connect?(target: ChildTarget): Promise<RemoteTransport>;
+  /** Serves `local` to the other end of `io` until the input closes. */
+  serve?(io: StreamIo, local: Transport): Promise<void>;
+}
+
+export interface TransportPlugin {
+  manifest: z.infer<typeof TransportManifestSchema>;
+  create(ctx: PluginContext): Promise<TransportKit> | TransportKit;
+}
+
+export type AnyPlugin = ProviderPlugin | StoragePlugin | TransportPlugin;
+
+/** What a module package exports (`module`) so the host can load it by name. */
+export interface ModulePlugin<C extends ContractDef = ContractDef> {
+  contract: C;
+  create(ctx: ModuleContext): Promise<{ handlers: Handlers<C> }> | { handlers: Handlers<C> };
+}
+
+export interface ModuleContext {
+  /** Storage handle limited to this module's namespace. */
+  storage: Storage;
+  /** Calls other modules through their contracts, whatever the transport. */
+  call(module: string, op: string, req: unknown): Promise<unknown>;
+  clock: Clock;
+  logger: Logger;
+  options: Record<string, unknown>;
+}

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Storage } from '@kimbiseo/contracts';
 import { createOutbox, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createPgliteStorage as createStorage, fixedClock } from '@kimbiseo/sdk/testing';
+import { client, createInprocTransport, createTestStorage as createStorage, fixedClock } from '@kimbiseo/sdk/testing';
 import { traceContract } from '@kimbiseo/contracts';
 import { createTrace } from '@kimbiseo/trace';
 import type { OutboxSource } from '@kimbiseo/trace';

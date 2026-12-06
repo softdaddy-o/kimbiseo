@@ -1,0 +1,11 @@
+{
+  "module": "alpha",
+  "description": "counters, idempotent commands and a call to beta",
+  "steps": [
+    { "op": "add", "req": { "commandId": "c1", "key": "k", "n": 2 }, "res": { "total": 2 } },
+    { "op": "add", "req": { "commandId": "c1", "key": "k", "n": 2 }, "res": { "total": 2 } },
+    { "op": "addDoubled", "req": { "commandId": "c2", "key": "k", "n": 5 }, "res": { "total": 12, "doubled": 10 } },
+    { "op": "get", "req": { "key": "k" }, "res": { "total": 12 } },
+    { "op": "get", "req": { "key": "unknown" }, "res": { "total": 0 } }
+  ]
+}

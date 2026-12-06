@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunView, Storage, TaskView } from '@kimbiseo/contracts';
 import { nullLogger, systemClock } from '@kimbiseo/contracts';
-import { createPgliteStorage } from '@kimbiseo/sdk/testing';
+import { createTestStorage } from '@kimbiseo/sdk/testing';
 import { createDispatcher } from '@kimbiseo/dispatcher';
 
 // The dispatcher is tested against scripted module clients, so each test can stop the saga at one exact step.
 
 let storage: Storage;
 beforeEach(async () => {
-  storage = await createPgliteStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
 });
 afterEach(async () => {
   await storage.close();

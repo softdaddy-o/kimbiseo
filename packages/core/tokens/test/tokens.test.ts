@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { GoldenFixture, Storage } from '@kimbiseo/contracts';
 import { nullLogger, systemClock } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createPgliteStorage as createStorage, fixedClock, runGolden, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createInprocTransport, createTestStorage as createStorage, fixedClock, runGolden, sequentialIds } from '@kimbiseo/sdk/testing';
 import { tokensContract } from '@kimbiseo/contracts';
 import { createTokens } from '@kimbiseo/tokens';
 

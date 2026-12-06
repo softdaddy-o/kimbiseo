@@ -1,31 +1,53 @@
 import { createRequire } from 'node:module';
-import { existsSync, readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import type {
   Clock,
   Logger,
+  Manifest,
   PluginContext,
+  PluginPackageMeta,
+  PluginSlot as Slot,
   Provider,
   ProviderLookup,
   ProviderPlugin,
   Storage,
   StoragePlugin,
+  TransportKit,
+  TransportPlugin,
 } from '@kimbiseo/contracts';
-import { API_VERSION_MAJOR, ManifestSchema } from '@kimbiseo/contracts';
+import {
+  API_VERSION_MAJOR,
+  ConfigError,
+  ManifestSchema,
+  PluginPackageMetaSchema,
+  PluginSlot,
+  parseJsonFile,
+  zodProblems,
+} from '@kimbiseo/contracts';
+
+/** The newest minor version of each slot API this host understands. A plugin asking for more only gets a warning. */
+const HOST_API_MINOR = 0;
 
 export const PluginEntrySchema = z
   .object({
     id: z.string().min(1),
-    slot: z.enum(['provider', 'storage']),
-    package: z.string().optional(),
-    path: z.string().optional(),
+    /** Optional. When given it must equal the slot the plugin declares. */
+    slot: PluginSlot.optional(),
+    package: z.string().min(1).optional(),
+    path: z.string().min(1).optional(),
+    enabled: z.boolean().default(true),
     options: z.record(z.string(), z.unknown()).default({}),
   })
-  .refine((e) => Boolean(e.package) !== Boolean(e.path), { message: 'exactly one of package or path is required' });
+  .refine((e) => !(e.package && e.path), { message: 'give package or path, not both' });
 
-export const PluginsFileSchema = z.object({ plugins: z.array(PluginEntrySchema) });
+export const PluginsFileSchema = z.object({
+  /** Folders searched like the drop-in folder: one level below them is one plugin per folder. */
+  pluginDirs: z.array(z.string().min(1)).default([]),
+  plugins: z.array(PluginEntrySchema).default([]),
+});
 export type PluginEntry = z.infer<typeof PluginEntrySchema>;
 export type PluginsFile = z.infer<typeof PluginsFileSchema>;
 
@@ -34,35 +56,128 @@ export function defaultPluginsFile(): PluginsFile {
   return PluginsFileSchema.parse(JSON.parse(readFileSync(new URL('../plugins.default.json', import.meta.url), 'utf8')));
 }
 
-/** Reads a plugin list from `file`, or returns the built-in list when the file does not exist. */
+/**
+ * Reads `plugins.json`. A missing file is an empty declaration. Relative `path` and `pluginDirs` entries
+ * are taken relative to the folder holding the file. The same id twice is a configuration error.
+ */
 export function loadPluginsFile(file: string): PluginsFile {
-  if (!existsSync(file)) return defaultPluginsFile();
-  const parsed = PluginsFileSchema.safeParse(JSON.parse(readFileSync(file, 'utf8')));
-  if (!parsed.success) throw new Error(`invalid plugin list ${file}: ${parsed.error.message}`);
-  return parsed.data;
+  if (!existsSync(file)) return PluginsFileSchema.parse({});
+  const parsed = PluginsFileSchema.safeParse(parseJsonFile(file, readFileSync(file, 'utf8')));
+  if (!parsed.success) throw new ConfigError(zodProblems(file, parsed.error));
+  const base = dirname(resolve(file));
+  const seen = new Set<string>();
+  const problems = [];
+  for (const [i, e] of parsed.data.plugins.entries()) {
+    if (seen.has(e.id)) problems.push({ file, field: `plugins.${i}.id`, reason: `plugin id "${e.id}" is declared twice` });
+    seen.add(e.id);
+  }
+  if (problems.length) throw new ConfigError(problems);
+  return {
+    pluginDirs: parsed.data.pluginDirs.map((d) => resolve(base, d)),
+    plugins: parsed.data.plugins.map((e) => (e.path ? { ...e, path: resolve(base, e.path) } : e)),
+  };
 }
 
-export interface RegistryFailure {
+export type Origin = 'builtin' | 'drop-in' | 'explicit';
+
+export interface PluginRow {
   id: string;
-  slot: string;
-  message: string;
+  slot: Slot | null;
+  origin: Origin;
+  /** Package name, or the folder the plugin was loaded from. */
+  location: string;
+  version: string | null;
+  apiVersion: string | null;
+  enabled: boolean;
+  status: 'loaded' | 'failed' | 'disabled';
+  message?: string;
+  /** Same-id plugins from other sources that lost to this one. */
+  shadowed: Array<{ origin: Origin; location: string }>;
 }
 
 export interface Registry {
   providers: ProviderLookup;
-  /** Creates the storage plugin chosen by id (or the only one declared). Failure refuses to start. */
-  openStorage(id?: string): Promise<{ id: string; storage: Storage }>;
-  failures: RegistryFailure[];
+  /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
+  openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
+  /** The transport kit of the plugin with this id. */
+  openTransport(id: string): Promise<{ id: string; kit: TransportKit }>;
+  /** Manifest of a loaded plugin, for tests and `kim plugin test`. */
+  manifestOf(id: string): Manifest | undefined;
+  list(): PluginRow[];
+  /** Load failures of non-storage plugins (they are skipped; the host still starts). */
+  failures: Array<{ id: string; slot: string; message: string }>;
 }
 
 export interface RegistryOptions {
-  entries: PluginEntry[];
+  /** Layer 1 (lowest). Defaults to the shipped list; pass `[]` for none. */
+  builtin?: PluginEntry[];
+  /** `<KIMBISEO_HOME>/plugins`: every non-dot folder in it is a plugin folder. */
+  dropInDir?: string;
+  /** Extra folders searched in order, after the drop-in folder. */
+  pluginDirs?: string[];
+  /** Layer 3 (highest): the `plugins.json` entries. */
+  explicit?: PluginEntry[];
   clock: Clock;
   logger: Logger;
-  /** Host-supplied option defaults per plugin id. Options in the plugin list win. */
+  /** Host-supplied option defaults per plugin id. Options set by the user win. */
   optionDefaults?: Record<string, Record<string, unknown>>;
   /** Directory used to resolve `package` entries (defaults to this package's location). */
   resolveFrom?: string;
+  /** Throw when a storage plugin cannot load (the host's behaviour). `kim plugin list` turns this off. */
+  failOnStorage?: boolean;
+}
+
+interface Located {
+  dir: string;
+  meta: PluginPackageMeta;
+  version: string | null;
+  entryFile: string;
+}
+
+type Where = { kind: 'package'; spec: string } | { kind: 'dir'; dir: string };
+
+interface Candidate {
+  id: string;
+  origin: Origin;
+  where: Where;
+  slot?: Slot | undefined;
+  options: Record<string, unknown>;
+}
+
+const locationOf = (w: Where): string => (w.kind === 'package' ? w.spec : w.dir);
+
+function readPackageJson(dir: string): { name?: string; version?: string; kimbiseo?: unknown } {
+  const file = join(dir, 'package.json');
+  if (!existsSync(file)) throw new Error(`no package.json in ${dir}`);
+  return JSON.parse(readFileSync(file, 'utf8')) as { name?: string; version?: string; kimbiseo?: unknown };
+}
+
+function metaOf(dir: string): { meta: PluginPackageMeta; version: string | null } {
+  const pkg = readPackageJson(dir);
+  if (pkg.kimbiseo === undefined) throw new Error(`package.json in ${dir} has no "kimbiseo" field`);
+  const parsed = PluginPackageMetaSchema.safeParse(pkg.kimbiseo);
+  if (!parsed.success) {
+    throw new Error(`invalid "kimbiseo" field in ${join(dir, 'package.json')}: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
+  }
+  return { meta: parsed.data, version: pkg.version ?? null };
+}
+
+function locate(where: Where, resolveFrom: string): Located {
+  if (where.kind === 'dir') {
+    const { meta, version } = metaOf(where.dir);
+    return { dir: where.dir, meta, version, entryFile: resolve(where.dir, meta.entry) };
+  }
+  const req = createRequire(pathToFileURL(resolve(resolveFrom, 'noop.js')).href);
+  let dir = dirname(req.resolve(where.spec));
+  for (;;) {
+    const file = join(dir, 'package.json');
+    if (existsSync(file) && (JSON.parse(readFileSync(file, 'utf8')) as { name?: string }).name === where.spec) break;
+    const up = dirname(dir);
+    if (up === dir) throw new Error(`cannot find the package.json of ${where.spec}`);
+    dir = up;
+  }
+  const { meta, version } = metaOf(dir);
+  return { dir, meta, version, entryFile: resolve(dir, meta.entry) };
 }
 
 /** JSON with sorted object keys, so equal values compare equal whatever their property order. */
@@ -77,67 +192,187 @@ function stableJson(v: unknown): string {
   return JSON.stringify(v) ?? 'null';
 }
 
-async function importPlugin(entry: PluginEntry, resolveFrom?: string): Promise<Record<string, unknown>> {
-  if (entry.path) return (await import(pathToFileURL(resolve(entry.path)).href)) as Record<string, unknown>;
-  const spec = entry.package as string;
-  if (resolveFrom) {
-    const req = createRequire(pathToFileURL(resolve(resolveFrom, 'noop.js')).href);
-    return (await import(pathToFileURL(req.resolve(spec)).href)) as Record<string, unknown>;
+function checkApiVersion(apiVersion: string, logger: Logger, id: string): void {
+  const [major, minor] = apiVersion.split('.');
+  if (major !== API_VERSION_MAJOR) throw new Error(`unsupported apiVersion ${apiVersion} (this host speaks major ${API_VERSION_MAJOR})`);
+  if (Number(minor ?? 0) > HOST_API_MINOR) {
+    logger.warn('plugin asks for a newer minor API; unknown optional abilities are ignored', { id, apiVersion });
   }
-  return (await import(spec)) as Record<string, unknown>;
 }
 
-/** Loads plugins from the declared list. Only `storage` failures are fatal; others are reported and skipped. */
+/** Plugin folders one level below `dir`, skipping names that start with a dot. */
+function scanDir(dir: string): Array<{ name: string; dir: string }> {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
+  return readdirSync(dir)
+    .filter((n) => !n.startsWith('.'))
+    .map((n) => ({ name: n, dir: join(dir, n) }))
+    .filter((e) => statSync(e.dir).isDirectory())
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Gathers the three plugin sources, picks one plugin per id (explicit over drop-in over built-in),
+ * and loads the chosen ones with a dynamic import. Only `storage` failures stop the start.
+ */
 export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
-  const failures: RegistryFailure[] = [];
+  const resolveFrom = opts.resolveFrom ?? dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+  const rows: PluginRow[] = [];
+  const failures: Registry['failures'] = [];
   const providers = new Map<string, Provider>();
-  const storagePlugins = new Map<string, { plugin: StoragePlugin; entry: PluginEntry }>();
+  const storagePlugins = new Map<string, { plugin: StoragePlugin; options: Record<string, unknown> }>();
+  const transportKits = new Map<string, TransportKit>();
+  const manifests = new Map<string, Manifest>();
+  const failOnStorage = opts.failOnStorage ?? true;
 
-  const ctxFor = (entry: PluginEntry): PluginContext => ({
-    id: entry.id,
-    options: { ...(opts.optionDefaults?.[entry.id] ?? {}), ...entry.options },
-    clock: opts.clock,
-    logger: opts.logger,
-  });
+  const explicit = opts.explicit ?? [];
+  const disabled = new Set(explicit.filter((e) => !e.enabled).map((e) => e.id));
+  const overlays = new Map(explicit.filter((e) => !e.package && !e.path).map((e) => [e.id, e] as const));
 
-  for (const entry of opts.entries) {
+  // Candidates per id in priority order.
+  const byId = new Map<string, Candidate[]>();
+  const add = (c: Candidate) => byId.set(c.id, [...(byId.get(c.id) ?? []), c]);
+  const dropInFailures: PluginRow[] = [];
+
+  for (const e of explicit) {
+    if (!e.package && !e.path) continue;
+    add({
+      id: e.id,
+      origin: 'explicit',
+      where: e.path ? { kind: 'dir', dir: resolve(e.path) } : { kind: 'package', spec: e.package as string },
+      slot: e.slot,
+      options: e.options,
+    });
+  }
+  const seenDirs = new Set<string>();
+  for (const root of [opts.dropInDir, ...(opts.pluginDirs ?? [])]) {
+    if (!root || seenDirs.has(resolve(root))) continue;
+    seenDirs.add(resolve(root));
+    for (const entry of scanDir(root)) {
+      let id = entry.name;
+      try {
+        id = metaOf(entry.dir).meta.id ?? entry.name;
+      } catch (e) {
+        dropInFailures.push({
+          id,
+          slot: null,
+          origin: 'drop-in',
+          location: entry.dir,
+          version: null,
+          apiVersion: null,
+          enabled: !disabled.has(id),
+          status: 'failed',
+          message: (e as Error).message,
+          shadowed: [],
+        });
+        continue;
+      }
+      add({ id, origin: 'drop-in', where: { kind: 'dir', dir: entry.dir }, options: {} });
+    }
+  }
+  for (const e of opts.builtin ?? defaultPluginsFile().plugins) {
+    if (!e.package && !e.path) continue;
+    add({
+      id: e.id,
+      origin: 'builtin',
+      where: e.path ? { kind: 'dir', dir: resolve(e.path) } : { kind: 'package', spec: e.package as string },
+      slot: e.slot,
+      options: e.options,
+    });
+  }
+  rows.push(...dropInFailures);
+
+  // An explicit entry with neither package nor path needs a source somewhere else.
+  for (const [id, e] of overlays) {
+    if (e.enabled && !byId.has(id)) {
+      const message = `plugins.json declares "${id}" with no package or path, and no other source provides it`;
+      rows.push({ id, slot: e.slot ?? null, origin: 'explicit', location: '', version: null, apiVersion: null, enabled: true, status: 'failed', message, shadowed: [] });
+      failures.push({ id, slot: e.slot ?? 'unknown', message });
+      opts.logger.warn('plugin failed to load', { id, message });
+    }
+  }
+
+  for (const [id, candidates] of byId) {
+    const winner = candidates[0] as Candidate;
+    const shadowed = candidates.slice(1).map((c) => ({ origin: c.origin, location: locationOf(c.where) }));
+    for (const s of shadowed) {
+      opts.logger.warn('plugin shadowed by a higher-priority source', { event: 'registry.plugin.shadowed', id, winner: winner.origin, loser: s.origin, loserLocation: s.location });
+    }
+    const row: PluginRow = {
+      id,
+      slot: null,
+      origin: winner.origin,
+      location: locationOf(winner.where),
+      version: null,
+      apiVersion: null,
+      enabled: !disabled.has(id),
+      status: 'loaded',
+      shadowed,
+    };
+    rows.push(row);
+    if (disabled.has(id)) {
+      row.status = 'disabled';
+      continue;
+    }
+    const options = {
+      ...(opts.optionDefaults?.[id] ?? {}),
+      ...(winner.origin === 'explicit' ? {} : winner.options),
+      ...(overlays.get(id)?.options ?? {}),
+      ...(winner.origin === 'explicit' ? winner.options : {}),
+    };
+    const ctx: PluginContext = { id, options, clock: opts.clock, logger: opts.logger };
     try {
-      const mod = await importPlugin(entry, opts.resolveFrom);
-      const manifest = ManifestSchema.parse(mod.manifest);
-      if (manifest.slot !== entry.slot) throw new Error(`manifest slot ${manifest.slot} does not match ${entry.slot}`);
-      if (manifest.apiVersion.split('.')[0] !== API_VERSION_MAJOR) throw new Error(`unsupported apiVersion ${manifest.apiVersion}`);
+      const found = locate(winner.where, resolveFrom);
+      row.slot = found.meta.slot;
+      row.version = found.version;
+      row.apiVersion = found.meta.apiVersion;
+      if (winner.slot && winner.slot !== found.meta.slot) throw new Error(`plugins.json says slot ${winner.slot} but the plugin declares ${found.meta.slot}`);
+      checkApiVersion(found.meta.apiVersion, opts.logger, id);
+      const mod = (await import(pathToFileURL(found.entryFile).href)) as Record<string, unknown>;
+      const parsed = ManifestSchema.safeParse(mod.manifest);
+      if (!parsed.success) throw new Error(`invalid manifest: ${parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
+      const manifest = parsed.data;
+      if (manifest.slot !== found.meta.slot) throw new Error(`manifest slot ${manifest.slot} differs from package.json slot ${found.meta.slot}`);
+      if (manifest.apiVersion !== found.meta.apiVersion) throw new Error(`manifest apiVersion ${manifest.apiVersion} differs from package.json apiVersion ${found.meta.apiVersion}`);
+      checkApiVersion(manifest.apiVersion, opts.logger, id);
       if (typeof mod.create !== 'function') throw new Error('plugin does not export create');
       if (manifest.slot === 'provider') {
-        const plugin = { manifest, create: mod.create } as ProviderPlugin;
-        const provider = await plugin.create(ctxFor(entry));
-        if (stableJson(provider.capabilities) !== stableJson(manifest.capabilities)) {
-          throw new Error('provider capabilities differ from its manifest');
-        }
-        if (providers.has(entry.id) || storagePlugins.has(entry.id)) throw new Error(`duplicate plugin id ${entry.id}`);
-        providers.set(entry.id, { ...provider, id: entry.id });
+        const provider = await ({ manifest, create: mod.create } as unknown as ProviderPlugin).create(ctx);
+        if (stableJson(provider.capabilities) !== stableJson(manifest.capabilities)) throw new Error('provider capabilities differ from its manifest');
+        providers.set(id, { ...provider, id });
+      } else if (manifest.slot === 'storage') {
+        storagePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as StoragePlugin, options });
       } else {
-        if (providers.has(entry.id) || storagePlugins.has(entry.id)) throw new Error(`duplicate plugin id ${entry.id}`);
-        storagePlugins.set(entry.id, { plugin: { manifest, create: mod.create } as StoragePlugin, entry });
+        transportKits.set(id, await ({ manifest, create: mod.create } as unknown as TransportPlugin).create(ctx));
       }
+      manifests.set(id, manifest);
     } catch (e) {
-      const failure = { id: entry.id, slot: entry.slot, message: (e as Error).message };
-      if (entry.slot === 'storage') throw new Error(`storage plugin ${entry.id} failed to load: ${failure.message}`);
-      failures.push(failure);
-      opts.logger.warn('plugin failed to load', { ...failure });
+      row.status = 'failed';
+      row.message = (e as Error).message;
+      if (row.slot === 'storage' && failOnStorage) throw new Error(`storage plugin ${id} failed to load: ${row.message}`);
+      failures.push({ id, slot: row.slot ?? 'unknown', message: row.message });
+      opts.logger.warn('plugin failed to load', { id, slot: row.slot, message: row.message });
     }
   }
 
   return {
     failures,
+    list: () => rows.map((r) => ({ ...r, shadowed: [...r.shadowed] })),
+    manifestOf: (id) => manifests.get(id),
     providers: {
       get: (id) => providers.get(id),
       list: () => [...providers.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })),
     },
-    async openStorage(id) {
-      const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.values()][0] : undefined;
-      if (!chosen) throw new Error(id ? `no storage plugin with id ${id}` : 'exactly one storage plugin must be declared or chosen');
-      const storage = await chosen.plugin.create(ctxFor(chosen.entry));
-      return { id: chosen.entry.id, storage };
+    async openStorage(id, extraOptions) {
+      const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.entries()][0]?.[1] : undefined;
+      const chosenId = id ?? [...storagePlugins.keys()][0];
+      if (!chosen || !chosenId) throw new Error(id ? `no storage plugin with id ${id}` : 'exactly one storage plugin must be loaded or chosen');
+      const storage = await chosen.plugin.create({ id: chosenId, options: { ...chosen.options, ...(extraOptions ?? {}) }, clock: opts.clock, logger: opts.logger });
+      return { id: chosenId, storage };
+    },
+    async openTransport(id) {
+      const kit = transportKits.get(id);
+      if (!kit) throw new Error(`no transport plugin with id ${id}`);
+      return { id, kit };
     },
   };
 }

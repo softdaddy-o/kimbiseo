@@ -63,3 +63,12 @@ export interface GoldenFixture {
   description?: string;
   steps: Array<{ op: string; req: unknown; res: unknown }>;
 }
+
+/** A typed client over any transport. The caller does not know which transport it is. */
+export function client<C extends ContractDef>(contract: C, transport: Transport): ContractClient<C> {
+  const out: Record<string, (req: unknown) => Promise<unknown>> = {};
+  for (const op of [...Object.keys(contract.commands), ...Object.keys(contract.queries)]) {
+    out[op] = (req) => transport.call(contract.module, op, req);
+  }
+  return out as ContractClient<C>;
+}

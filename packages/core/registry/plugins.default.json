@@ -1,14 +1,10 @@
 {
   "plugins": [
-    {
-      "id": "claude",
-      "slot": "provider",
-      "package": "@kimbiseo/provider-claude"
-    },
-    {
-      "id": "main-db",
-      "slot": "storage",
-      "package": "@kimbiseo/storage-pglite"
-    }
+    { "id": "claude", "package": "@kimbiseo/provider-claude" },
+    { "id": "main-db", "package": "@kimbiseo/storage-pglite" },
+    { "id": "memory-db", "package": "@kimbiseo/storage-memory" },
+    { "id": "remote-db", "package": "@kimbiseo/storage-remote" },
+    { "id": "inproc", "package": "@kimbiseo/transport-inproc" },
+    { "id": "stdio", "package": "@kimbiseo/transport-stdio" }
   ]
 }

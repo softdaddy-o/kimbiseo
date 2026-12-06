@@ -11,6 +11,18 @@
       "path": "./packages/plugins/storage/pglite"
     },
     {
+      "path": "./packages/plugins/transport/stdio"
+    },
+    {
+      "path": "./packages/plugins/transport/inproc"
+    },
+    {
+      "path": "./packages/plugins/storage/remote"
+    },
+    {
+      "path": "./packages/plugins/storage/memory"
+    },
+    {
       "path": "./packages/sdk"
     },
     {

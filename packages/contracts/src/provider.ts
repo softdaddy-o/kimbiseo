@@ -109,7 +109,13 @@ export const StorageManifestSchema = z.object({
   capabilities: z.object({ durable: z.boolean(), exclusiveLock: z.boolean(), readOnly: z.boolean() }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema]);
+export const TransportManifestSchema = z.object({
+  slot: z.literal('transport'),
+  apiVersion: z.string(),
+  capabilities: z.object({ crossProcess: z.boolean(), events: z.boolean(), zeroCopy: z.boolean() }),
+});
+
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {

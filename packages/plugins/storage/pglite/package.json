@@ -15,6 +15,11 @@
   "files": [
     "dist"
   ],
+  "kimbiseo": {
+    "slot": "storage",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js"
+  },
   "dependencies": {
     "@electric-sql/pglite": "0.6.1",
     "@kimbiseo/contracts": "*"

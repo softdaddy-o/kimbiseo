@@ -22,7 +22,6 @@
   ],
   "dependencies": {
     "@kimbiseo/contracts": "*",
-    "@kimbiseo/registry": "*",
-    "@kimbiseo/storage-pglite": "*"
+    "@kimbiseo/registry": "*"
   }
 }

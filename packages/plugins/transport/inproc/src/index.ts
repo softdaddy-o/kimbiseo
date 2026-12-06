@@ -1,13 +1,11 @@
-import type { ContractClient, ContractDef, Handlers, Transport } from '@kimbiseo/contracts';
+import type { ContractDef, Handlers, MountableTransport, PluginContext, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
 import { ContractError, deepFreeze } from '@kimbiseo/contracts';
 
-export function client<C extends ContractDef>(contract: C, transport: Transport): ContractClient<C> {
-  const out: Record<string, (req: unknown) => Promise<unknown>> = {};
-  for (const op of [...Object.keys(contract.commands), ...Object.keys(contract.queries)]) {
-    out[op] = (req) => transport.call(contract.module, op, req);
-  }
-  return out as ContractClient<C>;
-}
+export const manifest: TransportPlugin['manifest'] = {
+  slot: 'transport',
+  apiVersion: '1.0.0',
+  capabilities: { crossProcess: false, events: true, zeroCopy: true },
+};
 
 export interface InprocOptions {
   /** Validate responses against the contract too (tests do; production validates the request only). */
@@ -20,19 +18,17 @@ interface Mounted {
 }
 
 /** Same-process transport: validates at the boundary and hands out frozen objects instead of copies. */
-export function createInprocTransport(opts: InprocOptions = {}): Transport & {
-  mount<C extends ContractDef>(contract: C, handlers: Handlers<C>): void;
-} {
+export function createInprocTransport(opts: InprocOptions = {}): MountableTransport {
   const mounted = new Map<string, Mounted>();
   return {
-    mount(contract, handlers) {
+    mount<C extends ContractDef>(contract: C, handlers: Handlers<C>) {
       if (mounted.has(contract.module)) throw new ContractError(`module ${contract.module} is already mounted`);
       for (const op of [...Object.keys(contract.commands), ...Object.keys(contract.queries)]) {
         if (typeof (handlers as Record<string, unknown>)[op] !== 'function') {
           throw new ContractError(`module ${contract.module} does not implement ${op}`);
         }
       }
-      mounted.set(contract.module, { contract, handlers: handlers as Mounted['handlers'] });
+      mounted.set(contract.module, { contract, handlers: handlers as unknown as Mounted['handlers'] });
     },
     async call(module, op, req) {
       const m = mounted.get(module);
@@ -51,4 +47,8 @@ export function createInprocTransport(opts: InprocOptions = {}): Transport & {
       return deepFreeze(res);
     },
   };
+}
+
+export function create(_ctx: PluginContext): TransportKit {
+  return { local: (opts) => createInprocTransport(opts) };
 }

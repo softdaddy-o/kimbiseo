@@ -1,0 +1,10 @@
+{
+  "module": "beta",
+  "description": "arithmetic and an idempotent note command",
+  "steps": [
+    { "op": "double", "req": { "n": 4 }, "res": { "value": 8 } },
+    { "op": "note", "req": { "commandId": "n1", "text": "hello" }, "res": { "count": 1 } },
+    { "op": "note", "req": { "commandId": "n1", "text": "hello" }, "res": { "count": 1 } },
+    { "op": "notes", "req": {}, "res": { "texts": ["hello"] } }
+  ]
+}
