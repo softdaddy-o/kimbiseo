@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -49,22 +49,38 @@ function fakeServer() {
     /** Calls that throw while this is true: the link is down. */
     down: false,
     claims: [] as number[],
+    cacheHits: [] as string[],
   };
   const guard = () => {
     if (state.down) throw new Error('link down');
   };
+  // A server that answers a repeated command id from its cache, without doing the work again.
+  const cache = new Map<string, unknown>();
+  const once = async <T>(id: string, fn: () => T | Promise<T>): Promise<T> => {
+    if (cache.has(id)) {
+      state.cacheHits.push(id);
+      return cache.get(id) as T;
+    }
+    const r = await fn();
+    cache.set(id, r);
+    return r;
+  };
   const handlers: Handlers<typeof runnerContract> = {
-    async hello() {
+    async hello({ commandId }) {
       guard();
-      state.log.push('hello');
-      return { ok: true };
+      return once(commandId, () => {
+        state.log.push('hello');
+        return { ok: true };
+      });
     },
-    async claim({ max }) {
+    async claim({ commandId, max }) {
       guard();
-      state.claims.push(max);
-      const assignments = state.queue.splice(0, max);
-      const cancel = state.cancel.splice(0);
-      return { assignments, cancel };
+      return once(commandId, () => {
+        state.claims.push(max);
+        const assignments = state.queue.splice(0, max);
+        const cancel = state.cancel.splice(0);
+        return { assignments, cancel };
+      });
     },
     async receipt({ run }) {
       guard();
@@ -89,7 +105,7 @@ function fakeServer() {
   return { state, link: client(runnerContract, t) };
 }
 
-async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?: number } = {}) {
+async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?: number; stateFile?: string } = {}) {
   const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
   storages.push(storage);
   const dir = mkdtempSync(join(tmpdir(), 'kb-runner-'));
@@ -216,6 +232,52 @@ describe('remote runner', () => {
     expect(second.tracking()).toEqual([]);
     await until(async () => (await second.step(), server.state.results.length > 0), 'result from the adopted run');
     expect(server.state.results).toHaveLength(1);
+  });
+
+  it('a restart does not repeat hello or claim command ids, so a caching server still hands out new work', async () => {
+    const { dir, server, make } = await setup();
+    const first = make();
+    await first.step();
+    await first.stop();
+    const second = make();
+    server.state.queue.push(assignment(dir, 'hi'));
+    await until(async () => (await second.step(), server.state.results.length > 0), 'result handed out after the restart');
+    expect(server.state.cacheHits).toEqual([]);
+  });
+
+  it('a run that ended while the link was down is still reported after a restart and a recovered link', async () => {
+    const stateFile = join(mkdtempSync(join(tmpdir(), 'kb-runner-state-')), 'runner.json');
+    dirs.push(join(stateFile, '..'));
+    const { dir, server, make, sessions } = await setup({ stateFile });
+    const first = make();
+    server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
+    await first.step();
+    const [runId] = first.tracking();
+    server.state.down = true;
+    await first.step();
+    await until(async () => (await sessions.refresh({ runId: runId! })).run?.status === 'ended', 'local run ended');
+    await first.step(); // result report fails
+    expect(server.state.results).toHaveLength(0);
+    await first.stop();
+    const second = make(); // restart: the run is no longer active in sessions
+    expect((await sessions.active({})).length).toBe(0);
+    server.state.down = false;
+    await until(async () => (await second.step(), server.state.results.length > 0), 'result after restart');
+    expect(server.state.results[0]).toMatchObject({ id: runId, status: 'ended' });
+    expect(second.tracking()).toEqual([]);
+    expect(JSON.parse(readFileSync(stateFile, 'utf8'))).toEqual({ formatVersion: 1, runs: [] });
+  });
+
+  it('a state file of a newer version is left alone', async () => {
+    const stateFile = join(mkdtempSync(join(tmpdir(), 'kb-runner-state-')), 'runner.json');
+    dirs.push(join(stateFile, '..'));
+    writeFileSync(stateFile, JSON.stringify({ formatVersion: 9, runs: ['x'] }));
+    const { server, make } = await setup({ stateFile });
+    const r = make();
+    await r.step();
+    expect(r.tracking()).toEqual([]);
+    expect(JSON.parse(readFileSync(stateFile, 'utf8')).formatVersion).toBe(9);
+    void server;
   });
 
   it('reports the same result again without harm: the command id is the run', async () => {

@@ -3,8 +3,10 @@
 // them with the local `sessions` module, decides locally whether they are alive, and reports the receipt,
 // the heartbeat and the result. If the link to the server drops, local runs keep going and every report is
 // retried until the server has it; the server holds those runs as `unknown` meanwhile and asserts nothing.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { Clock, ContractClient, Logger, RunView, runnerContract, sessionsContract } from '@kimbiseo/contracts';
-import { iso, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, checkVersion, iso, newId, nullLogger, systemClock } from '@kimbiseo/contracts';
 
 export interface RunnerOptions {
   /** Who this runner is. The server writes it into `runs.host`. */
@@ -20,6 +22,11 @@ export interface RunnerOptions {
   maxConcurrent?: number;
   /** A running run whose heartbeat file is older than this is reported as `unknown`, never as dead (seconds). */
   staleSec?: number;
+  /**
+   * File where the runner keeps the runs whose result the server has not confirmed yet. After a restart those runs
+   * are taken back even if they ended while the link was down. Without it that list lives in memory only.
+   */
+  stateFile?: string;
   /** Time between steps of `start()`. */
   pollMs?: number;
 }
@@ -64,6 +71,43 @@ export function createRunner(opts: RunnerOptions): Runner {
   let running: Promise<unknown> = Promise.resolve();
   let stopped = true;
   let calls = 0;
+  // Different for every start, so a command id never repeats after a restart (a server may answer a repeated id from its cache).
+  const boot = newId();
+  let persisted = '';
+  let stateLocked = false;
+
+  function loadState(): string[] {
+    if (!opts.stateFile || !existsSync(opts.stateFile)) return [];
+    try {
+      const doc = JSON.parse(readFileSync(opts.stateFile, 'utf8')) as { formatVersion?: unknown; runs?: unknown };
+      const v = checkVersion(doc.formatVersion, FORMAT_VERSIONS.runnerState).status;
+      if (v === 'newer' || v === 'invalid') {
+        // A newer program wrote this. Do not read it and do not overwrite it.
+        stateLocked = true;
+        logger.warn('runner state file has an unknown version; it is left alone', { file: opts.stateFile });
+        return [];
+      }
+      return Array.isArray(doc.runs) ? doc.runs.filter((x): x is string => typeof x === 'string') : [];
+    } catch (e) {
+      logger.warn('runner state file could not be read', { file: opts.stateFile, message: (e as Error).message });
+      return [];
+    }
+  }
+
+  function saveState(): void {
+    if (!opts.stateFile || stateLocked) return;
+    const text = JSON.stringify({ formatVersion: FORMAT_VERSIONS.runnerState, runs: [...tracked.keys()].sort() }, null, 2) + '\n';
+    if (text === persisted) return;
+    try {
+      mkdirSync(dirname(opts.stateFile), { recursive: true });
+      const tmp = `${opts.stateFile}.tmp`;
+      writeFileSync(tmp, text);
+      renameSync(tmp, opts.stateFile);
+      persisted = text;
+    } catch (e) {
+      logger.error('runner state file could not be written', { file: opts.stateFile, message: (e as Error).message });
+    }
+  }
 
   async function step(): Promise<StepReport> {
     const report: StepReport = { linked: true, claimed: 0, started: 0, receipts: 0, heartbeats: 0, results: 0, cancelled: 0, tracking: 0 };
@@ -75,12 +119,14 @@ export function createRunner(opts: RunnerOptions): Runner {
     // After a restart the local module still knows the runs that were started before: take them back.
     if (!adopted) {
       for (const r of await sessions.active({})) tracked.set(r.id, { receipt: false });
+      // Runs that ended while nobody could be told are not active any more, but the server still waits for them.
+      for (const id of loadState()) if (!tracked.has(id)) tracked.set(id, { receipt: false });
       adopted = true;
     }
 
     if (!greeted) {
       try {
-        await link.hello({ commandId: `hello:${runnerId}:${++calls}`, runnerId, machineId });
+        await link.hello({ commandId: `hello:${runnerId}:${boot}:${++calls}`, runnerId, machineId });
         greeted = true;
       } catch (e) {
         down('hello', e);
@@ -91,7 +137,7 @@ export function createRunner(opts: RunnerOptions): Runner {
     let cancel: string[] = [];
     try {
       const room = Math.max(0, maxConcurrent - tracked.size);
-      const answer = await link.claim({ commandId: `claim:${runnerId}:${++calls}`, runnerId, max: room });
+      const answer = await link.claim({ commandId: `claim:${runnerId}:${boot}:${++calls}`, runnerId, max: room });
       cancel = answer.cancel;
       for (const a of room > 0 ? answer.assignments.slice(0, room) : []) {
         report.claimed++;
@@ -111,6 +157,8 @@ export function createRunner(opts: RunnerOptions): Runner {
     } catch (e) {
       down('claim', e);
     }
+
+    saveState(); // new assignments are on disk before anything else can go wrong
 
     for (const runId of cancel) {
       if (!tracked.has(runId)) continue;
@@ -153,6 +201,7 @@ export function createRunner(opts: RunnerOptions): Runner {
         down(`report ${runId}`, e);
       }
     }
+    saveState();
     report.tracking = tracked.size;
     return report;
   }

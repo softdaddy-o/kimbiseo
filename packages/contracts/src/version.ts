@@ -8,6 +8,8 @@ export const FORMAT_VERSIONS = {
   config: 1,
   /** `formatVersion` of the run folder files spec.json, receipt.json, exit.json, result.json. */
   runFile: 1,
+  /** `formatVersion` of the remote runner's state file (runs whose result the server has not confirmed). */
+  runnerState: 1,
   /** `formatVersion` of the database lock file. */
   lock: 1,
   /** `formatVersion` of a backup manifest (the bundle head). Version 1 had no schema or engine information. */
