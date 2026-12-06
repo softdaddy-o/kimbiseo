@@ -590,9 +590,11 @@ interface TrackerPlugin {
   pushStatus(ref: Ref, v: { mapped: string | null; summary: string; expectVersion?: string }): Promise<{ version: string }>;
   pushComment(ref: Ref, c: { localRef: string; text: string }): Promise<{ externalCommentId: string }>;
   mark?(externalId: string, value: string | null): Promise<void | { refused: string }>; // optional: link mark of a chat assignment (so the external side does not pick up the same work). A conditional mark answers `{ refused }` instead of writing
+  priorityLevels?: readonly number[];   // optional: the priority values a tracker with named levels can represent (the contract tests expect the nearest level)
 }
 ```
 
+- One external issue is worked through one tracker only: a chat assignment (and a relink) is refused when an active (not `unlinked`) link of another tracker plugin already holds the same external id.
 - `RemoteView.state` is the external state value as it is now (compared with what `mapState` produced; this is how a change by someone else is seen). `RemoteView.assignBlock` is a reason the issue cannot be handed over now (a live session in another system, not `ready` or `backlog`), or null.
 - One standard interface: the interface above is fixed first, and each plugin implements it. When building a plugin shows that something is missing, add an optional method then and raise the minor contract version. Differences between trackers (webhooks, conditional import, external precedence relations and so on) are not designed in advance.
 - Writes: the core can write status and comments automatically and has no write-ban rule. Which environment writes to which tracker is an adapter or user setting (1.5).
