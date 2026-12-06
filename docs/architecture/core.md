@@ -83,7 +83,7 @@ This document is the canonical design of the KimBiseo core: modules, interfaces,
 | Apache-2.0 | Similar to MIT, plus a patent grant from contributors and termination on patent suit. A NOTICE file is needed | Preferred by companies. PGlite, Codex CLI and Gemini CLI use this license |
 | MPL-2.0 | Weak file-level copyleft. Modified files must be published | Does not fit the goal of wide reuse |
 
-- Recommended: **Apache-2.0**. Reason: the barrier to reuse is the same as MIT, and the main dependencies (PGlite, Codex, Gemini) use the same license, so notice management is simple. MIT is also acceptable.
+- Chosen: **Apache-2.0**. Reason: the barrier to reuse is the same as MIT, and the main dependencies (PGlite, Codex, Gemini) use the same license, so notice management is simple.
 - The license summary is general knowledge and the original texts were not opened.
 
 ### 1.3 Repository layout

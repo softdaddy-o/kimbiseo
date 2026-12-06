@@ -243,6 +243,7 @@ Success definition:
 - When the public gate is green, ask the owner whether to switch to public.
 - Hook call p95 ≤ 50 ms and no new Node process starts per hook. With the server off, `observe` passes and `guard` decides from the local cache. Without a cache, only built-in irreversible patterns are blocked and the rest pass, and a run found in violation after the server returns ends as `policy` and goes to V11. There are zero cases of a run left stopped.
 - The acceptance scenarios for the external integration category pass.
+- The tests for the filter on the other ledger's side (it excludes linked issues from its assignment paths) pass.
 - A merge command without a review `approve` is blocked by the policy plugin and a `policy` event is left. An `ask` decision during a run ends that run as one V9 question, and after the answer the next run passes the same command. If the policy plugin is turned off or raises an error, only built-in irreversible patterns are blocked.
 
 Depends on: M4. Parallel: M7, M8. Followed by: M6, M9.
