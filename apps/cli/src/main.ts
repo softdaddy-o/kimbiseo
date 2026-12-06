@@ -202,6 +202,70 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
       }
     });
 
+  const tokensCmd = program.command('tokens').description('account windows and the token budget');
+  tokensCmd
+    .command('observe')
+    .description('put a usage measurement of an account window in by hand (the same merge rule as a usage reader)')
+    .requiredOption('--account <id>', 'account id (accounts/*.json)')
+    .requiredOption('--kind <kind>', 'window kind, for example 5h')
+    .requiredOption('--used <pct>', 'percent of the window used, 0 to 100')
+    .option('--reset <time>', 'when the window resets (a time such as 2030-01-01T05:00:00Z)')
+    .option('--source <name>', 'who measured it', 'manual')
+    .option('--at <time>', 'when it was measured (default: now)')
+    .action(async (o: { account: string; kind: string; used: string; reset?: string; source: string; at?: string }) => {
+      const used = Number(o.used);
+      if (!Number.isFinite(used) || used < 0 || used > 100) {
+        io.err('error: --used must be a number from 0 to 100');
+        process.exitCode = 2;
+        return;
+      }
+      await withHost(
+        io,
+        async (host) => {
+          const r = await host.tokens.observe({ account: o.account, kind: o.kind, usedPct: used, resetAt: o.reset ?? null, source: o.source, ...(o.at ? { at: o.at } : {}) });
+          io.out(r.applied ? `applied: ${o.account} ${o.kind} ${used}%` : `not applied: ${r.reason}`);
+          if (!r.applied) process.exitCode = 1;
+        },
+        true,
+      );
+    });
+  tokensCmd
+    .command('refresh')
+    .argument('<account>', 'account id')
+    .description('read the account windows through the usage reader now')
+    .action(async (account: string) => {
+      await withHost(
+        io,
+        async (host) => {
+          const r = await host.tokens.refresh({ account });
+          io.out(r.ok ? `read ${r.read} windows from ${r.reader}, ${r.applied} applied` : `not read: ${r.reason}`);
+          if (!r.ok) process.exitCode = 1;
+        },
+        true,
+      );
+    });
+  tokensCmd
+    .command('status')
+    .option('--account <id>', 'only this account')
+    .description('show each account window: used, held by reservations, headroom and when it resets')
+    .action(async (o: { account?: string }) => {
+      await withHost(
+        io,
+        async (host) => {
+          const list = await host.tokens.status({ ...(o.account ? { account: o.account } : {}) });
+          if (list.length === 0) io.out('no accounts in the settings (accounts/*.json); every reservation is an unmeasured permit');
+          for (const a of list) {
+            io.out(`${a.account} (${a.provider}, ${a.status}, ceiling ${a.ceilingPct}%)`);
+            for (const w of a.windows) {
+              const num = (x: number | null) => (x === null ? '-' : `${Math.round(x * 10) / 10}%`);
+              io.out(`  ${w.kind.padEnd(8)} ${w.state.padEnd(9)} used ${num(w.usedPct)}  held ${num(w.heldPct)}  headroom ${num(w.headroomPct)}  resets ${w.resetAt ?? '-'}  source ${w.source ?? '-'}  at ${w.observedAt ?? '-'}`);
+            }
+          }
+        },
+        true,
+      );
+    });
+
   const configCmd = program.command('config').description('inspect the configuration');
   configCmd
     .command('check')
@@ -211,7 +275,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         const c = loadConfig();
         resolveStorage(c);
         io.out(`configuration ok (${c.configDir})`);
-        io.out(`  profiles: ${Object.keys(c.profiles).join(', ') || '(none)'}; resources: ${c.resources.length}; plugin declarations: ${c.plugins.plugins.length}`);
+        io.out(`  profiles: ${Object.keys(c.profiles).join(', ') || '(none)'}; resources: ${c.resources.length}; plugin declarations: ${c.plugins.plugins.length}; accounts: ${c.accounts.length}`);
       } catch (e) {
         process.exitCode = reportFailure(io, e);
       }

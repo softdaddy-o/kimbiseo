@@ -2,10 +2,12 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
-import type { ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
+import { AccountsFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import type { AccountConfig, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
 import { loadPluginsFile } from '@kimbiseo/registry';
 import type { PluginsFile } from '@kimbiseo/registry';
+import { PriceTableSchema } from '@kimbiseo/tokens';
+import type { PriceTable } from '@kimbiseo/tokens';
 
 /** A secret is never written in a config file; the file names where to find it. */
 export const SecretRefSchema = z.object({ env: z.string().min(1) }).strict();
@@ -69,6 +71,10 @@ export interface LoadedConfig {
   /** `machines.json`: the default workspace per (machine, project). Empty when the file is absent. */
   machines: MachinesFile;
   plugins: PluginsFile;
+  /** Accounts from `accounts/*.json` (core 4.15.16). */
+  accounts: AccountConfig[];
+  /** Prices from `prices.json`, overlaid on the shipped table; absent when the file is. */
+  prices: PriceTable | undefined;
   /** Path of the topology file when one exists (loaded by `loadTopologyFile`). */
   topologyFile: string | null;
 }
@@ -184,6 +190,23 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const machinesFile = join(configDir, 'machines.json');
   const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.config, machines: {} };
 
+  const accounts: AccountConfig[] = [];
+  const accountFiles = new Map<string, string>();
+  for (const file of jsonFilesIn(join(configDir, 'accounts'))) {
+    const parsedAcc = parseWith(file, readJson(file, problems), AccountsFileSchema, problems);
+    if (!parsedAcc) continue;
+    for (const a of parsedAcc.accounts) {
+      const earlier = accountFiles.get(a.id);
+      if (earlier) problems.push({ file, field: 'accounts', reason: `account id "${a.id}" is already defined in ${earlier}` });
+      accountFiles.set(a.id, file);
+      accounts.push(a);
+    }
+  }
+
+  let prices: PriceTable | undefined;
+  const pricesFile = join(configDir, 'prices.json');
+  if (existsSync(pricesFile)) prices = parseWith(pricesFile, readJson(pricesFile, problems), PriceTableSchema, problems);
+
   let plugins: PluginsFile = { schemaVersion: FORMAT_VERSIONS.config, pluginDirs: [], plugins: [] };
   const pluginsFile = join(configDir, 'plugins.json');
   try {
@@ -197,7 +220,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const topologyFile = join(configDir, 'kimbiseo.topology.json');
 
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, warnings, machines, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null };
+  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

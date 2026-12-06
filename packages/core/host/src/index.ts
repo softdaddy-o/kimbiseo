@@ -19,7 +19,7 @@ import { loadConfig } from './config.js';
 import { makeLogger } from './logger.js';
 import type { Config } from './config.js';
 import { createLedger } from '@kimbiseo/ledger';
-import { createTokens } from '@kimbiseo/tokens';
+import { createTokens, defaultPrices, overlayPrices } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
 import { createTrace } from '@kimbiseo/trace';
 import type { OutboxSource } from '@kimbiseo/trace';
@@ -93,7 +93,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ids,
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },
     });
-    const tokens = await createTokens({ storage: scoped('tokens'), clock, ids });
+    const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });
     const sessions = await createSessions({
       storage: scoped('sessions'),
       providers: registry.providers,
