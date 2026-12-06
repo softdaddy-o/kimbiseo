@@ -38,6 +38,7 @@ export const TRACE_NAMES = [
   'tracker.sync.recovered',
   'policy.verdict',
   'policy.fallback',
+  'policy.rewrite',
 ] as const;
 export type TraceName = (typeof TRACE_NAMES)[number];
 

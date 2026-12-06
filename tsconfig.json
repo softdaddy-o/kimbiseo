@@ -56,6 +56,9 @@
       "path": "./apps/kim-tools"
     },
     {
+      "path": "./packages/core/policy"
+    },
+    {
       "path": "./packages/plugins/tracker/fake"
     }
   ]
