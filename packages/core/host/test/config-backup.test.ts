@@ -48,3 +48,14 @@ describe('settings-only backup (a row per rule)', () => {
     expect(backupConfigFolder(config, target, T(2)).reason).toBe('changed');
   });
 });
+
+describe('backup target inside the settings folder', () => {
+  it('its own bundles do not count as settings, so nothing new is written while the settings are unchanged', () => {
+    const { config } = setup();
+    const target = join(config, 'backups');
+    expect(backupConfigFolder(config, target, T(1)).reason).toBe('first');
+    expect(backupConfigFolder(config, target, T(2)).written).toBeNull();
+    expect(backupConfigFolder(config, target, T(3)).written).toBeNull();
+    expect(count(target)).toBe(1);
+  });
+});

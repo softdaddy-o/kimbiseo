@@ -531,6 +531,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const row = await opts.storage.transaction((tx) => tx.get('schedule_state', spec.key));
       const last = row ? Number(row.lastSlot) : null;
       let plan;
+      let scanTo: number | null = null;
       if (spec.cron !== undefined) {
         let expr = cronCache.get(spec.cron);
         if (!expr) {
@@ -546,11 +547,15 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           cronCache.set(spec.cron, expr);
         }
         plan = planCron(expr, spec.missedPolicy, last, nowMs, cronScanned.get(spec.key) ?? null);
-        cronScanned.set(spec.key, Math.floor(nowMs / 60_000));
+        // The scan position moves forward only when nothing is left to store for these minutes (below): a create that throws is searched again.
+        scanTo = Math.floor(nowMs / 60_000);
       } else {
         plan = planSchedule({ everyMs: spec.everyMs as number, missedPolicy: spec.missedPolicy }, last, nowMs);
       }
-      if (plan.action === 'none') continue;
+      if (plan.action === 'none') {
+        if (scanTo !== null) cronScanned.set(spec.key, scanTo);
+        continue;
+      }
       if (plan.action === 'fire') {
         const created = await ledger.create({
           commandId: `schedule:${spec.key}:${plan.slot}`,
@@ -574,6 +579,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         const patch = { lastSlot, updatedAt: iso(clock.now()) };
         if (!(await tx.update('schedule_state', spec.key, patch))) await tx.insert('schedule_state', { id: spec.key, ...patch });
       });
+      if (scanTo !== null) cronScanned.set(spec.key, scanTo);
     }
     return fired;
   }

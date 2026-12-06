@@ -80,9 +80,10 @@ export async function flushOutbox(home: string, send: (item: OutboxItem) => Prom
   const rest = all.length;
   for (const [i, e] of all.entries()) {
     if (e.status === 'unreadable' || !e.item) {
-      res.left++;
-      res.warnings.push(`${e.file}: not sent (${e.reason})`);
-      continue;
+      // An item that cannot be read stops the flush too: later items must not overtake it.
+      res.left += rest - i;
+      res.warnings.push(`${e.file}: not sent (${e.reason}); the items after it wait`);
+      break;
     }
     let refusal: string | null;
     try {

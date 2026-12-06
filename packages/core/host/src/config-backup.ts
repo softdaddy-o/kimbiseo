@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { FORMAT_VERSIONS } from '@kimbiseo/contracts';
 
 const DAY = 24 * 3_600_000;
@@ -22,19 +22,21 @@ export interface ConfigBackupResult {
   removed: string[];
 }
 
-function* walk(dir: string): Generator<string> {
+function* walk(dir: string, skip: string | null): Generator<string> {
   for (const n of readdirSync(dir).sort()) {
     const p = join(dir, n);
-    if (statSync(p).isDirectory()) yield* walk(p);
+    // The backup target may sit inside the settings folder: its bundles are not settings, and counting them would change the hash on every write.
+    if (skip !== null && resolve(p) === skip) continue;
+    if (statSync(p).isDirectory()) yield* walk(p, skip);
     else yield p;
   }
 }
 
-export function readConfigFolder(configDir: string): { files: ConfigBackupFile['files']; contentHash: string } {
+export function readConfigFolder(configDir: string, exclude?: string): { files: ConfigBackupFile['files']; contentHash: string } {
   const files: ConfigBackupFile['files'] = [];
   let total = 0;
   if (existsSync(configDir)) {
-    for (const f of walk(configDir)) {
+    for (const f of walk(configDir, exclude ? resolve(exclude) : null)) {
       const data = readFileSync(f);
       total += data.length;
       if (total > MAX_BYTES) throw new Error('the settings folder is larger than ' + MAX_BYTES + ' bytes; it should hold settings only');
@@ -74,7 +76,7 @@ export function backupConfigFolder(configDir: string, target: string, now: Date,
   const dir = join(target, 'config');
   const existing = listBackups(dir);
   const last = existing.length ? readHead(existing[existing.length - 1]!.file) : null;
-  const { files, contentHash } = readConfigFolder(configDir);
+  const { files, contentHash } = readConfigFolder(configDir, target);
   let reason: ConfigBackupResult['reason'] = null;
   if (!last) reason = 'first';
   else if (last.contentHash !== contentHash) reason = 'changed';

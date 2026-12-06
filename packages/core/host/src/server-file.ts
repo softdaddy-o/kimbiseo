@@ -90,8 +90,10 @@ export function writeServerInfo(home: string, info: Omit<ServerInfoFile, 'format
   mkdirSync(home, { recursive: true });
   const file = serverFilePath(home);
   const tmp = file + '.' + process.pid + '.tmp';
-  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSIONS.serverInfo, ...info }, null, 2), { mode: 0o600 });
+  // The token goes in only after the file is restricted, so it is never in a file that others can read (not even for a moment on Windows).
+  writeFileSync(tmp, '', { mode: 0o600 });
   const protection = restrictToCurrentUser(tmp);
+  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSIONS.serverInfo, ...info }, null, 2));
   renameSync(tmp, file);
   return protection;
 }

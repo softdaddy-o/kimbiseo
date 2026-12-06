@@ -50,10 +50,8 @@ export function makeHome(o: HomeOptions = {}): TestHome {
   );
   return {
     home,
-    env: { ...process.env, KIMBISEO_HOME: home, KIM_VALIDATE_RESPONSES: '1' },
-    cleanup: () => removeDirPatiently(home),
     env: { ...process.env, KIMBISEO_HOME: home, KIM_VALIDATE_RESPONSES: '1', KIM_STARTUP_GRACE_MS: '500' },
-    cleanup: () => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
+    cleanup: () => removeDirPatiently(home),
   };
 }
 

@@ -59,10 +59,17 @@ function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTranspor
     },
     async flushOutbox() {
       return flushOutbox(home, async (item) => {
-        const task = await ledger.get({ id: item.taskId });
-        if (!task) return 'no such task';
-        const r = await ledger.transition({ commandId: item.commandId, taskId: item.taskId, event: item.event, rev: task.rev, actor: item.actor, evidence: item.evidence });
-        return r.ok ? null : r.reason;
+        // The revision is read and then used, so a write in between gives rev-mismatch: that is not a refusal, read again once.
+        let reason: string | null = 'no such task';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const task = await ledger.get({ id: item.taskId });
+          if (!task) return 'no such task';
+          const r = await ledger.transition({ commandId: item.commandId, taskId: item.taskId, event: item.event, rev: task.rev, actor: item.actor, evidence: item.evidence });
+          if (r.ok) return null;
+          reason = r.reason;
+          if (!/rev-mismatch/.test(reason)) break;
+        }
+        return reason;
       });
     },
     ...extra,
