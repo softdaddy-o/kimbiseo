@@ -64,6 +64,8 @@ export interface LoadedConfig {
   /** Defaults overlaid with `profiles/*.json` (file name without `.json` is the profile name). */
   profiles: Record<string, ProfileConfig>;
   resources: ResourceDef[];
+  /** Things that are allowed but probably wrong (a `gatedBy` that names no resource). */
+  warnings: ConfigProblem[];
   /** `machines.json`: the default workspace per (machine, project). Empty when the file is absent. */
   machines: MachinesFile;
   plugins: PluginsFile;
@@ -172,6 +174,13 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     resources.push(r);
   }
 
+  const warnings: ConfigProblem[] = [];
+  for (const r of resources) {
+    for (const g of r.gatedBy) {
+      if (!resources.some((o) => o.id === g && o.enabled)) warnings.push({ file: join(configDir, 'resources.d'), field: `${r.id}.gatedBy`, reason: `names "${g}", which is not a registered resource; leases of ${r.id} will be refused (presence-unknown)` });
+    }
+  }
+
   const machinesFile = join(configDir, 'machines.json');
   const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.config, machines: {} };
 
@@ -188,7 +197,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const topologyFile = join(configDir, 'kimbiseo.topology.json');
 
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, machines, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null };
+  return { home, configDir, config, profiles, resources, warnings, machines, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

@@ -387,14 +387,22 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     const own = await observe(def);
     if (own.failure) await traceObserveFailure(resourceId, own.failure);
     let failures = own.failure ? 1 : 0;
-    const onMachine = typeof def.machine === 'string' || ((def.def as ResourceDef).gatedBy ?? []).length > 0;
-    // A failed reading of whether the user is at the machine must not let a lease out (fail-closed). Other resources stay fail-open.
-    let presenceUnknown = onMachine && own.failure !== null;
-    // Gates: the resource is usable only while every resource that gates it says `available`. An observation that failed is not a "no".
+    // The user's presence is read by the resources that other resources name in `gatedBy`. Only a failure to read
+    // presence blocks a lease (fail-closed: a lease on a PC the user is using breaks `available=false` means no lease).
+    // A failure to observe any other resource follows that resource's own rule (fail-open).
+    const allDefs = await storage.transaction((tx) => tx.find('resource_defs', {}));
+    const isGate = allDefs.some((d) => d.active === true && ((d.def as ResourceDef).gatedBy ?? []).includes(resourceId));
+    let presenceUnknown = isGate && own.failure !== null;
+    // Gates: the resource is usable only while every resource that gates it says `available`. A gate that is not
+    // registered (or switched off) cannot be read, so presence is unknown and no lease is granted.
     let obs = own.obs;
     for (const gateId of ((def.def as ResourceDef).gatedBy ?? [])) {
-      const gate = await storage.transaction((tx) => tx.get('resource_defs', gateId));
-      if (!gate) continue;
+      const gate = allDefs.find((d) => d.id === gateId && d.active === true);
+      if (!gate) {
+        presenceUnknown = true;
+        await outbox.recordAlone({ component: 'resources', kind: 'failure', name: 'resources.observe.failed', actor: 'resources', reason: 'gate-missing', inputs: { resourceId, gateId }, outcome: 'blocked', error: { class: 'config', message: `gatedBy names ${gateId}, which is not a registered resource` } });
+        continue;
+      }
       const g = await observe(gate);
       if (g.failure) {
         failures++;

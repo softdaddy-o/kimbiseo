@@ -32,6 +32,16 @@ const problemsOf = (fn: () => unknown) => {
 };
 
 describe('configuration files', () => {
+  it('warns about a gatedBy that names no registered resource', () => {
+    const c = loadConfig({ home: home({ 'resources.d/e.json': { schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'x' }, gatedBy: ['presence-x'] } }) });
+    expect(c.warnings).toHaveLength(1);
+    expect(c.warnings[0]).toMatchObject({ field: 'editor.gatedBy' });
+    expect(c.warnings[0]!.reason).toContain('presence-x');
+    const ok = loadConfig({ home: home({ 'resources.d/e.json': { schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'x' }, gatedBy: ['p'] }, 'resources.d/p.json': { schemaVersion: 1, id: 'p', plugin: 'presence' } }) });
+    expect(ok.warnings).toEqual([]);
+  });
+
+
   it('uses defaults when there is no configuration folder', () => {
     const c = loadConfig({ home: home() });
     expect(c.config.retry.maxAttempts).toBe(3);

@@ -258,12 +258,34 @@ describe('observation: availability and busyReason (4.15.3)', () => {
     expect((await b.c.leases({ resourceId: 'editor' }))[0]?.state).toBe('granted');
   });
 
-  it('a machine resource whose own observation fails is refused too', async () => {
+  it('a resource whose own observation fails (not a presence resource) follows its own rule: the lease is granted', async () => {
     const b = await make({ options: { authorityId: 'a' } });
-    await sync(b, def('on-pc', { machine: 'pc1' }));
+    await sync(b, def('presence-pc1', { machine: 'pc1' }), def('editor', { machine: 'pc1', gatedBy: ['presence-pc1'] }), def('on-pc', { machine: 'pc1' }));
     await b.c.claimAuthority({ commandId: cid(), machineId: 'pc1', authorityId: 'a' });
+    b.world.failing.add('editor');
     b.world.failing.add('on-pc');
-    expect(await ask(b, 'a', 'on-pc')).toMatchObject({ state: 'requested', blockedReason: 'presence-unknown' });
+    expect((await ask(b, 'a', 'editor')).state).toBe('granted');
+    expect((await ask(b, 'b', 'on-pc')).state).toBe('granted');
+    const rows = await b.c.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(rows.some((r) => r.name === 'resources.observe.failed')).toBe(true);
+  });
+
+  it('a gatedBy that names no registered resource refuses the lease (presence-unknown) and leaves a trace', async () => {
+    const b = await make();
+    await sync(b, def('editor', { gatedBy: ['presence-missing'] }));
+    expect(await ask(b, 'a', 'editor')).toMatchObject({ state: 'requested', blockedReason: 'presence-unknown' });
+    const rows = await b.c.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(rows.some((r) => r.name === 'resources.observe.failed' && r.reason === 'gate-missing')).toBe(true);
+    // registering the gate later lets the lease through at the next round
+    await sync(b, def('editor', { gatedBy: ['presence-missing'] }), def('presence-missing'));
+    await b.c.sweep({});
+    expect((await b.c.leases({}))[0]?.state).toBe('granted');
+  });
+
+  it('a gate that is switched off counts as missing', async () => {
+    const b = await make();
+    await sync(b, def('editor', { gatedBy: ['presence'] }), def('presence', { enabled: false }));
+    expect((await ask(b, 'a', 'editor')).blockedReason).toBe('presence-unknown');
   });
 
   it('keeps the last observation on the resource row', async () => {
