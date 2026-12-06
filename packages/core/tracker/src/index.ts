@@ -186,7 +186,16 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     const key = `${link.taskId}:${field}:${payloadHash}`;
     const hold = await storage.transaction((tx) => tx.get('policyHolds', key));
     if (hold) {
-      if (hold.state === 'allowed') return { send: true, payload };
+      if (hold.state === 'allowed') {
+        // The user's answer settles the ask, not the rest of the policy: the rules are applied again just before sending, so a mask or rewrite still happens.
+        const again = await opts.policy.decide({ kind: 'tracker.write', payload: { tracker: link.tracker, externalId: link.externalId, field, ...payload } }, { taskId: link.taskId, actor: actorOf(link.tracker), answer: 'allow' });
+        if (again.verdict === 'deny') {
+          await storage.transaction((tx) => tx.update('policyHolds', key, { state: 'denied', reason: again.reason }));
+          return { send: false, advance: true };
+        }
+        const out = again.verdict === 'allow' && again.payload && typeof again.payload === 'object' ? (again.payload as Record<string, unknown>) : payload;
+        return { send: true, payload: { ...payload, ...stripKnown(out) } };
+      }
       return { send: false, advance: hold.state === 'denied' };
     }
     const d = await opts.policy.decide({ kind: 'tracker.write', payload: { tracker: link.tracker, externalId: link.externalId, field, ...payload } }, { taskId: link.taskId, actor: actorOf(link.tracker) });
@@ -224,17 +233,19 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     }
 
     // Request closure and reopening (external authority).
+    // The commandIds below carry the previous pull time as well: a version that comes back to an earlier value (closed, reopened, closed again)
+    // must not replay the first command, because the ledger remembers every commandId for good.
     if (!pulls('closure')) {
       // the closure row says the engine does not copy it
     } else if (view.closed && task.state !== 'done') {
-      const r = await ledger.transition({ commandId: `close:${link.id}:${view.version}`, taskId: task.id, event: 'close', rev: task.rev, actor, evidence: { reason: `external-${view.closed}`, version: view.version } });
+      const r = await ledger.transition({ commandId: `close:${link.id}:${view.version}:${link.lastPullAt ?? ''}`, taskId: task.id, event: 'close', rev: task.rev, actor, evidence: { reason: `external-${view.closed}`, version: view.version } });
       if (r.ok) {
         link.fieldHashes = { ...link.fieldHashes, closure: hashValue(view.closed) };
         await patchLink(link.id, { fieldHashes: link.fieldHashes });
         report.applied += 1;
       }
     } else if (!view.closed && task.state === 'done' && (view.reopened || link.fieldHashes.closure)) {
-      const r = await ledger.transition({ commandId: `reopen:${link.id}:${view.version}`, taskId: task.id, event: 'reopen', rev: task.rev, actor, evidence: { version: view.version } });
+      const r = await ledger.transition({ commandId: `reopen:${link.id}:${view.version}:${link.lastPullAt ?? ''}`, taskId: task.id, event: 'reopen', rev: task.rev, actor, evidence: { version: view.version } });
       if (r.ok) {
         link.fieldHashes = { ...link.fieldHashes, closure: null };
         await patchLink(link.id, { fieldHashes: link.fieldHashes });
@@ -250,7 +261,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     if (pulls('body') && hashValue(task.body) !== hashValue(wanted.body)) fields.body = wanted.body;
     if (pulls('priority') && task.priority !== wanted.priority) fields.priority = wanted.priority;
     if (Object.keys(fields).length > 0) {
-      const r = await ledger.syncUpdate({ commandId: `sync:${link.id}:${view.version}`, taskId: task.id, actor, fields, version: view.version });
+      const r = await ledger.syncUpdate({ commandId: `sync:${link.id}:${view.version}:${link.lastPullAt ?? ''}`, taskId: task.id, actor, fields, version: view.version });
       if (r.ok) report.applied += 1;
     }
 
@@ -534,7 +545,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         // A mark that cannot be written conditionally is checked again after it is written.
         const again = await readView(plugin, a.externalId);
         const broken = !again ? 'the issue disappeared' : await blocker(again, a.tracker, a.commandId);
-        if (broken) return cancelAssign(a, broken, plugin, true);
+        // Only a mark that is still ours is removed: when another command overwrote it, that mark belongs to the winner.
+        if (broken) return cancelAssign(a, broken, plugin, again?.linkMark === a.commandId);
       }
     }
 

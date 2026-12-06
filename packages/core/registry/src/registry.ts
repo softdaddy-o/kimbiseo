@@ -41,7 +41,7 @@ import {
 } from '@kimbiseo/contracts';
 
 /** The newest minor version of each slot API this host understands. A plugin asking for more only gets a warning. */
-const HOST_API_MINOR = 0;
+const HOST_API_MINOR = 1;
 
 export const PluginEntrySchema = z
   .object({

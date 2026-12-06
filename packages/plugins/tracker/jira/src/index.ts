@@ -12,7 +12,8 @@ export { adfToText, textToAdf } from './adf.js';
 
 export const manifest: TrackerPluginModule['manifest'] = {
   slot: 'tracker',
-  apiVersion: '1.0.0',
+  // 1.1: the plugin uses the optional `priorityLevels` and `RemoteView.site`.
+  apiVersion: '1.1.0',
   // Jira cannot write the mark and check "no session" in one step, so the mark is not conditional (core 4.10 then checks again after writing).
   capabilities: { mark: true, conditionalMark: false, versioned: true },
 };
@@ -25,7 +26,7 @@ const refMark = (localRef: string): string => `[kimbiseo-ref:${encodeURIComponen
 const REF_LINE = /\n?\[kimbiseo-ref:[^\]\n]*\]\s*$/;
 
 const KEY = /^[A-Za-z][A-Za-z0-9_]*-\d+$/;
-const FIELDS = 'summary,description,priority,status,resolution';
+const FIELDS = 'summary,description,priority,status,resolution,updated';
 
 export const OptionsSchema = z.object({
   /** The address of the Jira site (a setting value, never a default). */
@@ -55,6 +56,7 @@ interface JiraIssue {
     priority?: { name?: string } | null;
     status?: { name?: string; statusCategory?: { key?: string } } | null;
     resolution?: { name?: string } | null;
+    updated?: string;
   };
   properties?: Record<string, { mark?: unknown } | undefined>;
 }
@@ -73,13 +75,16 @@ interface Raw {
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 
 /**
- * The version of an issue for `expectVersion`: the parts a write of ours depends on (status, resolution, title, description, priority).
- * Not Jira's `updated`, which a comment also moves and which would make every state write after a comment look stale.
+ * The version of an issue: `<updated>~<content hash>`. `updated` only grows, so a value that returns to an earlier content (closed, reopened,
+ * closed again) still gets a new version, and the core, which builds command ids from it, never replays an old command.
+ * `expectVersion` compares the content part only: a comment moves `updated` too and must not make a state write look stale.
  */
 function versionOf(i: JiraIssue): string {
   const f = i.fields ?? {};
-  return sha(JSON.stringify([f.status?.name ?? null, f.resolution?.name ?? null, f.summary ?? null, adfToText(f.description), f.priority?.name ?? null]));
+  const hash = sha(JSON.stringify([f.status?.name ?? null, f.resolution?.name ?? null, f.summary ?? null, adfToText(f.description), f.priority?.name ?? null]));
+  return `${f.updated ?? ''}~${hash}`;
 }
+const contentOf = (version: string): string => version.slice(version.lastIndexOf('~') + 1);
 
 const isLoopback = (baseUrl: string): boolean => ['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseUrl).hostname);
 
@@ -172,7 +177,7 @@ export function create(ctx: PluginContext): JiraTracker {
       const issue = await need(key);
       const current = versionOf(issue);
       if (!o.write) return { version: current };
-      if (v.expectVersion !== undefined && v.expectVersion !== current) throw new Error(`stale version ${v.expectVersion}, the issue is at ${current}`);
+      if (v.expectVersion !== undefined && contentOf(v.expectVersion) !== contentOf(current)) throw new Error(`stale version ${v.expectVersion}, the issue is at ${current}`);
 
       const from = issue.fields?.status?.name ?? '';
       if (v.mapped !== null && !sameName(from, v.mapped)) {

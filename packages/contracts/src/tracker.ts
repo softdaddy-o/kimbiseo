@@ -33,7 +33,10 @@ export const RemoteViewSchema = z.object({
   /** True when the plugin knows the issue was reopened after a closure. The core also reopens a task it closed for an external closure when `closed` becomes null. */
   reopened: z.boolean().default(false),
   comments: z.array(RemoteCommentSchema),
-  /** Opaque version of the external record (the value `pushStatus` may check with `expectVersion`). */
+  /**
+   * Opaque version of the external record (the value `pushStatus` may check with `expectVersion`). It must differ after every change, also when
+   * the content returns to an earlier value: the core builds the command ids of a pull from it. A plugin may compare only a part of it for `expectVersion`.
+   */
   version: z.string(),
   /** The link mark the issue carries (a chat assignment writes it), or null. */
   linkMark: z.string().nullable(),

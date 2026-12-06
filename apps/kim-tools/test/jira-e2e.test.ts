@@ -39,7 +39,7 @@ interface H {
   comments(key: string): string[];
 }
 
-async function boot(o: { policy: boolean; second?: boolean; otherSite?: FakeJira }): Promise<H> {
+async function boot(o: { policy: boolean; second?: boolean; otherSite?: FakeJira; afterStep?: (step: string) => void }): Promise<H> {
   const jira = await startFakeJira();
   open.push(jira);
   const storage = await createMemoryStorage();
@@ -65,6 +65,7 @@ async function boot(o: { policy: boolean; second?: boolean; otherSite?: FakeJira
     policy: createPolicyEngine({ plugins: () => registry.policies.plugins(), clock, record: (e) => void policyEvents.push({ name: String(e.name), outcome: e.outcome ?? null }) }),
     clock,
     logger: nullLogger,
+    ...(o.afterStep ? { unsafeTestAfterAssignStep: (step: string) => o.afterStep!(step) } : {}),
   });
   t.mount(trackerContract, tracker.handlers);
   const tc = client(trackerContract, t);
@@ -275,5 +276,60 @@ describe('one Jira issue through one tracker', () => {
     const t = await taken(same);
     delete same.world.get(t.key).props['kimbiseo.link'];
     expect(await same.assign(t.key, 'jira-b')).toMatchObject({ ok: false, reason: expect.stringMatching(/already linked through/) });
+  });
+
+  it('a closure that comes back to the same value (closed, reopened, closed again) is applied every time', async () => {
+    const h = await boot({ policy: false });
+    const { key, taskId } = await taken(h);
+    await h.sync();
+    const states: string[] = [];
+    for (const status of ['Done', 'To Do', 'Done']) {
+      h.world.setStatus(key, status);
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      states.push((await h.ledger.get({ id: taskId }))!.state);
+    }
+    expect(states).toEqual(['done', 'ready', 'done']);
+  });
+
+  it('a title that goes A, B, A, B is followed every time', async () => {
+    const h = await boot({ policy: false });
+    const { key, taskId } = await taken(h);
+    const titles: string[] = [];
+    for (const t of ['B', 'A', 'B']) {
+      h.world.edit(key, { summary: t });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      titles.push((await h.ledger.get({ id: taskId }))!.title);
+    }
+    expect(titles).toEqual(['B', 'A', 'B']);
+  });
+
+  it('losing the race for the link mark leaves the winner mark alone', async () => {
+    const h = await boot({
+      policy: false,
+      afterStep: (step) => {
+        if (step === 'mark') for (const row of h.world.issues.values()) row.props['kimbiseo.link'] = { mark: 'winner-command' };
+      },
+    });
+    const row = h.world.addIssue();
+    expect(await h.assign(row.key)).toMatchObject({ ok: false, reason: expect.stringMatching(/already carries a link mark/) });
+    expect(h.world.get(row.key).props['kimbiseo.link']).toEqual({ mark: 'winner-command' });
+    expect(await h.tracker.links({})).toEqual([]);
+  });
+
+  it('an ask answered allow still applies the mask rule of the same text before it is sent', async () => {
+    const h = await boot({ policy: true });
+    const { key, taskId } = await taken(h);
+    await say(h, taskId, 'check-with-me the log at path:/secret/dir/x.txt');
+    await h.sync();
+    expect(h.comments(key).join('\n')).not.toContain('check-with-me');
+    const [hold] = await h.tracker.policyHolds({ state: 'pending' });
+    await h.tracker.policyAnswer({ commandId: h.cid(), key: hold!.key, verdict: 'allow' });
+    h.clock.advance(3 * MIN);
+    await h.sync();
+    const out = h.comments(key).join('\n');
+    expect(out).toContain('check-with-me the log at [path]');
+    expect(out).not.toContain('/secret/dir');
   });
 });

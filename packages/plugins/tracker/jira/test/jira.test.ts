@@ -58,6 +58,7 @@ describe('settings', () => {
   it('refuses a mapping from a newer format and one without a version', async () => {
     expect((await failures({ baseUrl: 'http://127.0.0.1:1', mapping: { schemaVersion: 2 } })).length).toBe(1);
     expect((await failures({ baseUrl: 'http://127.0.0.1:1', mapping: { states: {} } })).length).toBe(1);
+    expect((await failures({ baseUrl: 'http://127.0.0.1:1', mapping: { schemaVersion: 0 } })).length).toBe(1);
   });
   it('merges a mapping overlay key by key over the built-in table', async () => {
     const { plugin } = await boot({ mapping: { schemaVersion: 1, states: { waiting: 'Blocked' }, priorities: { Critical: 1000 } } });
@@ -202,22 +203,35 @@ describe('reading an issue', () => {
     expect((raw as RemoteIssue).id).toBe('PROJ-77');
   });
 
-  it('a person editing title, description or priority changes the version, and a comment does not', async () => {
+  it('a person editing title, description or priority changes the content part of the version, and a comment does not', async () => {
     const { plugin, world } = await boot();
     const key = world.addIssue().key;
-    const v0 = (await view(plugin, key)).version;
+    const content = (v: string): string => v.slice(v.indexOf('~') + 1);
+    const v0 = content((await view(plugin, key)).version);
     world.comment(key, 'hello');
-    expect((await view(plugin, key)).version).toBe(v0);
+    expect(content((await view(plugin, key)).version)).toBe(v0);
     world.edit(key, { summary: 'changed' });
-    const v1 = (await view(plugin, key)).version;
+    const v1 = content((await view(plugin, key)).version);
     expect(v1).not.toBe(v0);
     world.edit(key, { descriptionText: 'new text' });
-    const v2 = (await view(plugin, key)).version;
+    const v2 = content((await view(plugin, key)).version);
     expect(v2).not.toBe(v1);
     world.edit(key, { priority: 'High' });
-    expect((await view(plugin, key)).version).not.toBe(v2);
+    expect(content((await view(plugin, key)).version)).not.toBe(v2);
     world.setStatus(key, 'In Progress');
     expect((await view(plugin, key)).state).toBe('In Progress');
+  });
+
+  it('a version never repeats after a change, also when the content returns to an earlier value', async () => {
+    const { plugin, world } = await boot();
+    const key = world.addIssue().key;
+    const seen: string[] = [(await view(plugin, key)).version];
+    for (const [status, summary] of [['Done', 'A'], ['To Do', 'B'], ['Done', 'A'], ['To Do', 'B']] as const) {
+      world.setStatus(key, status);
+      world.edit(key, { summary });
+      seen.push((await view(plugin, key)).version);
+    }
+    expect(new Set(seen).size).toBe(seen.length);
   });
 
   it('turns a comment of the older plain-string form into text as well', async () => {

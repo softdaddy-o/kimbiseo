@@ -117,6 +117,14 @@ describe('what a rule does', () => {
     expect(JSON.stringify(out)).not.toContain('hunter2');
   });
 
+  it('an allow answer to an earlier ask settles the ask only: mask still applies and deny still denies', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ id: 'k', action: 'ask', match: { kind: 'text', value: 'check' } }), rule({ id: 'p', action: 'mask', match: { kind: 'regex', value: 'path:\\S+' }, replacement: '[path]' }), rule({ id: 'd', action: 'deny', match: { kind: 'text', value: 'banned' } })) });
+    const ask = (text: string) => plugin.check({ kind: 'tracker.write', payload: { text } }, { actor: 't', answer: 'allow' });
+    expect(await ask('check path:/x/y ok')).toMatchObject({ verdict: 'allow', rewrite: { text: 'check [path] ok' } });
+    expect((await ask('check banned')).verdict).toBe('deny');
+    expect((await check(plugin, { text: 'check path:/x' })).verdict).toBe('ask');
+  });
+
   it('gives the same answer for the same input', async () => {
     const { plugin } = await load({ rules: rulesOf(rule({ action: 'mask' })) });
     expect(await check(plugin, { text: 'banned' })).toEqual(await check(plugin, { text: 'banned' }));
@@ -140,6 +148,7 @@ describe('the rules file', () => {
   });
 
   const bad: Array<[string, Record<string, unknown>]> = [
+    ['a format version below 1', { rules: { schemaVersion: 0, rules: [] } }],
     ['a newer format version', { rules: { schemaVersion: 2, rules: [] } }],
     ['no version', { rules: { rules: [] } }],
     ['a rule without an action', { rules: rulesOf({ id: 'x', match: { kind: 'text', value: 'a' } }) }],

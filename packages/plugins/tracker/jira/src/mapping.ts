@@ -53,6 +53,7 @@ export function resolveMapping(overlay: unknown): JiraMapping {
   if (typeof overlay !== 'object' || Array.isArray(overlay)) throw new Error('the mapping must be an object');
   const o = overlay as Record<string, unknown>;
   if (typeof o.schemaVersion !== 'number') throw new Error('the mapping has no schemaVersion');
+  if (!Number.isInteger(o.schemaVersion) || o.schemaVersion < 1) throw new Error('the mapping has an invalid schemaVersion');
   if (o.schemaVersion > MAPPING_SCHEMA_VERSION) throw new Error(`the mapping has schemaVersion ${o.schemaVersion}; this plugin reads up to ${MAPPING_SCHEMA_VERSION}`);
   const merged = {
     ...structuredClone(DEFAULT_MAPPING),

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
-import type { PluginContext, PolicyAction, PolicyPlugin, PolicyPluginModule, PolicyResult } from '@kimbiseo/contracts';
+import type { PluginContext, PolicyAction, PolicyContext, PolicyPlugin, PolicyPluginModule, PolicyResult } from '@kimbiseo/contracts';
 
 // The general content rule engine behind the `content-policy` pack. The engine knows no banned word: the rules are data
 // (a values file, or the `rules` option), and what a rule matches never appears in a reason, an event or an error.
@@ -57,6 +57,7 @@ export function parseRules(input: unknown): RulesFile {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('the rules must be an object');
   const v = (input as { schemaVersion?: unknown }).schemaVersion;
   if (typeof v !== 'number') throw new Error('the rules have no schemaVersion');
+  if (!Number.isInteger(v) || v < 1) throw new Error('the rules have an invalid schemaVersion');
   if (v > RULES_SCHEMA_VERSION) throw new Error(`the rules have schemaVersion ${v}; this plugin reads up to ${RULES_SCHEMA_VERSION}`);
   const parsed = RulesFileSchema.parse({ ...(input as object), schemaVersion: RULES_SCHEMA_VERSION });
   const ids = parsed.rules.map((r) => r.id);
@@ -127,11 +128,12 @@ export function create(ctx: PluginContext): PolicyPlugin {
   return {
     actions: [...ACTIONS],
     irreversible: [...ACTIONS],
-    async check(action: PolicyAction): Promise<PolicyResult> {
+    async check(action: PolicyAction, ctx: PolicyContext): Promise<PolicyResult> {
       const { hits, masked } = evaluate(compiled, action.payload);
       const denies = hits.filter((h) => h.rule.action === 'deny');
       if (denies.length) return { verdict: 'deny', reason: `content rule: ${describe(denies)}` };
-      const asks = hits.filter((h) => h.rule.action === 'ask');
+      // An `allow` answer to an earlier ask settles the asks only; deny and mask still apply.
+      const asks = ctx?.answer === 'allow' ? [] : hits.filter((h) => h.rule.action === 'ask');
       if (asks.length) return { verdict: 'ask', reason: `content rule: ${describe(asks)}`, key: `content:${asks.map((h) => `${h.rule.id}/${h.field}`).join(',')}` };
       if (masked) return { verdict: 'allow', reason: `masked by content rule: ${describe(hits)}`, rewrite: masked };
       return { verdict: 'allow', reason: 'no content rule matched' };
