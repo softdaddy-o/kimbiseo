@@ -225,7 +225,7 @@ describe('the time limit (the main defence against a slow pattern)', () => {
     ['adjacent repeats without a group', String.raw`\d*\d*\d*z`, '1'.repeat(9000)],
   ];
   for (const [name, pattern, text] of slow) {
-    it(`${name}: the structure check refuses it on load, and with the check off the time limit denies the write without stopping the process`, async () => {
+    it(`${name}: the structure check refuses it on load, and with the check off the time limit makes the judgment fail (the engine then asks, and the tracker retries) without stopping the process`, async () => {
       const rules = rulesOf(rule({ match: { kind: 'regex', value: pattern }, action: 'mask' }));
       expect((await load({ rules })).failures.length).toBe(1);
       const { plugin, failures } = await load({ rules, allowComplexPatterns: true, timeoutMs: 100 });
@@ -233,12 +233,12 @@ describe('the time limit (the main defence against a slow pattern)', () => {
       let ticks = 0;
       const timer = setInterval(() => ticks++, 10);
       const started = Date.now();
-      const out = await check(plugin, { text });
+      const err = await check(plugin, { text }).catch((e: Error) => e);
       clearInterval(timer);
-      expect(out).toMatchObject({ verdict: 'deny', reason: expect.stringMatching(/took too long/) });
+      expect((err as Error).message).toMatch(/did not finish in 100 ms/);
       expect(Date.now() - started).toBeLessThan(3000);
       expect(ticks).toBeGreaterThan(3);
-      expect(JSON.stringify(out)).not.toContain(pattern);
+      expect((err as Error).message).not.toContain(pattern);
     });
   }
 
@@ -247,5 +247,27 @@ describe('the time limit (the main defence against a slow pattern)', () => {
     expect((await check(plugin, { text: 'a banned b' })).rewrite).toMatchObject({ text: 'a [removed] b' });
     const { plugin: empty } = await load({});
     expect((await check(empty, { text: 'x' })).verdict).toBe('allow');
+  });
+});
+
+describe('long texts are checked whole, or denied', () => {
+  const banned = rulesOf(rule({ id: 'banned', match: { kind: 'word', value: 'banned-word' } }));
+
+  it('a banned word far behind the first 10 000 characters is still denied', async () => {
+    const { plugin } = await load({ rules: banned });
+    expect((await check(plugin, { text: 'x'.repeat(10_050) + ' banned-word' })).verdict).toBe('deny');
+    expect((await check(plugin, { text: 'x'.repeat(500_000) + ' banned-word' })).verdict).toBe('deny');
+    expect((await check(plugin, { text: 'x'.repeat(500_000) + ' fine' })).verdict).toBe('allow');
+  });
+
+  it('a text above the 1 MiB limit is denied with the reason too-long, whatever it holds', async () => {
+    const { plugin } = await load({ rules: banned });
+    const out = await check(plugin, { text: 'x'.repeat(1_048_577) });
+    expect(out).toMatchObject({ verdict: 'deny', reason: expect.stringMatching(/too-long/) });
+  });
+
+  it('with no rules nothing is judged, so no limit applies', async () => {
+    const { plugin } = await load({});
+    expect((await check(plugin, { text: 'x'.repeat(1_048_577) })).verdict).toBe('allow');
   });
 });

@@ -117,7 +117,7 @@ export const trackerContract = defineContract({
         links: z.record(z.string(), z.number().int()),
         /** Seconds the oldest failing link has been failing. */
         maxLagSec: z.number().int(),
-        /** Why anything lags: `plugin-error`, `policy-ask`, `policy-deny`. */
+        /** Why anything lags: `plugin-error`, `policy-ask`, `policy-deny`, `policy-unavailable` (the policy could not judge a write and it is held for another try). */
         reasons: z.array(z.string()),
       }),
     },

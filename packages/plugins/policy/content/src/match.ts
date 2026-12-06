@@ -25,8 +25,8 @@ export interface WireResult {
   masked: Record<string, unknown> | null;
 }
 
-/** A field value is looked at up to this length, so a huge text cannot hold a regular expression for long. */
-export const MAX_SCAN = 10_000;
+/** The longest field value that is judged (1 MiB, to protect memory). A longer one is denied, never cut: what was not checked does not go out. */
+export const MAX_SCAN = 1_048_576;
 
 /** What the rules say about one payload: the matching rules, and the payload with the `mask` matches replaced. */
 export function evaluateWire(rules: readonly WireRule[], payload: unknown): WireResult {
@@ -41,7 +41,7 @@ export function evaluateWire(rules: readonly WireRule[], payload: unknown): Wire
       const value = obj[field];
       if (typeof value !== 'string') continue;
       re.lastIndex = 0;
-      if (!re.test(value.slice(0, MAX_SCAN))) continue;
+      if (!re.test(value)) continue;
       hits.push({ id: rule.id, action: rule.action, field });
       if (rule.action === 'mask') {
         const now = masked[field];

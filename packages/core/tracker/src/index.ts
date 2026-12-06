@@ -180,6 +180,45 @@ export async function createTracker(opts: TrackerOptions): Promise<{
 
   type Gate = { send: true; payload: Record<string, unknown> } | { send: false; advance: boolean };
 
+  /** How many times in a row the policy may fail to judge the same write (timeout, plugin error) before the write is denied. */
+  const POLICY_RETRY_MAX = 3;
+  const RETRY_PREFIX = 'policyRetry:';
+
+  /**
+   * The policy could not judge (a plugin error or timeout, shown by `fallback`): hold the write and judge again at the next round, without a
+   * user question. After POLICY_RETRY_MAX failures in a row the write is denied. Nothing unchecked is sent. The count lives in the link's
+   * field hashes under the write's own key, so changed content starts again.
+   */
+  async function unjudged(link: LinkRow, field: string, key: string, payloadHash: string, reason: string): Promise<Gate> {
+    const k = `${RETRY_PREFIX}${key}`;
+    const n = Number(link.fieldHashes[k] ?? 0) + 1;
+    if (n < POLICY_RETRY_MAX) {
+      link.fieldHashes = { ...link.fieldHashes, [k]: String(n) };
+      await patchLink(link.id, { fieldHashes: link.fieldHashes });
+      await trace({ kind: 'decision', name: 'tracker.write.held', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'policy-unavailable', inputs: { link: link.id, field, key, payloadHash, attempt: n }, outcome: 'held' });
+      return { send: false, advance: false };
+    }
+    const { [k]: _gone, ...rest } = link.fieldHashes;
+    link.fieldHashes = rest;
+    await patchLink(link.id, { fieldHashes: rest });
+    const row = { id: key, key, taskId: link.taskId, action: 'tracker.write', field, payloadHash, state: 'denied', at: nowIso(), reason: `policy-unavailable after ${n} tries: ${reason}` };
+    await storage.transaction(async (tx) => {
+      if (await tx.get('policyHolds', key)) await tx.update('policyHolds', key, row);
+      else await tx.insert('policyHolds', row);
+    });
+    await trace({ kind: 'decision', name: 'tracker.write.denied', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'policy-deny', inputs: { link: link.id, field, key, payloadHash }, outcome: 'skipped' });
+    return { send: false, advance: true };
+  }
+
+  /** A judgment was reached: the retry count of this write is no longer needed. */
+  async function judged(link: LinkRow, key: string): Promise<void> {
+    const k = `${RETRY_PREFIX}${key}`;
+    if (!(k in link.fieldHashes)) return;
+    const { [k]: _gone, ...rest } = link.fieldHashes;
+    link.fieldHashes = rest;
+    await patchLink(link.id, { fieldHashes: rest });
+  }
+
   async function gateWrite(link: LinkRow, field: string, payload: Record<string, unknown>): Promise<Gate> {
     if (!opts.policy) return { send: true, payload };
     const payloadHash = hashValue(payload);
@@ -193,6 +232,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
           await storage.transaction((tx) => tx.update('policyHolds', key, { state: 'denied', reason: again.reason, at: nowIso() }));
           return { send: false, advance: true };
         }
+        if (again.verdict === 'ask' && again.fallback) return unjudged(link, field, key, payloadHash, again.reason);
+        await judged(link, key);
         if (again.verdict !== 'allow') {
           // Send only when the re-check says allow itself. Anything else (ask again, a plugin failure that fell back to ask) keeps the hold and tries next round.
           await trace({ kind: 'decision', name: 'tracker.write.held', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'policy-recheck', inputs: { link: link.id, field, key, verdict: again.verdict, fallback: again.fallback }, outcome: 'held' });
@@ -204,6 +245,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       return { send: false, advance: hold.state === 'denied' };
     }
     const d = await opts.policy.decide({ kind: 'tracker.write', payload: { tracker: link.tracker, externalId: link.externalId, field, ...payload } }, { taskId: link.taskId, actor: actorOf(link.tracker) });
+    if (d.verdict === 'ask' && d.fallback) return unjudged(link, field, key, payloadHash, d.reason);
+    await judged(link, key);
     if (d.verdict === 'allow') {
       const out = (d.payload && typeof d.payload === 'object' ? d.payload : payload) as Record<string, unknown>;
       return { send: true, payload: { ...payload, ...stripKnown(out) } };
@@ -753,6 +796,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       const reasons = new Set<string>();
       for (const l of links) {
         counts[l.syncState] = (counts[l.syncState] ?? 0) + 1;
+        if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX))) reasons.add('policy-unavailable');
         if (l.failingSince) {
           maxLag = Math.max(maxLag, Math.floor((nowMs() - Date.parse(l.failingSince)) / 1000));
           reasons.add(l.error?.includes(PLUGIN_MISSING) ? 'plugin-missing' : 'plugin-error');

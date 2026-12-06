@@ -69,7 +69,7 @@ describe('M9 review regressions 2', () => {
     expect(jira.world.commentTexts(row.key).join('\n')).not.toContain('/secret/dir');
   });
 
-  it('a pattern that would run for ever is stopped by the time limit: the write is denied, the policy event and the alert reason are left, and the process keeps running', async () => {
+  it('a pattern that would run for ever is held and judged again, and denied only after three failures in a row; the process keeps running and nothing unchecked goes out', async () => {
     const jira = await startFakeJira();
     open.push(jira);
     const storage = await createMemoryStorage();
@@ -102,13 +102,59 @@ describe('M9 review regressions 2', () => {
     await lc.addThread({ commandId: 'x1', taskId: r.taskId, by: 'user', kind: 'comment', text: 'a'.repeat(40) + '!' });
     let ticks = 0;
     const timer = setInterval(() => ticks++, 10);
-    const started = Date.now();
+    const sent = () => jira.world.commentTexts(row.key).join('\n').includes('aaaa');
+    const trace = async () => (await tc.traceOutbox({ afterSeq: 0, limit: 1000 })).map((x) => `${x.name}:${x.reason ?? ''}`);
+    await tc.sync({});
+    expect(sent()).toBe(false);
+    expect((await tc.status({})).reasons).toContain('policy-unavailable');
+    expect(await trace()).toContain('tracker.write.held:policy-unavailable');
+    expect(await tc.policyHolds({})).toEqual([]);
+    clock.advance(3 * 60_000);
+    await tc.sync({});
+    expect(sent()).toBe(false);
+    expect((await tc.policyHolds({})).length).toBe(0);
+    clock.advance(3 * 60_000);
     await tc.sync({});
     clearInterval(timer);
-    expect(Date.now() - started).toBeLessThan(4000);
     expect(ticks).toBeGreaterThan(3);
-    expect(jira.world.commentTexts(row.key).join('\n')).not.toContain('aaaa');
-    expect(events).toContain('policy.verdict:deny');
-    expect((await tc.status({})).reasons).toContain('policy-deny');
+    expect(sent()).toBe(false);
+    expect(await tc.policyHolds({ state: 'denied' })).toHaveLength(1);
+    expect(await trace()).toContain('tracker.write.denied:policy-deny');
+    expect((await tc.status({})).reasons).toEqual(expect.arrayContaining(['policy-deny']));
+    expect(events).toContain('policy.fallback:ask');
+  });
+
+  it('a judgment that fails once and then works sends the write (a short overload does not lose it)', async () => {
+    const jira = await startFakeJira();
+    open.push(jira);
+    const storage = await createMemoryStorage();
+    open.push(storage);
+    const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
+    const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('task') });
+    const registry = await createTestRegistry({ plugins: [{ id: 'jira', package: '@kimbiseo/tracker-jira', options: { baseUrl: jira.url, write: true } }] });
+    let calls = 0;
+    const flaky: PolicyPlugin = {
+      actions: ['tracker.write'],
+      irreversible: ['tracker.write'],
+      async check() {
+        if (++calls <= 2) throw new Error('overloaded');
+        return { verdict: 'allow', reason: 'ok' };
+      },
+    };
+    const t = createInprocTransport({ validateResponses: true });
+    t.mount(ledgerContract, ledger.handlers);
+    const tracker = await createTracker({ storage: storage.namespace('tracker'), ledger: client(ledgerContract, t), plugins: registry.trackers, policy: createPolicyEngine({ plugins: () => [flaky], clock }), clock, logger: nullLogger } as never);
+    t.mount(trackerContract, tracker.handlers);
+    const tc = client(trackerContract, t);
+    const lc = client(ledgerContract, t);
+    const row = jira.world.addIssue({ summary: 'S', priority: 'High' });
+    const r = (await tc.assign({ commandId: 'a1', tracker: 'jira', externalId: row.key, via: 'e' })) as { taskId: string };
+    await lc.addThread({ commandId: 'x1', taskId: r.taskId, by: 'user', kind: 'comment', text: 'hello there' });
+    await tc.sync({});
+    expect(jira.world.commentTexts(row.key).join('\n')).not.toContain('hello there');
+    clock.advance(3 * 60_000);
+    await tc.sync({});
+    expect(jira.world.commentTexts(row.key).join('\n')).toContain('hello there');
+    expect((await tc.status({})).reasons).toEqual([]);
   });
 });

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
-import { CONTENT_FIELDS } from './match.js';
+import { CONTENT_FIELDS, MAX_SCAN } from './match.js';
 import type { WireResult, WireRule } from './match.js';
 import type { PluginContext, PolicyAction, PolicyContext, PolicyPlugin, PolicyPluginModule, PolicyResult } from '@kimbiseo/contracts';
 
@@ -194,21 +194,29 @@ export class MatchTimeout extends Error {
 export function evaluateIsolated(rules: WireRule[], payload: unknown, timeoutMs: number): Promise<WireResult> {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { workerData: { rules, payload } });
-    const timer = setTimeout(() => {
-      void worker.terminate();
-      reject(new MatchTimeout(`the rules did not finish in ${timeoutMs} ms`));
-    }, timeoutMs);
-    worker.once('message', (r: WireResult) => {
+    let timer: NodeJS.Timeout | undefined;
+    const fail = (e: Error): void => {
       clearTimeout(timer);
       void worker.terminate();
-      resolve(r);
-    });
-    worker.once('error', (e) => {
-      clearTimeout(timer);
       reject(e);
+    };
+    // Start-up is not counted against the limit, but it has its own generous one.
+    timer = setTimeout(() => fail(new Error('the matching worker did not start')), START_LIMIT_MS);
+    worker.on('message', (m: { ready?: boolean; result?: WireResult }) => {
+      if (m.ready) {
+        clearTimeout(timer);
+        timer = setTimeout(() => fail(new MatchTimeout(`the rules did not finish in ${timeoutMs} ms`)), timeoutMs);
+      } else if (m.result) {
+        clearTimeout(timer);
+        void worker.terminate();
+        resolve(m.result);
+      }
     });
+    worker.once('error', (e: Error) => fail(e));
   });
 }
+
+const START_LIMIT_MS = 5_000;
 
 /** The wire form of a rule. `compile` has already checked it. */
 const toWire = (rule: Rule, re: RegExp): WireRule => ({ id: rule.id, source: re.source, flags: re.flags, action: rule.action, replacement: rule.replacement, fields: rule.fields ?? null });
@@ -222,11 +230,16 @@ export function create(ctx: PluginContext): PolicyPlugin {
     actions: [...ACTIONS],
     irreversible: [...ACTIONS],
     async check(action: PolicyAction, ctx: PolicyContext): Promise<PolicyResult> {
+      // What cannot be checked is not let out: a field longer than the limit is denied whole.
+      const looked = new Set<string>([...CONTENT_FIELDS, ...wire.flatMap((w) => w.fields ?? [])]);
+      const p = action.payload && typeof action.payload === 'object' ? (action.payload as Record<string, unknown>) : {};
+      if (wire.length > 0 && [...looked].some((f) => typeof p[f] === 'string' && (p[f] as string).length > MAX_SCAN)) return { verdict: 'deny', reason: 'content rule: too-long (the text is longer than can be checked)' };
       let result: WireResult;
       try {
         result = wire.length === 0 ? { hits: [], masked: null } : await evaluateIsolated(wire, action.payload, o.timeoutMs);
       } catch (e) {
-        if (e instanceof MatchTimeout) return { verdict: 'deny', reason: 'content rule: the rules took too long on this text' };
+        // A slow or failed judgment is an error, not a verdict: the policy engine answers `ask` for this irreversible action, and the
+        // tracker holds the write and judges it again later (deny only after repeated failures). Nothing unchecked goes out.
         throw e;
       }
       const { hits, masked } = result;
