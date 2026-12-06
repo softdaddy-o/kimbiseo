@@ -1,0 +1,25 @@
+{
+  "name": "@kimbiseo/tracker",
+  "version": "0.0.0",
+  "description": "External tracker link table, synchronization and chat assignment",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

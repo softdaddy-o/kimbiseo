@@ -59,6 +59,9 @@
       "path": "./packages/core/policy"
     },
     {
+      "path": "./packages/core/tracker"
+    },
+    {
       "path": "./packages/plugins/tracker/fake"
     }
   ]

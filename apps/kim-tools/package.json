@@ -31,6 +31,10 @@
     "commander": "15.1.0"
   },
   "devDependencies": {
-    "@kimbiseo/sdk": "*"
+    "@kimbiseo/ledger": "*",
+    "@kimbiseo/policy": "*",
+    "@kimbiseo/sdk": "*",
+    "@kimbiseo/tracker": "*",
+    "@kimbiseo/tracker-fake": "*"
   }
 }
