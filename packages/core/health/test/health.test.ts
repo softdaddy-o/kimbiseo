@@ -164,3 +164,24 @@ describe('signals that cannot be measured here never turn yellow', () => {
     expect(m.unknownSince()['dispatcher.queue_age']).toBeDefined();
   });
 });
+
+describe('a read that keeps failing stays yellow', () => {
+  it('stays yellow in the report one minute after the hour, and an hour later too; a read that works clears it', () => {
+    const m = createMonitor();
+    const t0 = Date.parse('2030-01-01T00:00:00Z');
+    const run = (min: number, openWaits: Array<{ waitId: string; taskId: string; escalateAfter: string | null }> | null) => {
+      const now = new Date(t0 + min * 60_000);
+      const inputs = { ...base({ openWaits }), now, unknownSince: m.unknownSince() };
+      const r = evaluate({ inputs });
+      m.step(r);
+      return signalsOf(r).find((x) => x.id === 'ledger.stalled_waits')!.level;
+    };
+    expect(run(0, null)).toBe('unknown');
+    expect(run(30, null)).toBe('unknown');
+    expect(run(61, null)).toBe('yellow');
+    expect(run(62, null)).toBe('yellow');
+    expect(run(120, null)).toBe('yellow');
+    expect(run(121, [])).toBe('green');
+    expect(run(122, null)).toBe('unknown');
+  });
+});

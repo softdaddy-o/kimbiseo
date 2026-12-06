@@ -115,7 +115,9 @@ export function createMonitor(): Monitor {
       const changes: LevelChange[] = [];
       const out: Record<string, HealthLevel> = {};
       for (const s of signalsOf(report)) {
-        if (s.level === 'unknown' && !s.unavailable) {
+        // The start of a failed read is kept while the read keeps failing, also after the one-hour rule has turned the level yellow
+        // (a yellow with no value is that aged level); only a read that works again clears it.
+        if (s.value === null && !s.unavailable && (s.level === 'unknown' || s.level === 'yellow')) {
           if (!since.has(s.id)) since.set(s.id, report.computedAt);
         } else since.delete(s.id);
         const prev = shown.get(s.id) ?? null;
