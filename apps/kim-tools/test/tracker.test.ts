@@ -710,8 +710,22 @@ describe('policy before external writes', () => {
     expect(h.statusWrites()).toBe(0);
   });
 
+  it('an allowed ask is checked again before sending, and anything but an explicit allow keeps the hold', async () => {
+    const h = await boot({ policies: [rule(() => ({ verdict: 'ask', reason: 'always asks, also after an answer' }))] });
+    const { ext } = await taken(h);
+    await h.sync();
+    const [hold] = await h.tracker.policyHolds({ state: 'pending' });
+    await h.tracker.policyAnswer({ commandId: h.cid(), key: hold!.key, verdict: 'allow' });
+    h.clock.advance(3 * MIN);
+    await h.sync();
+    expect(h.statusWrites()).toBe(0);
+    expect(h.world.issues.get(ext)?.state).toBeNull();
+    expect(await h.trace()).toContain('tracker.write.held:policy-recheck');
+    expect(await h.tracker.policyHolds({ state: 'allowed' })).toHaveLength(1);
+  });
+
   it('ask holds the write until the user answers; allow sends it', async () => {
-    const h = await boot({ policies: [rule((a) => ((a.payload as { field: string }).field === 'state' ? { verdict: 'ask', reason: 'confirm' } : { verdict: 'allow', reason: 'ok' }))] });
+    const h = await boot({ policies: [{ actions: ['tracker.write'], irreversible: [], check: async (a, ctx) => ((a.payload as { field: string }).field === 'state' && ctx.answer !== 'allow' ? { verdict: 'ask', reason: 'confirm' } : { verdict: 'allow', reason: 'ok' }) }] });
     const { ext } = await taken(h);
     await h.sync();
     expect(h.statusWrites()).toBe(0);

@@ -69,13 +69,87 @@ export function parseRules(input: unknown): RulesFile {
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The compiled form of a rule: one global regular expression. Throws for a pattern that does not compile. */
+/** The most unbounded repeats (`*`, `+`, `{n,}`) a pattern may have: each one more multiplies the work on a long text. */
+const MAX_UNBOUNDED = 2;
+
 /**
- * Refuses the pattern shapes that make a backtracking engine run for ever on a short text: a quantified group that itself holds a
- * quantifier or an alternation (`(a+)+`, `(a|aa)*`), and back references. A rule that needs more is written as text or word.
+ * Structure check of a pattern, by reading it as a tree of groups (not by matching its text). Refused: a repeated group that holds a
+ * repeat or an alternative at any depth, a repeat that holds a repeated group, back references, and more than MAX_UNBOUNDED unbounded repeats.
+ * Returns the reason, or null when the pattern is acceptable.
  */
 export function unsafePattern(src: string): string | null {
-  if (/\\[1-9]|\\k</.test(src)) return 'back references are not allowed';
-  if (/\((?:[^()\\]|\\.)*[+*{|](?:[^()\\]|\\.)*\)[+*{]/.test(src)) return 'a repeated group that holds a repeat or an alternative is not allowed';
+  type G = { risky: boolean };
+  const stack: G[] = [{ risky: false }];
+  let unbounded = 0;
+  let lastGroup: G | null = null; // the group that just closed (a repeat right after it applies to it)
+  const repeatAt = (i: number): { len: number; unbounded: boolean } | null => {
+    const ch = src[i];
+    if (ch === '*' || ch === '+') return { len: 1, unbounded: true };
+    if (ch === '?') return { len: 1, unbounded: false };
+    const m = /^\{(\d+)(,(\d*))?\}/.exec(src.slice(i));
+    if (m) return { len: m[0].length, unbounded: m[2] !== undefined && m[3] === '' };
+    return null;
+  };
+  let i = 0;
+  /** A repeat right after a character, escape or class. */
+  const atomRepeat = (): void => {
+    const r = repeatAt(i);
+    if (r) {
+      if (r.unbounded) unbounded += 1;
+      stack[stack.length - 1]!.risky = true;
+      i += r.len;
+    }
+    lastGroup = null;
+  };
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (ch === '\\') {
+      const n = src[i + 1] ?? '';
+      if (/[1-9]/.test(n) || n === 'k') return 'back references are not allowed';
+      i += 2;
+      atomRepeat();
+    } else if (ch === '[') {
+      i += 1;
+      while (i < src.length && src[i] !== ']') i += src[i] === '\\' ? 2 : 1;
+      i += 1;
+      atomRepeat();
+    } else if (ch === '(') {
+      stack.push({ risky: false });
+      i += 1;
+      if (src.startsWith('?', i)) i += src.startsWith('?<', i) && !/^\?<[=!]/.test(src.slice(i)) ? src.indexOf('>', i) - i + 1 : 2 + (/^\?<[=!]/.test(src.slice(i)) ? 1 : 0);
+      lastGroup = null;
+    } else if (ch === ')') {
+      const g = stack.pop();
+      if (!g || stack.length === 0) return 'the pattern has an unmatched parenthesis';
+      lastGroup = g;
+      i += 1;
+      const r = repeatAt(i);
+      const parent = stack[stack.length - 1]!;
+      if (r) {
+        if (g.risky) return 'a repeated group that holds a repeat or an alternative is not allowed';
+        if (r.unbounded) unbounded += 1;
+        parent.risky = true;
+        i += r.len;
+        lastGroup = null;
+      } else if (g.risky) parent.risky = true;
+    } else if (ch === '|') {
+      stack[stack.length - 1]!.risky = true;
+      i += 1;
+      lastGroup = null;
+    } else {
+      i += 1;
+      const r = repeatAt(i);
+      if (ch !== '{' && r) {
+        if (r.unbounded) unbounded += 1;
+        stack[stack.length - 1]!.risky = true;
+        i += r.len;
+      }
+      lastGroup = null;
+    }
+  }
+  void lastGroup;
+  if (stack.length !== 1) return 'the pattern has an unmatched parenthesis';
+  if (unbounded > MAX_UNBOUNDED) return `more than ${MAX_UNBOUNDED} unbounded repeats are not allowed`;
   return null;
 }
 
@@ -100,7 +174,7 @@ export function compile(rule: Rule): RegExp {
 }
 
 /** A field value is looked at up to this length, so a huge text cannot hold a regular expression for long. */
-const MAX_SCAN = 100_000;
+const MAX_SCAN = 10_000;
 
 type Hit = { rule: Rule; field: string };
 

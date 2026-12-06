@@ -157,6 +157,12 @@ describe('the rules file', () => {
     ['a nested repeat in a regular expression', { rules: rulesOf(rule({ match: { kind: 'regex', value: '(a+)+$' } })) }],
     ['an alternation under a repeat', { rules: rulesOf(rule({ match: { kind: 'regex', value: '(a|aa)*b' } })) }],
     ['a back reference', { rules: rulesOf(rule({ match: { kind: 'regex', value: '(a)\\1' } })) }],
+    ['a nested group repeat', { rules: rulesOf(rule({ match: { kind: 'regex', value: '(((\\w+)\\s?)+$' } })) }],
+    ['a deep nested repeat', { rules: rulesOf(rule({ match: { kind: 'regex', value: '((a)+)+$' } })) }],
+    ['a repeat inside a repeated group inside a group', { rules: rulesOf(rule({ match: { kind: 'regex', value: '((a|b)+c)*' } })) }],
+    ['three unbounded repeats in a row', { rules: rulesOf(rule({ match: { kind: 'regex', value: '\\d*\\d*\\d*z' } })) }],
+    ['a counted repeat of a repeating group', { rules: rulesOf(rule({ match: { kind: 'regex', value: '(a+){2,}' } })) }],
+    ['an unmatched parenthesis', { rules: rulesOf(rule({ match: { kind: 'regex', value: '(abc' } })) }],
     ['a regular expression flag that is not allowed', { rules: rulesOf(rule({ match: { kind: 'regex', value: 'a', flags: 'g' } })) }],
     ['two rules with one id', { rules: rulesOf(rule({}), rule({})) }],
     ['both rules and a file', { rules: rulesOf(), rulesFile: 'x.json' }],
@@ -196,5 +202,18 @@ describe('the content-policy pack draft', () => {
     expect((pack('values.example.json') as { schemaVersion: number }).schemaVersion).toBe(1);
     expect((pack('rules.schema.json') as { properties: { schemaVersion: { const: number } } }).properties.schemaVersion.const).toBe(1);
     expect((pack('rules.example.json') as { schemaVersion: number }).schemaVersion).toBe(1);
+  });
+});
+
+describe('the structure check of regular expressions', () => {
+  it('accepts the ordinary patterns, including the ones of the pack example', async () => {
+    const { unsafePattern } = await import('@kimbiseo/policy-content');
+    const ok = ['path:\\S+', 'secret-\\d+', '^start', '[A-Za-z]+@[a-z]+\\.com', '(?:foo|bar)baz', '(foo|bar)', '(ab)?c', '\\bword\\b', '[a-z]{2,5}-\\d{3}', '(?<=x)y+', '[(+*)]+'];
+    for (const p of ok) expect(unsafePattern(p), p).toBeNull();
+  });
+  it('refuses the known catastrophic shapes', async () => {
+    const { unsafePattern } = await import('@kimbiseo/policy-content');
+    const bad = ['(a+)+', '(a*)*', '(a|aa)+', '(a|a?)+', '((a)+)+$', '(((\\w+)\\s?)+$', '(.*a){10}x', '(x+x+)+y', '(a+){2,}', '([a-z]+)*', '(?:a+)+', '\\d*\\d*\\d*z', 'a*a*a*b', '(a)\\1', '(?<n>a)\\k<n>'];
+    for (const p of bad) expect(unsafePattern(p), p).not.toBeNull();
   });
 });

@@ -190,10 +190,15 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         // The user's answer settles the ask, not the rest of the policy: the rules are applied again just before sending, so a mask or rewrite still happens.
         const again = await opts.policy.decide({ kind: 'tracker.write', payload: { tracker: link.tracker, externalId: link.externalId, field, ...payload } }, { taskId: link.taskId, actor: actorOf(link.tracker), answer: 'allow' });
         if (again.verdict === 'deny') {
-          await storage.transaction((tx) => tx.update('policyHolds', key, { state: 'denied', reason: again.reason }));
+          await storage.transaction((tx) => tx.update('policyHolds', key, { state: 'denied', reason: again.reason, at: nowIso() }));
           return { send: false, advance: true };
         }
-        const out = again.verdict === 'allow' && again.payload && typeof again.payload === 'object' ? (again.payload as Record<string, unknown>) : payload;
+        if (again.verdict !== 'allow') {
+          // Send only when the re-check says allow itself. Anything else (ask again, a plugin failure that fell back to ask) keeps the hold and tries next round.
+          await trace({ kind: 'decision', name: 'tracker.write.held', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'policy-recheck', inputs: { link: link.id, field, key, verdict: again.verdict, fallback: again.fallback }, outcome: 'held' });
+          return { send: false, advance: false };
+        }
+        const out = again.payload && typeof again.payload === 'object' ? (again.payload as Record<string, unknown>) : payload;
         return { send: true, payload: { ...payload, ...stripKnown(out) } };
       }
       return { send: false, advance: hold.state === 'denied' };
