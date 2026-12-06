@@ -3,9 +3,14 @@
   "id": "ci-routing",
   "cron": "${values.cron}",
   "missedPolicy": "skip",
-  "command": {
-    "file": "node",
-    "args": ["scripts/route.mjs", "--results", "${values.resultDir}", "--jobs", "${values.jobs}", "--project", "${values.project}", "--ci", "${values.ciAddress}", "--state", "${values.stateFile}", "--priority", "${values.priority}"]
-  },
-  "emits": "tasks"
+  "template": {
+    "title": "Route failed CI runs into tasks",
+    "body": {
+      "command": {
+        "file": "node",
+        "args": ["scripts/route.mjs", "--results", "${values.resultDir}", "--jobs", "${values.jobs}", "--project", "${values.project}", "--ci", "${values.ciAddress}", "--state", "${values.stateFile}", "--priority", "${values.priority}"]
+      },
+      "emits": "tasks"
+    }
+  }
 }

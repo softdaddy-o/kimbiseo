@@ -3,9 +3,14 @@
   "id": "machine-health-${values.machine}",
   "cron": "${values.cron}",
   "missedPolicy": "skip",
-  "command": {
-    "file": "node",
-    "args": ["scripts/collect.mjs", "--machine", "${values.machine}", "--warn-memory", "${values.memoryFreeWarnPct}", "--critical-memory", "${values.memoryFreeCriticalPct}", "--warn-disk", "${values.diskFreeWarnPct}", "--critical-disk", "${values.diskFreeCriticalPct}", "--paths", "${values.paths}"]
-  },
-  "emits": "health.signal"
+  "template": {
+    "title": "Collect health figures of ${values.machine}",
+    "body": {
+      "command": {
+        "file": "node",
+        "args": ["scripts/collect.mjs", "--machine", "${values.machine}", "--warn-memory", "${values.memoryFreeWarnPct}", "--critical-memory", "${values.memoryFreeCriticalPct}", "--warn-disk", "${values.diskFreeWarnPct}", "--critical-disk", "${values.diskFreeCriticalPct}", "--paths", "${values.paths}"]
+      },
+      "emits": "health.signal"
+    }
+  }
 }
