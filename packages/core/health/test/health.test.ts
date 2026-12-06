@@ -165,6 +165,14 @@ describe('signals that cannot be measured here never turn yellow', () => {
   });
 });
 
+describe('a dispatcher that runs no round', () => {
+  it('is unknown at first and yellow after an hour, because a stuck dispatcher must not look healthy', () => {
+    expect(level(base({ rounds: null }), 'dispatcher.cycle_p95').level).toBe('unknown');
+    const stuck = evaluate({ inputs: { ...base({ rounds: null }), unknownSince: { 'dispatcher.cycle_p95': ago(2 * 3600) } } });
+    expect(signalsOf(stuck).find((x) => x.id === 'dispatcher.cycle_p95')?.level).toBe('yellow');
+  });
+});
+
 describe('a read that keeps failing stays yellow', () => {
   it('stays yellow in the report one minute after the hour, and an hour later too; a read that works clears it', () => {
     const m = createMonitor();

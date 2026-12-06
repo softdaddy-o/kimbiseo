@@ -29,6 +29,13 @@ describe('cron on daylight-saving changes (Vixie rule)', () => {
     expect(fires('America/New_York', '30 2 * * *', '2030-03-10T04:00:00Z', '2030-03-10T09:00:00Z')).toEqual(['2030-03-10T07:00Z']);
   });
 
+  it('a job with a wildcard minute or hour runs by the wall clock: all four runs of the repeated hour happen', () => {
+    process.env.TZ = 'America/New_York';
+    if (new Date(Date.parse('2030-06-01T12:00:00Z')).getTimezoneOffset() !== 240) return;
+    const got = fires('America/New_York', '*/15 * * * *', '2030-11-03T06:00:00Z', '2030-11-03T07:00:00Z');
+    expect(got).toEqual(['2030-11-03T06:00Z', '2030-11-03T06:15Z', '2030-11-03T06:30Z', '2030-11-03T06:45Z']);
+  });
+
   it('ordinary days are unchanged', () => {
     process.env.TZ = 'America/New_York';
     if (new Date(Date.parse('2030-06-01T12:00:00Z')).getTimezoneOffset() !== 240) return;

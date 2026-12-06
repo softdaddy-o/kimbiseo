@@ -95,7 +95,7 @@ export const SIGNALS: SignalDef[] = [
     stage: 'M4',
     measure: (i) => {
       const rows = i.rounds?.filter((r) => i.now.getTime() - r.atMs <= HOUR);
-      if (!rows || rows.length === 0) return UNAVAILABLE('no round in the last hour');
+      if (!rows || rows.length === 0) return NOT_MEASURED('no round in the last hour');
       const p = percentile(rows.map((r) => r.ms), 95) as number;
       return { value: p / 1000, reasons: rows.filter((r) => r.ms >= p).slice(0, 20).map((r) => ({ note: `round of ${r.ms} ms at ${new Date(r.atMs).toISOString()}` })) };
     },

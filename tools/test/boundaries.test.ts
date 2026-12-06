@@ -196,6 +196,8 @@ describe('import boundary check', () => {
       'packages/core/packs/src/d.ts': src("import * as cp from 'node:child_process';", "cp.exec('x');"),
       'packages/core/packs/src/e.cjs': src("require('child_process').execSync('x');"),
       'packages/core/packs/src/f.ts': src("spawn('cmd.exe', ['/c', 'x']);"),
+      'packages/core/packs/src/h.ts': src("spawn(process.env.ComSpec, ['/c', 'x']);"),
+      'packages/core/packs/src/i.ts': src("import * as cp from 'node:child_process';", "cp['exec']('x');"),
       'packages/core/packs/src/g.ts': src("run('x', [], {", '  shell:', '  true,', '});'),
     });
     const good = fakeRepo({
@@ -208,7 +210,7 @@ describe('import boundary check', () => {
       expect(r.out).toContain('packages/core/packs/src/a.ts: no-shell: line 2');
       expect(r.out).toContain('packages/core/packs/src/b.ts: no-shell: line 1');
       expect(r.out).toContain('packages/core/packs/src/b.ts: no-shell: line 2');
-      for (const f of ['c.ts', 'd.ts', 'e.cjs', 'f.ts', 'g.ts']) expect(r.out).toContain(`packages/core/packs/src/${f}: no-shell`);
+      for (const f of ['c.ts', 'd.ts', 'e.cjs', 'f.ts', 'g.ts', 'h.ts', 'i.ts']) expect(r.out).toContain(`packages/core/packs/src/${f}: no-shell`);
       expect(run(good).code).toBe(0);
     } finally {
       rmSync(bad, { recursive: true, force: true });

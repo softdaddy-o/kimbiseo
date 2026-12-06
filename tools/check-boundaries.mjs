@@ -183,6 +183,8 @@ for (const pkg of packages) {
         [new RegExp(String.raw`import\s*(?:type\s*)?\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*` + cp, 'g'), EXEC],
         [new RegExp(String.raw`\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*=\s*(?:await\s+import|require)\(\s*` + cp, 'g'), EXEC],
         [new RegExp(String.raw`(?:require|import)\(\s*` + cp + String.raw`\s*\)\s*\.exec(?:Sync)?\b`, 'g'), EXEC],
+        [/\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*process\.env\.(?:ComSpec|COMSPEC|SHELL)\b/g, 'the shell program of the environment started; use runProgram with the real program'],
+        [/\b\w+\[\s*['"]exec(?:Sync)?['"]\s*\]/g, EXEC],
         [/\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*['"](?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh|sh|bash)['"]/g, 'a shell program started by name; use runProgram with the real program'],
       ];
       // `import * as cp from 'node:child_process'` (or a default import), then `cp.exec(`.

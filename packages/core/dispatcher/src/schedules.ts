@@ -51,6 +51,9 @@ export interface CronExpr {
   /** When both day fields are restricted, a day matches when either does (the standard rule). */
   domRestricted: boolean;
   dowRestricted: boolean;
+  /** A minute or hour field that starts with a star (also a star with a step): such a job runs by the wall clock and gets no daylight-saving special case (Vixie cron). */
+  minuteWild: boolean;
+  hourWild: boolean;
 }
 
 export class CronError extends Error {
@@ -65,7 +68,7 @@ const RANGES: Array<[string, number, number]> = [
   ['day of week', 0, 7],
 ];
 
-function parseField(text: string, name: string, lo: number, hi: number): { set: Set<number>; star: boolean } {
+function parseField(text: string, name: string, lo: number, hi: number): { set: Set<number>; star: boolean; wild: boolean } {
   const out = new Set<number>();
   let star = false;
   for (const part of text.split(',')) {
@@ -87,7 +90,7 @@ function parseField(text: string, name: string, lo: number, hi: number): { set: 
     if (from < lo || to > hi || from > to) throw new CronError(`${name}: ${m[1]} is outside ${lo}-${hi}`);
     for (let v = from; v <= to; v += step) out.add(v);
   }
-  return { set: out, star };
+  return { set: out, star, wild: text.split(',').some((p) => p.startsWith('*')) };
 }
 
 /** Parses `m h dom mon dow`. Supports `*`, numbers, `a-b`, lists and `/step`. Names (MON, JAN) are not supported. */
@@ -96,7 +99,7 @@ export function parseCron(expr: string): CronExpr {
   if (parts.length !== 5) throw new CronError(`a cron expression has 5 fields (minute hour day-of-month month day-of-week), got ${parts.length}`);
   const f = parts.map((p, i) => parseField(p, RANGES[i]![0], RANGES[i]![1], RANGES[i]![2]));
   const dow = new Set([...f[4]!.set].map((v) => v % 7));
-  return { minute: f[0]!.set, hour: f[1]!.set, dom: f[2]!.set, month: f[3]!.set, dow, domRestricted: !f[2]!.star, dowRestricted: !f[4]!.star };
+  return { minute: f[0]!.set, hour: f[1]!.set, dom: f[2]!.set, month: f[3]!.set, dow, domRestricted: !f[2]!.star, dowRestricted: !f[4]!.star, minuteWild: f[0]!.wild, hourWild: f[1]!.wild };
 }
 
 function fieldsMatch(c: CronExpr, wall: Date): boolean {
@@ -111,18 +114,19 @@ function fieldsMatch(c: CronExpr, wall: Date): boolean {
 /**
  * Whether the expression fires in the minute that contains `at` (local time of the server). Daylight-saving changes follow Vixie cron:
  * a wall-clock time that happens twice (clocks go back) fires once, at its first occurrence; a wall-clock time that is skipped
- * (clocks go forward) fires in the first minute after the change.
+ * (clocks go forward) fires in the first minute after the change. Both apply only to jobs whose minute and hour are fixed values;
+ * a wildcard in either (for example every 15 minutes) runs by the wall clock.
  */
 export function cronMatches(c: CronExpr, at: Date): boolean {
   const ms = Math.floor(at.getTime() / 60_000) * 60_000;
   const o = new Date(ms).getTimezoneOffset();
   if (fieldsMatch(c, new Date(ms - o * 60_000))) {
     // The second occurrence of a repeated hour (or half hour): the offset grew by exactly the distance to the earlier reading.
-    for (const k of [60, 30]) if (o - new Date(ms - k * 60_000).getTimezoneOffset() === k) return false;
+    if (!c.minuteWild && !c.hourWild) for (const k of [60, 30]) if (o - new Date(ms - k * 60_000).getTimezoneOffset() === k) return false;
     return true;
   }
   const before = new Date(ms - 60_000).getTimezoneOffset();
-  if (o < before) {
+  if (o < before && !c.minuteWild && !c.hourWild) {
     const wall = ms - o * 60_000;
     for (let j = 1; j <= before - o; j++) if (fieldsMatch(c, new Date(wall - j * 60_000))) return true;
   }
