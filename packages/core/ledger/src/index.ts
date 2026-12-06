@@ -1,5 +1,5 @@
 import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
-import { SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import { ContractError, ProjectSettings, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
 import type { TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import type { Env, Plan } from './decide.js';
@@ -511,10 +511,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async putProject(req) {
+      // Checked again right before storing: a caller that reaches the handler without the transport's validation is held to the same schema.
+      const checked = ProjectSettings.safeParse(req.settings);
+      if (!checked.success) throw new ContractError(`ledger.putProject request invalid: ${checked.error.message}`);
+      const settings = checked.data;
       return storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;
-        const row = { title: req.title, status: req.status, goal: req.goal, settings: req.settings };
+        const row = { title: req.title, status: req.status, goal: req.goal, settings };
         if (await tx.get('projects', req.id)) await tx.update('projects', req.id, row);
         else await tx.insert('projects', { id: req.id, ...row });
         const result = { ok: true as const, id: req.id };

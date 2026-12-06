@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { GoldenFixture } from '@kimbiseo/contracts';
-import { ledgerContract } from '@kimbiseo/contracts';
-import { createInprocTransport, fixedClock, runGolden, sequentialIds } from '@kimbiseo/sdk/testing';
+import { ContractError, ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { createInprocTransport, createTestStorage, fixedClock, runGolden, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createLedger, violations } from '@kimbiseo/ledger';
 import { HOUR, MIN, T0, artifact, boot, get, mk, ns, ok, start, toAsking, toWaiting, tr } from './helpers.js';
 
@@ -227,6 +227,17 @@ describe('collections', () => {
     for (const bad of [{ mystery: 1 }, { workspace: 'work/x' }, { cwd: '/x' }, { path: '/x' }, { requireReview: 'yes' }, { queuePolicy: 'always' }, { onDone: [{ title: '', }] }, { onDone: [{ title: 't', workspace: 'x' }] }]) {
       await expect(put(bad)).rejects.toThrow();
     }
+  });
+
+  it('the handler itself refuses workspace-like settings, so a direct call stores nothing', async () => {
+    const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+    const ns = storage.namespace('ledger');
+    const ledger = await createLedger({ storage: ns, clock: fixedClock(T0, 0), ids: sequentialIds('id') });
+    const call = (settings: unknown) => ledger.handlers.putProject({ commandId: 'c', id: 'p', title: 'p', status: 'active', goal: {}, settings } as never);
+    for (const bad of [{ workspace: 'work/x' }, { cwd: 'work' }, { path: 'work' }, { onDone: [{ title: 't', workspace: 'x' }] }, { onResult: [{ title: 't', nested: { workspace: 'x' } }] }]) {
+      await expect(call(bad)).rejects.toBeInstanceOf(ContractError);
+    }
+    expect(await ns.transaction((tx) => tx.find('projects', {}))).toHaveLength(0);
   });
 
   it('tasks.needs is stored and read back (G-2)', async () => {
