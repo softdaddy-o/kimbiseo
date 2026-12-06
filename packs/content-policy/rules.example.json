@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "rules": [
+    { "id": "example-private-system", "match": { "kind": "word", "value": "example-private-tool" }, "action": "deny" },
+    { "id": "example-local-path", "match": { "kind": "regex", "value": "\\bdrive-path:\\S+" }, "action": "mask", "replacement": "[path]" },
+    { "id": "example-ask-first", "match": { "kind": "text", "value": "example confidential" }, "action": "ask" }
+  ]
+}

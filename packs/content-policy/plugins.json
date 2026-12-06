@@ -1,0 +1,7 @@
+[
+  {
+    "id": "content-policy",
+    "package": "@kimbiseo/policy-content",
+    "options": { "rulesFile": "${values.rulesFile}" }
+  }
+]

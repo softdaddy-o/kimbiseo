@@ -1,0 +1,12 @@
+[
+  {
+    "id": "jira",
+    "package": "@kimbiseo/tracker-jira",
+    "options": {
+      "baseUrl": "${values.baseUrl}",
+      "auth": { "type": "basic", "userEnv": "${values.userEnv}", "tokenEnv": "${values.tokenEnv}" },
+      "write": "${values.write}",
+      "mapping": "${file:mapping.json}"
+    }
+  }
+]

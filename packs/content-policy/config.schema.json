@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "content-policy pack values",
+  "type": "object",
+  "required": ["schemaVersion", "rulesFile"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "rulesFile": { "type": "string", "minLength": 1, "description": "Path of your rules file (the format of rules.schema.json). Keep it outside any public repository: it holds your banned patterns." }
+  }
+}

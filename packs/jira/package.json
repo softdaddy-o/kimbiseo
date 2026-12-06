@@ -1,0 +1,17 @@
+{
+  "name": "@kimbiseo-packs/jira",
+  "version": "0.1.0",
+  "description": "DRAFT pack: connects KimBiseo to a Jira site through the public tracker-jira plugin. The format follows packs.md and may change when the pack loader lands.",
+  "license": "Apache-2.0",
+  "kimbiseo": {
+    "kind": "pack",
+    "id": "jira",
+    "apiVersion": "1.0",
+    "requires": { "slots": ["tracker"] },
+    "provides": { "plugins": ["@kimbiseo/tracker-jira"], "settings": ["plugins.json", "mapping.json"] },
+    "configSchema": "config.schema.json",
+    "permissions": { "exec": [], "network": ["${values.baseUrl}"], "files": [] },
+    "secrets": ["KIMBISEO_JIRA_USER", "KIMBISEO_JIRA_TOKEN"],
+    "presets": {}
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "states": {
+    "backlog": "To Do",
+    "ready": "To Do",
+    "running": "In Progress",
+    "waiting": null,
+    "held": null,
+    "done": "Done"
+  },
+  "assignableStatuses": ["To Do", "Backlog", "Open", "Selected for Development"],
+  "priorities": { "Highest": 900, "High": 700, "Medium": 500, "Low": 300, "Lowest": 100 },
+  "defaultPriority": 500,
+  "cancelledResolutions": ["Won't Do", "Won't Fix", "Duplicate", "Cannot Reproduce", "Declined", "Cancelled"]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@kimbiseo-packs/content-policy",
+  "version": "0.1.0",
+  "description": "DRAFT pack: refuses, asks about or masks content in external writes by rules from a values file. The format follows packs.md and may change when the pack loader lands.",
+  "license": "Apache-2.0",
+  "kimbiseo": {
+    "kind": "pack",
+    "id": "content-policy",
+    "apiVersion": "1.0",
+    "requires": { "slots": ["policy"] },
+    "provides": { "plugins": ["@kimbiseo/policy-content"], "settings": ["plugins.json"] },
+    "configSchema": "config.schema.json",
+    "permissions": { "exec": [], "network": [], "files": ["${values.rulesFile}"] },
+    "secrets": [],
+    "presets": {}
+  }
+}

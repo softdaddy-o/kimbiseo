@@ -1,0 +1,188 @@
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { PolicyPlugin, PolicyResult } from '@kimbiseo/contracts';
+import { PolicyResultSchema } from '@kimbiseo/contracts';
+import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
+
+const rule = (over: Record<string, unknown>) => ({ id: 'r1', match: { kind: 'text', value: 'banned' }, action: 'deny', ...over });
+const rulesOf = (...rules: Array<Record<string, unknown>>) => ({ schemaVersion: 1, rules });
+
+async function load(options: Record<string, unknown>) {
+  const registry = await createTestRegistry({ plugins: [{ id: 'content', package: '@kimbiseo/policy-content', options }] });
+  return { registry, failures: registry.failures, plugin: registry.policies.get('content') as PolicyPlugin };
+}
+const check = async (p: PolicyPlugin, payload: unknown): Promise<PolicyResult> => PolicyResultSchema.parse(await p.check({ kind: 'tracker.write', payload }, { actor: 'tracker:test' }));
+
+describe('policy-content through the registry', () => {
+  it('loads as a policy plugin that decides tracker.write and treats it as irreversible', async () => {
+    const { registry, failures } = await load({ rules: rulesOf(rule({})) });
+    expect(failures).toEqual([]);
+    expect(registry.policies.list()).toEqual([{ id: 'content', capabilities: { actions: ['tracker.write'], irreversible: ['tracker.write'] } }]);
+  });
+
+  it('passes the policy contract suite', async () => {
+    const { registry } = await load({ rules: rulesOf(rule({})) });
+    const results = await runConformance(registry, 'content');
+    expect(results.length).toBeGreaterThanOrEqual(4);
+    expect(results.filter((r) => r.status !== 'pass')).toEqual([]);
+  });
+
+  it('with no rules at all, everything is allowed unchanged', async () => {
+    const { plugin } = await load({});
+    expect(await check(plugin, { summary: 'anything banned', text: 'x' })).toMatchObject({ verdict: 'allow' });
+  });
+});
+
+// ---- one test per row of the decision table ---------------------------------------------------------------------
+
+describe('what a rule matches', () => {
+  type Row = [name: string, rule: Record<string, unknown>, payload: Record<string, unknown>, hit: boolean];
+  const rows: Row[] = [
+    ['text: anywhere in the word', rule({}), { text: 'a-unbannedly-b' }, true],
+    ['text: case does not matter by default', rule({}), { text: 'BANNED' }, true],
+    ['text: case matters when asked', rule({ caseInsensitive: false }), { text: 'BANNED' }, false],
+    ['text: special characters are plain text', rule({ match: { kind: 'text', value: 'a.b(c' } }), { text: 'xa.b(cx' }, true],
+    ['text: a dot is not a wildcard', rule({ match: { kind: 'text', value: 'a.b' } }), { text: 'axb' }, false],
+    ['word: a whole word', rule({ match: { kind: 'word', value: 'banned' } }), { text: 'this is banned.' }, true],
+    ['word: not inside another word', rule({ match: { kind: 'word', value: 'banned' } }), { text: 'unbannedly' }, false],
+    ['word: next to an underscore is not whole', rule({ match: { kind: 'word', value: 'banned' } }), { text: 'is_banned' }, false],
+    ['word: next to a dash is whole', rule({ match: { kind: 'word', value: 'banned' } }), { text: 'x-banned-y' }, true],
+    ['regex: a pattern', rule({ match: { kind: 'regex', value: 'secret-\\d+' } }), { text: 'see secret-42 now' }, true],
+    ['regex: no match', rule({ match: { kind: 'regex', value: 'secret-\\d+' } }), { text: 'secret-x' }, false],
+    ['regex: its own flags', rule({ match: { kind: 'regex', value: '^start', flags: 'm' } }), { text: 'one\nstart here' }, true],
+    ['fields: a listed field', rule({ fields: ['text'] }), { text: 'banned', summary: 'ok' }, true],
+    ['fields: a field that is not listed is not looked at', rule({ fields: ['text'] }), { summary: 'banned', text: 'ok' }, false],
+    ['default fields: summary', rule({}), { summary: 'banned' }, true],
+    ['default fields: mapped', rule({}), { mapped: 'banned' }, true],
+    ['routing fields are not content', rule({}), { tracker: 'banned', externalId: 'banned', field: 'banned', text: 'ok' }, false],
+    ['a field that is not text is ignored', rule({}), { text: 42, summary: null }, false],
+    ['a payload that is not an object is allowed', rule({}), 'banned', false],
+  ];
+  for (const [name, r, payload, hit] of rows) {
+    it(`${name} -> ${hit ? 'matches' : 'no match'}`, async () => {
+      const { plugin } = await load({ rules: rulesOf(r) });
+      const out = await check(plugin, payload);
+      expect(out.verdict === 'deny').toBe(hit);
+    });
+  }
+});
+
+describe('what a rule does', () => {
+  it('deny: the verdict is deny and there is no rewrite', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ action: 'deny' })) });
+    const out = await check(plugin, { text: 'banned' });
+    expect(out).toMatchObject({ verdict: 'deny' });
+    expect(out.rewrite).toBeUndefined();
+  });
+
+  it('ask: the verdict is ask with a key', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ action: 'ask' })) });
+    expect(await check(plugin, { text: 'banned' })).toMatchObject({ verdict: 'ask', key: 'content:r1/text' });
+  });
+
+  it('mask: allowed with every match replaced, other fields and text kept', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ action: 'mask', replacement: '[x]' })) });
+    const out = await check(plugin, { tracker: 't', field: 'comment:1', text: 'a banned and BANNED b', summary: 'clean' });
+    expect(out).toMatchObject({ verdict: 'allow', rewrite: { tracker: 't', field: 'comment:1', text: 'a [x] and [x] b', summary: 'clean' } });
+  });
+
+  it('mask: a payload without a match gets no rewrite', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ action: 'mask' })) });
+    const out = await check(plugin, { text: 'fine' });
+    expect(out.rewrite).toBeUndefined();
+  });
+
+  it('mask: the replacement is used literally (a dollar sign is not a group reference)', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ action: 'mask', replacement: '$&$1' })) });
+    expect((await check(plugin, { text: 'banned' })).rewrite).toMatchObject({ text: '$&$1' });
+  });
+
+  it('the strictest rule wins: deny over ask over mask', async () => {
+    const mask = rule({ id: 'm', match: { kind: 'text', value: 'mm' }, action: 'mask' });
+    const ask = rule({ id: 'a', match: { kind: 'text', value: 'aa' }, action: 'ask' });
+    const deny = rule({ id: 'd', match: { kind: 'text', value: 'dd' }, action: 'deny' });
+    const { plugin } = await load({ rules: rulesOf(mask, ask, deny) });
+    expect((await check(plugin, { text: 'mm' })).verdict).toBe('allow');
+    expect((await check(plugin, { text: 'mm aa' })).verdict).toBe('ask');
+    expect((await check(plugin, { text: 'mm aa dd' })).verdict).toBe('deny');
+    expect((await check(plugin, { text: 'dd' })).verdict).toBe('deny');
+  });
+
+  it('names the rule and the field in the reason and never the matched text', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ id: 'no-secret', match: { kind: 'text', value: 'hunter2' } })) });
+    const out = await check(plugin, { text: 'my password is hunter2' });
+    expect(out.reason).toBe('content rule: no-secret in text');
+    expect(JSON.stringify(out)).not.toContain('hunter2');
+  });
+
+  it('gives the same answer for the same input', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ action: 'mask' })) });
+    expect(await check(plugin, { text: 'banned' })).toEqual(await check(plugin, { text: 'banned' }));
+  });
+});
+
+// ---- the values file ----------------------------------------------------------------------------------------
+
+describe('the rules file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kb-content-'));
+  const write = (name: string, content: unknown): string => {
+    const file = join(dir, name);
+    writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content));
+    return file;
+  };
+
+  it('is read from a path', async () => {
+    const { plugin, failures } = await load({ rulesFile: write('ok.json', rulesOf(rule({}))) });
+    expect(failures).toEqual([]);
+    expect((await check(plugin, { text: 'banned' })).verdict).toBe('deny');
+  });
+
+  const bad: Array<[string, Record<string, unknown>]> = [
+    ['a newer format version', { rules: { schemaVersion: 2, rules: [] } }],
+    ['no version', { rules: { rules: [] } }],
+    ['a rule without an action', { rules: rulesOf({ id: 'x', match: { kind: 'text', value: 'a' } }) }],
+    ['an unknown match kind', { rules: rulesOf(rule({ match: { kind: 'magic', value: 'a' } })) }],
+    ['a regular expression that does not compile', { rules: rulesOf(rule({ match: { kind: 'regex', value: '(' } })) }],
+    ['a regular expression flag that is not allowed', { rules: rulesOf(rule({ match: { kind: 'regex', value: 'a', flags: 'g' } })) }],
+    ['two rules with one id', { rules: rulesOf(rule({}), rule({})) }],
+    ['both rules and a file', { rules: rulesOf(), rulesFile: 'x.json' }],
+    ['a file that does not exist', { rulesFile: join(dir, 'missing.json') }],
+  ];
+  for (const [name, options] of bad) {
+    it(`refuses ${name}, so the plugin does not load (and writes are not silently unprotected by half a file)`, async () => {
+      expect((await load(options)).failures.length).toBe(1);
+    });
+  }
+
+  it('a failure does not print the rules', async () => {
+    const { failures } = await load({ rules: rulesOf(rule({ match: { kind: 'regex', value: '(hunter2' } })) });
+    expect(failures[0]?.message ?? '').not.toContain('hunter2');
+  });
+});
+
+describe('the content-policy pack draft', () => {
+  const pack = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../../../packs/content-policy/${name}`, import.meta.url), 'utf8'));
+
+  it('its example rules load through the plugin', async () => {
+    const { plugin, failures } = await load({ rules: pack('rules.example.json') });
+    expect(failures).toEqual([]);
+    expect((await check(plugin, { text: 'use example-private-tool here' })).verdict).toBe('deny');
+    expect((await check(plugin, { text: 'see drive-path:abc/def please' })).rewrite).toMatchObject({ text: 'see [path] please' });
+    expect((await check(plugin, { text: 'Example Confidential note' })).verdict).toBe('ask');
+  });
+
+  it('declares itself as a pack with the plugin it needs, and every file it names exists in the folder', () => {
+    const pkg = pack('package.json') as { kimbiseo: { kind: string; id: string; apiVersion: string; requires: { slots: string[] }; provides: { plugins: string[]; settings: string[] }; configSchema: string; secrets: string[] } };
+    expect(pkg.kimbiseo).toMatchObject({ kind: 'pack', id: 'content-policy', apiVersion: '1.0', requires: { slots: ['policy'] }, secrets: [] });
+    expect(pkg.kimbiseo.provides.plugins).toEqual(['@kimbiseo/policy-content']);
+    for (const f of [pkg.kimbiseo.configSchema, ...pkg.kimbiseo.provides.settings, 'values.example.json', 'rules.schema.json']) expect(() => pack(f)).not.toThrow();
+  });
+
+  it('the values example and the rules schema carry the format version this plugin reads', () => {
+    expect((pack('values.example.json') as { schemaVersion: number }).schemaVersion).toBe(1);
+    expect((pack('rules.schema.json') as { properties: { schemaVersion: { const: number } } }).properties.schemaVersion.const).toBe(1);
+    expect((pack('rules.example.json') as { schemaVersion: number }).schemaVersion).toBe(1);
+  });
+});

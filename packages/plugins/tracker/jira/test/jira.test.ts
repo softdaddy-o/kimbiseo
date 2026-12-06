@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { MappedTaskState, RemoteIssue, TrackerPlugin } from '@kimbiseo/contracts';
 import { RemoteViewSchema } from '@kimbiseo/contracts';
@@ -402,5 +403,31 @@ describe('ADF text', () => {
     expect(adfToText(jiraDoc('x'))).toBe('x');
     expect(adfToText(null)).toBe('');
     expect(adfToText({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'mention', attrs: { text: '@Ann' } }, { type: 'text', text: ' hi ' }, { type: 'inlineCard', attrs: { url: 'https://example.com/x' } }] }] })).toBe('@Ann hi https://example.com/x');
+  });
+});
+
+describe('the jira pack draft', () => {
+  const pack = (name: string): unknown => JSON.parse(readFileSync(new URL(`../../../../../packs/jira/${name}`, import.meta.url), 'utf8'));
+
+  it('its mapping preset is the table the plugin ships with (one table, two places, pinned together)', async () => {
+    const { DEFAULT_MAPPING, resolveMapping } = await import('@kimbiseo/tracker-jira');
+    expect(pack('mapping.json')).toEqual(DEFAULT_MAPPING);
+    expect(resolveMapping(pack('mapping.json'))).toEqual(DEFAULT_MAPPING);
+  });
+
+  it('its values example builds settings the plugin accepts, with the account as variable names only', async () => {
+    const { OptionsSchema } = await import('@kimbiseo/tracker-jira');
+    const v = pack('values.example.json') as { schemaVersion: number; baseUrl: string; userEnv: string; tokenEnv: string; write: boolean };
+    expect(v.schemaVersion).toBe(1);
+    const options = OptionsSchema.parse({ baseUrl: v.baseUrl, auth: { type: 'basic', userEnv: v.userEnv, tokenEnv: v.tokenEnv }, write: v.write, mapping: pack('mapping.json') });
+    expect(options.write).toBe(false);
+    expect(JSON.stringify(v)).not.toMatch(/token["']?\s*:\s*["'][^"']{20,}/i);
+  });
+
+  it('declares itself as a pack with the plugin it needs, and every file it names exists in the folder', () => {
+    const pkg = pack('package.json') as { kimbiseo: { kind: string; id: string; apiVersion: string; requires: { slots: string[] }; provides: { plugins: string[]; settings: string[] }; configSchema: string } };
+    expect(pkg.kimbiseo).toMatchObject({ kind: 'pack', id: 'jira', apiVersion: '1.0', requires: { slots: ['tracker'] } });
+    expect(pkg.kimbiseo.provides.plugins).toEqual(['@kimbiseo/tracker-jira']);
+    for (const f of [pkg.kimbiseo.configSchema, ...pkg.kimbiseo.provides.settings, 'values.example.json']) expect(() => pack(f)).not.toThrow();
   });
 });

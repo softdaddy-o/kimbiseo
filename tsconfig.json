@@ -78,6 +78,9 @@
     },
     {
       "path": "./packages/plugins/tracker/jira"
+    },
+    {
+      "path": "./packages/plugins/policy/content"
     }
   ]
 }

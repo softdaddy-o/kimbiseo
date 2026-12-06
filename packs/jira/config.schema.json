@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "jira pack values",
+  "type": "object",
+  "required": ["schemaVersion", "baseUrl", "userEnv", "tokenEnv"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "integer", "const": 1 },
+    "baseUrl": { "type": "string", "format": "uri", "description": "The address of the Jira site (http or https, no credentials in it)." },
+    "userEnv": { "type": "string", "minLength": 1, "description": "Name of the environment variable that holds the account e-mail." },
+    "tokenEnv": { "type": "string", "minLength": 1, "description": "Name of the environment variable that holds the API token." },
+    "write": { "type": "boolean", "default": false, "description": "Whether KimBiseo may write status, comments and the link mark. Off until you turn it on." }
+  }
+}

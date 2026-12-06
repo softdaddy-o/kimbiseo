@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "baseUrl": "https://jira.example.com",
+  "userEnv": "KIMBISEO_JIRA_USER",
+  "tokenEnv": "KIMBISEO_JIRA_TOKEN",
+  "write": false
+}

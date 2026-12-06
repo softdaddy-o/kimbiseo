@@ -1,0 +1,146 @@
+import { readFileSync } from 'node:fs';
+import { z } from 'zod';
+import type { PluginContext, PolicyAction, PolicyPlugin, PolicyPluginModule, PolicyResult } from '@kimbiseo/contracts';
+
+// The general content rule engine behind the `content-policy` pack. The engine knows no banned word: the rules are data
+// (a values file, or the `rules` option), and what a rule matches never appears in a reason, an event or an error.
+
+/** The version of the rules file format. A file with a higher version is refused; there are no older versions yet. */
+export const RULES_SCHEMA_VERSION = 1;
+
+/** The action kinds this plugin decides. Both an external write is not undone by a later correction, so a plugin error asks. */
+export const ACTIONS = ['tracker.write'] as const;
+
+/** The payload fields of a `tracker.write` that carry content. The others (`tracker`, `externalId`, `field`) only say where it goes. */
+export const CONTENT_FIELDS = ['summary', 'text', 'mapped'] as const;
+
+export const MatchSchema = z.discriminatedUnion('kind', [
+  /** The text appears anywhere. */
+  z.object({ kind: z.literal('text'), value: z.string().min(1).max(200) }),
+  /** The text appears as a whole word (letters, digits and underscore do not touch it). */
+  z.object({ kind: z.literal('word'), value: z.string().min(1).max(200) }),
+  /** A regular expression (flags `i`, `m`, `s`, `u` only). */
+  z.object({ kind: z.literal('regex'), value: z.string().min(1).max(200), flags: z.string().regex(/^[imsu]*$/).default('') }),
+]);
+
+export const RuleSchema = z.object({
+  /** Named in reasons and events instead of the matched text. */
+  id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/),
+  match: MatchSchema,
+  caseInsensitive: z.boolean().default(true),
+  /** The payload fields the rule looks at; default: every content field. */
+  fields: z.array(z.string().min(1)).min(1).optional(),
+  /** `deny`: the field is not written. `ask`: held until the user answers. `mask`: written with the match replaced. */
+  action: z.enum(['deny', 'ask', 'mask']),
+  /** What a match is replaced with (`mask` only). */
+  replacement: z.string().max(200).default('[removed]'),
+});
+export type Rule = z.output<typeof RuleSchema>;
+
+export const RulesFileSchema = z.object({
+  schemaVersion: z.number().int(),
+  rules: z.array(RuleSchema).default([]),
+});
+export type RulesFile = z.output<typeof RulesFileSchema>;
+
+export const OptionsSchema = z
+  .object({
+    /** The rules themselves (a values file's content). */
+    rules: z.unknown().optional(),
+    /** Or a path to a rules file. Giving both is an error. */
+    rulesFile: z.string().min(1).optional(),
+  })
+  .refine((o) => !(o.rules !== undefined && o.rulesFile !== undefined), 'give rules or rulesFile, not both');
+
+/** Parses a rules file's content: checks the version first, so a newer file is refused whole and not half understood. */
+export function parseRules(input: unknown): RulesFile {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('the rules must be an object');
+  const v = (input as { schemaVersion?: unknown }).schemaVersion;
+  if (typeof v !== 'number') throw new Error('the rules have no schemaVersion');
+  if (v > RULES_SCHEMA_VERSION) throw new Error(`the rules have schemaVersion ${v}; this plugin reads up to ${RULES_SCHEMA_VERSION}`);
+  const parsed = RulesFileSchema.parse({ ...(input as object), schemaVersion: RULES_SCHEMA_VERSION });
+  const ids = parsed.rules.map((r) => r.id);
+  const dup = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (dup) throw new Error(`two rules have the id ${dup}`);
+  return parsed;
+}
+
+const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The compiled form of a rule: one global regular expression. Throws for a pattern that does not compile. */
+export function compile(rule: Rule): RegExp {
+  const flags = new Set(['g', ...(rule.match.kind === 'regex' ? rule.match.flags.split('') : [])]);
+  if (rule.caseInsensitive) flags.add('i');
+  let source: string;
+  if (rule.match.kind === 'text') source = escape(rule.match.value);
+  else if (rule.match.kind === 'word') source = `(?<![\\p{L}\\p{N}_])${escape(rule.match.value)}(?![\\p{L}\\p{N}_])`;
+  else source = rule.match.value;
+  if (rule.match.kind !== 'regex') flags.add('u');
+  try {
+    return new RegExp(source, [...flags].join(''));
+  } catch {
+    // The engine's own message quotes the pattern, and a pattern is exactly what must not leak.
+    throw new Error(`rule ${rule.id}: the pattern does not compile`);
+  }
+}
+
+/** A field value is looked at up to this length, so a huge text cannot hold a regular expression for long. */
+const MAX_SCAN = 100_000;
+
+type Hit = { rule: Rule; field: string };
+
+/** What the rules say about one payload: the matching rules, and the payload with the `mask` matches replaced. */
+export function evaluate(rules: Array<{ rule: Rule; re: RegExp }>, payload: unknown): { hits: Hit[]; masked: Record<string, unknown> | null } {
+  const obj = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
+  if (!obj) return { hits: [], masked: null };
+  const hits: Hit[] = [];
+  const masked: Record<string, unknown> = { ...obj };
+  let changed = false;
+  for (const { rule, re } of rules) {
+    const fields = rule.fields ?? CONTENT_FIELDS;
+    for (const field of fields) {
+      const value = obj[field];
+      if (typeof value !== 'string') continue;
+      re.lastIndex = 0;
+      if (!re.test(value.slice(0, MAX_SCAN))) continue;
+      hits.push({ rule, field });
+      if (rule.action === 'mask') {
+        const now = masked[field];
+        if (typeof now === 'string') {
+          re.lastIndex = 0;
+          masked[field] = now.replace(re, () => rule.replacement);
+          changed = true;
+        }
+      }
+    }
+  }
+  return { hits, masked: changed ? masked : null };
+}
+
+const describe = (hits: Hit[]): string => hits.map((h) => `${h.rule.id} in ${h.field}`).join(', ');
+
+export function create(ctx: PluginContext): PolicyPlugin {
+  const o = OptionsSchema.parse(ctx.options);
+  const source = o.rulesFile !== undefined ? JSON.parse(readFileSync(o.rulesFile, 'utf8')) : (o.rules ?? { schemaVersion: RULES_SCHEMA_VERSION, rules: [] });
+  const compiled = parseRules(source).rules.map((rule) => ({ rule, re: compile(rule) }));
+
+  return {
+    actions: [...ACTIONS],
+    irreversible: [...ACTIONS],
+    async check(action: PolicyAction): Promise<PolicyResult> {
+      const { hits, masked } = evaluate(compiled, action.payload);
+      const denies = hits.filter((h) => h.rule.action === 'deny');
+      if (denies.length) return { verdict: 'deny', reason: `content rule: ${describe(denies)}` };
+      const asks = hits.filter((h) => h.rule.action === 'ask');
+      if (asks.length) return { verdict: 'ask', reason: `content rule: ${describe(asks)}`, key: `content:${asks.map((h) => `${h.rule.id}/${h.field}`).join(',')}` };
+      if (masked) return { verdict: 'allow', reason: `masked by content rule: ${describe(hits)}`, rewrite: masked };
+      return { verdict: 'allow', reason: 'no content rule matched' };
+    },
+  };
+}
+
+export const manifest: PolicyPluginModule['manifest'] = {
+  slot: 'policy',
+  apiVersion: '1.0.0',
+  capabilities: { actions: [...ACTIONS], irreversible: [...ACTIONS] },
+};

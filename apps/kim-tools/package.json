@@ -33,8 +33,10 @@
   "devDependencies": {
     "@kimbiseo/ledger": "*",
     "@kimbiseo/policy": "*",
+    "@kimbiseo/policy-content": "*",
     "@kimbiseo/sdk": "*",
     "@kimbiseo/tracker": "*",
-    "@kimbiseo/tracker-fake": "*"
+    "@kimbiseo/tracker-fake": "*",
+    "@kimbiseo/tracker-jira": "*"
   }
 }
