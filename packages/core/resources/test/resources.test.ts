@@ -251,6 +251,16 @@ describe('observation: availability and busyReason (4.15.3)', () => {
     expect((await b.c.resources({}))[0]).toMatchObject({ present: false, available: null, observedAt: b.at(0), held: 1 });
   });
 
+  it('a sweep refreshes the observation of a resource that is only held', async () => {
+    const b = await make();
+    await sync(b, def('editor'));
+    await ask(b, 'a', 'editor');
+    expect((await b.c.resources({}))[0]?.present).toBe(true);
+    b.world.obs.set('editor', { present: false });
+    await b.c.sweep({});
+    expect((await b.c.resources({}))[0]?.present).toBe(false);
+  });
+
   it('an observation that fails does not stop work and leaves a trace', async () => {
     const b = await make();
     await sync(b, def('editor'));

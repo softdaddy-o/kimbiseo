@@ -1,0 +1,21 @@
+{
+  "name": "@kimbiseo-packs/p4",
+  "version": "0.1.0",
+  "description": "P4 workspaces (a new pending change list per task), change list state as signals, and a general submission-scope rule",
+  "license": "Apache-2.0",
+  "kimbiseo": {
+    "kind": "pack",
+    "id": "p4",
+    "apiVersion": "1.0",
+    "requires": { "core": ">=1.0 <2", "slots": ["workspace", "policy"] },
+    "provides": {
+      "plugins": ["workspace-p4"],
+      "workspaces": ["workspaces/*.json"],
+      "policies": ["policies/*.json"],
+      "signals": ["signals/*.json"]
+    },
+    "configSchema": "config.schema.json",
+    "permissions": { "exec": ["p4"], "network": [], "files": [] },
+    "secrets": ["P4_PASSWORD"]
+  }
+}

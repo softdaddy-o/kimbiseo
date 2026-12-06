@@ -359,7 +359,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       }
 
       // 4. Grant what the cleanup freed.
-      const g = await grantPassInner();
+      const g = await grantPassInner(undefined, true);
       report.granted = g.granted;
       report.observeFailures += g.observeFailures;
       return report;
@@ -367,11 +367,12 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   }
 
   // `sweep` already holds the serial slot, so it runs the pass body directly (`grantPass` would wait behind itself).
-  async function grantPassInner(only?: string[]): Promise<{ granted: number; observeFailures: number }> {
+  async function grantPassInner(only?: string[], alsoHeld = false): Promise<{ granted: number; observeFailures: number }> {
     let granted = 0;
     let observeFailures = 0;
-    const waiting = await storage.transaction((tx) => tx.find('leases', { where: { state: 'requested' } }));
-    for (const resourceId of [...new Set(waiting.map((l) => l.resourceId as string))].filter((id) => !only || only.includes(id))) {
+    // A sweep also looks at resources that are only held, so what `resources` shows stays current.
+    const live = await storage.transaction((tx) => tx.find('leases', { where: { state: alsoHeld ? { in: ['requested', 'granted'] } : 'requested' } }));
+    for (const resourceId of [...new Set(live.map((l) => l.resourceId as string))].filter((id) => !only || only.includes(id))) {
       const r = await grantResource(resourceId);
       granted += r.granted;
       observeFailures += r.observeFailures;

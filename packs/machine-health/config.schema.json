@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["machine", "paths"],
+  "properties": {
+    "machine": { "type": "string", "minLength": 1 },
+    "paths": { "type": "string", "minLength": 1, "description": "Folders whose disk is measured, separated by commas (one figure per distinct disk)." },
+    "cron": { "type": "string", "default": "*/5 * * * *" },
+    "memoryFreeWarnPct": { "type": "number", "minimum": 0, "maximum": 100, "default": 15 },
+    "memoryFreeCriticalPct": { "type": "number", "minimum": 0, "maximum": 100, "default": 5 },
+    "diskFreeWarnPct": { "type": "number", "minimum": 0, "maximum": 100, "default": 15 },
+    "diskFreeCriticalPct": { "type": "number", "minimum": 0, "maximum": 100, "default": 5 }
+  }
+}

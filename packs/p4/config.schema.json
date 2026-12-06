@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["machine", "server", "client", "pathClasses", "submitClasses"],
+  "properties": {
+    "machine": { "type": "string", "minLength": 1, "description": "Machine id whose workspace this is (the key of machines.json)." },
+    "server": { "type": "string", "minLength": 1, "description": "Server address of the version control system. A value, never part of the public pack." },
+    "client": { "type": "string", "minLength": 1, "description": "Workspace (client) name on that machine." },
+    "pathClasses": {
+      "type": "array",
+      "description": "Path classification table: the first pattern that matches a changed path gives its class. The table is private; the public pack only defines how it is used.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pattern", "class"],
+        "properties": { "pattern": { "type": "string", "minLength": 1 }, "class": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "submitClasses": { "type": "array", "items": { "type": "string" }, "description": "Classes a session may submit by itself. A change that touches any other class is not submitted by a session." },
+    "unclassified": { "type": "string", "enum": ["deny", "ask"], "default": "deny", "description": "What to do with a path no pattern matches." },
+    "checkCommand": { "type": "string", "default": "", "description": "Command that checks a change list is ready (shelved, resolved, not yet submitted). Empty means no check." }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "submission-scope",
+  "description": "A session submits a change list by itself only when every changed path is in an allowed class, the change list is its own, and the checks and the independent review passed. Anything else is left for the person to submit.",
+  "appliesTo": { "action": "vcs.submit" },
+  "classify": { "table": "${values.pathClasses}", "unclassified": "${values.unclassified}" },
+  "allow": {
+    "classes": "${values.submitClasses}",
+    "ownChangeListOnly": true,
+    "requireChecksPassed": true,
+    "requireIndependentReview": true
+  },
+  "otherwise": "deny"
+}

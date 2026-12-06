@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["machine"],
+  "properties": {
+    "machine": { "type": "string", "minLength": 1, "description": "Machine id of the PC to protect (the key of machines.json)." },
+    "idleSeconds": { "type": "integer", "minimum": 1, "default": 300, "description": "The PC counts as in use until the user has been idle this long." },
+    "plugin": { "type": "string", "default": "presence", "description": "Kind of the resource plugin that reads input idleness on that machine. The pack ships none: the reading is an environment decision (core 4.15.3)." }
+  }
+}

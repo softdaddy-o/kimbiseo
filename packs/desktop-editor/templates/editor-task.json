@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "id": "editor-task",
+  "description": "A task that needs the editor of one machine. Draft: the template format is fixed by the pack installer.",
+  "needs": [{ "kind": "desktop-editor", "mode": "exclusive" }]
+}

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["resultDir", "jobs", "project"],
+  "properties": {
+    "resultDir": { "type": "string", "minLength": 1, "description": "Folder where the CI side drops one JSON result file per finished job run." },
+    "jobs": { "type": "string", "minLength": 1, "description": "Job names to route, separated by commas. Names are values: this pack never lists a real job." },
+    "project": { "type": "string", "minLength": 1, "description": "Project id the created tasks belong to." },
+    "ciAddress": { "type": "string", "default": "", "description": "Address of the CI system, used only to build the link in the task text." },
+    "stateFile": { "type": "string", "default": "ci-routing.state.json", "description": "Where the routed builds are remembered, so a failure becomes one task only." },
+    "cron": { "type": "string", "default": "*/10 * * * *" },
+    "priority": { "type": "integer", "default": 2 }
+  }
+}

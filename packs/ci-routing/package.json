@@ -1,0 +1,18 @@
+{
+  "name": "@kimbiseo-packs/ci-routing",
+  "version": "0.1.0",
+  "description": "Turns failed CI jobs and test result files into tasks",
+  "license": "Apache-2.0",
+  "kimbiseo": {
+    "kind": "pack",
+    "id": "ci-routing",
+    "apiVersion": "1.0",
+    "requires": { "core": ">=1.0 <2", "slots": [] },
+    "provides": {
+      "schedules": ["schedules/*.json"]
+    },
+    "configSchema": "config.schema.json",
+    "permissions": { "exec": ["node", "kim"], "network": [], "files": [] },
+    "secrets": []
+  }
+}

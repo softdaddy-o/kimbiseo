@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "changelists",
+  "description": "State of change lists as external signals: pending, shelved, submitted by someone else. The workspace plugin reports it; nothing here changes it.",
+  "source": "workspace-p4",
+  "signals": [
+    { "name": "vcs.changelist.pending", "kind": "external" },
+    { "name": "vcs.changelist.shelved", "kind": "external" },
+    { "name": "vcs.changelist.submitted", "kind": "external" }
+  ]
+}

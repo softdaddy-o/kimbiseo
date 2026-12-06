@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["machine", "processName"],
+  "properties": {
+    "machine": { "type": "string", "minLength": 1, "description": "Machine id of the PC that runs the editor." },
+    "processName": { "type": "string", "minLength": 1, "description": "Executable name of the editor, for example the file name of its main program." },
+    "projectPath": { "type": "string", "default": "", "description": "Project the editor opens. Goes into the connection details of a lease." },
+    "toolPortMin": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 4100 },
+    "toolPortMax": { "type": "integer", "minimum": 1024, "maximum": 65535, "default": 4199 }
+  }
+}

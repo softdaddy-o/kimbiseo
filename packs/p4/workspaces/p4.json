@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "p4",
+  "description": "Default workspace of a project on one machine: a new pending change list for the task, never added to another person's change list.",
+  "machine": "${values.machine}",
+  "plugin": "workspace-p4",
+  "options": { "server": "${values.server}", "client": "${values.client}", "changeList": "new-pending" }
+}

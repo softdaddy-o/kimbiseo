@@ -1,0 +1,19 @@
+{
+  "name": "@kimbiseo-packs/desktop-presence",
+  "version": "0.1.0",
+  "description": "Marks the resources of a PC as unavailable while its user is at the keyboard",
+  "license": "Apache-2.0",
+  "kimbiseo": {
+    "kind": "pack",
+    "id": "desktop-presence",
+    "apiVersion": "1.0",
+    "requires": { "core": ">=1.0 <2", "slots": ["resource"] },
+    "provides": {
+      "plugins": [],
+      "resources": ["resources.d/*.json"]
+    },
+    "configSchema": "config.schema.json",
+    "permissions": { "exec": [], "network": [], "files": [] },
+    "secrets": []
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "editor-${values.machine}",
+  "plugin": "process",
+  "kind": "desktop-editor",
+  "machine": "${values.machine}",
+  "match": { "name": "${values.processName}" },
+  "capacity": 1,
+  "userProtected": true,
+  "gatedBy": ["presence-${values.machine}"],
+  "options": { "projectPath": "${values.projectPath}", "toolPortMin": "${values.toolPortMin}", "toolPortMax": "${values.toolPortMax}" }
+}
