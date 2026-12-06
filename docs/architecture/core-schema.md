@@ -309,6 +309,7 @@ Boundary (NOD 11, provisional rule): pure utilities may be reused, and decision 
 
 - Failure scenarios from earlier operation are generalized into "problem" and "acceptance scenario" statements. For each, the design has a mechanism that prevents it, and the scenario is part of the success definition of a milestone ([roadmap.md](roadmap.md)). No decision policy of the previous system was adopted (NOD 11).
 - Tests run deterministically with `storage-memory`, a fake clock and a fake provider CLI.
+- Token and account category (M3): (1) a full account window is never reserved against, and several reservations in one round never pass the remaining budget; (2) a measurement that is missing, stale or past its reset never blocks work (fail-open only for what cannot be measured), and a failing usage reader never stops a run; (3) a refused reservation is decided again when the budget changes, so a task is not locked out by an old refusal; (4) the same measurement from a reader and from a person is one fact: the newest wins and an older one never overwrites it; (5) a model permission whose period has passed is refused before the run and after it; (6) the tokens of a finished run count against the window until the next measurement contains them. Tests: `packages/core/tokens/test` (the decision table, one row per case) and `usage-slot.test.ts`.
 
 ## 9. Sessions (short-lived runs) and the assistant role
 
