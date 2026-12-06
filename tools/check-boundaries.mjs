@@ -82,7 +82,7 @@ function* walk(dir) {
     if (entry === 'node_modules' || entry === 'dist') continue;
     const p = join(dir, entry);
     if (statSync(p).isDirectory()) yield* walk(p);
-    else if (/\.(ts|mts|js|mjs)$/.test(entry)) yield p;
+    else if (/\.(ts|mts|cts|js|mjs|cjs)$/.test(entry)) yield p;
   }
 }
 
@@ -175,12 +175,23 @@ for (const pkg of packages) {
       layerCheck(file, pkg, name, 'import');
     }
     if (!isTest) {
-      const shellOption = /\bshell\s*:(?!\s*false\b)/;
-      const execImport = /import\s*(?:type\s*)?\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*['"](?:node:)?child_process['"]/;
-      text.split('\n').forEach((line, i) => {
-        if (shellOption.test(line)) fail(file, 'no-shell', `line ${i + 1}: a shell option other than false`);
-        if (execImport.test(line)) fail(file, 'no-shell', `line ${i + 1}: exec/execSync run a shell; use runProgram`);
-      });
+      // Scanned over the whole text, so a statement that spans lines is found; the reported line is that of the match.
+      const EXEC = 'exec/execSync run a shell; use runProgram';
+      const cp = String.raw`['"](?:node:)?child_process['"]`;
+      const rules = [
+        [/\bshell\s*:(?!\s*false\b)/g, 'a shell option other than false'],
+        [new RegExp(String.raw`import\s*(?:type\s*)?\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*` + cp, 'g'), EXEC],
+        [new RegExp(String.raw`\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*=\s*(?:await\s+import|require)\(\s*` + cp, 'g'), EXEC],
+        [new RegExp(String.raw`(?:require|import)\(\s*` + cp + String.raw`\s*\)\s*\.exec(?:Sync)?\b`, 'g'), EXEC],
+        [/\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*['"](?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh|sh|bash)['"]/g, 'a shell program started by name; use runProgram with the real program'],
+      ];
+      // `import * as cp from 'node:child_process'` (or a default import), then `cp.exec(`.
+      const ns = new RegExp(String.raw`import\s+(?:\*\s+as\s+(\w+)|(\w+))\s+from\s*` + cp).exec(text);
+      const nsName = ns ? (ns[1] ?? ns[2]) : null;
+      if (nsName) rules.push([new RegExp(String.raw`\b` + nsName + String.raw`\.exec(?:Sync)?\s*\(`, 'g'), EXEC]);
+      for (const [re, why] of rules) {
+        for (const m of text.matchAll(re)) fail(file, 'no-shell', `line ${text.slice(0, m.index).split('\n').length}: ${why}`);
+      }
     }
     if (pkg.kind !== 'plugin' && !isTest) {
       text.split('\n').forEach((line, i) => {

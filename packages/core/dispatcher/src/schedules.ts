@@ -99,12 +99,34 @@ export function parseCron(expr: string): CronExpr {
   return { minute: f[0]!.set, hour: f[1]!.set, dom: f[2]!.set, month: f[3]!.set, dow, domRestricted: !f[2]!.star, dowRestricted: !f[4]!.star };
 }
 
-export function cronMatches(c: CronExpr, at: Date): boolean {
-  if (!c.minute.has(at.getMinutes()) || !c.hour.has(at.getHours()) || !c.month.has(at.getMonth() + 1)) return false;
-  const domOk = c.dom.has(at.getDate());
-  const dowOk = c.dow.has(at.getDay());
+function fieldsMatch(c: CronExpr, wall: Date): boolean {
+  // `wall` carries the local clock reading in its UTC fields.
+  if (!c.minute.has(wall.getUTCMinutes()) || !c.hour.has(wall.getUTCHours()) || !c.month.has(wall.getUTCMonth() + 1)) return false;
+  const domOk = c.dom.has(wall.getUTCDate());
+  const dowOk = c.dow.has(wall.getUTCDay());
   if (c.domRestricted && c.dowRestricted) return domOk || dowOk;
   return domOk && dowOk;
+}
+
+/**
+ * Whether the expression fires in the minute that contains `at` (local time of the server). Daylight-saving changes follow Vixie cron:
+ * a wall-clock time that happens twice (clocks go back) fires once, at its first occurrence; a wall-clock time that is skipped
+ * (clocks go forward) fires in the first minute after the change.
+ */
+export function cronMatches(c: CronExpr, at: Date): boolean {
+  const ms = Math.floor(at.getTime() / 60_000) * 60_000;
+  const o = new Date(ms).getTimezoneOffset();
+  if (fieldsMatch(c, new Date(ms - o * 60_000))) {
+    // The second occurrence of a repeated hour (or half hour): the offset grew by exactly the distance to the earlier reading.
+    for (const k of [60, 30]) if (o - new Date(ms - k * 60_000).getTimezoneOffset() === k) return false;
+    return true;
+  }
+  const before = new Date(ms - 60_000).getTimezoneOffset();
+  if (o < before) {
+    const wall = ms - o * 60_000;
+    for (let j = 1; j <= before - o; j++) if (fieldsMatch(c, new Date(wall - j * 60_000))) return true;
+  }
+  return false;
 }
 
 const MINUTE = 60_000;
