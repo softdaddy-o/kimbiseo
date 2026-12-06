@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Storage } from '@kimbiseo/contracts';
 import { AccountConfig, nullLogger, systemClock, tokensContract } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createTestStorage as createStorage, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createInprocTransport, createMemoryStorage, createTestStorage as createStorage, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createTokens, effectiveWindow, evaluateAccount, mergeVerdict } from '@kimbiseo/tokens';
 
 interface Step {
@@ -11,7 +11,7 @@ interface Step {
   advance?: number;
   reserve?: { key?: string; provider?: string; estimate: number; excludeAccounts?: string[]; model?: string; allowModels?: unknown[]; taskId?: string };
   release?: string;
-  record?: { account: string; input: number; output: number };
+  record?: { account: string; input: number; output: number; reservation?: string };
   expect?: { allow?: boolean; account?: string | null; reasonCode?: string; retryAt?: string | null };
 }
 interface Row {
@@ -23,8 +23,9 @@ interface Row {
 const table = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/decision-table.json', import.meta.url)), 'utf8')) as { start: string; rows: Row[] };
 
 let storage: Storage;
+let backend: 'pglite' | 'memory' = 'pglite';
 beforeEach(async () => {
-  storage = await createStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  storage = backend === 'memory' ? await createMemoryStorage() : await createStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
 });
 afterEach(() => storage.close());
 
@@ -42,7 +43,11 @@ async function boot(accounts: unknown[]) {
   return { c: client(tokensContract, transport), advance: (sec: number) => void (t += sec * 1000), now: () => new Date(t).toISOString() };
 }
 
-describe('the decision table (core 4.15.16)', () => {
+describe.each(['pglite', 'memory'] as const)('the decision table (core 4.15.16) on %s', (kind) => {
+  beforeEach(() => {
+    backend = kind;
+  });
+
   it('has at least one row for every row id D1 to D9', () => {
     const ids = new Set(table.rows.map((r) => r.row));
     for (let n = 1; n <= 9; n++) expect(ids.has(`D${n}`), `D${n}`).toBe(true);
@@ -61,7 +66,7 @@ describe('the decision table (core 4.15.16)', () => {
           expect(res.applied, `${at}: observe`).toBe(true);
         }
         if (s.record) {
-          await c.record({ commandId: `rec${++n}`, runId: `run${n}`, provider: 'p', model: 'm', account: s.record.account, usage: { input: s.record.input, cachedInput: 0, output: s.record.output } });
+          await c.record({ commandId: `rec${++n}`, runId: `run${n}`, provider: 'p', model: 'm', account: s.record.account, ...(s.record.reservation ? { reservationId: held.get(s.record.reservation) as string } : {}), usage: { input: s.record.input, cachedInput: 0, output: s.record.output } });
         }
         if (s.release) await c.release({ commandId: `rel${++n}`, reservationId: held.get(s.release) as string });
         if (s.reserve) {

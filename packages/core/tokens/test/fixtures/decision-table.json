@@ -188,6 +188,28 @@
       ]
     },
     {
+      "row": "D5", "name": "a command decided again after its reservation ended is refused when the budget is gone",
+      "accounts": [{ "id": "a", "provider": "p", "staleAfterSec": 100000, "reservationTtlSec": 60, "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 0 } },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": true } },
+        { "advance": 61 },
+        { "reserve": { "key": "k2", "estimate": 800 }, "expect": { "allow": true } },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } }
+      ]
+    },
+    {
+      "row": "D5", "name": "a settled reservation is replayed as it was and is not decided again",
+      "accounts": [{ "id": "a", "provider": "p", "staleAfterSec": 100000, "reservationTtlSec": 60, "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 0 } },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": true } },
+        { "record": { "account": "a", "input": 700, "output": 100, "reservation": "k1" } },
+        { "advance": 61 },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": true } }
+      ]
+    },
+    {
       "row": "D5", "name": "a permit whose reservation is still held is replayed as it was",
       "accounts": [{ "id": "a", "provider": "p", "staleAfterSec": 100000, "reservationTtlSec": 60, "windows": { "5h": { "capacityTokens": 1000 } } }],
       "steps": [

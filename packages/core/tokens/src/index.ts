@@ -246,7 +246,10 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
     const result = prev.result as { reservationId?: string | null };
     if (!result.reservationId) return undefined;
     const r = await tx.get('reservations', result.reservationId);
-    if (!r || r.state !== 'held' || (r.expiresAt !== null && Date.parse(r.expiresAt as string) <= now.getTime())) return undefined;
+    if (!r) return undefined;
+    // A settled reservation belongs to a run that finished: its tokens are recorded, so deciding again would count them twice.
+    if (r.state === 'settled') return prev.result;
+    if (r.state !== 'held' || (r.expiresAt !== null && Date.parse(r.expiresAt as string) <= now.getTime())) return undefined;
     return prev.result;
   }
 
