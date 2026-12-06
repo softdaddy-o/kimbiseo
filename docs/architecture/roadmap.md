@@ -229,14 +229,14 @@ Goal:
 
 Deliverables:
 - The `tracker` package (standard interface, link table, chat assignment with the intent record `tracker.assignments`, push, pull, feedback-loop prevention, conflicts, disconnection, core 4.10), the `tracker` slot zod schema (core 4.12), and a fake tracker plugin with the tracker contract test bundle (`conformance/tracker`)
-- The `policy` slot contract and its default behavior (core 4.15.4): the engine that asks the plugins and combines the answers (strictest wins, `rewrite` for writes only), the built-in irreversible patterns that block alone when no plugin can decide, the `policy.verdict` and `policy.fallback` events, the zod schema and the contract test bundle (`conformance/policy`)
+- The `policy` slot contract and its default behavior (core 4.15.4): the engine that asks the plugins and combines the answers (strictest wins, `rewrite` for writes only), the built-in irreversible patterns that block alone when no plugin can decide, the `policy.verdict`, `policy.fallback` and `policy.rewrite` events, the zod schema and the contract test bundle (`conformance/policy`)
 - A private adapter package outside the repository: display names, rollback switches, and one private tracker plugin for a local ledger (chat assignment, a link mark, a state projection table, comments and answer commands, periodic polling of linked issues; it uses only the write commands that system exposes). It depends only on the `contracts` package and is tested with a fake ledger of that system
 
 Success definition:
 - Chat assignment is atomic with respect to the linked system: a fault injection that stops the assignment after the intent record, after the mark and after the task is created is continued by the next synchronization round, or the mark is removed, with zero orphan marks.
 - Feedback test: with a fake plugin that keeps changing the external state, overwriting stops at 2 times per hour and a `conflict` alert is raised. If the plugin is turned off or fails, tasks keep running, the link becomes `lagging` after 10 minutes, and after recovery one projection catches up.
 - The fake tracker plugin and the private plugin both pass the tracker contract bundle. A plugin that declares `mark` without having it, or `conditionalMark` without `mark`, is refused at load.
-- Without a policy plugin a command that matches a built-in irreversible pattern is denied and every other action passes unchanged. A plugin that fails or times out sends an irreversible action to `ask` and lets other actions pass with only the built-in patterns blocked. A policy plugin passes the policy contract bundle.
+- Without a policy plugin a command that matches a built-in irreversible pattern is denied and every other action passes unchanged. A plugin that fails or times out sends an irreversible action to `ask` (a command that matches a built-in pattern is denied) and lets other actions pass with only the built-in patterns blocked. A policy plugin passes the policy contract bundle.
 
 Depends on: M0, M1. Parallel: M2, M3, M4.
 

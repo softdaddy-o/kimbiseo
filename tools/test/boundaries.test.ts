@@ -33,6 +33,30 @@ describe('import boundary check', () => {
     expect(run(resolve(fileURLToPath(new URL('../..', import.meta.url)))).code).toBe(0);
   });
 
+  it('flags a package with a tsconfig that the root tsconfig does not reference, and passes when it does', () => {
+    const files = (refs: string[]): Record<string, string> => ({
+      'tsconfig.json': JSON.stringify({ files: [], references: refs.map((path) => ({ path })) }),
+      'packages/contracts/package.json': pkg('contracts'),
+      'packages/contracts/tsconfig.json': '{}',
+      'packages/core/tracker/package.json': pkg('tracker', { '@kimbiseo/contracts': '*' }),
+      'packages/core/tracker/tsconfig.json': '{}',
+      'apps/cli/package.json': pkg('cli', { '@kimbiseo/contracts': '*' }),
+      'apps/cli/tsconfig.json': '{}',
+    });
+    const missing = fakeRepo(files(['./packages/contracts', './apps/cli']));
+    const complete = fakeRepo(files(['./packages/contracts', './packages/core/tracker/', 'apps/cli']));
+    try {
+      const r = run(missing);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain('tsconfig-reference: packages/core/tracker has a tsconfig.json but the root tsconfig.json does not reference it');
+      expect(r.out).not.toContain('packages/contracts has a tsconfig');
+      expect(run(complete).code).toBe(0);
+    } finally {
+      rmSync(missing, { recursive: true, force: true });
+      rmSync(complete, { recursive: true, force: true });
+    }
+  });
+
   it('flags a core module importing a plugin, another module, an app, and an id literal', () => {
     const root = fakeRepo({
       'packages/contracts/package.json': pkg('contracts'),

@@ -56,7 +56,7 @@ interface PolicyPlugin {
 - A `deny`ed write outside a run: only that field of that task is skipped, and the other fields and other tasks keep synchronizing. A `policy` event and an alert are raised, and the `tracker.sync_lag` reason is `policy-deny`. The same content (`payloadHash`) is not judged again, and if the content changes it is judged again.
 - The core has no write-ban or content rules. Rules such as not sending traces of a personal system to a company tracker, the submission scope of a version-control system, and merge gates are all private policy plugins. Without a policy plugin, writes go out unchanged.
 - If there are several policy plugins, all are called and the strictest verdict is used (`deny` > `ask` > `allow`; `rewrite` is applied in order).
-- Plugin error or timeout: actions in that plugin's `irreversible` take the `ask` path above (by call site). A built-in pattern cannot replace a state-dependent decision such as "submission outside the allowed scope". Other actions pass with only the built-in irreversible patterns blocked, as in 4.5. Every case emits a `policy.fallback` event. Either way the run does not stop.
+- Plugin error or timeout: actions in that plugin's `irreversible` take the `ask` path above (by call site). A built-in pattern cannot replace a state-dependent decision such as "submission outside the allowed scope", but a command that matches a built-in irreversible pattern is still denied (`deny` is stricter than `ask`). Other actions pass with only the built-in irreversible patterns blocked, as in 4.5. Every case emits a `policy.fallback` event, and a rewrite emits `policy.rewrite` with the two hashes. Either way the run does not stop.
 
 #### 4.15.5 Independent review stage
 

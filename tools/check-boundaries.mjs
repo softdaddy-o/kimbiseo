@@ -20,6 +20,8 @@
 //   unknown-package: an `@kimbiseo/*` import that matches no package in the repository
 //   relative-escape: a relative import that leaves its own package
 //   id-literal     : provider or storage id string literals outside plugins
+//   tsconfig-reference: a package with a tsconfig.json that the root tsconfig.json does not reference (`tsc -b` would not build it,
+//                     and a stale dist could hide that). Checked when the root has a tsconfig.json.
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { basename, join, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,6 +176,17 @@ for (const pkg of packages) {
       text.split('\n').forEach((line, i) => {
         if (ID_LITERALS.test(line)) fail(file, 'id-literal', `line ${i + 1}`);
       });
+    }
+  }
+}
+
+const rootConfig = join(root, 'tsconfig.json');
+if (existsSync(rootConfig)) {
+  const norm = (p) => p.split(sep).join('/').replace(/^\.\//, '').replace(/\/$/, '');
+  const referenced = new Set((JSON.parse(readFileSync(rootConfig, 'utf8')).references ?? []).map((r) => norm(r.path)));
+  for (const pkg of packages) {
+    if (existsSync(join(pkg.dir, 'tsconfig.json')) && !referenced.has(pkg.rel)) {
+      fail(rootConfig, 'tsconfig-reference', `${pkg.rel} has a tsconfig.json but the root tsconfig.json does not reference it`);
     }
   }
 }
