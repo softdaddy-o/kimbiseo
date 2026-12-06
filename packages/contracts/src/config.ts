@@ -31,3 +31,36 @@ export function parseJsonFile(file: string, text: string): unknown {
     throw new ConfigError([{ file, field: '', reason: `not valid JSON: ${(e as Error).message}` }]);
   }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Versions of configuration files (09 4.18). Every file has a top-level `schemaVersion`.
+
+import { FORMAT_VERSIONS, VersionError, checkVersion, migrateDoc } from './version.js';
+import type { MigrationStep } from './version.js';
+
+/** The ordered steps that bring any configuration file to the current version. Step 0 -> 1 adds the version to files written before there was one. */
+export const CONFIG_MIGRATIONS: ReadonlyArray<MigrationStep> = [
+  { from: 0, to: 1, name: 'add schemaVersion', run: (d) => ({ schemaVersion: 1, ...d }) },
+];
+
+/**
+ * Reads the version of a parsed configuration file and brings it to the current one in memory (the file on disk is not
+ * touched; `kim config migrate` does that later). A newer or malformed version is refused with the file name.
+ * A value that is not an object is returned as it is, so the file's own schema can say what is wrong.
+ */
+export function upgradeConfigDoc(file: string, raw: unknown): { doc: unknown; migrated: boolean } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { doc: raw, migrated: false };
+  const found = (raw as Record<string, unknown>).schemaVersion;
+  const check = checkVersion(found, FORMAT_VERSIONS.config);
+  if (check.status === 'invalid') throw new ConfigError([{ file, field: 'schemaVersion', reason: 'must be a whole number' }]);
+  if (check.status === 'newer') {
+    throw new ConfigError([{ file, field: 'schemaVersion', reason: `is ${check.found}; this program reads up to ${FORMAT_VERSIONS.config}. It was written by a newer version.` }]);
+  }
+  if (check.status === 'current') return { doc: raw, migrated: false };
+  try {
+    return { doc: migrateDoc(raw as Record<string, unknown>, check.found as number, CONFIG_MIGRATIONS, FORMAT_VERSIONS.config), migrated: true };
+  } catch (e) {
+    if (e instanceof VersionError) throw new ConfigError([{ file, field: 'schemaVersion', reason: e.message }]);
+    throw e;
+  }
+}

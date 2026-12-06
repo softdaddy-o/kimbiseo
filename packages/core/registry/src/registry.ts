@@ -20,11 +20,13 @@ import type {
 } from '@kimbiseo/contracts';
 import {
   API_VERSION_MAJOR,
+  FORMAT_VERSIONS,
   ConfigError,
   ManifestSchema,
   PluginPackageMetaSchema,
   PluginSlot,
   parseJsonFile,
+  upgradeConfigDoc,
   zodProblems,
 } from '@kimbiseo/contracts';
 
@@ -44,6 +46,8 @@ export const PluginEntrySchema = z
   .refine((e) => !(e.package && e.path), { message: 'give package or path, not both' });
 
 export const PluginsFileSchema = z.object({
+  /** Format version of this file (09 4.18). */
+  schemaVersion: z.literal(FORMAT_VERSIONS.config),
   /** Folders searched like the drop-in folder: one level below them is one plugin per folder. */
   pluginDirs: z.array(z.string().min(1)).default([]),
   plugins: z.array(PluginEntrySchema).default([]),
@@ -61,8 +65,14 @@ export function defaultPluginsFile(): PluginsFile {
  * are taken relative to the folder holding the file. The same id twice is a configuration error.
  */
 export function loadPluginsFile(file: string): PluginsFile {
-  if (!existsSync(file)) return PluginsFileSchema.parse({});
-  const parsed = PluginsFileSchema.safeParse(parseJsonFile(file, readFileSync(file, 'utf8')));
+  return readPluginsFile(file).file;
+}
+
+/** Like `loadPluginsFile`, and tells whether the file was written before versions and was upgraded in memory. */
+export function readPluginsFile(file: string): { file: PluginsFile; migrated: boolean } {
+  if (!existsSync(file)) return { file: PluginsFileSchema.parse({ schemaVersion: FORMAT_VERSIONS.config }), migrated: false };
+  const up = upgradeConfigDoc(file, parseJsonFile(file, readFileSync(file, 'utf8')));
+  const parsed = PluginsFileSchema.safeParse(up.doc);
   if (!parsed.success) throw new ConfigError(zodProblems(file, parsed.error));
   const base = dirname(resolve(file));
   const seen = new Set<string>();
@@ -73,8 +83,12 @@ export function loadPluginsFile(file: string): PluginsFile {
   }
   if (problems.length) throw new ConfigError(problems);
   return {
-    pluginDirs: parsed.data.pluginDirs.map((d) => resolve(base, d)),
-    plugins: parsed.data.plugins.map((e) => (e.path ? { ...e, path: resolve(base, e.path) } : e)),
+    migrated: up.migrated,
+    file: {
+      schemaVersion: parsed.data.schemaVersion,
+      pluginDirs: parsed.data.pluginDirs.map((d) => resolve(base, d)),
+      plugins: parsed.data.plugins.map((e) => (e.path ? { ...e, path: resolve(base, e.path) } : e)),
+    },
   };
 }
 

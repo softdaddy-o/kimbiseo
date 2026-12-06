@@ -1,4 +1,5 @@
 {
+  "schemaVersion": 1,
   "plugins": [
     { "id": "claude", "package": "@kimbiseo/provider-claude" },
     { "id": "main-db", "package": "@kimbiseo/storage-pglite" },

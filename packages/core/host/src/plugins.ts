@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ConfigError, monotonicClock, nullLogger, parseJsonFile } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, monotonicClock, nullLogger, parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
 import type { Logger } from '@kimbiseo/contracts';
 import { loadRegistry, readPluginMeta, runConformance } from '@kimbiseo/registry';
 import type { ConformanceResult, PluginRow, Registry } from '@kimbiseo/registry';
@@ -54,16 +54,18 @@ export async function testPlugin(id: string, o: PluginCommandOptions = {}): Prom
 // ---- plugins.json editing ------------------------------------------------------------------------------
 
 interface PluginsDocument {
+  schemaVersion?: number;
   pluginDirs?: string[];
   plugins?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
 
 function readDocument(file: string): PluginsDocument {
-  if (!existsSync(file)) return {};
+  if (!existsSync(file)) return { schemaVersion: FORMAT_VERSIONS.config };
   const raw = parseJsonFile(file, readFileSync(file, 'utf8'));
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ConfigError([{ file, field: '', reason: 'must be a JSON object' }]);
-  return raw as PluginsDocument;
+  // An older file is brought to the current version here, so what is written back always carries the version.
+  return upgradeConfigDoc(file, raw).doc as PluginsDocument;
 }
 
 function writeDocument(file: string, doc: PluginsDocument): void {

@@ -1,0 +1,85 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ConfigError, FORMAT_VERSIONS, upgradeConfigDoc } from '@kimbiseo/contracts';
+import { loadConfig, loadTopologyFile } from '@kimbiseo/host';
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
+
+function home(files: Record<string, unknown>): string {
+  const h = mkdtempSync(join(tmpdir(), 'kb-ver-'));
+  dirs.push(h);
+  for (const [rel, body] of Object.entries(files)) {
+    const file = join(h, 'config', rel);
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, JSON.stringify(body));
+  }
+  return h;
+}
+
+const reasons = (fn: () => unknown): string[] => {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof ConfigError) return e.problems.map((p) => `${p.field}: ${p.reason}`);
+    throw e;
+  }
+  return [];
+};
+
+const profile = { model: 'm', timeoutSec: 5, prefer: ['a'] };
+const resource = { id: 'r1', plugin: 'p' };
+
+describe('configuration file versions', () => {
+  it('current version loads', () => {
+    const h = home({ 'kimbiseo.json': { schemaVersion: 1 }, 'profiles/x.json': { schemaVersion: 1, ...profile }, 'resources.d/r.json': { schemaVersion: 1, ...resource }, 'plugins.json': { schemaVersion: 1 } });
+    const c = loadConfig({ home: h });
+    expect(c.profiles.x).toEqual(profile);
+    expect(c.resources[0]?.id).toBe('r1');
+  });
+
+  it('a file without a version is read as the oldest version and upgraded in memory', () => {
+    const h = home({ 'kimbiseo.json': {}, 'profiles/x.json': profile, 'resources.d/r.json': resource, 'plugins.json': { plugins: [] } });
+    const c = loadConfig({ home: h });
+    expect(c.config.schemaVersion).toBe(FORMAT_VERSIONS.config);
+    expect(c.profiles.x).toEqual(profile);
+    expect(c.resources).toHaveLength(1);
+    expect(c.plugins.schemaVersion).toBe(FORMAT_VERSIONS.config);
+  });
+
+  it('a newer version is refused, naming the file', () => {
+    const h = home({ 'kimbiseo.json': { schemaVersion: 2 } });
+    const r = reasons(() => loadConfig({ home: h }));
+    expect(r.join('\n')).toMatch(/schemaVersion: is 2; this program reads up to 1/);
+  });
+
+  it('a newer version is refused in each kind of file', () => {
+    for (const files of [{ 'profiles/x.json': { schemaVersion: 9, ...profile } }, { 'resources.d/r.json': { schemaVersion: 9, ...resource } }, { 'plugins.json': { schemaVersion: 9 } }]) {
+      const h = home({ 'kimbiseo.json': { schemaVersion: 1 }, ...files });
+      expect(reasons(() => loadConfig({ home: h })).join('\n')).toMatch(/newer version/);
+    }
+  });
+
+  it('a version that is not a whole number is refused', () => {
+    for (const bad of ['1', -1, 1.5, true]) {
+      const h = home({ 'kimbiseo.json': { schemaVersion: bad } });
+      expect(reasons(() => loadConfig({ home: h })).join('\n')).toMatch(/whole number/);
+    }
+  });
+
+  it('topology: old and missing are upgraded, newer is refused', () => {
+    const body = { hosts: { main: { modules: ['a'] } }, modules: { a: { path: 'x' } } };
+    const h = home({ 't0.json': body, 't1.json': { schemaVersion: 1, ...body }, 't2.json': { schemaVersion: 2, ...body } });
+    expect(loadTopologyFile(join(h, 'config', 't0.json')).schemaVersion).toBe(1);
+    expect(loadTopologyFile(join(h, 'config', 't1.json')).schemaVersion).toBe(1);
+    expect(() => loadTopologyFile(join(h, 'config', 't2.json'))).toThrow(ConfigError);
+  });
+
+  it('non-object documents are left for the schema to describe', () => {
+    expect(upgradeConfigDoc('f', [1])).toEqual({ doc: [1], migrated: false });
+  });
+});

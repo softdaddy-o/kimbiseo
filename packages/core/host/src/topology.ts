@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { ConfigError, client as contractClient, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, client as contractClient, parseJsonFile, upgradeConfigDoc, zodProblems } from '@kimbiseo/contracts';
 import type { ConfigProblem, ContractDef, Logger, ModuleContext, ModulePlugin, RemoteTransport, Storage, StreamIo, Transport, Clock } from '@kimbiseo/contracts';
 import type { ChildTarget } from '@kimbiseo/contracts';
 import type { Registry } from '@kimbiseo/registry';
@@ -22,6 +22,8 @@ export const ModuleEntrySchema = z
 
 export const TopologySchema = z
   .object({
+    /** Format version of this file (09 4.18). */
+    schemaVersion: z.literal(FORMAT_VERSIONS.config),
     hosts: z.record(
       z.string().min(1),
       z
@@ -51,7 +53,7 @@ export const DEFAULT_MODULE_STORAGE = 'main-db';
 export function loadTopologyFile(file: string, builtin: readonly string[] = []): Topology {
   const problems: ConfigProblem[] = [];
   const raw = parseJsonFile(file, readFileSync(file, 'utf8'));
-  const parsed = TopologySchema.safeParse(raw);
+  const parsed = TopologySchema.safeParse(upgradeConfigDoc(file, raw).doc);
   if (!parsed.success) throw new ConfigError(zodProblems(file, parsed.error));
   const t = parsed.data;
   const owner = new Map<string, string>();

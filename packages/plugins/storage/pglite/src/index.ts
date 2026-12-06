@@ -21,7 +21,7 @@ export const manifest: StoragePlugin['manifest'] = {
   capabilities: { durable: true, exclusiveLock: true, readOnly: false },
 };
 
-const IDENT = /^[A-Za-z][A-Za-z0-9_]*$/;
+const IDENT = /^_?[A-Za-z][A-Za-z0-9_]*$/;
 
 interface Table {
   sql: string;

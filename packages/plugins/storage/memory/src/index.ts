@@ -8,7 +8,7 @@ export const manifest: StoragePlugin['manifest'] = {
   capabilities: { durable: false, exclusiveLock: false, readOnly: false },
 };
 
-const IDENT = /^[A-Za-z][A-Za-z0-9_]*$/;
+const IDENT = /^_?[A-Za-z][A-Za-z0-9_]*$/;
 
 interface Table {
   kind: 'collection' | 'log';

@@ -1,0 +1,143 @@
+// Format versions of everything KimBiseo stores. A version is a plain integer written into the data
+// itself; readers decide by the number, never by guessing the shape.
+import type { Storage, Tx } from './storage.js';
+
+/** The newest version of each stored format this code reads and writes. A format that is not here has no version place. */
+export const FORMAT_VERSIONS = {
+  /** `schemaVersion` of kimbiseo.json, profiles/*.json, resources.d/*.json, plugins.json, kimbiseo.topology.json. */
+  config: 1,
+  /** `formatVersion` of the run folder files spec.json, receipt.json, exit.json, result.json. */
+  runFile: 1,
+  /** `formatVersion` of the database lock file. */
+  lock: 1,
+  /** `formatVersion` of a backup manifest (the bundle head). Version 1 had no schema or engine information. */
+  backup: 2,
+  /** `v` of a trace event row. */
+  traceEvent: 1,
+} as const;
+
+export type VersionStatus = 'current' | 'older' | 'newer' | 'missing' | 'invalid';
+
+export interface VersionCheck {
+  status: VersionStatus;
+  /** The version found. 0 when it is missing (data written before versions existed), null when it is not a version. */
+  found: number | null;
+}
+
+/** Compares a stored version with the newest one this code knows. `min` is the oldest version this code still reads (default 0). */
+export function checkVersion(found: unknown, current: number): VersionCheck {
+  if (found === undefined || found === null) return { status: 'missing', found: 0 };
+  if (typeof found !== 'number' || !Number.isInteger(found) || found < 0) return { status: 'invalid', found: null };
+  if (found > current) return { status: 'newer', found };
+  return { status: found === current ? 'current' : 'older', found };
+}
+
+/** One step of an ordered migration list: it takes a document of version `from` and returns one of version `to`. */
+export interface MigrationStep<T = Record<string, unknown>> {
+  from: number;
+  to: number;
+  name: string;
+  run(doc: T): T;
+}
+
+export class VersionError extends Error {
+  override name = 'VersionError';
+  constructor(
+    message: string,
+    readonly code: 'newer' | 'invalid' | 'gap',
+  ) {
+    super(message);
+  }
+}
+
+/** A list must start at 0, go up one step at a time, and end at `current`. Called by every user of a list, so a broken list is found at start. */
+export function assertSteps(steps: ReadonlyArray<Pick<MigrationStep, 'from' | 'to' | 'name'>>, current: number): void {
+  let at = 0;
+  for (const s of steps) {
+    if (s.from !== at || s.to !== at + 1) throw new VersionError(`migration "${s.name}" goes ${s.from} -> ${s.to}, expected ${at} -> ${at + 1}`, 'gap');
+    at = s.to;
+  }
+  if (at !== current) throw new VersionError(`the migration list ends at version ${at} but the current version is ${current}`, 'gap');
+}
+
+/** Runs the steps from `found` up to `current`. A newer version is refused; nothing is guessed. */
+export function migrateDoc<T>(doc: T, found: number, steps: ReadonlyArray<MigrationStep<T>>, current: number): T {
+  assertSteps(steps, current);
+  if (found > current) throw new VersionError(`version ${found} is newer than the ${current} this program knows`, 'newer');
+  let out = doc;
+  for (const s of steps) if (s.from >= found) out = s.run(out);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Database: one `_schema` row per namespace
+
+export const SCHEMA_COLLECTION = '_schema';
+
+export const schemaCollection = {
+  name: SCHEMA_COLLECTION,
+  fields: {
+    version: { type: 'int' as const },
+    appliedAt: { type: 'timestamp' as const },
+    appVersion: { type: 'string' as const },
+  },
+};
+
+/** A database migration step. It runs inside one transaction with the version write, so a failed step changes nothing. */
+export interface DbMigration {
+  from: number;
+  to: number;
+  name: string;
+  run(tx: Tx): Promise<void>;
+}
+
+export interface EnsureSchemaOptions {
+  /** A storage handle already scoped to the module's namespace. */
+  storage: Storage;
+  namespace: string;
+  /** Ordered list: 0 -> 1 -> 2 ... Step 0 -> 1 adopts data that was written before versions existed. */
+  migrations: ReadonlyArray<DbMigration>;
+  current: number;
+  appVersion: string;
+  now: () => Date;
+}
+
+/**
+ * Checks the namespace's version and brings it to `current`. Call it right after `define` of the module's collections.
+ * A database newer than the code refuses to start (`VersionError`). Each step is its own transaction together with
+ * the version row, so a step that fails leaves the namespace at the last good version.
+ */
+export async function ensureSchema(o: EnsureSchemaOptions): Promise<{ from: number; to: number }> {
+  assertSteps(o.migrations, o.current);
+  await o.storage.define([schemaCollection]);
+  const row = await o.storage.transaction((tx) => tx.get(SCHEMA_COLLECTION, o.namespace));
+  const found = row ? Number(row.version) : 0;
+  const check = checkVersion(found, o.current);
+  if (check.status === 'newer') throw new VersionError(`the ${o.namespace} data is version ${found}; this program reads up to ${o.current}. Install a newer version or restore a backup.`, 'newer');
+  if (check.status === 'invalid') throw new VersionError(`the ${o.namespace} data has an invalid version`, 'invalid');
+  let at = found;
+  if (row && at === o.current) return { from: found, to: at };
+  for (const step of o.migrations) {
+    if (step.from < at) continue;
+    await o.storage.transaction(async (tx) => {
+      await step.run(tx);
+      const patch = { version: step.to, appliedAt: o.now().toISOString(), appVersion: o.appVersion };
+      if (await tx.get(SCHEMA_COLLECTION, o.namespace)) await tx.update(SCHEMA_COLLECTION, o.namespace, patch);
+      else await tx.insert(SCHEMA_COLLECTION, { id: o.namespace, ...patch });
+    });
+    at = step.to;
+  }
+  return { from: found, to: at };
+}
+
+/** The version a namespace is at (0 when it has no `_schema` row). */
+export async function readSchemaVersion(storage: Storage, namespace: string): Promise<number> {
+  await storage.define([schemaCollection]);
+  const row = await storage.transaction((tx) => tx.get(SCHEMA_COLLECTION, namespace));
+  return row ? Number(row.version) : 0;
+}
+
+/** The major part of a semver string (`2.1.0` -> 2). Used for the `v` of event rows. */
+export function majorOf(semver: string): number {
+  return Number.parseInt(semver.split('.')[0] ?? '0', 10);
+}

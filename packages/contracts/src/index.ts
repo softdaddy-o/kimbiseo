@@ -13,3 +13,4 @@ export * from './modules/tokens.js';
 export * from './modules/trace.js';
 export * from './modules/dispatcher.js';
 export * from './modules/storage-read.js';
+export * from './version.js';

@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Command } from 'commander';
-import { ConfigError, monotonicClock } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, monotonicClock } from '@kimbiseo/contracts';
 import type { Topology } from '@kimbiseo/host';
 import { checkTopologyPlugins, importModule, loadConfig, loadTopologyFile, startTopologyHost, topologyBaseDir } from '@kimbiseo/host';
 import type { Registry } from '@kimbiseo/registry';
@@ -105,6 +105,7 @@ export async function main(argv: string[], io: Io = stdio, env: NodeJS.ProcessEn
         const plugin = await importModule(entry, process.cwd(), here);
         const name = plugin.contract.module;
         const topology: Topology = {
+          schemaVersion: FORMAT_VERSIONS.config,
           hosts: { main: { modules: [name] } },
           modules: { [name]: entry },
           transport: { sameProcess: 'inproc', crossProcess: 'stdio' },

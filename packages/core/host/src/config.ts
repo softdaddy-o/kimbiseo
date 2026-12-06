@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { ConfigError, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
 import type { ConfigProblem } from '@kimbiseo/contracts';
 import { loadPluginsFile } from '@kimbiseo/registry';
 import type { PluginsFile } from '@kimbiseo/registry';
@@ -12,6 +12,8 @@ export const SecretRefSchema = z.object({ env: z.string().min(1) }).strict();
 
 export const ConfigSchema = z
   .object({
+    /** Format version of this file (09 4.18). */
+    schemaVersion: z.literal(FORMAT_VERSIONS.config),
     server: z
       .object({
         /** Where clients reach the server (reserved: the server arrives with a later milestone). */
@@ -44,7 +46,8 @@ export const ConfigSchema = z
   .strict();
 export type Config = z.infer<typeof ConfigSchema>;
 
-export const ProfileSchema = z
+/** What a profile is, without its file's version (the shipped defaults hold profiles under one file version). */
+export const ProfileBodySchema = z
   .object({
     model: z.string().min(1),
     timeoutSec: z.number().int().min(1),
@@ -53,10 +56,14 @@ export const ProfileSchema = z
     estimateTokens: z.number().int().optional(),
   })
   .strict();
-export type ProfileConfig = z.infer<typeof ProfileSchema>;
+export type ProfileConfig = z.infer<typeof ProfileBodySchema>;
+/** A profile file: the body plus the file's version. */
+export const ProfileSchema = ProfileBodySchema.extend({ schemaVersion: z.literal(FORMAT_VERSIONS.config) }).strict();
 
 export const ResourceDefSchema = z
   .object({
+    /** Format version of the file (09 4.18); not part of the resource, so the loader drops it. */
+    schemaVersion: z.literal(FORMAT_VERSIONS.config),
     id: z.string().min(1),
     /** Id of the resource plugin that knows this resource (opaque to the core). */
     plugin: z.string().min(1),
@@ -64,7 +71,7 @@ export const ResourceDefSchema = z
     options: z.record(z.string(), z.unknown()).default({}),
   })
   .strict();
-export type ResourceDef = z.infer<typeof ResourceDefSchema>;
+export type ResourceDef = Omit<z.infer<typeof ResourceDefSchema>, 'schemaVersion'>;
 
 export interface LoadedConfig {
   home: string;
@@ -113,7 +120,15 @@ function readJson(file: string, problems: ConfigProblem[]): unknown {
 
 function parseWith<T>(file: string, raw: unknown, schema: z.ZodType<T>, problems: ConfigProblem[]): T | undefined {
   if (raw === undefined) return undefined;
-  const parsed = schema.safeParse(raw);
+  let doc: unknown;
+  try {
+    doc = upgradeConfigDoc(file, raw).doc;
+  } catch (e) {
+    if (e instanceof ConfigError) problems.push(...e.problems);
+    else throw e;
+    return undefined;
+  }
+  const parsed = schema.safeParse(doc);
   if (!parsed.success) {
     problems.push(...zodProblems(file, parsed.error));
     return undefined;
@@ -153,21 +168,25 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const profiles: Record<string, ProfileConfig> = { ...defaultProfiles() };
   for (const file of jsonFilesIn(join(configDir, 'profiles'))) {
     const p = parseWith(file, readJson(file, problems), ProfileSchema, problems);
-    if (p) profiles[basename(file, '.json')] = p;
+    if (p) {
+      const { schemaVersion: _v, ...body } = p;
+      profiles[basename(file, '.json')] = body;
+    }
   }
 
   const resources: ResourceDef[] = [];
   const seen = new Map<string, string>();
   for (const file of jsonFilesIn(join(configDir, 'resources.d'))) {
-    const r = parseWith(file, readJson(file, problems), ResourceDefSchema, problems);
-    if (!r) continue;
+    const parsedRes = parseWith(file, readJson(file, problems), ResourceDefSchema, problems);
+    if (!parsedRes) continue;
+    const { schemaVersion: _rv, ...r } = parsedRes;
     const earlier = seen.get(r.id);
     if (earlier) problems.push({ file, field: 'id', reason: `resource id "${r.id}" is already defined in ${earlier}` });
     seen.set(r.id, file);
     resources.push(r);
   }
 
-  let plugins: PluginsFile = { pluginDirs: [], plugins: [] };
+  let plugins: PluginsFile = { schemaVersion: FORMAT_VERSIONS.config, pluginDirs: [], plugins: [] };
   const pluginsFile = join(configDir, 'plugins.json');
   try {
     plugins = loadPluginsFile(pluginsFile);
@@ -188,7 +207,7 @@ let cachedDefaults: Record<string, ProfileConfig> | undefined;
 /** The profiles that ship with the host (a data file). */
 export function defaultProfiles(): Record<string, ProfileConfig> {
   cachedDefaults ??= z
-    .object({ profiles: z.record(z.string(), ProfileSchema) })
+    .object({ schemaVersion: z.literal(FORMAT_VERSIONS.config), profiles: z.record(z.string(), ProfileBodySchema) })
     .parse(JSON.parse(readFileSync(new URL('../profiles.default.json', import.meta.url), 'utf8'))).profiles;
   return cachedDefaults;
 }
