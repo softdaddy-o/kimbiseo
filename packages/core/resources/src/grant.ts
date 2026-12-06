@@ -39,6 +39,8 @@ export interface GrantInput {
   busyReason?: string | undefined;
   /** A release directive is open on the resource. */
   directiveOpen: boolean;
+  /** The observation that says whether the user is using the machine failed (fail-closed for machine resources). */
+  presenceUnknown?: boolean;
 }
 
 export type GrantDecision = { grant: true } | { grant: false; reason: string };
@@ -46,6 +48,7 @@ export type GrantDecision = { grant: true } | { grant: false; reason: string };
 /** The `grant` row of core 5.5, checked in a fixed order so the reason is always the first thing that stops it. */
 export function decideGrant(i: GrantInput): GrantDecision {
   if (i.directiveOpen) return { grant: false, reason: 'directive-open' };
+  if (i.presenceUnknown) return { grant: false, reason: 'presence-unknown' };
   if (!i.available) return { grant: false, reason: `busy${i.busyReason ? `:${i.busyReason}` : ''}` };
   if (i.waitingAhead) return { grant: false, reason: 'queue' };
   if (i.conflicts.length > 0) return { grant: false, reason: `exclusive-with:${i.conflicts[0]}` };

@@ -120,6 +120,8 @@ describe('grant decision', () => {
     ['the user is using it', { available: false, busyReason: 'keyboard active' }, 'busy:keyboard active'],
     ['busy without a reason', { available: false }, 'busy'],
     ['a release directive is open', { directiveOpen: true }, 'directive-open'],
+    ['the presence reading failed', { presenceUnknown: true }, 'presence-unknown'],
+    ['presence-unknown wins over busy', { presenceUnknown: true, available: false }, 'presence-unknown'],
     ['directive wins over busy', { directiveOpen: true, available: false }, 'directive-open'],
     ['busy wins over queue', { available: false, waitingAhead: true }, 'busy'],
     ['queue wins over conflict', { waitingAhead: true, conflicts: ['x'] }, 'queue'],

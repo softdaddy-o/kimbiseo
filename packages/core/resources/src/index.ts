@@ -387,6 +387,9 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     const own = await observe(def);
     if (own.failure) await traceObserveFailure(resourceId, own.failure);
     let failures = own.failure ? 1 : 0;
+    const onMachine = typeof def.machine === 'string' || ((def.def as ResourceDef).gatedBy ?? []).length > 0;
+    // A failed reading of whether the user is at the machine must not let a lease out (fail-closed). Other resources stay fail-open.
+    let presenceUnknown = onMachine && own.failure !== null;
     // Gates: the resource is usable only while every resource that gates it says `available`. An observation that failed is not a "no".
     let obs = own.obs;
     for (const gateId of ((def.def as ResourceDef).gatedBy ?? [])) {
@@ -395,6 +398,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       const g = await observe(gate);
       if (g.failure) {
         failures++;
+        presenceUnknown = true;
         await traceObserveFailure(gateId, g.failure);
         continue;
       }
@@ -422,7 +426,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       let blockedAhead = false;
       for (const item of queue) {
         const l = item.row;
-        const decision = decideGrant({ capacity: fresh.capacity as number, mode: l.mode as 'exclusive' | 'shared', held: heldModes, waitingAhead: blockedAhead, conflicts, available: obs?.available !== false, busyReason: obs?.busyReason, directiveOpen });
+        const decision = decideGrant({ capacity: fresh.capacity as number, mode: l.mode as 'exclusive' | 'shared', held: heldModes, waitingAhead: blockedAhead, conflicts, available: obs?.available !== false, busyReason: obs?.busyReason, directiveOpen, presenceUnknown });
         if (!decision.grant) {
           blockedAhead = true;
           if (l.blockedReason !== decision.reason) {

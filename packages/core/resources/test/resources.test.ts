@@ -243,6 +243,29 @@ describe('observation: availability and busyReason (4.15.3)', () => {
     expect((await b.c.leases({ resourceId: 'editor' }))[0]?.state).toBe('granted');
   });
 
+  it('refuses a lease when the presence reading fails (gate or machine resource), but not for other resources', async () => {
+    const b = await make({ options: { authorityId: 'a' } });
+    await sync(b, def('presence-pc1', { machine: 'pc1' }), def('editor', { gatedBy: ['presence-pc1'] }), def('plain'), def('on-pc', { machine: 'pc1' }));
+    await b.c.claimAuthority({ commandId: cid(), machineId: 'pc1', authorityId: 'a' });
+    b.world.failing.add('presence-pc1');
+    expect(await ask(b, 'a', 'editor')).toMatchObject({ state: 'requested', blockedReason: 'presence-unknown' });
+    expect((await ask(b, 'b', 'presence-pc1')).blockedReason).toBe('presence-unknown');
+    expect((await ask(b, 'c', 'plain')).state).toBe('granted');
+    const rows = await b.c.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(rows.some((r) => r.name === 'resources.observe.failed')).toBe(true);
+    b.world.failing.delete('presence-pc1');
+    await b.c.sweep({});
+    expect((await b.c.leases({ resourceId: 'editor' }))[0]?.state).toBe('granted');
+  });
+
+  it('a machine resource whose own observation fails is refused too', async () => {
+    const b = await make({ options: { authorityId: 'a' } });
+    await sync(b, def('on-pc', { machine: 'pc1' }));
+    await b.c.claimAuthority({ commandId: cid(), machineId: 'pc1', authorityId: 'a' });
+    b.world.failing.add('on-pc');
+    expect(await ask(b, 'a', 'on-pc')).toMatchObject({ state: 'requested', blockedReason: 'presence-unknown' });
+  });
+
   it('keeps the last observation on the resource row', async () => {
     const b = await make();
     await sync(b, def('editor'));
