@@ -189,6 +189,18 @@ describe('registry: drop-in folder', () => {
     expect(warnings).toEqual([expect.objectContaining({ fields: expect.objectContaining({ event: 'registry.plugin.shadowed', id: 'dup', winner: 'explicit', loser: 'drop-in' }) })]);
   });
 
+  it('does not fall back to a lower source when the highest one fails to load (intended: fail closed)', async () => {
+    const drop = scratch();
+    const elsewhere = scratch();
+    const good = plugin(drop, 'same');
+    const bad = plugin(elsewhere, 'same', { caps: '{ durable: "yes" }' });
+    const r = await reg({ dropInDir: drop, explicit: [{ id: 'same', path: bad, enabled: true, options: {} }] });
+    expect(good).toBeTruthy();
+    expect(row(r, 'same')).toMatchObject({ origin: 'explicit', status: 'failed' });
+    expect(row(r, 'same')?.shadowed.map((x) => x.origin)).toEqual(['drop-in']);
+    await expect(r.openStorage('same')).rejects.toThrow();
+  });
+
   it('lets a drop-in plugin beat a built-in one of the same id', async () => {
     const drop = scratch();
     plugin(drop, 'main-db');

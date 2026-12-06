@@ -76,7 +76,7 @@ Both need the database to be free (no other `kim` process using it).
 Plugins come from three sources, in this priority: `plugins.json` (explicit), the drop-in folder
 `<home>/plugins/<id>/` and `pluginDirs`, and the built-in list. Each plugin folder has a `package.json` with a
 `kimbiseo` field (`slot`, `apiVersion`, `entry`, optional `id`). A higher source hides a lower one of the same id and
-a warning says so; `enabled: false` switches any plugin off; a plugin built for another major API version is refused.
+a warning says so. If the highest-priority plugin of an id fails to load, it stays failed: the registry never falls back to a lower source (intended, so a broken override is seen, not silently replaced). `enabled: false` switches any plugin off; a plugin built for another major API version is refused.
 `kim plugin list|add|remove|test` shows, registers (after contract tests), removes and tests plugins; changes apply at the
 next start.
 
