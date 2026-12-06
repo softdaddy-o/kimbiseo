@@ -1,0 +1,601 @@
+// Decides one task transition from the table in model.ts. It reads the ledger's own rows through the
+// caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
+import type { IdFactory, Rec, Tx } from '@kimbiseo/contracts';
+import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
+import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass } from './model.js';
+import type { EventName, LedgerConfig, WaitSpec } from './model.js';
+
+export interface Env {
+  tx: Tx;
+  /** The current time in epoch milliseconds, read once per transaction. */
+  now: number;
+  cfg: LedgerConfig;
+  ids: IdFactory;
+}
+
+export interface Reject {
+  ok: false;
+  reason: string;
+}
+
+export interface Plan {
+  ok: true;
+  /** Row number of the design (V1 ... V22). */
+  rule: string;
+  /** Which branch of the row ran, for the event log. */
+  branch: string;
+  to: TaskState;
+  patch: Rec;
+  /** Whether `rev` goes up. V21 and V22 keep it. */
+  bump: boolean;
+  waitUpdates: Array<{ id: string; patch: Rec }>;
+  newWait?: Rec;
+  askUpdates: Array<{ id: string; patch: Rec }>;
+  newAsk?: Rec;
+  thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null }>;
+  events: Array<{ type: string; payload: Rec }>;
+  extra: { waitId?: string; askId?: string; answer?: Rec };
+  /** Fields to add to the evidence stored with the transition (for example both artifacts of an approved review). */
+  logEvidence?: Rec;
+}
+
+export type Request = { event: EventName; rev: number; actor: string; evidence: Rec };
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+const reject = (reason: string): Reject => ({ ok: false, reason });
+const isObj = (v: unknown): v is Rec => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function plan(rule: string, branch: string, to: TaskState, patch: Rec, extra: Partial<Plan> = {}): Plan {
+  return { ok: true, rule, branch, to, patch: { state: to, ...patch }, bump: true, waitUpdates: [], askUpdates: [], thread: [], events: [], extra: {}, ...extra };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reading helpers
+
+export async function openWaitOf(tx: Tx, taskId: string): Promise<WaitView | null> {
+  const rows = await tx.find('waits', { where: { taskId, resolvedAt: { isNull: true } }, orderBy: [{ field: 'createdAt' }], limit: 5 });
+  return (rows[0] as unknown as WaitView | undefined) ?? null;
+}
+
+export async function openAskOf(tx: Tx, taskId: string): Promise<AskView | null> {
+  const rows = await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 5 });
+  return (rows[0] as unknown as AskView | undefined) ?? null;
+}
+
+/** True when following `blockedBy` from any of `from` reaches `target`. */
+export async function reaches(tx: Tx, from: string[], target: string): Promise<boolean> {
+  const seen = new Set<string>();
+  const stack = [...from];
+  while (stack.length) {
+    const id = stack.pop() as string;
+    if (id === target) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const row = await tx.get('tasks', id);
+    if (row) stack.push(...((row.blockedBy as string[] | undefined) ?? []));
+  }
+  return false;
+}
+
+/** Did the condition of a wait come true? `null` when only another module can tell. */
+export async function isMet(tx: Tx, task: TaskView, wait: Pick<WaitView, 'kind' | 'on'>, nowMs: number): Promise<boolean | null> {
+  switch (wait.kind) {
+    case 'time':
+      return nowMs >= Date.parse(String((wait.on as Rec).at));
+    case 'task': {
+      const mode = (wait.on as Rec).mode === 'any' ? 'any' : 'all';
+      if (task.blockedBy.length === 0) return false;
+      const done: boolean[] = [];
+      for (const id of task.blockedBy) done.push((await tx.get('tasks', id))?.state === 'done');
+      return mode === 'all' ? done.every(Boolean) : done.some(Boolean);
+    }
+    case 'composite': {
+      const on = wait.on as { mode?: string; parts?: Array<{ kind: string; on: Rec }> };
+      const parts = on.parts ?? [];
+      const results: Array<boolean | null> = [];
+      for (const p of parts) results.push(p.kind === 'time' || p.kind === 'task' ? await isMet(tx, task, p as never, nowMs) : null);
+      if (on.mode === 'any') return results.some((r) => r === true) ? true : results.every((r) => r === false) ? false : null;
+      return results.some((r) => r === false) ? false : results.every((r) => r === true) ? true : null;
+    }
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Waits and questions
+
+type Built = { ok: true; row: Rec } | Reject;
+
+/** Builds a wait row after checking its shape. `rev` is the task revision after the transition. */
+export async function buildWait(env: Env, task: TaskView, spec: WaitSpec, rev: number): Promise<Built> {
+  const { now, cfg } = env;
+  if (spec.kind === 'composite') {
+    const p = CompositeOn.safeParse(spec.on);
+    if (!p.success) return reject('wait-on-invalid');
+    for (const part of p.data.parts) if (!WAIT_ON[part.kind].safeParse(part.on).success) return reject('wait-on-invalid');
+  } else if (!WAIT_ON[spec.kind].safeParse(spec.on).success) return reject('wait-on-invalid');
+
+  if (spec.kind === 'task' || (spec.kind === 'composite' && (spec.on as { parts: Array<{ kind: string }> }).parts.some((p) => p.kind === 'task'))) {
+    if (task.blockedBy.length === 0) return reject('task-wait-needs-blockedBy');
+    if (await reaches(env.tx, task.blockedBy, task.id)) return reject('blockedBy-cycle');
+  }
+
+  let untilMs: number;
+  if (spec.kind === 'time') untilMs = Date.parse(String((spec.on as Rec).at));
+  else if (spec.until) untilMs = Date.parse(spec.until);
+  else return reject('wait-until-required');
+
+  const w = cfg.waits;
+  const requested = Math.max(0, untilMs - now);
+  const spanMs = spec.kind === 'judgment' ? Math.max(requested, w.spanMinMs, w.judgmentSpanMinMs) : Math.max(requested, w.spanMinMs);
+  if (spec.kind === 'judgment') untilMs = now + spanMs;
+  return {
+    ok: true,
+    row: {
+      id: env.ids(),
+      taskId: task.id,
+      taskRev: rev,
+      kind: spec.kind,
+      on: spec.on,
+      createdAt: iso(now),
+      span: Math.ceil(spanMs / 1000),
+      until: iso(untilMs),
+      escalateAfter: iso(now + Math.max(3 * spanMs, w.escalateMinMs)),
+      onExpire: spec.onExpire ?? DEFAULT_ON_EXPIRE[spec.kind],
+      extendCount: 0,
+      wakeKey: `task:${task.id}`,
+      label: spec.label,
+      resolvedAt: null,
+      resolution: null,
+    },
+  };
+}
+
+/** The wait a task gets when no retry is left (V11). */
+async function judgmentWait(env: Env, task: TaskView, rev: number, question: string): Promise<Rec> {
+  const b = await buildWait(env, task, { kind: 'judgment', on: { question }, until: iso(env.now), label: question, onExpire: 'judgment' }, rev);
+  if (!b.ok) throw new Error(`judgment wait could not be built: ${b.reason}`);
+  return b.row;
+}
+
+function escalationAsk(env: Env, task: TaskView, wait: WaitView): Rec {
+  return {
+    id: env.ids(),
+    taskId: task.id,
+    kind: 'decision',
+    subject: `wait-expired:${wait.id}`,
+    question: `The wait "${wait.label || wait.kind}" did not resolve in time. What should happen with this task?`,
+    options: [...ESCALATION_OPTIONS],
+    recommend: 'keep-waiting',
+    reversible: true,
+    status: 'open',
+    createdAt: iso(env.now),
+    answeredAt: null,
+    answer: null,
+    answeredBy: null,
+    fromWait: { kind: wait.kind, on: wait.on, span: wait.span },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+
+function nextStepAfter(task: TaskView, text: string, by: string, now: number): Rec {
+  const at = iso(now);
+  // V7 keeps the kind and the fields of that kind (a review that must be redone stays a review of the same result).
+  if (task.nextStep) return { ...task.nextStep, text, by, at };
+  return { kind: 'work', text, by, at };
+}
+
+const isRunning = (t: TaskView): boolean => t.state === 'running' && t.runId !== null;
+
+/** Decides one transition. Returns the plan or the reason it is refused. */
+export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
+  const { event, actor } = req;
+  if (event === ('create' as string)) return reject('create-is-not-a-transition');
+  if (event !== 'sync-update' && task.rev !== req.rev) return reject('rev-mismatch');
+  const cls = actorClass(actor);
+  if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
+
+  const schema = EVIDENCE[event];
+  let ev: Rec = req.evidence;
+  if (schema) {
+    const p = schema.safeParse(req.evidence);
+    if (!p.success) return reject(`evidence-invalid:${p.error.issues[0]?.path.join('.') || 'evidence'}`);
+    ev = p.data as Rec;
+  }
+  const now = env.now;
+  const at = iso(now);
+  const { tx } = env;
+
+  // A policy question from the run overrides whatever outcome the run reported (09 4.15.4).
+  if (event.startsWith('run-end:') && isObj(ev.policyAsk) && event !== 'run-end:policy') return runEndAsk(env, task, actor, ev, { policy: ev.policyAsk as Rec });
+
+  switch (event) {
+    case 'promote': // V2
+      if (task.state !== 'backlog') return reject('not-backlog');
+      return plan('V2', 'V2', 'ready', {});
+
+    case 'demote': // V3
+      if (task.state !== 'ready') return reject('not-ready');
+      return plan('V3', 'V3', 'backlog', {});
+
+    case 'run-start': // V4
+      if (task.state !== 'ready') return reject('not-ready');
+      return plan('V4', 'V4', 'running', { runId: ev.runId, nextRunAt: null });
+
+    case 'run-end:result':
+      return runEndResult(env, task, actor, ev);
+
+    case 'run-end:next': {
+      // V7
+      const gate = runGate(task, ev);
+      if (gate) return reject(gate);
+      const next = ev.next as { text: string; tier?: 'small' | 'large' };
+      const patch: Rec = { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, next.text, actor, now) };
+      if (next.tier) patch.tier = next.tier;
+      return plan('V7', 'V7', 'ready', patch);
+    }
+
+    case 'run-end:wait': {
+      // V8
+      const gate = runGate(task, ev);
+      if (gate) return reject(gate);
+      const built = await buildWait(env, task, ev.wait as WaitSpec, task.rev + 1);
+      if (!built.ok) return reject(built.reason);
+      return plan('V8', 'V8', 'waiting', { runId: null }, { newWait: built.row, extra: { waitId: built.row.id as string } });
+    }
+
+    case 'run-end:ask':
+      return runEndAsk(env, task, actor, ev, {});
+
+    case 'run-end:fail':
+    case 'run-end:invalid':
+    case 'run-end:lost':
+    case 'run-end:policy': {
+      // V10 and V11
+      const gate = runGate(task, ev);
+      if (gate) return reject(gate);
+      if (event === 'run-end:policy') return runEndEscalate(env, task, ev, 'policy');
+      const attempt = ev.attempt as number;
+      const retryable = event === 'run-end:fail' ? ev.retryable === true : true;
+      if (retryable && attempt < env.cfg.retry.maxAttempts) {
+        const delay = Math.min(env.cfg.retry.capMs, env.cfg.retry.baseMs * 2 ** (attempt - 1));
+        return plan('V10', 'V10', 'ready', { runId: null, nextRunAt: iso(now + delay) });
+      }
+      if (env.cfg.exhaustion === 'reject') return reject('retry-exhausted');
+      return runEndEscalate(env, task, ev, retryable ? 'retries-exhausted' : 'not-retryable');
+    }
+
+    case 'wait-met':
+      return waitMet(env, task, ev);
+
+    case 'wait-expired':
+      return waitExpired(env, task, ev);
+
+    case 'resolve-judgment':
+      return resolveJudgment(env, task, ev);
+
+    case 'answer':
+      return answer(env, task, actor, ev);
+
+    case 'hold': {
+      // V15
+      if (task.state === 'done' || task.state === 'held') return reject('not-holdable');
+      const until = (ev.until as string | null | undefined) ?? null;
+      const p = plan('V15', 'V15', 'held', { heldFrom: task.state, heldAt: at, holdUntil: until, runId: null, nextRunAt: null });
+      // A run that was active has to be stopped by its owner; the dispatcher hears it from this event (a late result then fails on rev).
+      if (isRunning(task)) p.events.push({ type: 'task.run-cancel-requested', payload: { runId: task.runId } });
+      return p;
+    }
+
+    case 'resume':
+    case 'hold-expired': {
+      // V16
+      if (task.state !== 'held') return reject('not-held');
+      if (event === 'hold-expired' && (task.holdUntil === null || Date.parse(task.holdUntil) > now)) return reject('not-due');
+      const wait = await openWaitOf(tx, task.id);
+      const ask = await openAskOf(tx, task.id);
+      const heldAt = task.heldAt ? Date.parse(task.heldAt) : now;
+      const base: Rec = { heldAt: null, holdUntil: null };
+      if (wait) {
+        // The hold period does not count toward the escalation clock (09 5.1).
+        const shift = Math.max(0, now - heldAt);
+        const until = Math.max(Date.parse(wait.until), now + wait.span * 1000);
+        return plan('V16', 'V16:wait', 'waiting', base, {
+          waitUpdates: [{ id: wait.id, patch: { escalateAfter: iso(Date.parse(wait.escalateAfter) + shift), until: iso(until) } }],
+        });
+      }
+      if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
+      return plan('V16', 'V16:ready', 'ready', base);
+    }
+
+    case 'close': {
+      // V17
+      if (task.state === 'done') return reject('already-done');
+      const ask = await openAskOf(tx, task.id);
+      if (ask && cls !== 'user' && !(cls === 'tracker' && actor === task.origin)) return reject('open-ask-user-only');
+      if (cls === 'tracker' && actor !== task.origin) return reject('wrong-tracker');
+      const wait = await openWaitOf(tx, task.id);
+      const p = plan('V17', 'V17', 'done', { runId: null, nextRunAt: null, heldAt: null, holdUntil: null });
+      if (wait) p.waitUpdates.push({ id: wait.id, patch: { resolvedAt: at, resolution: 'cancelled' } });
+      if (ask) p.askUpdates.push({ id: ask.id, patch: { status: 'cancelled' } });
+      if (isRunning(task)) p.events.push({ type: 'task.run-cancel-requested', payload: { runId: task.runId } });
+      return p;
+    }
+
+    case 'reopen': {
+      // V18
+      if (task.state !== 'done') return reject('not-done');
+      if (cls === 'user') {
+        if (!ev.text) return reject('evidence-invalid:text');
+        const p = plan('V18', 'V18:user', 'ready', { runId: null });
+        p.thread.push({ by: 'user', kind: 'comment', text: String(ev.text) });
+        return p;
+      }
+      if (actor !== task.origin) return reject('wrong-tracker');
+      if (!ev.version) return reject('evidence-invalid:version');
+      return plan('V18', 'V18:tracker', 'ready', { runId: null });
+    }
+
+    case 'set-blocked-by': {
+      // V21
+      if (task.state === 'done') return reject('done-task');
+      if (isRunning(task)) return reject('running-task');
+      const raw = ev.blockedBy;
+      if (!Array.isArray(raw) || raw.some((x) => typeof x !== 'string')) return reject('evidence-invalid:blockedBy');
+      const ids = [...new Set(raw as string[])];
+      if (ids.includes(task.id)) return reject('blockedBy-self');
+      for (const id of ids) if (!(await tx.get('tasks', id))) return reject('blockedBy-unknown');
+      if (await reaches(tx, ids, task.id)) return reject('blockedBy-cycle');
+      const wait = await openWaitOf(tx, task.id);
+      if (wait && ids.length === 0 && (wait.kind === 'task' || wait.kind === 'composite')) return reject('task-wait-needs-blockedBy');
+      return plan('V21', 'V21', task.state, { blockedBy: ids }, { bump: false, events: [{ type: 'task.blockedBy.changed', payload: { blockedBy: ids, openWait: wait?.id ?? null } }] });
+    }
+
+    case 'sync-update': {
+      // V22
+      if (task.origin === 'local') return reject('not-external');
+      if (actor !== task.origin) return reject('wrong-tracker');
+      const f = ev.fields;
+      if (!isObj(f)) return reject('evidence-invalid:fields');
+      return plan('V22', 'V22', task.state, { ...f }, { bump: false, events: [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }] });
+    }
+
+    default:
+      return reject('unknown-event');
+  }
+}
+
+/** The run named in the evidence must be the run that holds the task, and no question may be open (invariant I6). */
+function runGate(task: TaskView, ev: Rec): string | null {
+  if (task.state !== 'running' || task.runId === null) return 'not-running';
+  if (ev.runId !== task.runId) return 'run-mismatch';
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// V5, V6, V7r, V7c: a run reports a result
+
+async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  const gate = runGate(task, ev);
+  if (gate) return reject(gate);
+  const art = await tx.get('artifacts', ev.artifactId as string);
+  if (!art || art.taskId !== task.id) return reject('artifact-missing');
+
+  const project = task.project ? await tx.get('projects', task.project) : null;
+  const requireReview = (project?.settings as Rec | undefined)?.requireReview === true;
+  const expected = task.nextStep?.kind === 'review' ? 'review' : 'work';
+  const step = (ev.step as 'work' | 'review' | undefined) ?? expected;
+  const at = iso(now);
+
+  if (!requireReview) {
+    if (step === 'review' || art.kind === 'review') return reject('review-not-required');
+    return finish(env, task, ev, {});
+  }
+  if (step !== expected) return reject('step-mismatch');
+
+  if (step === 'work') {
+    if (art.kind === 'review') return reject('artifact-kind');
+    // V7r
+    return plan('V7r', 'V7r', 'ready', {
+      runId: null,
+      nextRunAt: null,
+      nextStep: { kind: 'review', resultArtifact: art.id, authorRunId: task.runId, by: actor, at },
+    });
+  }
+
+  // step === 'review'
+  if (art.kind !== 'review') return reject('artifact-kind');
+  const meta = (art.meta as Rec | undefined) ?? {};
+  const verdict = meta.verdict;
+  if (verdict !== 'approve' && verdict !== 'changes') return reject('review-verdict-missing');
+  const reviewed = (task.nextStep as { resultArtifact: string }).resultArtifact;
+  if (meta.of !== undefined && meta.of !== reviewed) return reject('review-of-mismatch');
+  if (verdict === 'changes') {
+    // V7c
+    const text = typeof meta.notes === 'string' && meta.notes ? meta.notes : typeof ev.summary === 'string' && ev.summary ? ev.summary : 'The review asked for changes.';
+    return plan('V7c', 'V7c', 'ready', { runId: null, nextRunAt: null, nextStep: { kind: 'work', text, reviewArtifact: art.id, by: actor, at } });
+  }
+  return finish(env, task, ev, { resultArtifact: reviewed, reviewArtifact: art.id });
+}
+
+/** V6 (ack=auto) or V5 (ack=user): the result is accepted. */
+function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec): Plan {
+  if (task.ack === 'auto') return plan('V6', 'V6', 'done', { runId: null, nextRunAt: null, nextStep: null }, { logEvidence });
+  const askId = env.ids();
+  return plan('V5', 'V5', 'running', { runId: null, nextRunAt: null, nextStep: null }, {
+    logEvidence,
+    newAsk: {
+      id: askId,
+      taskId: task.id,
+      kind: 'result_review',
+      subject: `result-review:${String(ev.runId)}`,
+      question: 'A run finished with a result. Do you accept it?',
+      options: ['approve', 'changes'],
+      recommend: 'approve',
+      reversible: true,
+      status: 'open',
+      createdAt: iso(env.now),
+      answeredAt: null,
+      answer: null,
+      answeredBy: null,
+      fromWait: null,
+    },
+    extra: { askId },
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// V9: a run asks
+
+async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { policy?: Rec }): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  const gate = runGate(task, ev);
+  if (gate) return reject(gate);
+  let spec: Rec;
+  if (o.policy) {
+    const pa = o.policy as { action?: unknown; key?: unknown; reason?: unknown };
+    if (typeof pa.action !== 'string' || typeof pa.key !== 'string' || !pa.action || !pa.key) return reject('evidence-invalid:policyAsk');
+    spec = { kind: 'decision', subject: `policy:${pa.action}:${pa.key}`, question: String(pa.reason ?? `The policy needs a decision on ${pa.action}.`) || 'policy', options: [], recommend: null, reversible: false };
+  } else {
+    const parsed = AskSpec.safeParse(ev.ask);
+    if (!parsed.success) return reject('evidence-invalid:ask');
+    spec = parsed.data;
+  }
+  const prior = (await tx.find('asks', { where: { taskId: task.id, subject: spec.subject as string }, orderBy: [{ field: 'createdAt', dir: 'desc' }], limit: 5 })).find((a) => a.status !== 'cancelled');
+  if (prior && prior.status === 'answered') {
+    // The same question key was answered already: the run does not ask again. It gets the answer as its next step (like V7).
+    const text = `Answer on file for "${String(spec.subject)}": ${JSON.stringify(prior.answer)}`.slice(0, 500);
+    const p = plan('V9', 'V9:answered', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });
+    p.extra = { askId: prior.id as string, answer: (prior.answer as Rec) ?? {} };
+    if (o.policy) p.thread.push({ by: actor, kind: 'note', text: `A policy question was already answered (${String(spec.subject)}).`, runId: task.runId });
+    return p;
+  }
+  const id = env.ids();
+  const p = plan('V9', o.policy ? 'V9:policy' : 'V9', 'running', { runId: null, nextRunAt: null }, {
+    newAsk: { id, taskId: task.id, ...spec, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null },
+    extra: { askId: id },
+  });
+  if (o.policy) p.thread.push({ by: actor, kind: 'note', text: `The run was stopped by a policy question (${String(spec.subject)}).`, runId: task.runId });
+  return p;
+}
+
+// ---------------------------------------------------------------------------------------------
+// V11: no retry left, not retryable, or forbidden
+
+async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string): Promise<Plan | Reject> {
+  const row = await judgmentWait(env, task, task.rev + 1, `run ${String(ev.runId)} ended: ${why}`);
+  return plan('V11', 'V11', 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string } });
+}
+
+// ---------------------------------------------------------------------------------------------
+// V12, V13: waits
+
+async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  if (task.state !== 'waiting' && task.state !== 'held') return reject('not-waiting');
+  const wait = await openWaitOf(tx, task.id);
+  if (!wait || wait.id !== ev.waitId) return reject('no-such-open-wait');
+  if (wait.kind === 'judgment') return reject('judgment-wait-needs-judgment');
+  if ((await isMet(tx, task, wait, now)) === false) return reject('wait-not-met');
+  const close = { id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } };
+  if (task.state === 'held') return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
+  return plan('V12', 'V12', 'ready', { nextRunAt: null }, { waitUpdates: [close] });
+}
+
+function escalate(env: Env, task: TaskView, wait: WaitView, branch: string): Plan {
+  const ask = escalationAsk(env, task, wait);
+  return plan('V13e', branch, 'running', { runId: null }, {
+    waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(env.now), resolution: 'expired' } }],
+    newAsk: ask,
+    extra: { askId: ask.id as string },
+  });
+}
+
+async function waitExpired(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  // A held task has no deadline processing (09 5.1).
+  if (task.state !== 'waiting') return reject('not-waiting');
+  const wait = await openWaitOf(tx, task.id);
+  if (!wait || wait.id !== ev.waitId) return reject('no-such-open-wait');
+  if (Date.parse(wait.until) > now) return reject('not-due');
+  // The deadline is not the release: a condition that is already true must go through wait-met.
+  if ((await isMet(tx, task, wait, now)) === true) return reject('wait-already-met');
+
+  if (wait.onExpire === 'fail') {
+    return plan('V13f', 'V13f', 'ready', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'expired' } }] });
+  }
+  if (wait.onExpire === 'escalate_user' || Date.parse(wait.until) >= Date.parse(wait.escalateAfter)) return escalate(env, task, wait, 'V13e');
+  const until = Math.min(Date.parse(wait.until) + wait.span * 1000, Date.parse(wait.escalateAfter));
+  const p = plan('V13r', 'V13r', 'waiting', {}, { bump: true, waitUpdates: [{ id: wait.id, patch: { until: iso(until), extendCount: wait.extendCount + 1 } }] });
+  if (wait.onExpire === 'judgment') p.events.push({ type: 'wait.judgment-queued', payload: { waitId: wait.id, wakeKey: wait.wakeKey } });
+  return p;
+}
+
+async function resolveJudgment(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  if (task.state !== 'waiting') return reject('not-waiting');
+  const wait = await openWaitOf(tx, task.id);
+  if (!wait || wait.id !== ev.waitId) return reject('no-such-open-wait');
+  if (wait.kind !== 'judgment') return reject('not-a-judgment-wait');
+  const verdict = ev.verdict as 'met' | 'extend' | 'escalate';
+  if (verdict === 'met') {
+    return plan('V12', 'V12:judgment', 'ready', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } }] });
+  }
+  const escalateAt = Date.parse(wait.escalateAfter);
+  if (verdict === 'escalate' || Date.parse(wait.until) >= escalateAt) return escalate(env, task, wait, 'V13e:judgment');
+  const asked = typeof ev.until === 'string' ? Date.parse(ev.until) : NaN;
+  const until = Math.min(Number.isFinite(asked) && asked > now ? asked : now + wait.span * 1000, escalateAt);
+  return plan('V13r', 'V13r:judgment', 'waiting', {}, { waitUpdates: [{ id: wait.id, patch: { until: iso(until), extendCount: wait.extendCount + 1 } }] });
+}
+
+// ---------------------------------------------------------------------------------------------
+// V14: the user answers
+
+async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  if (task.state !== 'running') return reject('not-running');
+  const ask = await openAskOf(tx, task.id);
+  if (!ask) return reject('no-open-ask');
+  if (ask.id !== ev.askId) return reject('ask-mismatch');
+  const ans = ev.answer as Rec;
+  const answered = { id: ask.id, patch: { status: 'answered', answeredAt: iso(now), answer: ans, answeredBy: typeof ev.answeredBy === 'string' ? ev.answeredBy : actor } };
+  const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan => plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra });
+
+  if (ask.kind === 'result_review') {
+    if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
+    const text = typeof ans.text === 'string' && ans.text ? ans.text : 'The result was not accepted. Do it again.';
+    return done('ready', 'V14:changes', { nextRunAt: null, nextStep: { kind: 'work', text, by: 'user', at: iso(now) } });
+  }
+
+  const from = ask.fromWait as { kind: WaitView['kind']; on: Rec; span: number } | null;
+  if (!from) return done('ready', 'V14', { nextRunAt: null });
+
+  const choice = ans.choice;
+  if (typeof choice !== 'string' || !(ESCALATION_OPTIONS as readonly string[]).includes(choice)) return reject('invalid-choice');
+  switch (choice) {
+    case 'hold':
+      return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null });
+    case 'close':
+      return done('done', 'V14:close', { nextStep: null, nextRunAt: null });
+    case 'proceed':
+      return done('ready', 'V14:proceed', { nextRunAt: null });
+    default: {
+      // keep-waiting: the same wait again, with a fresh clock. If it cannot be built any more, proceed (09 5.2).
+      const w = env.cfg.waits;
+      const spanMs = from.span * 1000;
+      const spec: WaitSpec = { kind: from.kind, on: from.on, until: iso(now + spanMs), label: '' };
+      const built = await buildWait(env, task, spec, task.rev + 1);
+      if (!built.ok) {
+        return done('ready', 'V14:proceed', { nextRunAt: null }, { thread: [{ by: 'ledger', kind: 'system', text: `keep-waiting could not rebuild the wait (${built.reason}); the task proceeds.` }] });
+      }
+      // Same span as before, not the minimum again.
+      built.row.span = from.span;
+      built.row.until = iso(now + spanMs);
+      built.row.escalateAfter = iso(now + Math.max(3 * spanMs, w.escalateMinMs));
+      return done('waiting', 'V14:keep-waiting', {}, { newWait: built.row, extra: { waitId: built.row.id as string } });
+    }
+  }
+}

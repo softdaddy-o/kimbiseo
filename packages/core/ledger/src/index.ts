@@ -1,71 +1,31 @@
-import type { Clock, CollectionSchema, Handlers, IdFactory, Rec, Storage, Tx } from '@kimbiseo/contracts';
-import { createOutbox, iso, newId, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
-import type { TaskView, ledgerContract } from '@kimbiseo/contracts';
-import { DEFAULT_RETRY, decide } from './transitions.js';
-import type { RetryPolicy } from './transitions.js';
+import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
+import { createOutbox, iso, ledgerContract, newId, systemClock } from '@kimbiseo/contracts';
+import type { TaskView } from '@kimbiseo/contracts';
+import { decide } from './decide.js';
+import type { Env, Plan } from './decide.js';
+import { InvariantError, assertTask, externalFieldViolations } from './invariants.js';
+import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, SITE_OPS, actorClass, ledgerSchema } from './model.js';
+import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
-export { decide, DEFAULT_RETRY } from './transitions.js';
-export type { RetryPolicy } from './transitions.js';
-
-export const ledgerSchema: CollectionSchema[] = [
-  {
-    name: 'tasks',
-    fields: {
-      state: { type: 'string', enum: ['backlog', 'ready', 'running', 'waiting', 'held', 'done'] },
-      rev: { type: 'int' },
-      lane: { type: 'string', enum: ['fast', 'normal'] },
-      priority: { type: 'int' },
-      title: { type: 'string' },
-      body: { type: 'json' },
-      ack: { type: 'string', enum: ['auto', 'user'] },
-      tier: { type: 'string', enum: ['small', 'large'] },
-      nextRunAt: { type: 'timestamp', nullable: true },
-      blockedBy: { type: 'json' },
-      project: { type: 'string', nullable: true },
-      origin: { type: 'string' },
-      heldFrom: { type: 'string', nullable: true },
-      heldAt: { type: 'timestamp', nullable: true },
-      runId: { type: 'string', nullable: true },
-      createdAt: { type: 'timestamp' },
-      updatedAt: { type: 'timestamp' },
-    },
-    indexes: [['state'], ['nextRunAt']],
-  },
-  {
-    name: 'transitions',
-    kind: 'log',
-    fields: {
-      taskId: { type: 'string' },
-      from: { type: 'string', nullable: true },
-      to: { type: 'string' },
-      rule: { type: 'string' },
-      event: { type: 'string' },
-      actor: { type: 'string' },
-      rev: { type: 'int' },
-      evidence: { type: 'json' },
-      commandId: { type: 'string' },
-      at: { type: 'timestamp' },
-    },
-    indexes: [['taskId']],
-  },
-  {
-    name: 'events',
-    kind: 'log',
-    fields: {
-      type: { type: 'string' },
-      taskId: { type: 'string' },
-      actor: { type: 'string' },
-      payload: { type: 'json' },
-      at: { type: 'timestamp' },
-    },
-    indexes: [['taskId']],
-  },
-  {
-    name: 'commands',
-    fields: { result: { type: 'json' }, at: { type: 'timestamp' } },
-  },
-  traceOutboxSchema,
-];
+export { decide, buildWait, isMet } from './decide.js';
+export type { Env, Plan, Reject } from './decide.js';
+export { checkTask, violations, assertTask, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
+export {
+  DEFAULT_CONFIG,
+  DEFAULT_ON_EXPIRE,
+  DEFAULT_RETRY,
+  DEFAULT_WAIT_POLICY,
+  EVENT_ACTORS,
+  EVIDENCE,
+  JUDGMENT_OPS,
+  SITE_OPS,
+  TRANSITION_TABLE,
+  WAIT_ON,
+  actorClass,
+  ledgerSchema,
+} from './model.js';
+export type { ActorClass, EventName, Exhaustion, LedgerConfig, RetryPolicy, TransitionRowDef, WaitPolicy } from './model.js';
+export type { TaskView } from '@kimbiseo/contracts';
 
 export interface LedgerOptions {
   /** A storage handle already scoped to this module (`storage.namespace('ledger')`). */
@@ -73,59 +33,80 @@ export interface LedgerOptions {
   clock?: Clock;
   ids?: IdFactory;
   retry?: Partial<RetryPolicy>;
+  waits?: Partial<WaitPolicy>;
+  exhaustion?: Exhaustion;
+  /**
+   * Test seam. Runs inside the write transaction after a transition is applied and before the invariants are checked,
+   * so a test can corrupt the state and watch the write roll back. Never set in production.
+   */
+  afterApply?: (tx: Tx, taskId: string) => Promise<void>;
 }
 
 export interface Ledger {
   handlers: Handlers<typeof ledgerContract>;
 }
 
+type Rejected = { ok: false; reason: string; state: TaskView['state'] | null; rev: number | null };
+type Applied = { ok: true; taskId: string; state: TaskView['state']; rev: number; transitionSeq: number; waitId?: string; askId?: string; answer?: Rec };
+type Result = Applied | Rejected;
+
+class RevConflict extends Error {
+  override name = 'RevConflict';
+}
+
 const view = (r: Rec): TaskView => r as unknown as TaskView;
+const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
   const clock = opts.clock ?? systemClock;
   const ids = opts.ids ?? newId;
-  const retry: RetryPolicy = { ...DEFAULT_RETRY, ...opts.retry };
+  const cfg: LedgerConfig = {
+    retry: { ...DEFAULT_CONFIG.retry, ...opts.retry },
+    waits: { ...DEFAULT_CONFIG.waits, ...opts.waits },
+    exhaustion: opts.exhaustion ?? DEFAULT_CONFIG.exhaustion,
+  };
   await storage.define(ledgerSchema);
   const outbox = createOutbox(storage, clock);
+
+  const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids });
+  const stamp = (env: Env): string => iso(new Date(env.now));
 
   async function replayed(tx: Tx, commandId: string): Promise<unknown | undefined> {
     const prev = await tx.get('commands', commandId);
     return prev ? prev.result : undefined;
   }
-
-  async function remember(tx: Tx, commandId: string, result: unknown, at: string): Promise<void> {
-    await tx.insert('commands', { id: commandId, result, at });
-  }
+  const remember = (tx: Tx, commandId: string, result: unknown, at: string): Promise<void> => tx.insert('commands', { id: commandId, result, at });
 
   async function logTransition(
     tx: Tx,
-    t: { taskId: string; from: string | null; to: string; rule: string; event: string; actor: string; rev: number; evidence: Record<string, unknown>; commandId: string; at: string },
+    t: { taskId: string; from: string | null; to: string; rule: string; branch: string; event: string; actor: string; rev: number; evidence: Rec; commandId: string; at: string; events?: Plan['events'] },
   ): Promise<number> {
-    const seq = await tx.append('transitions', t);
+    const seq = await tx.append('transitions', { taskId: t.taskId, from: t.from, to: t.to, rule: t.rule, event: t.event, actor: t.actor, rev: t.rev, evidence: t.evidence, commandId: t.commandId, at: t.at });
     await tx.append('events', {
       type: 'task.transitioned',
       taskId: t.taskId,
       actor: t.actor,
-      payload: { from: t.from, to: t.to, rule: t.rule, event: t.event, transitionSeq: seq },
+      payload: { from: t.from, to: t.to, rule: t.rule, branch: t.branch, event: t.event, transitionSeq: seq },
       at: t.at,
     });
+    for (const e of t.events ?? []) await tx.append('events', { type: e.type, taskId: t.taskId, actor: t.actor, payload: { ...e.payload, transitionSeq: seq }, at: t.at });
     await outbox.record(tx, {
       component: 'ledger',
-      kind: 'action',
+      kind: 'decision',
       name: 'ledger.transition.applied',
       actor: t.actor,
       taskId: t.taskId,
       commandId: t.commandId,
       transitionSeq: seq,
       reason: t.rule,
-      inputs: { event: t.event, from: t.from, to: t.to, rev: t.rev, evidence: t.evidence },
+      inputs: { event: t.event, from: t.from, to: t.to, rev: t.rev, branch: t.branch, evidence: t.evidence },
       outcome: `${t.from ?? 'none'}->${t.to}`,
     });
     return seq;
   }
 
-  const reject = async (actor: string, taskId: string | null, commandId: string, reason: string, state: TaskView['state'] | null, rev: number | null) => {
+  const reject = async (actor: string, taskId: string | null, commandId: string, reason: string, state: TaskView['state'] | null, rev: number | null, event?: string): Promise<Rejected> => {
     await outbox.recordAlone({
       component: 'ledger',
       kind: 'failure',
@@ -134,83 +115,434 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       taskId,
       commandId,
       reason,
+      inputs: event ? { event } : {},
       outcome: 'rejected',
     });
-    return { ok: false as const, reason, state, rev };
+    return { ok: false, reason, state, rev };
   };
 
-  const handlers: Ledger['handlers'] = {
-    async create(req) {
-      if (req.lane === 'fast' && req.actor !== 'user') return reject(req.actor, null, req.commandId, 'fast-lane-requires-user', null, null);
-      const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev as { ok: true; id: string; state: TaskView['state']; rev: number };
-        const at = iso(clock.now());
-        const state: TaskView['state'] = req.lane === 'fast' ? 'ready' : (req.state ?? 'backlog');
-        const id = ids();
-        await tx.insert('tasks', {
-          id,
-          state,
-          rev: 1,
-          lane: req.lane,
-          priority: req.priority,
-          title: req.title,
-          body: req.body,
-          ack: req.ack,
-          tier: req.tier,
-          nextRunAt: null,
-          blockedBy: [],
-          project: req.project,
-          origin: req.origin,
-          heldFrom: null,
-          heldAt: null,
-          runId: null,
-          createdAt: at,
-          updatedAt: at,
-        });
-        await logTransition(tx, { taskId: id, from: null, to: state, rule: 'V1', event: 'create', actor: req.actor, rev: 1, evidence: {}, commandId: req.commandId, at });
-        const result = { ok: true as const, id, state, rev: 1 };
-        await remember(tx, req.commandId, result, at);
-        return result;
-      });
-      return out;
-    },
+  // -------------------------------------------------------------------------------------------
+  // V1
 
-    async transition(req) {
-      type Outcome =
-        | { kind: 'done'; result: unknown }
-        | { kind: 'rejected'; reason: string; state: TaskView['state'] | null; rev: number | null };
-      const out: Outcome = await storage.transaction(async (tx): Promise<Outcome> => {
+  interface CreateInput {
+    commandId: string;
+    title: string;
+    body: Rec;
+    lane: 'fast' | 'normal';
+    actor: string;
+    ack: 'auto' | 'user';
+    tier: 'small' | 'large';
+    priority: number;
+    project: string | null;
+    origin: string;
+    blockedBy: string[];
+    needs: unknown[];
+    state?: 'backlog' | 'ready';
+    via?: string;
+  }
+
+  /** Creates a task inside the caller's transaction (V1). Returns the reason when the row is refused. */
+  async function createTask(tx: Tx, env: Env, req: CreateInput): Promise<{ ok: true; id: string; state: TaskView['state']; rev: number } | { ok: false; reason: string }> {
+    if (!req.title.trim()) return { ok: false, reason: 'title-required' };
+    if (req.lane === 'fast' && req.actor !== 'user') return { ok: false, reason: 'fast-lane-requires-user' };
+    const cls = actorClass(req.actor);
+    if (!cls) return { ok: false, reason: 'actor-not-allowed' };
+    // An external task is created only by its own tracker (I8). A local task is not created by a tracker.
+    if (req.origin !== 'local' && req.actor !== req.origin) return { ok: false, reason: 'origin-actor-mismatch' };
+    if (req.origin === 'local' && cls === 'tracker') return { ok: false, reason: 'origin-actor-mismatch' };
+    const blockedBy = [...new Set(req.blockedBy)];
+    for (const b of blockedBy) if (!(await tx.get('tasks', b))) return { ok: false, reason: 'blockedBy-unknown' };
+    const at = stamp(env);
+    const state: TaskView['state'] = req.lane === 'fast' ? 'ready' : (req.state ?? 'backlog');
+    const id = env.ids();
+    await tx.insert('tasks', {
+      id,
+      state,
+      rev: 1,
+      lane: req.lane,
+      priority: req.priority,
+      title: req.title,
+      body: req.body,
+      ack: req.ack,
+      tier: req.tier,
+      nextStep: null,
+      nextRunAt: null,
+      blockedBy,
+      needs: req.needs,
+      project: req.project,
+      origin: req.origin,
+      heldFrom: null,
+      heldAt: null,
+      holdUntil: null,
+      runId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await logTransition(tx, {
+      taskId: id,
+      from: null,
+      to: state,
+      rule: 'V1',
+      branch: 'V1',
+      event: 'create',
+      actor: req.actor,
+      rev: 1,
+      evidence: req.via ? { via: req.via } : {},
+      commandId: req.commandId,
+      at,
+    });
+    await assertTask(tx, id);
+    return { ok: true, id, state, rev: 1 };
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // The transition engine
+
+  async function applyPlan(tx: Tx, env: Env, task: TaskView, p: Plan, req: { event: EventName; actor: string; evidence: Rec; commandId: string }): Promise<Applied> {
+    const at = stamp(env);
+    const ext = externalFieldViolations(p.patch, p.rule);
+    if (ext.length) throw new InvariantError(task.id, ext);
+    const rev = p.bump ? task.rev + 1 : task.rev;
+    const ok = await tx.update('tasks', task.id, { ...p.patch, rev, updatedAt: at }, { rev: task.rev });
+    if (!ok) throw new RevConflict();
+    for (const u of p.waitUpdates) await tx.update('waits', u.id, u.patch);
+    if (p.newWait) await tx.insert('waits', p.newWait);
+    for (const u of p.askUpdates) await tx.update('asks', u.id, u.patch);
+    if (p.newAsk) await tx.insert('asks', p.newAsk);
+    for (const t of p.thread) await tx.append('thread', { taskId: task.id, at, by: t.by, kind: t.kind, text: t.text, runId: t.runId ?? null, ref: null });
+    const seq = await logTransition(tx, {
+      taskId: task.id,
+      from: task.state,
+      to: p.to,
+      rule: p.rule,
+      branch: p.branch,
+      event: req.event,
+      actor: req.actor,
+      rev,
+      evidence: { ...req.evidence, ...(p.logEvidence ?? {}) },
+      commandId: req.commandId,
+      at,
+      events: p.events,
+    });
+    if (opts.afterApply) await opts.afterApply(tx, task.id);
+    await assertTask(tx, task.id);
+    const out: Applied = { ok: true, taskId: task.id, state: p.to, rev, transitionSeq: seq };
+    if (p.extra.waitId) out.waitId = p.extra.waitId;
+    if (p.extra.askId) out.askId = p.extra.askId;
+    if (p.extra.answer) out.answer = p.extra.answer;
+    return out;
+  }
+
+  /** One transition in its own transaction. `quiet` leaves the rejection trace to the caller. */
+  async function transitionCore(req: { commandId: string; taskId: string; event: EventName; rev: number; actor: string; evidence: Rec }, quiet = false): Promise<Result> {
+    type Out = { kind: 'done'; result: Result } | { kind: 'rejected'; reason: string; state: TaskView['state'] | null; rev: number | null };
+    let out: Out;
+    try {
+      out = await storage.transaction(async (tx): Promise<Out> => {
         const prev = await replayed(tx, req.commandId);
-        if (prev) return { kind: 'done', result: prev };
+        if (prev) return { kind: 'done', result: prev as Result };
         const row = await tx.get('tasks', req.taskId);
         if (!row) return { kind: 'rejected', reason: 'no-such-task', state: null, rev: null };
         const task = view(row);
-        const now = clock.now();
-        const d = decide(task, { event: req.event, rev: req.rev, evidence: req.evidence }, now.getTime(), retry);
+        const env = mkEnv(tx);
+        const d = await decide(env, task, req);
         if (!d.ok) return { kind: 'rejected', reason: d.reason, state: task.state, rev: task.rev };
-        const at = iso(now);
-        const rev = task.rev + 1;
-        const ok = await tx.update('tasks', task.id, { ...d.patch, rev, updatedAt: at }, { rev: task.rev });
-        if (!ok) return { kind: 'rejected', reason: 'rev-mismatch', state: task.state, rev: task.rev };
-        const seq = await logTransition(tx, {
-          taskId: task.id,
-          from: task.state,
-          to: d.to,
-          rule: d.rule,
-          event: req.event,
-          actor: req.actor,
-          rev,
-          evidence: req.evidence,
-          commandId: req.commandId,
-          at,
-        });
-        const result = { ok: true as const, taskId: task.id, state: d.to, rev, transitionSeq: seq };
-        await remember(tx, req.commandId, result, at);
+        const result = await applyPlan(tx, env, task, d, req);
+        await remember(tx, req.commandId, result, stamp(env));
         return { kind: 'done', result };
       });
-      if (out.kind === 'rejected') return reject(req.actor, req.taskId, req.commandId, out.reason, out.state, out.rev);
+    } catch (e) {
+      if (e instanceof InvariantError) out = { kind: 'rejected', reason: `invariant:${e.ids.join(',')}`, state: null, rev: null };
+      else if (e instanceof RevConflict) out = { kind: 'rejected', reason: 'rev-mismatch', state: null, rev: null };
+      else throw e;
+    }
+    if (out.kind === 'done') return out.result;
+    const rejected: Rejected = { ok: false, reason: out.reason, state: out.state, rev: out.rev };
+    if (quiet) return rejected;
+    return reject(req.actor, req.taskId, req.commandId, out.reason, out.state, out.rev, req.event);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // Judgment actions (09 4.3)
+
+  type JResult = { index: number; op: string; ok: boolean; reason?: string; taskId?: string };
+
+  async function postOf(tx: Tx, via: string): Promise<{ by: string; at: string } | null> {
+    if (via.startsWith('thread:')) {
+      const rows = await tx.read('thread', Number(via.slice('thread:'.length)) - 1, 1);
+      const r = rows[0];
+      return r && r.seq === Number(via.slice('thread:'.length)) ? { by: r.by as string, at: r.at as string } : null;
+    }
+    const r = await tx.get('inbox', stripPrefix(via, 'inbox:'));
+    return r ? { by: r.by as string, at: r.at as string } : null;
+  }
+
+  async function rejectJudgment(subId: string, index: number, op: string, reason: string, taskId: string | null): Promise<JResult> {
+    const result: JResult = { index, op, ok: false, reason, ...(taskId ? { taskId } : {}) };
+    return storage.transaction(async (tx) => {
+      const env = mkEnv(tx);
+      const prev = await replayed(tx, `j:${subId}`);
+      if (prev) return prev as JResult;
+      const at = stamp(env);
+      const task = taskId ? await tx.get('tasks', taskId) : null;
+      const key = taskId ?? 'judgment';
+      await tx.append('transitions', { taskId: key, from: task ? (task.state as string) : null, to: task ? (task.state as string) : 'none', rule: 'J0', event: `judgment:${op}`, actor: 'judgment', rev: task ? (task.rev as number) : 0, evidence: { reason }, commandId: subId, at });
+      await tx.append('events', { type: 'judgment.action.rejected', taskId: key, actor: 'judgment', payload: { op, reason, index }, at });
+      await outbox.record(tx, { component: 'ledger', kind: 'failure', name: 'ledger.judgment_action.rejected', actor: 'judgment', taskId, commandId: subId, reason, inputs: { op, index }, outcome: 'rejected' });
+      await remember(tx, `j:${subId}`, result, at);
+      return result;
+    });
+  }
+
+  async function judgmentAction(site: 'inbox' | 'thread' | 'wait', runId: string | null, commandId: string, index: number, raw: { op: string } & Rec): Promise<JResult> {
+    const subId = `${commandId}:${index}`;
+    const op = raw.op;
+    const done = await storage.transaction((tx) => replayed(tx, `j:${subId}`));
+    if (done) return done as JResult;
+    if (!(JUDGMENT_OPS as readonly string[]).includes(op)) return rejectJudgment(subId, index, op, 'op-not-requestable', typeof raw.taskId === 'string' ? raw.taskId : null);
+    if (!SITE_OPS[site].includes(op)) return rejectJudgment(subId, index, op, 'op-not-allowed', typeof raw.taskId === 'string' ? raw.taskId : null);
+    const schema = JudgmentOps[op as keyof typeof JudgmentOps];
+    const parsed = schema.safeParse(raw);
+    if (!parsed.success) return rejectJudgment(subId, index, op, 'action-invalid', typeof raw.taskId === 'string' ? raw.taskId : null);
+    const a = parsed.data as Rec;
+    const taskId = typeof a.taskId === 'string' ? a.taskId : null;
+
+    const viaTransition = async (event: EventName, rev: number, actor: string, evidence: Rec, tid: string): Promise<JResult> => {
+      const r = await transitionCore({ commandId: subId, taskId: tid, event, rev, actor, evidence }, true);
+      if (!r.ok) return rejectJudgment(subId, index, op, r.reason, tid);
+      return remember1(subId, { index, op, ok: true, taskId: tid });
+    };
+    const remember1 = (id: string, result: JResult): Promise<JResult> =>
+      storage.transaction(async (tx) => {
+        const prev = await replayed(tx, `j:${id}`);
+        if (prev) return prev as JResult;
+        await remember(tx, `j:${id}`, result, stamp(mkEnv(tx)));
+        return result;
+      });
+
+    switch (op) {
+      case 'promote':
+      case 'demote':
+        return viaTransition(op, a.rev as number, 'judgment', { reason: a.reason }, a.taskId as string);
+      case 'hold':
+        return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, until: a.until }, a.taskId as string);
+      case 'close':
+        return viaTransition('close', a.rev as number, 'judgment', { reason: a.evidence }, a.taskId as string);
+      case 'resolve-judgment': {
+        const w = await storage.transaction((tx) => tx.get('waits', a.waitId as string));
+        if (!w) return rejectJudgment(subId, index, op, 'no-such-wait', null);
+        const t = await storage.transaction((tx) => tx.get('tasks', w.taskId as string));
+        if (!t) return rejectJudgment(subId, index, op, 'no-such-task', null);
+        return viaTransition('resolve-judgment', t.rev as number, 'judgment', { waitId: a.waitId, verdict: a.verdict, until: a.until }, t.id as string);
+      }
+      case 'answer': {
+        // The user wrote the answer; the judgment run only moves it. It counts only if the post is the user's and came after the question.
+        const check = await storage.transaction(async (tx) => {
+          const ask = await tx.get('asks', a.askId as string);
+          if (!ask || ask.taskId !== a.taskId) return 'no-such-ask';
+          const post = await postOf(tx, a.via as string);
+          if (!post || post.by !== 'user') return 'via-not-a-user-post';
+          if (Date.parse(post.at) <= Date.parse(ask.createdAt as string)) return 'via-before-question';
+          return null;
+        });
+        if (check) return rejectJudgment(subId, index, op, check, taskId);
+        return viaTransition('answer', a.rev as number, 'user', { askId: a.askId, answer: a.answer, via: a.via, relayedBy: 'judgment', runId }, a.taskId as string);
+      }
+      case 'note': {
+        const r = await storage.transaction(async (tx) => {
+          if (!(await tx.get('tasks', a.taskId as string))) return 'no-such-task';
+          await tx.append('thread', { taskId: a.taskId, at: stamp(mkEnv(tx)), by: 'judgment', kind: 'note', text: a.text, runId, ref: null });
+          return null;
+        });
+        if (r) return rejectJudgment(subId, index, op, r, taskId);
+        return remember1(subId, { index, op, ok: true, taskId: taskId as string });
+      }
+      case 'route':
+      case 'drop': {
+        const out = await storage.transaction(async (tx): Promise<{ reason?: string; taskId?: string }> => {
+          const env = mkEnv(tx);
+          const row = await tx.get('inbox', stripPrefix(a.inboxId as string, 'inbox:'));
+          if (!row) return { reason: 'no-such-post' };
+          if (row.status !== 'new') return { reason: 'post-not-new' };
+          const at = stamp(env);
+          if (op === 'route') {
+            if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
+            await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId });
+            await tx.append('events', { type: 'inbox.routed', taskId: a.taskId, actor: 'judgment', payload: { inboxId: row.id }, at });
+            return { taskId: a.taskId as string };
+          }
+          await tx.update('inbox', row.id as string, { status: 'dropped', runId });
+          await tx.append('events', { type: 'inbox.dropped', taskId: 'judgment', actor: 'judgment', payload: { inboxId: row.id, reason: a.reason }, at });
+          return {};
+        });
+        if (out.reason) return rejectJudgment(subId, index, op, out.reason, taskId);
+        return remember1(subId, { index, op, ok: true, ...(out.taskId ? { taskId: out.taskId } : {}) });
+      }
+      case 'create': {
+        const out = await storage.transaction(async (tx): Promise<{ reason?: string; id?: string }> => {
+          const env = mkEnv(tx);
+          const prev = await replayed(tx, subId);
+          if (prev) return { id: (prev as { id: string }).id };
+          const post = await tx.get('inbox', stripPrefix(a.via as string, 'inbox:'));
+          if (!post) return { reason: 'no-such-post' };
+          if (post.status !== 'new') return { reason: 'post-not-new' };
+          const made = await createTask(tx, env, {
+            commandId: subId,
+            title: a.title as string,
+            body: a.body as Rec,
+            lane: 'normal',
+            actor: 'judgment',
+            ack: 'user',
+            tier: a.tier as 'small' | 'large',
+            priority: 500,
+            project: null,
+            origin: 'local',
+            blockedBy: a.blockedBy as string[],
+            needs: [],
+            via: `inbox:${post.id as string}`,
+          });
+          if (!made.ok) return { reason: made.reason };
+          await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId });
+          await remember(tx, subId, made, stamp(env));
+          return { id: made.id };
+        });
+        if (out.reason) return rejectJudgment(subId, index, op, out.reason, null);
+        return remember1(subId, { index, op, ok: true, taskId: out.id as string });
+      }
+      case 'assign':
+        // The tracker connection arrives with M5. Until then a judgment run cannot assign.
+        return rejectJudgment(subId, index, op, 'assign-needs-tracker', null);
+      default:
+        return rejectJudgment(subId, index, op, 'op-not-requestable', null);
+    }
+  }
+
+  // -------------------------------------------------------------------------------------------
+
+  const handlers: Ledger['handlers'] = {
+    async create(req) {
+      type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
+      const out = await storage.transaction(async (tx): Promise<Out> => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return { kind: 'done', result: prev };
+        const env = mkEnv(tx);
+        const made = await createTask(tx, env, { ...req, needs: req.needs });
+        if (!made.ok) return { kind: 'rejected', reason: made.reason };
+        await remember(tx, req.commandId, made, stamp(env));
+        return { kind: 'done', result: made };
+      });
+      if (out.kind === 'rejected') return reject(req.actor, null, req.commandId, out.reason, null, null, 'create');
       return out.result as never;
+    },
+
+    transition: (req) => transitionCore({ ...req, event: req.event as EventName }) as never,
+
+    setBlockedBy: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev: req.rev, actor: req.actor, evidence: { blockedBy: req.blockedBy } }) as never,
+
+    syncUpdate: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'sync-update', rev: 0, actor: req.actor, evidence: { fields: req.fields, version: req.version } }) as never,
+
+    async applyJudgment(req) {
+      const results: JResult[] = [];
+      for (const [i, raw] of req.actions.entries()) results.push(await judgmentAction(req.site, req.runId, req.commandId, i, raw as { op: string } & Rec));
+      return { results } as never;
+    },
+
+    async addThread(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        if (!(await tx.get('tasks', req.taskId))) return { ok: false as const, reason: 'no-such-task', state: null, rev: null };
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        // A post never changes the task (09 5.3): no rev bump, no transition.
+        const seq = await tx.append('thread', { taskId: req.taskId, at, by: req.by, kind: req.kind, text: req.text, runId: req.runId, ref: req.ref });
+        const result = { ok: true as const, seq };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+      return out as never;
+    },
+
+    async addInbox(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev as never;
+        const env = mkEnv(tx);
+        const id = env.ids();
+        const at = stamp(env);
+        await tx.insert('inbox', { id, at, by: req.by, text: req.text, channel: req.channel, status: 'new', taskId: null, runId: null });
+        const result = { ok: true as const, id };
+        await remember(tx, req.commandId, result, at);
+        return result as never;
+      });
+    },
+
+    async registerArtifact(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        if (!(await tx.get('tasks', req.taskId))) return { ok: false as const, reason: 'no-such-task', state: null, rev: null };
+        const meta = req.meta as Rec;
+        if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
+        if (req.kind === 'change' && !(typeof meta.vcs === 'string' && typeof meta.ref === 'string' && typeof meta.state === 'string')) {
+          return { ok: false as const, reason: 'change-meta-invalid', state: null, rev: null };
+        }
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        const id = env.ids();
+        await tx.insert('artifacts', { id, taskId: req.taskId, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: req.meta, registeredAt: at });
+        await tx.append('events', { type: 'artifact.registered', taskId: req.taskId, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
+        const result = { ok: true as const, id };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+      return out as never;
+    },
+
+    async putProject(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev as never;
+        const row = { title: req.title, status: req.status, goal: req.goal, settings: req.settings };
+        if (await tx.get('projects', req.id)) await tx.update('projects', req.id, row);
+        else await tx.insert('projects', { id: req.id, ...row });
+        const result = { ok: true as const, id: req.id };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result as never;
+      });
+    },
+
+    async putMilestone(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+        if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
+        const deps = [...new Set(req.dependsOn)];
+        for (const d of deps) {
+          const m = await tx.get('milestones', d);
+          if (!m || m.projectId !== req.projectId) return bad('dependsOn-unknown');
+        }
+        if (deps.includes(req.id)) return bad('dependsOn-cycle');
+        // dependsOn must not lead back to this milestone.
+        const seen = new Set<string>();
+        const stack = [...deps];
+        while (stack.length) {
+          const id = stack.pop() as string;
+          if (id === req.id) return bad('dependsOn-cycle');
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const m = await tx.get('milestones', id);
+          if (m) stack.push(...((m.dependsOn as string[]) ?? []));
+        }
+        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps };
+        if (await tx.get('milestones', req.id)) await tx.update('milestones', req.id, row);
+        else await tx.insert('milestones', { id: req.id, ...row });
+        const result = { ok: true as const, id: req.id };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result;
+      });
+      return out as never;
     },
 
     async get({ id }) {
@@ -238,6 +570,53 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.read('events', afterSeq, limit))) as never;
     },
 
+    async waits({ taskId, open, dueBy, limit }) {
+      const where: Record<string, unknown> = {};
+      if (taskId) where.taskId = taskId;
+      if (open || dueBy) where.resolvedAt = { isNull: true };
+      if (dueBy) where.until = { lte: dueBy };
+      return (await storage.transaction((tx) => tx.find('waits', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'until' }], limit }))) as never;
+    },
+
+    async asks({ taskId, status, limit }) {
+      const where: Record<string, unknown> = {};
+      if (taskId) where.taskId = taskId;
+      if (status) where.status = status;
+      return (await storage.transaction((tx) => tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit }))) as never;
+    },
+
+    async inbox({ status, limit }) {
+      return (await storage.transaction((tx) => tx.find('inbox', { where: status ? { status } : undefined, orderBy: [{ field: 'at' }], limit }))) as never;
+    },
+
+    async thread({ taskId, limit }) {
+      return (await storage.transaction((tx) => tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq' }], limit }))) as never;
+    },
+
+    async artifactsList({ taskId, kind, since, limit }) {
+      const where: Record<string, unknown> = {};
+      if (taskId) where.taskId = taskId;
+      if (kind) where.kind = kind;
+      if (since) where.registeredAt = { gte: since };
+      return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))) as never;
+    },
+
+    async artifactsGet({ id }) {
+      return ((await storage.transaction((tx) => tx.get('artifacts', id))) ?? null) as never;
+    },
+
+    async projects({ id }) {
+      if (id) {
+        const row = await storage.transaction((tx) => tx.get('projects', id));
+        return (row ? [row] : []) as never;
+      }
+      return (await storage.transaction((tx) => tx.find('projects', { orderBy: [{ field: 'id' }] }))) as never;
+    },
+
+    async milestones({ projectId }) {
+      return (await storage.transaction((tx) => tx.find('milestones', { where: { projectId }, orderBy: [{ field: 'order' }] }))) as never;
+    },
+
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;
     },
@@ -249,3 +628,25 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   return { handlers };
 }
+
+/**
+ * The ledger as a module a topology can load (`package: "@kimbiseo/ledger"`).
+ * `options.deterministic` ({ start, stepMs, idPrefix }) makes the clock and ids repeatable, for contract tests across transports.
+ */
+export const module: ModulePlugin<typeof ledgerContract> = {
+  contract: ledgerContract,
+  async create(ctx) {
+    const o = ctx.options as { deterministic?: { start?: string; stepMs?: number; idPrefix?: string }; exhaustion?: Exhaustion; waits?: Partial<WaitPolicy>; retry?: Partial<RetryPolicy> };
+    let clock: Clock = ctx.clock;
+    let ids: IdFactory = newId;
+    if (o.deterministic) {
+      let t = Date.parse(o.deterministic.start ?? '2030-01-01T00:00:00.000Z');
+      const step = o.deterministic.stepMs ?? 0;
+      clock = { now: () => { const d = new Date(t); t += step; return d; } };
+      let n = 0;
+      const prefix = o.deterministic.idPrefix ?? 'task';
+      ids = () => `${prefix}-${String(++n).padStart(4, '0')}`;
+    }
+    return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion });
+  },
+};

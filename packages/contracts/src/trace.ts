@@ -9,6 +9,7 @@ export const TRACE_COMPONENT = /^(ledger|dispatcher|sessions|resources|tokens|tr
 export const TRACE_NAMES = [
   'ledger.transition.applied',
   'ledger.transition.rejected',
+  'ledger.judgment_action.rejected',
   'dispatcher.candidate.selected',
   'dispatcher.candidate.skipped',
   'dispatcher.run.start_failed',

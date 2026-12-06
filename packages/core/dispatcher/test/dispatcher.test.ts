@@ -98,6 +98,7 @@ function world(initial: { tasks: TaskView[]; runs: RunView[] }): World {
 async function build(w: World, startFailures = 3) {
   const log = (s: string) => w.calls.push(s);
   const ledger = {
+    registerArtifact: async () => ({ ok: true, id: 'art-1' }),
     get: async ({ id }: { id: string }) => w.tasks.get(id) ?? null,
     find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
     transition: async (req: { commandId: string; event: string; taskId: string }) => {

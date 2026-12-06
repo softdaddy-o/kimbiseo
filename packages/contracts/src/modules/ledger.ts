@@ -6,6 +6,20 @@ export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held
 export type TaskState = z.infer<typeof TaskState>;
 
 const ts = z.string();
+const json = z.record(z.string(), z.unknown());
+
+/** `work` for an ordinary step, `review` when the next run must review `resultArtifact` (09 5.1). */
+export const NextStep = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('work'), text: z.string(), by: z.string(), at: ts, reviewArtifact: z.string().optional() }),
+  z.object({ kind: z.literal('review'), resultArtifact: z.string(), authorRunId: z.string(), by: z.string(), at: ts, text: z.string().optional() }),
+]);
+export type NextStep = z.infer<typeof NextStep>;
+
+/** A resource a task asks for before it starts (09 4.15.2). */
+export const Need = z
+  .object({ resource: z.string().optional(), kind: z.string().optional(), mode: z.enum(['exclusive', 'shared']) })
+  .refine((n) => Boolean(n.resource) !== Boolean(n.kind), { message: 'give resource or kind, not both' });
+export type Need = z.infer<typeof Need>;
 
 export const TaskView = z.object({
   id: z.string(),
@@ -14,15 +28,19 @@ export const TaskView = z.object({
   lane: z.enum(['fast', 'normal']),
   priority: z.number().int(),
   title: z.string(),
-  body: z.record(z.string(), z.unknown()),
+  body: json,
   ack: z.enum(['auto', 'user']),
   tier: z.enum(['small', 'large']),
+  nextStep: NextStep.nullable(),
   nextRunAt: ts.nullable(),
   blockedBy: z.array(z.string()),
+  needs: z.array(Need),
   project: z.string().nullable(),
   origin: z.string(),
   heldFrom: z.string().nullable(),
   heldAt: ts.nullable(),
+  /** When a held task resumes by itself (`hold-expired`). Null: only an explicit resume ends the hold. */
+  holdUntil: ts.nullable(),
   /** The run that currently holds the task: set by run-start, cleared when the run's result is applied. */
   runId: z.string().nullable(),
   createdAt: ts,
@@ -30,7 +48,128 @@ export const TaskView = z.object({
 });
 export type TaskView = z.infer<typeof TaskView>;
 
-export const TransitionEvent = z.enum(['create', 'run-start', 'run-end:result', 'run-end:fail', 'run-end:invalid', 'run-end:lost', 'hold']);
+export const WaitKind = z.enum(['time', 'task', 'lease', 'file', 'external', 'judgment', 'composite']);
+export type WaitKind = z.infer<typeof WaitKind>;
+export const OnExpire = z.enum(['recheck_extend', 'escalate_user', 'judgment', 'fail']);
+
+export const WaitView = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  taskRev: z.number().int(),
+  kind: WaitKind,
+  on: json,
+  createdAt: ts,
+  span: z.number().int(),
+  until: ts,
+  escalateAfter: ts,
+  onExpire: OnExpire,
+  extendCount: z.number().int(),
+  wakeKey: z.string(),
+  label: z.string(),
+  resolvedAt: ts.nullable(),
+  resolution: z.enum(['met', 'expired', 'cancelled']).nullable(),
+});
+export type WaitView = z.infer<typeof WaitView>;
+
+export const AskKind = z.enum(['direction', 'decision', 'user_action', 'result_review']);
+export const AskView = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  kind: AskKind,
+  subject: z.string(),
+  question: z.string(),
+  options: z.array(z.string()),
+  recommend: z.string().nullable(),
+  reversible: z.boolean(),
+  status: z.enum(['open', 'answered', 'cancelled']),
+  createdAt: ts,
+  answeredAt: ts.nullable(),
+  answer: json.nullable(),
+  answeredBy: z.string().nullable(),
+  fromWait: json.nullable(),
+});
+export type AskView = z.infer<typeof AskView>;
+
+export const InboxView = z.object({
+  id: z.string(),
+  at: ts,
+  by: z.string(),
+  text: z.string(),
+  channel: z.string(),
+  status: z.enum(['new', 'routed', 'created', 'dropped']),
+  taskId: z.string().nullable(),
+  runId: z.string().nullable(),
+});
+export type InboxView = z.infer<typeof InboxView>;
+
+export const ThreadView = z.object({
+  seq: z.number().int(),
+  taskId: z.string(),
+  at: ts,
+  by: z.string(),
+  kind: z.enum(['comment', 'note', 'system']),
+  text: z.string(),
+  runId: z.string().nullable(),
+  ref: json.nullable(),
+});
+export type ThreadView = z.infer<typeof ThreadView>;
+
+export const ProjectView = z.object({
+  id: z.string(),
+  title: z.string(),
+  status: z.enum(['planned', 'active', 'parked', 'retired']),
+  goal: json,
+  /** Per-project settings the ledger reads: `requireReview`. Others (`queuePolicy`, `onDone`) are read by other modules. */
+  settings: json,
+});
+export type ProjectView = z.infer<typeof ProjectView>;
+
+export const MilestoneView = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  order: z.number().int(),
+  status: z.enum(['pending', 'active', 'done', 'dropped']),
+  goal: json,
+  dependsOn: z.array(z.string()),
+});
+export type MilestoneView = z.infer<typeof MilestoneView>;
+
+export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review']);
+export const ArtifactView = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  runId: z.string().nullable(),
+  kind: ArtifactKind,
+  path: z.string(),
+  hash: z.string(),
+  meta: json,
+  registeredAt: ts,
+});
+export type ArtifactView = z.infer<typeof ArtifactView>;
+
+export const TransitionEvent = z.enum([
+  'create',
+  'promote',
+  'demote',
+  'run-start',
+  'run-end:result',
+  'run-end:next',
+  'run-end:wait',
+  'run-end:ask',
+  'run-end:fail',
+  'run-end:invalid',
+  'run-end:lost',
+  'run-end:policy',
+  'wait-met',
+  'wait-expired',
+  'resolve-judgment',
+  'answer',
+  'hold',
+  'resume',
+  'hold-expired',
+  'close',
+  'reopen',
+]);
 export type TransitionEvent = z.infer<typeof TransitionEvent>;
 
 export const TransitionRow = z.object({
@@ -38,12 +177,12 @@ export const TransitionRow = z.object({
   taskId: z.string(),
   from: z.string().nullable(),
   to: z.string(),
-  /** Transition table row, e.g. `V4`. */
+  /** Transition table row, e.g. `V4`. Rejected judgment actions use `J0`. */
   rule: z.string(),
   event: z.string(),
   actor: z.string(),
   rev: z.number().int(),
-  evidence: z.record(z.string(), z.unknown()),
+  evidence: json,
   commandId: z.string(),
   at: ts,
 });
@@ -54,7 +193,7 @@ export const LedgerEventRow = z.object({
   type: z.string(),
   taskId: z.string(),
   actor: z.string(),
-  payload: z.record(z.string(), z.unknown()),
+  payload: json,
   at: ts,
 });
 
@@ -63,7 +202,7 @@ const Rejected = z.object({ ok: z.literal(false), reason: z.string(), state: Tas
 export const CreateReq = z.object({
   commandId: z.string(),
   title: z.string().min(1),
-  body: z.record(z.string(), z.unknown()).default({}),
+  body: json.default({}),
   lane: z.enum(['fast', 'normal']).default('normal'),
   actor: z.string(),
   ack: z.enum(['auto', 'user']).default('user'),
@@ -71,8 +210,12 @@ export const CreateReq = z.object({
   priority: z.number().int().min(0).max(1000).default(500),
   project: z.string().nullable().default(null),
   origin: z.string().default('local'),
+  blockedBy: z.array(z.string()).default([]),
+  needs: z.array(Need).default([]),
   /** Requested start state for a normal lane task. Fast lane tasks always start `ready`. */
   state: z.enum(['backlog', 'ready']).optional(),
+  /** Evidence for V1 (for example the user post a judgment run turned into this task). */
+  via: z.string().optional(),
 });
 export const CreateRes = z.union([
   z.object({ ok: z.literal(true), id: z.string(), state: TaskState, rev: z.number().int() }),
@@ -85,19 +228,130 @@ export const TransitionReq = z.object({
   event: TransitionEvent,
   rev: z.number().int(),
   actor: z.string(),
-  evidence: z.record(z.string(), z.unknown()).default({}),
+  evidence: json.default({}),
 });
 export const TransitionRes = z.union([
-  z.object({ ok: z.literal(true), taskId: z.string(), state: TaskState, rev: z.number().int(), transitionSeq: z.number().int() }),
+  z.object({
+    ok: z.literal(true),
+    taskId: z.string(),
+    state: TaskState,
+    rev: z.number().int(),
+    transitionSeq: z.number().int(),
+    /** The wait the transition opened (V8, V11, V13e keep-waiting). */
+    waitId: z.string().optional(),
+    /** The question the transition opened or reused (V5, V9, V13e). */
+    askId: z.string().optional(),
+    /** V9: the stored answer when the same question key was already answered. */
+    answer: json.optional(),
+  }),
   Rejected,
 ]);
 
+export const SetBlockedByReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  rev: z.number().int(),
+  actor: z.string(),
+  blockedBy: z.array(z.string()),
+});
+
+/** The fields a tracker owns on an external task (09 5.1 I8). */
+export const SyncFields = z
+  .object({ title: z.string().min(1), body: json, priority: z.number().int().min(0).max(1000) })
+  .partial()
+  .strict()
+  .refine((f) => Object.keys(f).length > 0, { message: 'give at least one field' });
+
+export const SyncUpdateReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  actor: z.string(),
+  fields: SyncFields,
+  /** Version of the external record the fields come from. */
+  version: z.string().optional(),
+});
+
+export const JudgmentSite = z.enum(['inbox', 'thread', 'wait']);
+
+/**
+ * One requested action. `op` stays a plain string so that an action outside the allowed set is rejected
+ * and recorded on its own instead of failing the whole request.
+ */
+export const JudgmentAction = z.object({ op: z.string() }).passthrough();
+export type JudgmentAction = z.infer<typeof JudgmentAction>;
+
+export const JudgmentResult = z.object({
+  index: z.number().int(),
+  op: z.string(),
+  ok: z.boolean(),
+  reason: z.string().optional(),
+  taskId: z.string().optional(),
+});
+
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '1.0.0',
+  version: '2.0.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
+    setBlockedBy: { req: SetBlockedByReq, res: TransitionRes },
+    syncUpdate: { req: SyncUpdateReq, res: TransitionRes },
+    /** Applies the actions of one judgment run, each in its own transaction (09 4.3). */
+    applyJudgment: {
+      req: z.object({ commandId: z.string(), site: JudgmentSite, runId: z.string().nullable().default(null), actions: z.array(JudgmentAction) }),
+      res: z.object({ results: z.array(JudgmentResult) }),
+    },
+    addThread: {
+      req: z.object({
+        commandId: z.string(),
+        taskId: z.string(),
+        by: z.string(),
+        kind: z.enum(['comment', 'note', 'system']).default('comment'),
+        text: z.string().min(1),
+        runId: z.string().nullable().default(null),
+        ref: json.nullable().default(null),
+      }),
+      res: z.union([z.object({ ok: z.literal(true), seq: z.number().int() }), Rejected]),
+    },
+    addInbox: {
+      req: z.object({ commandId: z.string(), by: z.string(), text: z.string().min(1), channel: z.string().default('cli') }),
+      res: z.object({ ok: z.literal(true), id: z.string() }),
+    },
+    registerArtifact: {
+      req: z.object({
+        commandId: z.string(),
+        taskId: z.string(),
+        runId: z.string().nullable().default(null),
+        kind: ArtifactKind,
+        path: z.string().min(1),
+        hash: z.string().default(''),
+        meta: json.default({}),
+      }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
+    },
+    putProject: {
+      req: z.object({
+        commandId: z.string(),
+        id: z.string().min(1),
+        title: z.string().min(1),
+        status: ProjectView.shape.status.default('planned'),
+        goal: json.default({}),
+        settings: json.default({}),
+      }),
+      res: z.object({ ok: z.literal(true), id: z.string() }),
+    },
+    putMilestone: {
+      req: z.object({
+        commandId: z.string(),
+        id: z.string().min(1),
+        projectId: z.string().min(1),
+        order: z.number().int(),
+        status: MilestoneView.shape.status.default('pending'),
+        goal: json.default({}),
+        dependsOn: z.array(z.string()).default([]),
+      }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
+    },
     ...traceOutboxOps.commands,
   },
   queries: {
@@ -113,6 +367,32 @@ export const ledgerContract = defineContract({
     },
     transitions: { req: z.object({ taskId: z.string() }), res: z.array(TransitionRow) },
     events: { req: z.object({ afterSeq: z.number().int(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(LedgerEventRow) },
+    waits: {
+      req: z.object({
+        taskId: z.string().optional(),
+        /** Only waits without `resolvedAt`. */
+        open: z.boolean().default(false),
+        /** Only open waits whose `until` is not later than this time. */
+        dueBy: z.string().optional(),
+        limit: z.number().int().min(1).max(1000).default(200),
+      }),
+      res: z.array(WaitView),
+    },
+    asks: {
+      req: z.object({ taskId: z.string().optional(), status: z.enum(['open', 'answered', 'cancelled']).optional(), limit: z.number().int().min(1).max(1000).default(200) }),
+      res: z.array(AskView),
+    },
+    inbox: { req: z.object({ status: InboxView.shape.status.optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(InboxView) },
+    thread: { req: z.object({ taskId: z.string(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
+    /** `artifacts.list` of 09 4.15.11. */
+    artifactsList: {
+      req: z.object({ taskId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),
+      res: z.array(ArtifactView),
+    },
+    /** `artifacts.get` of 09 4.15.11. */
+    artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },
+    projects: { req: z.object({ id: z.string().optional() }), res: z.array(ProjectView) },
+    milestones: { req: z.object({ projectId: z.string() }), res: z.array(MilestoneView) },
     ...traceOutboxOps.queries,
   },
 });

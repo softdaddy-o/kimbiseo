@@ -72,12 +72,15 @@
         },
         "ack": "auto",
         "tier": "small",
+        "nextStep": null,
         "nextRunAt": null,
         "blockedBy": [],
+        "needs": [],
         "project": null,
         "origin": "local",
         "heldFrom": null,
         "heldAt": null,
+        "holdUntil": null,
         "runId": null,
         "createdAt": "2030-01-01T00:00:00.000Z",
         "updatedAt": "2030-01-01T00:00:00.000Z"
@@ -161,12 +164,15 @@
         },
         "ack": "auto",
         "tier": "small",
+        "nextStep": null,
         "nextRunAt": "2030-01-01T00:05:00.000Z",
         "blockedBy": [],
+        "needs": [],
         "project": null,
         "origin": "local",
         "heldFrom": null,
         "heldAt": null,
+        "holdUntil": null,
         "runId": null,
         "createdAt": "2030-01-01T00:00:00.000Z",
         "updatedAt": "2030-01-01T00:00:00.000Z"
@@ -193,6 +199,19 @@
       }
     },
     {
+      "op": "registerArtifact",
+      "req": {
+        "commandId": "a1",
+        "taskId": "task-0001",
+        "kind": "result",
+        "path": "out/result.md"
+      },
+      "res": {
+        "ok": true,
+        "id": "task-0002"
+      }
+    },
+    {
       "op": "transition",
       "req": {
         "commandId": "t5",
@@ -202,6 +221,7 @@
         "actor": "dispatcher",
         "evidence": {
           "runId": "run-3",
+          "artifactId": "task-0002",
           "summary": "hello"
         }
       },
@@ -290,7 +310,8 @@
           "rev": 5,
           "evidence": {
             "runId": "run-3",
-            "summary": "hello"
+            "summary": "hello",
+            "artifactId": "task-0002"
           },
           "commandId": "t5",
           "at": "2030-01-01T00:00:00.000Z"
@@ -317,12 +338,15 @@
           },
           "ack": "auto",
           "tier": "small",
+          "nextStep": null,
           "nextRunAt": null,
           "blockedBy": [],
+          "needs": [],
           "project": null,
           "origin": "local",
           "heldFrom": null,
           "heldAt": null,
+          "holdUntil": null,
           "runId": null,
           "createdAt": "2030-01-01T00:00:00.000Z",
           "updatedAt": "2030-01-01T00:00:00.000Z"

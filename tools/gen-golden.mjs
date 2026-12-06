@@ -5,14 +5,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ledgerContract, nullLogger, systemClock, tokensContract } from '@kimbiseo/contracts';
-import { createInprocTransport, createPgliteStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createLedger } from '@kimbiseo/ledger';
 import { createTokens } from '@kimbiseo/tokens';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
 async function generate(module, contract, build, steps, description) {
-  const storage = await createPgliteStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
   const mod = await build(storage.namespace(module));
   const t = createInprocTransport({ validateResponses: true });
   t.mount(contract, mod.handlers);
@@ -45,7 +45,8 @@ await generate(
     { op: 'transition', req: { commandId: 't3', taskId: 'task-0001', event: 'run-end:fail', rev: 2, actor: dispatcher, evidence: { runId: 'run-1', attempt: 1, retryable: true } } },
     { op: 'get', req: { id: 'task-0001' } },
     { op: 'transition', req: { commandId: 't4', taskId: 'task-0001', event: 'run-start', rev: 3, actor: dispatcher, evidence: { runId: 'run-3' } } },
-    { op: 'transition', req: { commandId: 't5', taskId: 'task-0001', event: 'run-end:result', rev: 4, actor: dispatcher, evidence: { runId: 'run-3', summary: 'hello' } } },
+    { op: 'registerArtifact', req: { commandId: 'a1', taskId: 'task-0001', kind: 'result', path: 'out/result.md' } },
+    { op: 'transition', req: { commandId: 't5', taskId: 'task-0001', event: 'run-end:result', rev: 4, actor: dispatcher, evidence: { runId: 'run-3', artifactId: 'task-0002', summary: 'hello' } } },
     { op: 'transitions', req: { taskId: 'task-0001' } },
     { op: 'find', req: { states: ['done'] } },
   ],

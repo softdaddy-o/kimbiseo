@@ -1,0 +1,431 @@
+// The ledger's data: collection schemas, the transition table, evidence schemas and defaults.
+// The code that decides and applies transitions (decide.ts, index.ts) reads these tables; it does not
+// repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
+import { z } from 'zod';
+import type { CollectionSchema } from '@kimbiseo/contracts';
+import { OnExpire, WaitKind, traceOutboxSchema } from '@kimbiseo/contracts';
+import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
+
+// ---------------------------------------------------------------------------------------------
+// Configuration
+
+export interface RetryPolicy {
+  baseMs: number;
+  capMs: number;
+  maxAttempts: number;
+}
+export const DEFAULT_RETRY: RetryPolicy = { baseMs: 5 * 60_000, capMs: 60 * 60_000, maxAttempts: 3 };
+
+export interface WaitPolicy {
+  /** Lower bound of a wait's `span` (09 5.2 `spanMin`). */
+  spanMinMs: number;
+  /** Lower bound of the time until a wait goes to the user (`escalateMin`). */
+  escalateMinMs: number;
+  /** Lower bound of a judgment wait's `span` (`judgmentSpanMin`). */
+  judgmentSpanMinMs: number;
+}
+export const DEFAULT_WAIT_POLICY: WaitPolicy = { spanMinMs: 15 * 60_000, escalateMinMs: 24 * 60 * 60_000, judgmentSpanMinMs: 60 * 60_000 };
+
+/**
+ * What V10/V11 do when a failed run has no retry left.
+ * `reject` is the first slice's behavior (the caller holds the task, V15). `judgment` is the final one (V11).
+ * The first slice still runs with `reject`; the switch to `judgment` belongs to the milestone that adds judgment runs (M6).
+ */
+export type Exhaustion = 'reject' | 'judgment';
+
+export interface LedgerConfig {
+  retry: RetryPolicy;
+  waits: WaitPolicy;
+  exhaustion: Exhaustion;
+}
+export const DEFAULT_CONFIG: LedgerConfig = { retry: DEFAULT_RETRY, waits: DEFAULT_WAIT_POLICY, exhaustion: 'reject' };
+
+// ---------------------------------------------------------------------------------------------
+// Collection schemas (09 5.1)
+
+const enums = {
+  state: ['backlog', 'ready', 'running', 'waiting', 'held', 'done'],
+  waitKind: WaitKind.options,
+  onExpire: OnExpire.options,
+};
+
+export const ledgerSchema: CollectionSchema[] = [
+  {
+    name: 'tasks',
+    fields: {
+      state: { type: 'string', enum: enums.state },
+      rev: { type: 'int' },
+      lane: { type: 'string', enum: ['fast', 'normal'] },
+      priority: { type: 'int' },
+      title: { type: 'string' },
+      body: { type: 'json' },
+      ack: { type: 'string', enum: ['auto', 'user'] },
+      tier: { type: 'string', enum: ['small', 'large'] },
+      nextStep: { type: 'json', nullable: true },
+      nextRunAt: { type: 'timestamp', nullable: true },
+      blockedBy: { type: 'json' },
+      needs: { type: 'json' },
+      project: { type: 'string', nullable: true },
+      origin: { type: 'string' },
+      heldFrom: { type: 'string', nullable: true },
+      heldAt: { type: 'timestamp', nullable: true },
+      holdUntil: { type: 'timestamp', nullable: true },
+      runId: { type: 'string', nullable: true },
+      createdAt: { type: 'timestamp' },
+      updatedAt: { type: 'timestamp' },
+    },
+    indexes: [['state'], ['nextRunAt']],
+  },
+  {
+    name: 'waits',
+    fields: {
+      taskId: { type: 'string' },
+      taskRev: { type: 'int' },
+      kind: { type: 'string', enum: enums.waitKind },
+      on: { type: 'json' },
+      createdAt: { type: 'timestamp' },
+      span: { type: 'int' },
+      until: { type: 'timestamp' },
+      escalateAfter: { type: 'timestamp' },
+      onExpire: { type: 'string', enum: enums.onExpire },
+      extendCount: { type: 'int' },
+      wakeKey: { type: 'string' },
+      label: { type: 'string' },
+      resolvedAt: { type: 'timestamp', nullable: true },
+      resolution: { type: 'string', enum: ['met', 'expired', 'cancelled'], nullable: true },
+    },
+    indexes: [['taskId'], ['until']],
+  },
+  {
+    name: 'asks',
+    fields: {
+      taskId: { type: 'string' },
+      kind: { type: 'string', enum: ['direction', 'decision', 'user_action', 'result_review'] },
+      subject: { type: 'string' },
+      question: { type: 'string' },
+      options: { type: 'json' },
+      recommend: { type: 'string', nullable: true },
+      reversible: { type: 'bool' },
+      status: { type: 'string', enum: ['open', 'answered', 'cancelled'] },
+      createdAt: { type: 'timestamp' },
+      answeredAt: { type: 'timestamp', nullable: true },
+      answer: { type: 'json', nullable: true },
+      answeredBy: { type: 'string', nullable: true },
+      fromWait: { type: 'json', nullable: true },
+    },
+    indexes: [['taskId']],
+  },
+  {
+    name: 'inbox',
+    fields: {
+      at: { type: 'timestamp' },
+      by: { type: 'string' },
+      text: { type: 'string' },
+      channel: { type: 'string' },
+      status: { type: 'string', enum: ['new', 'routed', 'created', 'dropped'] },
+      taskId: { type: 'string', nullable: true },
+      runId: { type: 'string', nullable: true },
+    },
+    indexes: [['status']],
+  },
+  {
+    name: 'thread',
+    kind: 'log',
+    fields: {
+      taskId: { type: 'string' },
+      at: { type: 'timestamp' },
+      by: { type: 'string' },
+      kind: { type: 'string', enum: ['comment', 'note', 'system'] },
+      text: { type: 'string' },
+      runId: { type: 'string', nullable: true },
+      ref: { type: 'json', nullable: true },
+    },
+    indexes: [['taskId']],
+  },
+  {
+    name: 'projects',
+    fields: {
+      title: { type: 'string' },
+      status: { type: 'string', enum: ['planned', 'active', 'parked', 'retired'] },
+      goal: { type: 'json' },
+      settings: { type: 'json' },
+    },
+  },
+  {
+    name: 'milestones',
+    fields: {
+      projectId: { type: 'string' },
+      order: { type: 'int' },
+      status: { type: 'string', enum: ['pending', 'active', 'done', 'dropped'] },
+      goal: { type: 'json' },
+      dependsOn: { type: 'json' },
+    },
+    indexes: [['projectId']],
+  },
+  {
+    name: 'artifacts',
+    fields: {
+      taskId: { type: 'string' },
+      runId: { type: 'string', nullable: true },
+      kind: { type: 'string', enum: ['result', 'report', 'evidence', 'change', 'review'] },
+      path: { type: 'string' },
+      hash: { type: 'string' },
+      meta: { type: 'json' },
+      registeredAt: { type: 'timestamp' },
+    },
+    indexes: [['taskId'], ['kind']],
+  },
+  {
+    name: 'transitions',
+    kind: 'log',
+    fields: {
+      taskId: { type: 'string' },
+      from: { type: 'string', nullable: true },
+      to: { type: 'string' },
+      rule: { type: 'string' },
+      event: { type: 'string' },
+      actor: { type: 'string' },
+      rev: { type: 'int' },
+      evidence: { type: 'json' },
+      commandId: { type: 'string' },
+      at: { type: 'timestamp' },
+    },
+    indexes: [['taskId']],
+  },
+  {
+    name: 'events',
+    kind: 'log',
+    fields: {
+      type: { type: 'string' },
+      taskId: { type: 'string' },
+      actor: { type: 'string' },
+      payload: { type: 'json' },
+      at: { type: 'timestamp' },
+    },
+    indexes: [['taskId']],
+  },
+  { name: 'commands', fields: { result: { type: 'json' }, at: { type: 'timestamp' } } },
+  traceOutboxSchema,
+];
+
+// ---------------------------------------------------------------------------------------------
+// Actors
+
+export type ActorClass = 'user' | 'dispatcher' | 'judgment' | 'tracker';
+
+/** `tracker:<id>` is a tracker, `judgment` and `judgment:<role>` are judgment runs. Anything else that is not a known name is unclassified. */
+export function actorClass(actor: string): ActorClass | null {
+  if (actor === 'user') return 'user';
+  if (actor === 'dispatcher') return 'dispatcher';
+  if (actor === 'judgment' || actor.startsWith('judgment:')) return 'judgment';
+  if (actor.startsWith('tracker:') && actor.length > 'tracker:'.length) return 'tracker';
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The transition table (09 5.3)
+
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update';
+
+export interface TransitionRowDef {
+  /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
+  id: string;
+  /** The design's row number (V1 ... V22). V19a-c and V20 were deleted in design v8. */
+  rule: string;
+  event: EventName;
+  /** States the row may start from. `none` is V1. */
+  from: TaskState[] | 'none';
+  /** States the row may end in (`same` when the state does not change). */
+  to: TaskState[] | 'same';
+  summary: string;
+}
+
+const OPEN: TaskState[] = ['backlog', 'ready', 'running', 'waiting', 'held'];
+
+export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
+  { id: 'V1', rule: 'V1', event: 'create', from: 'none', to: ['backlog', 'ready'], summary: 'create; fast lane is user only; an external origin needs its tracker as actor' },
+  { id: 'V2', rule: 'V2', event: 'promote', from: ['backlog'], to: ['ready'], summary: 'promote' },
+  { id: 'V3', rule: 'V3', event: 'demote', from: ['ready'], to: ['backlog'], summary: 'demote' },
+  { id: 'V4', rule: 'V4', event: 'run-start', from: ['ready'], to: ['running'], summary: 'a run holds the task' },
+  { id: 'V5', rule: 'V5', event: 'run-end:result', from: ['running'], to: ['running'], summary: 'result with ack=user opens a result_review question' },
+  { id: 'V6', rule: 'V6', event: 'run-end:result', from: ['running'], to: ['done'], summary: 'result with ack=auto finishes the task' },
+  { id: 'V7', rule: 'V7', event: 'run-end:next', from: ['running'], to: ['ready'], summary: 'next step text' },
+  { id: 'V7r', rule: 'V7r', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'review required: next step is a review of the result' },
+  { id: 'V7c', rule: 'V7c', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'review asked for changes: next step is work again' },
+  { id: 'V8', rule: 'V8', event: 'run-end:wait', from: ['running'], to: ['waiting'], summary: 'the run asks to wait' },
+  { id: 'V9', rule: 'V9', event: 'run-end:ask', from: ['running'], to: ['running', 'ready'], summary: 'the run asks the user (a stored answer makes it ready)' },
+  { id: 'V10', rule: 'V10', event: 'run-end:fail', from: ['running'], to: ['ready'], summary: 'retry with back-off' },
+  { id: 'V11', rule: 'V11', event: 'run-end:policy', from: ['running'], to: ['waiting'], summary: 'no retry left, not retryable or forbidden: a judgment wait' },
+  { id: 'V12', rule: 'V12', event: 'wait-met', from: ['waiting'], to: ['ready'], summary: 'the open wait is met' },
+  { id: 'V12h', rule: 'V12', event: 'wait-met', from: ['held'], to: ['held'], summary: 'a wait met while held is closed; the state stays' },
+  { id: 'V13r', rule: 'V13r', event: 'wait-expired', from: ['waiting'], to: ['waiting'], summary: 'recheck: until moves by one span, at most escalateAfter' },
+  { id: 'V13e', rule: 'V13e', event: 'wait-expired', from: ['waiting'], to: ['running'], summary: 'escalate: the wait closes and the user is asked' },
+  { id: 'V13f', rule: 'V13f', event: 'wait-expired', from: ['waiting'], to: ['ready'], summary: 'fail: the wait closes and the next run sees the failure' },
+  { id: 'V12j', rule: 'V12', event: 'resolve-judgment', from: ['waiting'], to: ['ready'], summary: 'judgment verdict met' },
+  { id: 'V13j', rule: 'V13r', event: 'resolve-judgment', from: ['waiting'], to: ['waiting'], summary: 'judgment verdict extend' },
+  { id: 'V13je', rule: 'V13e', event: 'resolve-judgment', from: ['waiting'], to: ['running'], summary: 'judgment verdict escalate' },
+  { id: 'V14', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'answer to an open question' },
+  { id: 'V14:approve', rule: 'V14', event: 'answer', from: ['running'], to: ['done'], summary: 'result_review approved' },
+  { id: 'V14:keep-waiting', rule: 'V14', event: 'answer', from: ['running'], to: ['waiting'], summary: 'escalated question answered keep-waiting: a new wait' },
+  { id: 'V14:proceed', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'escalated question answered proceed, or keep-waiting could not be rebuilt' },
+  { id: 'V14:hold', rule: 'V14', event: 'answer', from: ['running'], to: ['held'], summary: 'escalated question answered hold' },
+  { id: 'V14:close', rule: 'V14', event: 'answer', from: ['running'], to: ['done'], summary: 'escalated question answered close' },
+  { id: 'V15', rule: 'V15', event: 'hold', from: ['backlog', 'ready', 'running', 'waiting'], to: ['held'], summary: 'hold; open waits and questions stay' },
+  { id: 'V16', rule: 'V16', event: 'resume', from: ['held'], to: ['ready', 'waiting', 'running'], summary: 'resume; the state follows the open wait or question' },
+  { id: 'V16x', rule: 'V16', event: 'hold-expired', from: ['held'], to: ['ready', 'waiting', 'running'], summary: 'the hold period ended' },
+  { id: 'V17', rule: 'V17', event: 'close', from: OPEN, to: ['done'], summary: 'close with evidence; open waits and questions are cancelled' },
+  { id: 'V18', rule: 'V18', event: 'reopen', from: ['done'], to: ['ready'], summary: 'reopen by a user post or an external reopen' },
+  { id: 'V21', rule: 'V21', event: 'set-blocked-by', from: ['backlog', 'ready', 'waiting', 'held', 'running'], to: 'same', summary: 'replace blockedBy; rev unchanged' },
+  { id: 'V22', rule: 'V22', event: 'sync-update', from: OPEN.concat('done'), to: 'same', summary: 'tracker updates title, body or priority; rev unchanged' },
+];
+
+/** Which actor classes may send each event (the "who" column of 09 5.3). */
+export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
+  create: ['user', 'judgment', 'tracker', 'dispatcher'],
+  promote: ['user', 'judgment'],
+  demote: ['user', 'judgment'],
+  'run-start': ['dispatcher'],
+  'run-end:result': ['dispatcher'],
+  'run-end:next': ['dispatcher'],
+  'run-end:wait': ['dispatcher'],
+  'run-end:ask': ['dispatcher'],
+  'run-end:fail': ['dispatcher'],
+  'run-end:invalid': ['dispatcher'],
+  'run-end:lost': ['dispatcher'],
+  'run-end:policy': ['dispatcher'],
+  'wait-met': ['dispatcher'],
+  'wait-expired': ['dispatcher'],
+  'resolve-judgment': ['judgment', 'dispatcher'],
+  // A judgment run relays a user's answer as actor `user` (`via` names the post), so it never sends `answer` as itself.
+  answer: ['user'],
+  // `dispatcher` holding a failed task is the first slice's exception (11 section 0). It goes away when V11 replaces it.
+  hold: ['user', 'judgment', 'tracker', 'dispatcher'],
+  resume: ['user'],
+  'hold-expired': ['dispatcher'],
+  close: ['user', 'judgment', 'tracker'],
+  reopen: ['user', 'tracker'],
+  'set-blocked-by': ['user', 'judgment'],
+  'sync-update': ['tracker'],
+};
+
+// ---------------------------------------------------------------------------------------------
+// Waits (09 5.2)
+
+const iso = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/, 'ISO UTC timestamp');
+
+const timeOn = z.object({ at: iso }).strict();
+const taskOn = z.object({ mode: z.enum(['all', 'any']) }).strict();
+const leaseOn = z.object({ leaseIds: z.array(z.string().min(1)).min(1) }).strict();
+const fileOn = z.object({ path: z.string().min(1), after: iso }).strict();
+const externalOn = z.object({ source: z.string().min(1), key: z.string().min(1) }).strict();
+const judgmentOn = z.object({ question: z.string().min(1) }).strict();
+
+/** `on` shape per wait kind. `composite` is checked in decide.ts (its parts use the other entries). */
+export const WAIT_ON: Record<Exclude<WaitKind, 'composite'>, z.ZodType> = {
+  time: timeOn,
+  task: taskOn,
+  lease: leaseOn,
+  file: fileOn,
+  external: externalOn,
+  judgment: judgmentOn,
+};
+
+export const CompositeOn = z
+  .object({
+    mode: z.enum(['all', 'any']),
+    parts: z.array(z.object({ kind: z.enum(['time', 'task', 'lease', 'file', 'external', 'judgment']), on: z.record(z.string(), z.unknown()) })).min(1),
+  })
+  .strict();
+
+/** Every kind has an `onExpire` default. */
+export const DEFAULT_ON_EXPIRE: Record<WaitKind, z.infer<typeof OnExpire>> = {
+  time: 'recheck_extend',
+  task: 'recheck_extend',
+  lease: 'recheck_extend',
+  file: 'recheck_extend',
+  external: 'recheck_extend',
+  judgment: 'judgment',
+  composite: 'recheck_extend',
+};
+
+/** The wait a run asks for (result schema `wait`, 09 4.3). */
+export const WaitSpec = z.object({
+  kind: WaitKind,
+  on: z.record(z.string(), z.unknown()),
+  until: iso.optional(),
+  label: z.string().default(''),
+  onExpire: OnExpire.optional(),
+});
+export type WaitSpec = z.infer<typeof WaitSpec>;
+
+// ---------------------------------------------------------------------------------------------
+// Evidence schemas per event
+
+const runId = z.string().min(1);
+
+export const AskSpec = z.object({
+  kind: z.enum(['direction', 'decision', 'user_action']),
+  subject: z.string().min(1),
+  question: z.string().min(1),
+  options: z.array(z.string()).default([]),
+  recommend: z.string().nullable().default(null),
+  reversible: z.boolean().default(true),
+});
+
+export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
+  'run-start': z.object({ runId }).passthrough(),
+  'run-end:result': z
+    .object({
+      runId,
+      /** `work` or `review`. Absent means what the task's `nextStep` says. */
+      step: z.enum(['work', 'review']).optional(),
+      /** The result artifact (work step) or the review artifact (review step). */
+      artifactId: z.string().min(1),
+      policyAsk: z.object({ action: z.string().min(1), key: z.string().min(1), reason: z.string() }).optional(),
+    })
+    .passthrough(),
+  'run-end:next': z.object({ runId, next: z.object({ text: z.string().min(1), tier: z.enum(['small', 'large']).optional() }), policyAsk: z.unknown().optional() }).passthrough(),
+  'run-end:wait': z.object({ runId, wait: WaitSpec }).passthrough(),
+  'run-end:ask': z.object({ runId, ask: AskSpec.optional() }).passthrough(),
+  'run-end:fail': z.object({ runId, attempt: z.number().int().min(1), retryable: z.boolean().optional() }).passthrough(),
+  'run-end:invalid': z.object({ runId, attempt: z.number().int().min(1) }).passthrough(),
+  'run-end:lost': z.object({ runId, attempt: z.number().int().min(1) }).passthrough(),
+  'run-end:policy': z.object({ runId, attempt: z.number().int().min(1).optional(), reason: z.string().optional() }).passthrough(),
+  'wait-met': z.object({ waitId: z.string().min(1) }).passthrough(),
+  'wait-expired': z.object({ waitId: z.string().min(1) }).passthrough(),
+  'resolve-judgment': z.object({ waitId: z.string().min(1), verdict: z.enum(['met', 'extend', 'escalate']), until: iso.nullable().optional() }).passthrough(),
+  answer: z.object({ askId: z.string().min(1), answer: z.record(z.string(), z.unknown()), via: z.string().optional() }).passthrough(),
+  hold: z.object({ reason: z.string().min(1), until: iso.nullable().optional() }).passthrough(),
+  close: z.object({ reason: z.string().min(1) }).passthrough(),
+  reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
+};
+
+/** The options of an escalated-wait question (09 5.2 `escalate_user`). */
+export const ESCALATION_OPTIONS = ['keep-waiting', 'hold', 'close', 'proceed'] as const;
+
+// ---------------------------------------------------------------------------------------------
+// Judgment actions (09 4.3)
+
+/** Per site, the ops a judgment run may send (4.17.3 `sites.json`). */
+export const SITE_OPS: Record<'inbox' | 'thread' | 'wait', readonly string[]> = {
+  inbox: ['create', 'route', 'drop', 'assign'],
+  thread: ['answer', 'promote', 'demote', 'hold', 'close', 'note'],
+  wait: ['resolve-judgment'],
+};
+
+/** Every op the judgment result schema knows. Anything else (V4~V11, V18, V22 ...) is not requestable. */
+export const JUDGMENT_OPS = ['create', 'promote', 'demote', 'answer', 'hold', 'close', 'resolve-judgment', 'note', 'route', 'drop', 'assign'] as const;
+
+export const JudgmentOps = {
+  create: z.object({ op: z.literal('create'), via: z.string().min(1), title: z.string().min(1), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]) }),
+  promote: z.object({ op: z.literal('promote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
+  demote: z.object({ op: z.literal('demote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
+  answer: z.object({ op: z.literal('answer'), taskId: z.string().min(1), rev: z.number().int(), askId: z.string().min(1), answer: z.record(z.string(), z.unknown()), via: z.string().min(1) }),
+  hold: z.object({ op: z.literal('hold'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().min(1), until: iso.nullable().default(null) }),
+  close: z.object({ op: z.literal('close'), taskId: z.string().min(1), rev: z.number().int(), evidence: z.string().min(1) }),
+  'resolve-judgment': z.object({ op: z.literal('resolve-judgment'), waitId: z.string().min(1), verdict: z.enum(['met', 'extend', 'escalate']), until: iso.nullable().default(null) }),
+  note: z.object({ op: z.literal('note'), taskId: z.string().min(1), text: z.string().min(1) }),
+  route: z.object({ op: z.literal('route'), inboxId: z.string().min(1), taskId: z.string().min(1) }),
+  drop: z.object({ op: z.literal('drop'), inboxId: z.string().min(1), reason: z.string().min(1) }),
+  assign: z.object({ op: z.literal('assign'), via: z.string().min(1), tracker: z.string().min(1), externalId: z.string().min(1) }),
+} as const;

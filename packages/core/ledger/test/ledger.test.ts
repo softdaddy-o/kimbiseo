@@ -1,123 +1,237 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { GoldenFixture, Storage } from '@kimbiseo/contracts';
-import { nullLogger, systemClock } from '@kimbiseo/contracts';
+import { describe, expect, it } from 'vitest';
+import type { GoldenFixture } from '@kimbiseo/contracts';
 import { ledgerContract } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createTestStorage as createStorage, fixedClock, runGolden, sequentialIds } from '@kimbiseo/sdk/testing';
-import { DEFAULT_RETRY, createLedger, decide } from '@kimbiseo/ledger';
-import type { TaskView } from '@kimbiseo/ledger';
+import { createInprocTransport, fixedClock, runGolden, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createLedger, violations } from '@kimbiseo/ledger';
+import { HOUR, MIN, T0, artifact, boot, get, mk, ns, ok, start, toAsking, toWaiting, tr } from './helpers.js';
 
-let storage: Storage;
-beforeEach(async () => {
-  storage = await createStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
-});
-afterEach(() => storage.close());
-
-async function boot() {
-  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock: fixedClock('2030-01-01T00:00:00.000Z', 0), ids: sequentialIds('task') });
-  const t = createInprocTransport({ validateResponses: true });
-  t.mount(ledgerContract, ledger.handlers);
-  return { t, c: client(ledgerContract, t) };
-}
-
-const fast = { commandId: 'c1', title: 'x', lane: 'fast' as const, actor: 'user', ack: 'auto' as const };
-
-async function counts(): Promise<Record<string, number>> {
-  const ns = storage.namespace('ledger');
-  return ns.transaction(async (tx) => ({
-    tasks: (await tx.find('tasks', { where: { state: { in: ['backlog', 'ready', 'running', 'waiting', 'held', 'done'] } } })).length,
-    transitions: (await tx.read('transitions', 0, 1000)).length,
-    events: (await tx.read('events', 0, 1000)).length,
-    outbox: (await tx.read('trace_outbox', 0, 1000)).length,
-    commands: (await tx.find('commands', { limit: 1000 })).length,
-  }));
-}
-
-describe('ledger contract', () => {
+describe('contract and idempotency', () => {
   it('matches the golden lifecycle fixture', async () => {
-    const { t } = await boot();
+    const h = await boot();
+    const ledger = await createLedger({ storage: h.storage.namespace('golden'), clock: fixedClock(T0, 0), ids: sequentialIds('task'), retry: { baseMs: 300000, capMs: 3600000, maxAttempts: 3 } });
+    const t = createInprocTransport({ validateResponses: true });
+    t.mount(ledgerContract, ledger.handlers);
     const fixture = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/lifecycle.json', import.meta.url)), 'utf8')) as GoldenFixture;
     expect(await runGolden(t, fixture)).toEqual([]);
   });
 
-  it('writes nothing the second time the same commandId is sent', async () => {
-    const { c } = await boot();
-    const first = await c.create(fast);
-    const before = await counts();
-    const second = await c.create(fast);
-    expect(second).toEqual(first);
-    expect(await counts()).toEqual(before);
-
-    if (!first.ok) throw new Error('create failed');
-    const tr = { commandId: 't1', taskId: first.id, event: 'run-start' as const, rev: 1, actor: 'dispatcher', evidence: { runId: 'r1' } };
-    const a = await c.transition(tr);
-    const mid = await counts();
-    const b = await c.transition(tr);
-    expect(b).toEqual(a);
-    expect(await counts()).toEqual(mid);
+  it('writes nothing the second time the same commandId is sent, for every command', async () => {
+    const h = await boot();
+    const counts = async () => {
+      const out: Record<string, number> = {};
+      for (const c of ['tasks', 'waits', 'asks', 'inbox', 'projects', 'milestones', 'artifacts', 'commands']) out[c] = (await ns(h, c)).length;
+      const l = h.storage.namespace('ledger');
+      for (const log of ['transitions', 'events', 'thread', 'trace_outbox']) out[log] = (await l.transaction((tx) => tx.read(log, 0, 5000))).length;
+      return out;
+    };
+    const t = await mk(h);
+    const w = await toWaiting(h);
+    const cmds: Array<() => Promise<unknown>> = [
+      () => h.c.create({ commandId: 'x-create', title: 'a', actor: 'user' }),
+      () => h.c.transition({ commandId: 'x-tr', taskId: t.id, event: 'hold', rev: 1, actor: 'user', evidence: { reason: 'r' } }),
+      () => h.c.addThread({ commandId: 'x-th', taskId: t.id, by: 'user', text: 'hi' }),
+      () => h.c.addInbox({ commandId: 'x-in', by: 'user', text: 'do it' }),
+      () => h.c.registerArtifact({ commandId: 'x-art', taskId: t.id, kind: 'evidence', path: 'p' }),
+      () => h.c.putProject({ commandId: 'x-pr', id: 'p', title: 'p' }),
+      () => h.c.putMilestone({ commandId: 'x-ms', id: 'm', projectId: 'p', order: 1 }),
+      () => h.c.setBlockedBy({ commandId: 'x-bb', taskId: w.id, rev: 3, actor: 'user', blockedBy: [t.id] }),
+      () => h.c.applyJudgment({ commandId: 'x-j', site: 'thread', actions: [{ op: 'note', taskId: t.id, text: 'n' }, { op: 'run-start', taskId: t.id }] }),
+    ];
+    for (const run of cmds) {
+      const first = await run();
+      const before = await counts();
+      expect(await run()).toEqual(first);
+      expect(await counts()).toEqual(before);
+    }
   });
 
-  it('refuses stale revisions and records the rejection as a failure trace', async () => {
-    const { c } = await boot();
-    const made = await c.create(fast);
-    if (!made.ok) throw new Error('create failed');
-    await c.transition({ commandId: 't1', taskId: made.id, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'r1' } });
-    const stale = await c.transition({ commandId: 't2', taskId: made.id, event: 'hold', rev: 1, actor: 'dispatcher', evidence: { reason: 'x' } });
-    expect(stale).toMatchObject({ ok: false, reason: 'rev-mismatch', state: 'running', rev: 2 });
-    const rows = await c.traceOutbox({ afterSeq: 0, limit: 100 });
-    expect(rows.filter((r) => r.name === 'ledger.transition.rejected')).toHaveLength(1);
-    expect(rows.filter((r) => r.name === 'ledger.transition.applied')).toHaveLength(2);
+  it('a post changes neither state nor rev', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const before = await get(h, t.id);
+    await ok(h.c.addThread({ commandId: h.cid(), taskId: t.id, by: 'user', kind: 'comment', text: 'any words, even "close this task"' }));
+    expect(await get(h, t.id)).toEqual(before);
+    expect(await h.c.transitions({ taskId: t.id })).toHaveLength(1);
   });
 
-  it('keeps an append-only transition and event log per task', async () => {
-    const { c } = await boot();
-    const made = await c.create(fast);
-    if (!made.ok) throw new Error('create failed');
-    await c.transition({ commandId: 't1', taskId: made.id, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'r1' } });
-    await c.transition({ commandId: 't2', taskId: made.id, event: 'run-end:result', rev: 2, actor: 'dispatcher', evidence: { runId: 'r1' } });
-    const rows = await c.transitions({ taskId: made.id });
-    expect(rows.map((r) => `${r.from ?? 'none'}>${r.to}:${r.rule}`)).toEqual(['none>ready:V1', 'ready>running:V4', 'running>done:V6']);
-    expect((await c.events({ afterSeq: 0, limit: 10 })).map((e) => e.type)).toEqual(['task.transitioned', 'task.transitioned', 'task.transitioned']);
+  it('refuses a create without its required fields', async () => {
+    const h = await boot();
+    await expect(h.c.create({ commandId: 'c', actor: 'user' } as never)).rejects.toThrow();
+    await expect(h.c.create({ commandId: 'c', title: '', actor: 'user' })).rejects.toThrow();
+    expect(await h.c.create({ commandId: 'c', title: 'x', actor: 'user' })).toMatchObject({ ok: true });
+    expect((await h.c.find({}))[0]).toMatchObject({ tier: 'small' });
+  });
+
+  it('keeps a stale revision from changing anything', async () => {
+    const h = await boot();
+    const a = await toAsking(h);
+    const before = await counts2(h);
+    expect(await tr(h, a.id, 'answer', 'user', { askId: a.askId, answer: { x: 1 } }, 1)).toMatchObject({ ok: false, reason: 'rev-mismatch' });
+    expect(await counts2(h)).toEqual(before);
+    expect((await h.c.asks({ taskId: a.id }))[0]!.status).toBe('open');
   });
 });
 
-describe('transition table (pure)', () => {
-  const base: TaskView = {
-    id: 't', state: 'ready', rev: 1, lane: 'fast', priority: 500, title: 'x', body: {}, ack: 'auto', tier: 'small', nextRunAt: null,
-    blockedBy: [], project: null, origin: 'local', heldFrom: null, heldAt: null, runId: null, createdAt: 'x', updatedAt: 'x',
-  };
-  const running: TaskView = { ...base, state: 'running', rev: 2, runId: 'r1' };
-  const now = Date.parse('2030-01-01T00:00:00.000Z');
-  const retry = { ...DEFAULT_RETRY };
+async function counts2(h: Awaited<ReturnType<typeof boot>>) {
+  const l = h.storage.namespace('ledger');
+  return l.transaction(async (tx) => ({
+    tasks: JSON.stringify(await tx.find('tasks', { limit: 1000 })),
+    asks: JSON.stringify(await tx.find('asks', { limit: 1000 })),
+    transitions: (await tx.read('transitions', 0, 5000)).length,
+  }));
+}
 
-  it('V4 needs a ready task, the current rev and a run id', () => {
-    expect(decide(base, { event: 'run-start', rev: 1, evidence: { runId: 'r' } }, now, retry)).toMatchObject({ ok: true, rule: 'V4', to: 'running' });
-    expect(decide(base, { event: 'run-start', rev: 1, evidence: {} }, now, retry)).toMatchObject({ ok: false });
-    expect(decide(running, { event: 'run-start', rev: 2, evidence: { runId: 'r' } }, now, retry)).toMatchObject({ ok: false, reason: 'not-ready' });
+describe('invariants (09 5.1)', () => {
+  const base = { id: 't', state: 'ready' as const, runId: null as string | null, blockedBy: [] as string[] };
+  it('each of I1..I9 has a state that violates it and the table of allowed states passes', () => {
+    expect(violations({ ...base, state: 'waiting' }, { waits: 2, asks: 0 })).toContain('I1');
+    expect(violations({ ...base, state: 'running' }, { waits: 0, asks: 2 })).toContain('I2');
+    expect(violations({ ...base, state: 'held' }, { waits: 1, asks: 1 })).toContain('I3');
+    expect(violations({ ...base, state: 'waiting' }, { waits: 0, asks: 0 })).toContain('I4');
+    expect(violations({ ...base, state: 'ready' }, { waits: 1, asks: 0 })).toContain('I4');
+    expect(violations({ ...base, state: 'ready' }, { waits: 0, asks: 1 })).toContain('I5');
+    expect(violations({ ...base, state: 'running' }, { waits: 0, asks: 0 })).toContain('I6');
+    expect(violations({ ...base, state: 'ready', runId: 'r' }, { waits: 0, asks: 0 })).toContain('I6');
+    expect(violations({ ...base, state: 'done' }, { waits: 1, asks: 0 })).toContain('I7');
+    expect(violations({ ...base }, { waits: 0, asks: 0 }, false)).toContain('I9');
+    expect(violations({ ...base, blockedBy: ['t'] }, { waits: 0, asks: 0 })).toContain('I9');
+    for (const ok of [
+      [{ state: 'running' as const, runId: 'r' }, { waits: 0, asks: 0 }],
+      [{ state: 'running' as const }, { waits: 0, asks: 1 }],
+      [{ state: 'waiting' as const }, { waits: 1, asks: 0 }],
+      [{ state: 'held' as const }, { waits: 1, asks: 0 }],
+      [{ state: 'held' as const }, { waits: 0, asks: 1 }],
+      [{ state: 'done' as const }, { waits: 0, asks: 0 }],
+    ] as const) expect(violations({ ...base, ...ok[0] }, ok[1])).toEqual([]);
   });
 
-  it('V6 needs the same run and an auto ack', () => {
-    expect(decide(running, { event: 'run-end:result', rev: 2, evidence: { runId: 'r1' } }, now, retry)).toMatchObject({ ok: true, rule: 'V6', to: 'done' });
-    expect(decide(running, { event: 'run-end:result', rev: 2, evidence: { runId: 'other' } }, now, retry)).toMatchObject({ reason: 'run-mismatch' });
-    expect(decide({ ...running, ack: 'user' }, { event: 'run-end:result', rev: 2, evidence: { runId: 'r1' } }, now, retry)).toMatchObject({ reason: 'ack-user-unsupported' });
+  it('a write that breaks an invariant is rolled back whole (I3 forced inside the transaction)', async () => {
+    let corrupt = false;
+    const h = await boot({
+      afterApply: async (tx, taskId) => {
+        if (!corrupt) return;
+        await tx.insert('asks', { id: 'rogue', taskId, kind: 'direction', subject: 'rogue', question: 'q', options: [], recommend: null, reversible: true, status: 'open', createdAt: T0, answeredAt: null, answer: null, answeredBy: null, fromWait: null });
+      },
+    });
+    const w = await toWaiting(h);
+    const before = await counts2(h);
+    corrupt = true;
+    h.clock.advance(HOUR);
+    const r = await tr(h, w.id, 'wait-expired', 'dispatcher', { waitId: w.waitId });
+    expect(r).toMatchObject({ ok: false });
+    expect((r as { reason: string }).reason).toMatch(/^invariant:/);
+    corrupt = false;
+    expect(await counts2(h)).toEqual(before);
+    expect((await h.c.waits({ taskId: w.id }))[0]!.resolvedAt).toBeNull();
+    expect((await h.c.traceOutbox({ afterSeq: 0, limit: 1000 })).some((e) => e.name === 'ledger.transition.rejected' && e.taskId === w.id)).toBe(true);
   });
 
-  it('V10 backs off exponentially, caps, and stops at the attempt limit', () => {
-    const d = (attempt: number, event: 'run-end:fail' | 'run-end:lost' = 'run-end:fail', retryable = true) =>
-      decide(running, { event, rev: 2, evidence: { runId: 'r1', attempt, retryable } }, now, retry);
-    const at = (r: ReturnType<typeof d>) => (r.ok ? (r.patch.nextRunAt as string) : r.reason);
-    expect(at(d(1))).toBe(new Date(now + 5 * 60_000).toISOString());
-    expect(at(d(2))).toBe(new Date(now + 10 * 60_000).toISOString());
-    expect(at(d(3))).toBe('retry-exhausted');
-    expect(at(d(1, 'run-end:fail', false))).toBe('retry-exhausted');
-    expect(d(1, 'run-end:lost', false)).toMatchObject({ ok: true, rule: 'V10' });
-    expect(decide(running, { event: 'run-end:fail', rev: 2, evidence: { runId: 'r1', attempt: 1, retryable: true } }, now, { ...retry, baseMs: 60 * 60_000, capMs: 3_600_000 })).toMatchObject({ ok: true });
+  it('a held task keeps its wait; the wait can be met while held; no deadline is processed (I4)', async () => {
+    const h = await boot();
+    const w = await toWaiting(h);
+    await ok(tr(h, w.id, 'hold', 'user', { reason: 'r' }));
+    h.clock.advance(3 * HOUR);
+    expect(await tr(h, w.id, 'wait-expired', 'dispatcher', { waitId: w.waitId })).toMatchObject({ ok: false });
+    await ok(tr(h, w.id, 'wait-met', 'dispatcher', { waitId: w.waitId }));
+    const resumed = await ok(tr(h, w.id, 'resume', 'user'));
+    expect(resumed.state).toBe('ready');
   });
 
-  it('V15 needs a reason and works from any open state', () => {
-    expect(decide(running, { event: 'hold', rev: 2, evidence: { reason: 'failed' } }, now, retry)).toMatchObject({ ok: true, rule: 'V15', to: 'held', patch: { heldFrom: 'running' } });
-    expect(decide(running, { event: 'hold', rev: 2, evidence: {} }, now, retry)).toMatchObject({ reason: 'evidence-missing-reason' });
-    expect(decide({ ...base, state: 'done' }, { event: 'hold', rev: 1, evidence: { reason: 'x' } }, now, retry)).toMatchObject({ reason: 'not-holdable' });
+  it('an unresolved wait cannot coexist with ready, whatever path the task takes', async () => {
+    const h = await boot();
+    const w = await toWaiting(h);
+    for (const [event, actor, ev] of [
+      ['promote', 'user', {}],
+      ['run-start', 'dispatcher', { runId: 'r' }],
+      ['reopen', 'user', { text: 'x' }],
+      ['demote', 'user', {}],
+    ] as const) expect(await tr(h, w.id, event, actor, ev)).toMatchObject({ ok: false });
+    expect((await get(h, w.id)).state).toBe('waiting');
+  });
+});
+
+describe('waits (09 5.2)', () => {
+  it('every kind has an onExpire and a span no shorter than the minimum', async () => {
+    const h = await boot();
+    const kinds = [
+      { kind: 'external', on: { source: 's', key: 'k' } },
+      { kind: 'file', on: { path: 'a', after: h.iso() } },
+      { kind: 'lease', on: { leaseIds: ['l'] } },
+      { kind: 'time', on: { at: h.iso(MIN) } },
+      { kind: 'judgment', on: { question: 'q' } },
+    ] as const;
+    for (const k of kinds) {
+      const t = await mk(h);
+      const runId = await start(h, t.id);
+      await ok(tr(h, t.id, 'run-end:wait', 'dispatcher', { runId, wait: { ...k, until: h.iso(MIN) } }));
+      const w = (await h.c.waits({ taskId: t.id }))[0]!;
+      expect(w.onExpire).toBe(k.kind === 'judgment' ? 'judgment' : 'recheck_extend');
+      expect(w.span).toBeGreaterThanOrEqual(15 * 60);
+      expect(Date.parse(w.escalateAfter)).toBeGreaterThanOrEqual(h.now() + 24 * HOUR);
+    }
+  });
+
+  it('a composite wait is one wait, and a bad part is refused', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const runId = await start(h, t.id);
+    const spec = (parts: unknown) => ({ runId, wait: { kind: 'composite', on: { mode: 'any', parts }, until: h.iso(HOUR) } });
+    expect(await tr(h, t.id, 'run-end:wait', 'dispatcher', spec([{ kind: 'composite', on: {} }]))).toMatchObject({ ok: false });
+    await ok(tr(h, t.id, 'run-end:wait', 'dispatcher', spec([{ kind: 'external', on: { source: 's', key: 'k' } }, { kind: 'time', on: { at: h.iso(HOUR) } }])));
+    expect(await h.c.waits({ taskId: t.id, open: true })).toHaveLength(1);
+  });
+
+  it('the overdue-wait query sees only unresolved waits whose until has passed', async () => {
+    const h = await boot();
+    const a = await toWaiting(h);
+    await toWaiting(h, {}, { until: h.iso(5 * HOUR) });
+    expect(await h.c.waits({ dueBy: h.iso() })).toHaveLength(0);
+    h.clock.advance(HOUR);
+    expect((await h.c.waits({ dueBy: h.iso() })).map((w) => w.taskId)).toEqual([a.id]);
+    await ok(tr(h, a.id, 'wait-met', 'dispatcher', { waitId: a.waitId }));
+    expect(await h.c.waits({ dueBy: h.iso() })).toHaveLength(0);
+  });
+});
+
+describe('collections', () => {
+  it('projects, milestones and artifacts (G-12, G-13)', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'p', title: 'P', status: 'active', goal: { goal: 'g', deliverable: 'd', done: 'x' } }));
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'p', title: 'P2', status: 'parked' }));
+    expect(await h.c.projects({})).toMatchObject([{ id: 'p', title: 'P2', status: 'parked' }]);
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'p', order: 1 }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm2', projectId: 'p', order: 2, dependsOn: ['m1'] }));
+    expect(await h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'p', order: 1, dependsOn: ['m2'] })).toMatchObject({ ok: false, reason: 'dependsOn-cycle' });
+    expect(await h.c.putMilestone({ commandId: h.cid(), id: 'm3', projectId: 'none', order: 1 })).toMatchObject({ ok: false, reason: 'no-such-project' });
+    expect((await h.c.milestones({ projectId: 'p' })).map((m) => m.id)).toEqual(['m1', 'm2']);
+
+    const t = await mk(h);
+    const change = await artifact(h, t.id, 'change', { vcs: 'git', ref: 'abc123', state: 'committed' });
+    const review = await artifact(h, t.id, 'review', { verdict: 'approve' });
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'change', path: 'x', meta: { vcs: 'git' } })).toMatchObject({ ok: false, reason: 'change-meta-invalid' });
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'review', path: 'x', meta: {} })).toMatchObject({ ok: false, reason: 'review-verdict-missing' });
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: 'nope', kind: 'result', path: 'x' })).toMatchObject({ ok: false, reason: 'no-such-task' });
+    expect((await h.c.artifactsList({ taskId: t.id, kind: 'review' })).map((a) => a.id)).toEqual([review]);
+    expect((await h.c.artifactsGet({ id: change }))?.meta).toMatchObject({ ref: 'abc123' });
+    expect(await h.c.artifactsGet({ id: 'none' })).toBeNull();
+    expect(await h.c.artifactsList({ since: h.iso(HOUR) })).toHaveLength(0);
+  });
+
+  it('tasks.needs is stored and read back (G-2)', async () => {
+    const h = await boot();
+    const r = await ok(h.c.create({ commandId: h.cid(), title: 'x', actor: 'user', needs: [{ resource: 'editor-1', mode: 'exclusive' }, { kind: 'machine', mode: 'shared' }] }));
+    expect((await get(h, r.id as string)).needs).toHaveLength(2);
+    await expect(h.c.create({ commandId: h.cid(), title: 'x', actor: 'user', needs: [{ resource: 'a', kind: 'b', mode: 'shared' }] })).rejects.toThrow();
+  });
+
+  it('the selected-task query still honors state and due time', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const runId = await start(h, t.id);
+    await ok(tr(h, t.id, 'run-end:fail', 'dispatcher', { runId, attempt: 1, retryable: true }));
+    expect(await h.c.find({ states: ['ready'], dueBy: h.iso() })).toHaveLength(0);
+    expect(await h.c.find({ states: ['ready'], dueBy: h.iso(HOUR) })).toHaveLength(1);
   });
 });
