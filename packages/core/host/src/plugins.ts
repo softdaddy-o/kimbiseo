@@ -18,14 +18,19 @@ export interface PluginCommandOptions {
   home?: string;
   env?: NodeJS.ProcessEnv;
   logger?: Logger;
+  /** The folder (`<root>/<slot>/<name>`) searched for repository plugins. Tests point it elsewhere. */
+  repositoryRoot?: string;
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
+/** Where the plugins of this repository sit (`<root>/<slot>/<name>`). It does not exist in an installed copy, and then nothing is `available`. */
+const repositoryPluginRoot = resolve(here, '..', '..', '..', 'plugins');
 
-function open(loaded: LoadedConfig, logger: Logger, extra: { explicit?: LoadedConfig['plugins']['plugins']; dropIn?: boolean } = {}): Promise<Registry> {
+function open(loaded: LoadedConfig, logger: Logger, extra: { explicit?: LoadedConfig['plugins']['plugins']; dropIn?: boolean; repositoryRoot?: string | undefined } = {}): Promise<Registry> {
   return loadRegistry({
     explicit: extra.explicit ?? loaded.plugins.plugins,
     pluginDirs: loaded.plugins.pluginDirs,
+    availableDirs: [extra.repositoryRoot ?? repositoryPluginRoot],
     ...(extra.dropIn === false ? {} : { dropInDir: join(loaded.home, 'plugins') }),
     clock: monotonicClock(),
     logger,
@@ -35,15 +40,16 @@ function open(loaded: LoadedConfig, logger: Logger, extra: { explicit?: LoadedCo
 }
 
 /** Every plugin the three sources provide, with where it came from and whether it loaded. */
-export async function listPlugins(o: PluginCommandOptions = {}): Promise<PluginRow[]> {
+export async function listPlugins(o: PluginCommandOptions & { all?: boolean } = {}): Promise<PluginRow[]> {
   const loaded = loadConfig({ ...(o.home ? { home: o.home } : {}), ...(o.env ? { env: o.env } : {}) });
-  return (await open(loaded, o.logger ?? nullLogger)).list();
+  const rows = (await open(loaded, o.logger ?? nullLogger, { repositoryRoot: o.repositoryRoot })).list();
+  return o.all ? rows : rows.filter((r) => r.status !== 'available');
 }
 
 /** Runs the slot's conformance suite against one plugin. */
 export async function testPlugin(id: string, o: PluginCommandOptions = {}): Promise<ConformanceResult[]> {
   const loaded = loadConfig({ ...(o.home ? { home: o.home } : {}), ...(o.env ? { env: o.env } : {}) });
-  const registry = await open(loaded, o.logger ?? nullLogger);
+  const registry = await open(loaded, o.logger ?? nullLogger, { repositoryRoot: o.repositoryRoot });
   const row = registry.list().find((r) => r.id === id);
   if (!row) throw new PluginCommandError(`no plugin with id ${id}`);
   if (row.status === 'disabled') throw new PluginCommandError(`plugin ${id} is disabled (enabled: false)`);
@@ -95,8 +101,8 @@ export interface AddResult {
   slot: string;
   source: string;
   version: string | null;
-  /** `path` for a folder added to plugins.json, `drop-in` for a package installed into the drop-in folder. */
-  kind: 'path' | 'drop-in';
+  /** `path` for a folder added to plugins.json, `drop-in` for a package installed into the drop-in folder, `available` for a repository plugin turned on by an override-only entry. */
+  kind: 'path' | 'drop-in' | 'available';
   integrity: string;
   conformance: ConformanceResult[];
 }
@@ -125,6 +131,10 @@ export async function addPlugin(spec: string, o: AddOptions = {}): Promise<AddRe
   const loaded = loadConfig({ ...(o.home ? { home: o.home } : {}), ...(o.env ? { env: o.env } : {}) });
   const logger = o.logger ?? nullLogger;
   const isFolder = existsSync(resolve(spec)) && statSync(resolve(spec)).isDirectory();
+  if (!isFolder) {
+    const available = (await open(loaded, logger, { repositoryRoot: o.repositoryRoot })).list().find((r) => r.id === spec && r.status === 'available');
+    if (available) return addAvailable(available, loaded, logger);
+  }
   return isFolder ? addFolder(resolve(spec), loaded, logger) : addPackage(spec, loaded, logger, o.npmCli);
 }
 
@@ -163,6 +173,21 @@ async function addFolder(dir: string, loaded: LoadedConfig, logger: Logger): Pro
   const integrity = integrityOf(dir);
   logger.info('plugin added', { event: 'registry.plugin.added', id, slot: checked.slot, kind: 'path', source: dir, version: checked.version, integrity });
   return { id, slot: checked.slot, source: dir, version: checked.version, kind: 'path', integrity, conformance: checked.conformance };
+}
+
+async function addAvailable(row: PluginRow, loaded: LoadedConfig, logger: Logger): Promise<AddResult> {
+  const id = row.id;
+  const file = join(loaded.configDir, 'plugins.json');
+  const doc = readDocument(file);
+  const checked = await verify(id, row.location, logger);
+  const entries = doc.plugins ?? [];
+  const existing = entries.find((p) => p.id === id);
+  if (existing && (existing.package || existing.path)) throw new PluginCommandError(`plugins.json already declares "${id}" with a source; remove it first`);
+  doc.plugins = existing ? entries.map((p) => (p.id === id ? { ...p, enabled: true } : p)) : [...entries, { id, enabled: true }];
+  writeDocument(file, doc);
+  const integrity = integrityOf(row.location);
+  logger.info('plugin added', { event: 'registry.plugin.added', id, slot: checked.slot, kind: 'available', source: row.location, version: checked.version, integrity });
+  return { id, slot: checked.slot, source: row.location, version: checked.version, kind: 'available', integrity, conformance: checked.conformance };
 }
 
 async function addPackage(spec: string, loaded: LoadedConfig, logger: Logger, npmCliOverride?: string): Promise<AddResult> {
@@ -242,8 +267,19 @@ export interface RemoveResult {
 export async function removePlugin(id: string, o: PluginCommandOptions = {}): Promise<RemoveResult> {
   const loaded = loadConfig({ ...(o.home ? { home: o.home } : {}), ...(o.env ? { env: o.env } : {}) });
   const logger = o.logger ?? nullLogger;
-  const row = (await open(loaded, logger)).list().find((r) => r.id === id);
+  const row = (await open(loaded, logger, { repositoryRoot: o.repositoryRoot })).list().find((r) => r.id === id);
   if (!row) throw new PluginCommandError(`no plugin with id ${id}`);
+  if (row.origin === 'builtin' && !row.defaultOn) {
+    // A repository plugin that was turned on: taking the override-only entry out puts it back to available.
+    const file = join(loaded.configDir, 'plugins.json');
+    const doc = readDocument(file);
+    const before = (doc.plugins ?? []).length;
+    doc.plugins = (doc.plugins ?? []).filter((p) => p.id !== id);
+    if (doc.plugins.length === before) throw new PluginCommandError(`plugins.json has no entry for "${id}"`);
+    writeDocument(file, doc);
+    logger.info('plugin removed', { event: 'registry.plugin.removed', id, action: 'declaration-removed' });
+    return { id, action: 'declaration-removed', detail: `removed the entry from ${file}; it is available again` };
+  }
   if (row.origin === 'builtin') {
     throw new PluginCommandError(`"${id}" is a built-in plugin and cannot be removed. To switch it off, add { "id": "${id}", "enabled": false } to plugins.json`);
   }

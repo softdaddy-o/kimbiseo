@@ -109,7 +109,7 @@ describe('plugin remove for a plugin in a pluginDirs folder', () => {
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'shelf-store', version: '1.0.0', type: 'module', kimbiseo: { slot: 'storage', apiVersion: '1.0.0', entry: './index.mjs' } }));
     const memory = (await import('node:module')).createRequire(import.meta.url).resolve('@kimbiseo/storage-memory');
     writeFileSync(join(dir, 'index.mjs'), `export * from ${JSON.stringify((await import('node:url')).pathToFileURL(memory).href)};\n`);
-    expect((await kim(home, ['plugin', 'list'])).stdout).toMatch(/shelf-store\s+storage\s+drop-in\s+loaded/);
+    expect((await kim(home, ['plugin', 'list'])).stdout).toMatch(/shelf-store\s+storage\s+drop-in\s+off\s+loaded/);
     const r = await kim(home, ['plugin', 'remove', 'shelf-store']);
     expect(r.code, r.stderr).toBe(0);
     expect(existsSync(dir)).toBe(false);

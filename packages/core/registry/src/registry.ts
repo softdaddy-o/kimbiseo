@@ -30,6 +30,9 @@ import type {
   WorkspaceInstance,
   WorkspaceLookup,
   WorkspacePlugin,
+  UsageLookup,
+  UsagePlugin,
+  UsageReader,
 } from '@kimbiseo/contracts';
 import {
   API_VERSION_MAJOR,
@@ -116,7 +119,10 @@ export interface PluginRow {
   version: string | null;
   apiVersion: string | null;
   enabled: boolean;
-  status: 'loaded' | 'failed' | 'disabled';
+  /** `available`: contained in the repository, not on by default, not loaded (core 4.12). */
+  status: 'loaded' | 'failed' | 'disabled' | 'available';
+  /** True when the id is in the default list, which is the only truth for "on by default". */
+  defaultOn: boolean;
   message?: string;
   /** Same-id plugins from other sources that lost to this one. */
   shadowed: Array<{ origin: Origin; location: string }>;
@@ -130,6 +136,8 @@ export interface Registry {
   workspaces: WorkspaceLookup;
   /** Resource plugins, found by the `plugin` kind of a resource file (or by plugin id). */
   resources: ResourcePluginLookup;
+  /** Loaded usage readers (core 4.15.16). */
+  usage: UsageLookup;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
   openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
   /** The transport kit of the plugin with this id. */
@@ -148,6 +156,8 @@ export interface RegistryOptions {
   dropInDir?: string;
   /** Extra folders searched in order, after the drop-in folder. */
   pluginDirs?: string[];
+  /** Roots laid out as `<root>/<slot>/<name>` that hold the repository plugins. A plugin found there that is not in the default list is `available`. */
+  availableDirs?: string[];
   /** Layer 3 (highest): the `plugins.json` entries. */
   explicit?: PluginEntry[];
   clock: Clock;
@@ -269,6 +279,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const rows: PluginRow[] = [];
   const failures: Registry['failures'] = [];
   const providers = new Map<string, Provider>();
+  const usageReaders = new Map<string, UsageReader>();
+  const usageCatalog = new Map<string, { providers: string[]; windows: string[] }>();
   const storagePlugins = new Map<string, { plugin: StoragePlugin; options: Record<string, unknown> }>();
   const transportKits = new Map<string, TransportKit>();
   const workspacePlugins = new Map<string, { plugin: WorkspacePlugin; options: Record<string, unknown> }>();
@@ -315,6 +327,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
           version: null,
           apiVersion: null,
           enabled: !disabled.has(id),
+          defaultOn: false,
           status: 'failed',
           message: (e as Error).message,
           shadowed: [],
@@ -324,7 +337,10 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       add({ id, origin: 'drop-in', where: { kind: 'dir', dir: entry.dir }, options: {} });
     }
   }
-  for (const e of opts.builtin ?? defaultPluginsFile().plugins) {
+  const builtinList = opts.builtin ?? defaultPluginsFile().plugins;
+  const defaultIds = new Set(builtinList.map((e) => e.id));
+  const defaultPackages = new Set(builtinList.map((e) => e.package).filter((p): p is string => !!p));
+  for (const e of builtinList) {
     if (!e.package && !e.path) continue;
     add({
       id: e.id,
@@ -334,13 +350,36 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       options: e.options,
     });
   }
-  rows.push(...dropInFailures);
+  const availableRows: PluginRow[] = [];
+  for (const root of opts.availableDirs ?? []) {
+    for (const slotDir of scanDir(root)) {
+      for (const entry of scanDir(slotDir.dir)) {
+        let found;
+        let name: string | undefined;
+        try {
+          name = readPackageJson(entry.dir).name;
+          found = readPluginMeta(entry.dir);
+        } catch {
+          continue; // a folder that is not a plugin package is not listed
+        }
+        const id = found.meta.id ?? entry.name;
+        if ((name && defaultPackages.has(name)) || defaultIds.has(id) || byId.has(id)) continue;
+        const overlay = overlays.get(id);
+        if (overlay && overlay.enabled) {
+          add({ id, origin: 'builtin', where: { kind: 'dir', dir: entry.dir }, options: {} });
+        } else if (!availableRows.some((r) => r.id === id)) {
+          availableRows.push({ id, slot: found.meta.slot, origin: 'builtin', location: entry.dir, version: found.version, apiVersion: found.meta.apiVersion, enabled: false, defaultOn: false, status: 'available', shadowed: [] });
+        }
+      }
+    }
+  }
+  rows.push(...dropInFailures, ...availableRows);
 
   // An explicit entry with neither package nor path needs a source somewhere else.
   for (const [id, e] of overlays) {
     if (e.enabled && !byId.has(id)) {
       const message = `plugins.json declares "${id}" with no package or path, and no other source provides it`;
-      rows.push({ id, slot: e.slot ?? null, origin: 'explicit', location: '', version: null, apiVersion: null, enabled: true, status: 'failed', message, shadowed: [] });
+      rows.push({ id, slot: e.slot ?? null, origin: 'explicit', location: '', version: null, apiVersion: null, enabled: true, defaultOn: defaultIds.has(id), status: 'failed', message, shadowed: [] });
       failures.push({ id, slot: e.slot ?? 'unknown', message });
       opts.logger.warn('plugin failed to load', { id, message });
     }
@@ -360,6 +399,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       version: null,
       apiVersion: null,
       enabled: !disabled.has(id),
+      defaultOn: defaultIds.has(id),
       status: 'loaded',
       shadowed,
     };
@@ -395,6 +435,10 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         const diff = capabilitiesOutsideManifest(provider.capabilities, manifest.capabilities);
         if (diff) throw new Error(`provider capabilities differ from its manifest: ${diff}`);
         providers.set(id, { ...provider, id });
+      } else if (manifest.slot === 'usage') {
+        const reader = await ({ manifest, create: mod.create } as unknown as UsagePlugin).create(ctx);
+        usageReaders.set(id, { ...reader, id });
+        usageCatalog.set(id, { providers: manifest.capabilities.providers, windows: manifest.capabilities.windows });
       } else if (manifest.slot === 'storage') {
         storagePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as StoragePlugin, options });
       } else if (manifest.slot === 'tracker') {
@@ -464,6 +508,10 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
     },
     resources: {
       get: (kind) => [...resourcePlugins.values()].find((p) => p.kind === kind) ?? resourcePlugins.get(kind),
+    },
+    usage: {
+      get: (id) => usageReaders.get(id),
+      list: () => [...usageCatalog.entries()].map(([id, c]) => ({ id, providers: [...c.providers], windows: [...c.windows] })),
     },
     async openStorage(id, extraOptions) {
       const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.entries()][0]?.[1] : undefined;

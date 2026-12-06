@@ -27,6 +27,7 @@
     "@kimbiseo/workspace-none": "*",
     "@kimbiseo/workspace-git-worktree": "*",
     "@kimbiseo/storage-pglite": "*",
+    "@kimbiseo/usage-claude": "*",
     "commander": "15.1.0"
   },
   "devDependencies": {

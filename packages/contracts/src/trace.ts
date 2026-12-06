@@ -60,6 +60,13 @@ export const TRACE_NAMES = [
   'policy.verdict',
   'policy.fallback',
   'policy.rewrite',
+  'tokens.reserve.denied',
+  'tokens.reserve.unmeasured',
+  'tokens.reservation.released',
+  'tokens.window.observed',
+  'tokens.window.ignored',
+  'tokens.usage.read_failed',
+  'tokens.models.refused',
 ] as const;
 export type TraceName = (typeof TRACE_NAMES)[number];
 

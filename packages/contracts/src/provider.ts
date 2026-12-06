@@ -138,7 +138,18 @@ export const TransportManifestSchema = z.object({
   capabilities: z.object({ crossProcess: z.boolean(), events: z.boolean(), zeroCopy: z.boolean() }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema]);
+export const UsageManifestSchema = z.object({
+  slot: z.literal('usage'),
+  apiVersion: z.string(),
+  capabilities: z.object({
+    /** Provider plugin ids whose accounts this reader can read (opaque names). */
+    providers: z.array(z.string().min(1)).min(1),
+    /** Window kinds it reports. */
+    windows: z.array(z.string().min(1)),
+  }),
+});
+
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {

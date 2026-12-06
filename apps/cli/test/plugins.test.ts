@@ -68,10 +68,10 @@ describe('kim plugin list', () => {
     const r = await kim(home, ['plugin', 'list']);
     expect(r.code, r.stderr).toBe(0);
     const row = (id: string) => r.stdout.split('\n').find((l) => l.startsWith(id + ' '));
-    expect(row('memory-db')).toMatch(/storage\s+builtin\s+loaded/);
-    expect(row('inproc')).toMatch(/transport\s+builtin\s+loaded/);
-    expect(row('dropped')).toMatch(/storage\s+drop-in\s+loaded\s+2\.1\.0\s+1\.0\.0/);
-    expect(row('main-db')).toMatch(/storage\s+explicit\s+loaded/);
+    expect(row('memory-db')).toMatch(/storage\s+builtin\s+on\s+loaded/);
+    expect(row('inproc')).toMatch(/transport\s+builtin\s+on\s+loaded/);
+    expect(row('dropped')).toMatch(/storage\s+drop-in\s+off\s+loaded\s+2\.1\.0\s+1\.0\.0/);
+    expect(row('main-db')).toMatch(/storage\s+explicit\s+on\s+loaded/);
     expect(r.stdout).toContain('hides the builtin plugin of the same id');
     expect(row('.trash')).toBeUndefined();
   });
@@ -84,8 +84,8 @@ describe('kim plugin list', () => {
     doc.plugins.push({ id: 'manual', path: dir }, { id: 'bad-api', path: bad });
     writeFileSync(join(home.home, 'config', 'plugins.json'), JSON.stringify(doc));
     const r = await kim(home, ['plugin', 'list']);
-    expect(r.stdout).toMatch(/manual\s+storage\s+explicit\s+loaded/);
-    expect(r.stdout).toMatch(/bad-api\s+storage\s+explicit\s+failed/);
+    expect(r.stdout).toMatch(/manual\s+storage\s+explicit\s+off\s+loaded/);
+    expect(r.stdout).toMatch(/bad-api\s+storage\s+explicit\s+off\s+failed/);
     expect(r.stdout).toContain('unsupported apiVersion 2.0.0');
     expect(r.code).toBe(1);
   });
@@ -96,7 +96,7 @@ describe('kim plugin list', () => {
     doc.plugins.push({ id: 'memory-db', enabled: false });
     writeFileSync(join(home.home, 'config', 'plugins.json'), JSON.stringify(doc));
     const r = await kim(home, ['plugin', 'list']);
-    expect(r.stdout).toMatch(/memory-db\s+\?\s+builtin\s+disabled/);
+    expect(r.stdout).toMatch(/memory-db\s+\?\s+builtin\s+on\s+disabled/);
     const t = await kim(home, ['plugin', 'test', 'memory-db']);
     expect(t.code).toBe(1);
     expect(t.stderr).toMatch(/disabled/);
@@ -114,7 +114,7 @@ describe('kim plugin add, test and remove', () => {
     expect(add.stdout).toMatch(/integrity: sha256-[0-9a-f]{64}/);
     expect(add.stdout).toMatch(/contract tests: \d+ passed/);
     expect(pluginsJson(home).plugins.at(-1)).toEqual({ id: 'my-store', path: dir });
-    expect((await kim(home, ['plugin', 'list'])).stdout).toMatch(/my-store\s+storage\s+explicit\s+loaded/);
+    expect((await kim(home, ['plugin', 'list'])).stdout).toMatch(/my-store\s+storage\s+explicit\s+off\s+loaded/);
     const test = await kim(home, ['plugin', 'test', 'my-store']);
     expect(test.code, test.stderr).toBe(0);
     expect(test.stdout).toMatch(/pass\s+storage: inserts, reads and updates conditionally/);
@@ -179,7 +179,7 @@ describe('kim plugin add, test and remove', () => {
     expect(existsSync(join(home.home, 'plugins', 'packed-store', 'package.json'))).toBe(true);
     expect(readdirSync(join(home.home, 'plugins')).filter((n) => n.startsWith('.staging'))).toEqual([]);
     const list = await kim(home, ['plugin', 'list']);
-    expect(list.stdout).toMatch(/packed-store\s+storage\s+drop-in\s+loaded\s+2\.1\.0/);
+    expect(list.stdout).toMatch(/packed-store\s+storage\s+drop-in\s+off\s+loaded\s+2\.1\.0/);
     expect((await kim(home, ['plugin', 'test', 'packed-store'])).code).toBe(0);
   });
 });

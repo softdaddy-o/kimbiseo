@@ -44,6 +44,9 @@
       "path": "./packages/plugins/workspace/git-worktree"
     },
     {
+      "path": "./packages/plugins/usage/claude"
+    },
+    {
       "path": "./packages/core/ledger"
     },
     {

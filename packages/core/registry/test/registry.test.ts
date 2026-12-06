@@ -26,9 +26,11 @@ interface Fake {
   caps?: string;
   noField?: boolean;
   name?: string;
+  id?: string;
 }
 
 const STORAGE_CAPS = '{ durable: false, exclusiveLock: false, readOnly: false }';
+const USAGE_CAPS = `{ providers: ['p1'], windows: ['5h'] }`;
 const PROVIDER_CAPS = `{ structuredOutput: 'none', sessionId: true, resume: false, reportsCostUsd: true, hooks: 'none', enforces: { hooks: false, denyCommands: false, allowTools: false, allowModels: false }, windows: [], context: [] }`;
 
 /** A throwaway plugin folder: package.json with a `kimbiseo` field and an entry module. */
@@ -37,14 +39,16 @@ function plugin(parent: string, folder: string, f: Fake = {}): string {
   mkdirSync(dir, { recursive: true });
   const slot = f.slot ?? 'storage';
   const pkg: Record<string, unknown> = { name: f.name ?? folder, version: '0.3.0', type: 'module' };
-  if (!f.noField) pkg.kimbiseo = { slot, apiVersion: f.apiVersion ?? '1.0.0', entry: './index.mjs' };
+  if (!f.noField) pkg.kimbiseo = { slot, apiVersion: f.apiVersion ?? '1.0.0', entry: './index.mjs', ...(f.id ? { id: f.id } : {}) };
   writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
   const manifestSlot = f.manifestSlot ?? slot;
-  const caps = f.caps ?? (manifestSlot === 'provider' ? PROVIDER_CAPS : STORAGE_CAPS);
+  const caps = f.caps ?? (manifestSlot === 'provider' ? PROVIDER_CAPS : manifestSlot === 'usage' ? USAGE_CAPS : STORAGE_CAPS);
   const body =
     manifestSlot === 'provider'
       ? `return { id: ctx.id, capabilities: ${caps}, command: () => ({ file: 'x', args: [], env: {} }), parse: () => ({ text: '', modelsUsed: [] }), classifyError: () => ({ class: 'none' }) };`
-      : `return { define: async () => {}, transaction: async () => undefined, namespace() { return this; }, close: async () => {}, from: ctx.id, options: ctx.options };`;
+      : manifestSlot === 'usage'
+        ? `return { id: ctx.id, readUsage: async () => [] };`
+        : `return { define: async () => {}, transaction: async () => undefined, namespace() { return this; }, close: async () => {}, from: ctx.id, options: ctx.options };`;
   writeFileSync(
     join(dir, 'index.mjs'),
     `export const manifest = { slot: '${manifestSlot}', apiVersion: '${f.manifestApiVersion ?? f.apiVersion ?? '1.0.0'}', capabilities: ${caps} };\nexport function create(ctx) { ${body} }\n`,
@@ -64,9 +68,9 @@ describe('registry: the shipped list', () => {
   it('loads every shipped plugin and each passes its slot conformance suite', async () => {
     const r = await loadRegistry({ clock: systemClock, logger: nullLogger });
     const ids = r.list().map((p) => p.id);
-    expect(ids).toEqual(expect.arrayContaining(['claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'main-db', 'memory-db', 'remote-db', 'inproc', 'stdio']));
+    expect(ids).toEqual(expect.arrayContaining(['claude', 'usage-claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'main-db', 'memory-db', 'remote-db', 'inproc', 'stdio']));
     expect(r.list().every((p) => p.status === 'loaded' && p.origin === 'builtin')).toBe(true);
-    for (const id of ['claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'memory-db', 'main-db', 'remote-db', 'inproc', 'stdio']) {
+    for (const id of ['claude', 'usage-claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'memory-db', 'main-db', 'remote-db', 'inproc', 'stdio']) {
       const results = await runConformance(r, id);
       expect(results.length).toBeGreaterThan(0);
       expect(results.filter((x) => x.status === 'fail'), id).toEqual([]);
@@ -263,5 +267,76 @@ export function create(ctx) { return { id: ctx.id, capabilities: ${reordered}, c
     const r = await reg({ explicit: [{ id: 'prov', path: dir, enabled: true, options: {} }] });
     expect(r.failures).toEqual([]);
     expect(r.providers.list().map((p) => p.id)).toEqual(['prov']);
+  });
+});
+
+describe('registry: the usage slot', () => {
+  it('loads a usage reader through the registry, with its manifest and conformance suite', async () => {
+    const base = scratch();
+    const dir = plugin(base, 'fake-usage', { slot: 'usage', id: 'usage-fake' });
+    const r = await reg({ explicit: [{ id: 'usage-fake', path: dir, enabled: true, options: {} }] });
+    expect(row(r, 'usage-fake')).toMatchObject({ slot: 'usage', status: 'loaded' });
+    expect(r.usage.list()).toEqual([{ id: 'usage-fake', providers: ['p1'], windows: ['5h'] }]);
+    expect(await r.usage.get('usage-fake')?.readUsage({ id: 'a', provider: 'p1', options: {} })).toEqual([]);
+    const results = await runConformance(r, 'usage-fake');
+    expect(results.length).toBeGreaterThan(0);
+    expect(results.filter((x) => x.status === 'fail')).toEqual([]);
+  });
+
+  it('refuses a usage manifest without providers, and a reader that returns an invalid reading fails conformance', async () => {
+    const base = scratch();
+    const noProviders = plugin(base, 'no-providers', { slot: 'usage', caps: '{ providers: [], windows: [] }' });
+    const r = await reg({ explicit: [{ id: 'no-providers', path: noProviders, enabled: true, options: {} }] });
+    expect(row(r, 'no-providers')).toMatchObject({ status: 'failed' });
+    expect(row(r, 'no-providers')?.message).toMatch(/invalid manifest/);
+
+    const bad = plugin(base, 'bad-reader', { slot: 'usage' });
+    writeFileSync(
+      join(bad, 'index.mjs'),
+      `export const manifest = { slot: 'usage', apiVersion: '1.0.0', capabilities: { providers: ['p1'], windows: ['5h'] } };\nexport function create(ctx) { return { id: ctx.id, readUsage: async () => [{ kind: '5h', usedPct: 140, resetAt: null, source: 's', at: 'x' }] }; }\n`,
+    );
+    const r2 = await reg({ explicit: [{ id: 'bad-reader', path: bad, enabled: true, options: {} }] });
+    const results = await runConformance(r2, 'bad-reader');
+    expect(results.some((x) => x.status === 'fail' && /invalid reading/.test(x.message ?? ''))).toBe(true);
+  });
+});
+
+describe('registry: available plugins (in the repository, not on by default)', () => {
+  /** A repository layout: <root>/<slot>/<name>. */
+  function repo(): { root: string } {
+    const root = scratch();
+    plugin(join(root, 'usage'), 'extra', { slot: 'usage', id: 'usage-extra', name: '@t/usage-extra' });
+    plugin(join(root, 'usage'), 'ondefault', { slot: 'usage', id: 'usage-ondefault', name: '@t/usage-ondefault' });
+    return { root };
+  }
+
+  it('lists a repository plugin that is not in the default list as available and does not load it', async () => {
+    const { root } = repo();
+    const r = await reg({ availableDirs: [root], builtin: [{ id: 'usage-ondefault', path: join(root, 'usage', 'ondefault'), enabled: true, options: {} }] });
+    expect(row(r, 'usage-extra')).toMatchObject({ status: 'available', origin: 'builtin', defaultOn: false, slot: 'usage', enabled: false });
+    expect(r.usage.get('usage-extra')).toBeUndefined();
+    expect(row(r, 'usage-ondefault')).toMatchObject({ status: 'loaded', defaultOn: true });
+    expect(r.list().filter((x) => x.id === 'usage-ondefault')).toHaveLength(1);
+  });
+
+  it('turns an available plugin on with an override-only entry, and off again by removing the entry', async () => {
+    const { root } = repo();
+    const on = await reg({ availableDirs: [root], explicit: [{ id: 'usage-extra', enabled: true, options: { level: 2 } }] });
+    expect(row(on, 'usage-extra')).toMatchObject({ status: 'loaded', origin: 'builtin', defaultOn: false });
+    expect(on.usage.get('usage-extra')).toBeDefined();
+    const off = await reg({ availableDirs: [root], explicit: [{ id: 'usage-extra', enabled: false, options: {} }] });
+    expect(row(off, 'usage-extra')?.status).toBe('available');
+  });
+
+  it('ignores a folder that is not a plugin, a repository without folders, and an id that another source provides', async () => {
+    const { root } = repo();
+    mkdirSync(join(root, 'usage', 'not-a-plugin'));
+    writeFileSync(join(root, 'usage', 'not-a-plugin', 'package.json'), JSON.stringify({ name: 'x' }));
+    const other = scratch();
+    const elsewhere = plugin(other, 'x', { slot: 'usage', id: 'usage-extra' });
+    const r = await reg({ availableDirs: [root, join(root, 'missing')], explicit: [{ id: 'usage-extra', path: elsewhere, enabled: true, options: {} }] });
+    expect(r.list().filter((x) => x.id === 'usage-extra')).toHaveLength(1);
+    expect(row(r, 'usage-extra')).toMatchObject({ origin: 'explicit', status: 'loaded' });
+    expect(r.list().some((x) => x.id === 'not-a-plugin')).toBe(false);
   });
 });

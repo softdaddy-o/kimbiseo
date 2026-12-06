@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "plugins": [
     { "id": "claude", "package": "@kimbiseo/provider-claude" },
+    { "id": "usage-claude", "package": "@kimbiseo/usage-claude" },
     { "id": "codex", "package": "@kimbiseo/provider-codex" },
     { "id": "gemini", "package": "@kimbiseo/provider-gemini" },
     { "id": "workspace-none", "package": "@kimbiseo/workspace-none" },

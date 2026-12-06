@@ -224,12 +224,13 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
   };
   pluginCmd
     .command('list')
-    .description('show every plugin with its slot, source, version, API version and load state')
-    .action(async () => {
+    .option('--all', 'also show the plugins of this repository that are not on by default (available)')
+    .description('show every plugin with its slot, source, whether it is on by default, version, API version and load state')
+    .action(async (opts: { all?: boolean }) => {
       try {
-        const rows = await listPlugins();
-        const cols = ['id', 'slot', 'source', 'status', 'version', 'api', 'location'];
-        const table = rows.map((r) => [r.id, r.slot ?? '?', r.origin, r.status === 'disabled' ? 'disabled' : r.status, r.version ?? '-', r.apiVersion ?? '-', r.location]);
+        const rows = await listPlugins({ ...(opts.all ? { all: true } : {}) });
+        const cols = ['id', 'slot', 'source', 'default', 'status', 'version', 'api', 'location'];
+        const table = rows.map((r) => [r.id, r.slot ?? '?', r.origin, r.defaultOn ? 'on' : 'off', r.status, r.version ?? '-', r.apiVersion ?? '-', r.location]);
         const widths = cols.map((c, i) => Math.max(c.length, ...table.map((t) => (t[i] as string).length)));
         const fmt = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i] as number)).join('  ').trimEnd();
         io.out(fmt(cols));
@@ -246,7 +247,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     });
   pluginCmd
     .command('add')
-    .argument('<source>', 'a plugin folder, or an npm package name or tarball')
+    .argument('<source>', 'the id of an available plugin, a plugin folder, or an npm package name or tarball')
     .description('check a plugin (manifest, API version, contract tests) and register it')
     .action(async (source: string) => {
       try {
