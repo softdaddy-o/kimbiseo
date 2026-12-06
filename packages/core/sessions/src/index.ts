@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -99,9 +100,17 @@ const toView = (r: Rec): RunView => {
   return rest as unknown as RunView;
 };
 
+/**
+ * Reads a run file. A missing `formatVersion` is an older file and is read as it is. A file of a newer version
+ * (written by a newer wrapper or server) is not interpreted: it reads as absent, and the run is judged by the
+ * process checks that already exist.
+ */
 function readJson<T>(path: string): T | null {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')) as T;
+    const doc = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
+    const status = doc && typeof doc === 'object' ? checkVersion(doc.formatVersion, FORMAT_VERSIONS.runFile).status : 'current';
+    if (status === 'newer' || status === 'invalid') return null;
+    return doc as T;
   } catch {
     return null;
   }
@@ -128,6 +137,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const receiptTimeoutMs = opts.receiptTimeoutMs ?? 30_000;
   const wrapperPath = opts.wrapperPath ?? fileURLToPath(new URL('./wrapper.js', import.meta.url));
   await storage.define(sessionsSchema);
+  await ensureSchema({ storage: storage, namespace: 'sessions', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.sessions!, appVersion: sessionsContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
 
   const getRow = (id: string): Promise<RunRow | null> =>
@@ -282,7 +292,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     }
 
     const usage = parsed?.usage ?? null;
-    const doc = { outcome, result, usage, sessionId: parsed?.sessionId ?? null, modelsUsed: parsed?.modelsUsed ?? [], exit };
+    const doc = { formatVersion: FORMAT_VERSIONS.runFile, outcome, result, usage, sessionId: parsed?.sessionId ?? null, modelsUsed: parsed?.modelsUsed ?? [], exit };
     const tmp = join(runDir, 'result.json.tmp');
     writeFileSync(tmp, JSON.stringify(doc, null, 2));
     renameSync(tmp, join(runDir, 'result.json'));
@@ -470,7 +480,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       mkdirSync(spec.cwd, { recursive: true });
       writeFileSync(
         join(runDir, 'spec.json'),
-        JSON.stringify({ file, args: cmd.args, env: cmd.env, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
+        JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
       );
 
       const startedAt = iso(clock.now());

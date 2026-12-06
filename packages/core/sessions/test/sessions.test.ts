@@ -1,10 +1,10 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { findNodeProcessesByCommandLine, killTree, nullLogger, pidExists, sleep, systemClock } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, findNodeProcessesByCommandLine, killTree, nullLogger, pidExists, sleep, systemClock } from '@kimbiseo/contracts';
 import {
   createFakeProvider,
   client,
@@ -90,6 +90,28 @@ describe('sessions', () => {
     expect(ended.usage).toMatchObject({ input: 12, cachedInput: 5, output: 3 });
     expect(ended.modelsUsed).toContain('test-model');
     for (const f of ['receipt.json', 'heartbeat', 'stdout.jsonl', 'exit.json', 'result.json']) expect(existsSync(join(ended.runDir, f))).toBe(true);
+  });
+
+  it('run files carry formatVersion; a wrapper refuses a newer spec; the wrapper constant matches the contract', async () => {
+    const run = await reserve('hi');
+    await sessions.start({ commandId: 'v1', runId: run.id });
+    const ended = await until(run.id, (s) => s === 'ended');
+    for (const f of ['spec.json', 'receipt.json', 'exit.json', 'result.json']) {
+      expect(JSON.parse(readFileSync(join(ended.runDir, f), 'utf8')).formatVersion, f).toBe(FORMAT_VERSIONS.runFile);
+    }
+    const wrapperSrc = readFileSync(fileURLToPath(new URL('../src/wrapper.ts', import.meta.url)), 'utf8');
+    expect(wrapperSrc).toContain(`const RUN_FILE_VERSION = ${FORMAT_VERSIONS.runFile};`);
+
+    // A spec of a newer version: the wrapper writes exit.json with the reason and does not run the program.
+    const dirNew = mkdtempSync(join(tmpdir(), 'kb-wrap-'));
+    allDirs.push(dirNew);
+    writeFileSync(join(dirNew, 'spec.json'), JSON.stringify({ formatVersion: 99, file: process.execPath, args: ['-e', '0'], env: {}, cwd: dirNew, timeoutSec: 5 }));
+    const wrapper = fileURLToPath(new URL('../dist/wrapper.js', import.meta.url));
+    const res = spawnSync(process.execPath, [wrapper, '--run-id', 'r', '--run-dir', dirNew], { encoding: 'utf8' });
+    expect(res.status).toBe(3);
+    const exit = JSON.parse(readFileSync(join(dirNew, 'exit.json'), 'utf8')) as { error: string; formatVersion: number };
+    expect(exit.error).toMatch(/version 99/);
+    expect(existsSync(join(dirNew, 'receipt.json'))).toBe(false);
   });
 
   it('records one run per run key and replays a repeated command', async () => {

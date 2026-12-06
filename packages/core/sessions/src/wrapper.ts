@@ -2,6 +2,8 @@
 // It has no dependencies on other packages so it stays tiny and always starts.
 //
 // Files in <run-dir> (all written atomically):
+//   Every JSON file carries formatVersion (this wrapper has no imports, so the number is written here too;
+//   a test keeps it equal to FORMAT_VERSIONS.runFile). A missing one is read as 0.
 //   spec.json      (input)  { file, args, env, cwd, stdin?, timeoutSec }
 //   receipt.json   { runId, wrapperPid, wrapperBornAt, childPid, childBornAt, startedAt }
 //   cancel         (input, optional) marker written by the server: stop the child and exit
@@ -12,7 +14,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+/** Newest run file version this wrapper reads and writes. */
+const RUN_FILE_VERSION = 1;
+
 interface Spec {
+  formatVersion?: number;
   file: string;
   args: string[];
   env: Record<string, string>;
@@ -37,10 +43,16 @@ const runId = arg('--run-id');
 const dir = arg('--run-dir');
 const spec = JSON.parse(readFileSync(join(dir, 'spec.json'), 'utf8')) as Spec;
 
-function atomicWrite(name: string, value: unknown): void {
+function atomicWrite(name: string, value: Record<string, unknown>): void {
   const tmp = join(dir, `${name}.tmp`);
-  writeFileSync(tmp, JSON.stringify(value));
+  writeFileSync(tmp, JSON.stringify({ formatVersion: RUN_FILE_VERSION, ...value }));
   renameSync(tmp, join(dir, name));
+}
+
+// A spec written by a newer server is not guessed at: say so in exit.json and stop before anything runs.
+if (typeof spec.formatVersion === 'number' && spec.formatVersion > RUN_FILE_VERSION) {
+  atomicWrite('exit.json', { code: null, signal: null, endedAt: new Date().toISOString(), timedOut: false, error: `spec.json is version ${spec.formatVersion}; this wrapper reads up to ${RUN_FILE_VERSION}` });
+  process.exit(3);
 }
 
 const outFd = openSync(join(dir, 'stdout.jsonl'), 'a');

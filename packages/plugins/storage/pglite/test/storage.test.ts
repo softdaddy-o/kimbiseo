@@ -1,8 +1,8 @@
-import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, afterEach } from 'vitest';
-import { ConflictError, StorageLockedError, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { ConflictError, FORMAT_VERSIONS, StorageLockedError, nullLogger, systemClock } from '@kimbiseo/contracts';
 import type { CollectionSchema, Storage } from '@kimbiseo/contracts';
 import { storageCases } from '@kimbiseo/sdk/testing';
 import { create } from '@kimbiseo/storage-pglite';
@@ -118,6 +118,27 @@ describe('storage-pglite', () => {
     const s2 = await make({ dataDir: dir });
     await s2.define(schema);
     expect(await s2.transaction((tx) => tx.get('things', 'p'))).toMatchObject({ n: 7, data: { ok: true } });
+  });
+
+  it('lock files carry formatVersion; an older lock without one is read; a newer one is never taken over', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'kb-store-'));
+    scratch.push(base);
+    const dir = join(base, 'db');
+    const s1 = await make({ dataDir: dir });
+    expect(JSON.parse(readFileSync(`${dir}.lock`, 'utf8')).formatVersion).toBe(FORMAT_VERSIONS.lock);
+    await s1.close();
+
+    // missing version = an older program's lock; the owner is dead, so it is taken over
+    writeFileSync(`${dir}.lock`, JSON.stringify({ pid: 2 ** 22 - 3, bornAt: Date.now() - 86_400_000 }));
+    await (await make({ dataDir: dir })).close();
+
+    // a newer program's lock is left alone even when its pid looks dead
+    writeFileSync(`${dir}.lock`, JSON.stringify({ formatVersion: 99, pid: 2 ** 22 - 3, bornAt: Date.now() - 86_400_000 }));
+    await expect(make({ dataDir: dir })).rejects.toBeInstanceOf(StorageLockedError);
+    expect(existsSync(`${dir}.lock`)).toBe(true);
+    // a version that is not a whole number is refused the same way
+    writeFileSync(`${dir}.lock`, JSON.stringify({ formatVersion: 'x', pid: 2 ** 22 - 3, bornAt: 1 }));
+    await expect(make({ dataDir: dir })).rejects.toBeInstanceOf(StorageLockedError);
   });
 
   it('takes over a lock whose owner is dead, but not while another process is already taking it over', async () => {

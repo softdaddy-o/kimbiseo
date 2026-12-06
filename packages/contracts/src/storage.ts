@@ -106,7 +106,16 @@ export function checkField(field: string, f: FieldDef, v: unknown): unknown {
 }
 
 /** A storage that can dump its whole data directory (what `kim backup` needs). */
+/** What kind of files a dump holds. Two dumps are readable by the same engine only when `format` is equal. */
+export interface EngineInfo {
+  name: string;
+  /** The on-disk data format, e.g. `postgres-17`. */
+  format: string;
+}
+
 export interface BackupableStorage extends Storage {
+  /** The engine and data format of the dump `dumpDataDir` makes. */
+  engineInfo(): Promise<EngineInfo>;
   /** The whole database as a gzip-compressed tar archive. */
   dumpDataDir(): Promise<Uint8Array>;
 }

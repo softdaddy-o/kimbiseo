@@ -12,8 +12,8 @@ import type {
   StoragePlugin,
   Tx,
 } from '@kimbiseo/contracts';
-import { ConflictError, StorageLockedError, checkField, isOpObject, processState, selfBornAt } from '@kimbiseo/contracts';
-import type { BackupableStorage } from '@kimbiseo/contracts';
+import { ConflictError, FORMAT_VERSIONS, StorageLockedError, checkField, checkVersion, isOpObject, processState, selfBornAt } from '@kimbiseo/contracts';
+import type { BackupableStorage, EngineInfo } from '@kimbiseo/contracts';
 
 export const manifest: StoragePlugin['manifest'] = {
   slot: 'storage',
@@ -267,6 +267,13 @@ class PgStorage implements BackupableStorage {
     };
   }
 
+  async engineInfo(): Promise<EngineInfo> {
+    if (this.core.closed) throw new Error('storage is closed');
+    const r = await this.core.db.query<{ server_version: string }>('SHOW server_version');
+    const major = String(r.rows[0]?.server_version ?? '').split('.')[0] || 'unknown';
+    return { name: 'pglite', format: `postgres-${major}` };
+  }
+
   async dumpDataDir(): Promise<Uint8Array> {
     if (this.core.closed) throw new Error('storage is closed');
     const blob = await this.core.db.dumpDataDir('gzip');
@@ -326,7 +333,7 @@ function takeOverStaleLock(lockPath: string, seen: { pid: number; bornAt: number
 
 async function acquireLock(lockPath: string): Promise<() => void> {
   const bornAt = await selfBornAt();
-  const payload = JSON.stringify({ pid: process.pid, bornAt });
+  const payload = JSON.stringify({ formatVersion: FORMAT_VERSIONS.lock, pid: process.pid, bornAt });
   mkdirSync(dirname(lockPath), { recursive: true });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -347,8 +354,13 @@ async function acquireLock(lockPath: string): Promise<() => void> {
       if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
       let owner: { pid: number; bornAt: number } | null = null;
       try {
-        owner = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid: number; bornAt: number };
-      } catch {
+        const doc = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid: number; bornAt: number; formatVersion?: unknown };
+        owner = doc;
+        // A lock written by a newer program is not interpreted: its owner is treated as alive, so it is never taken over.
+        const status = checkVersion(doc.formatVersion, FORMAT_VERSIONS.lock).status;
+        if (status === 'newer' || status === 'invalid') throw new StorageLockedError('database lock was written by a newer version; stop that program first');
+      } catch (err) {
+        if (err instanceof StorageLockedError) throw err;
         // half-written lock: stale only when old enough
         if (existsSync(lockPath) && Date.now() - statSync(lockPath).mtimeMs > 10_000) owner = null;
         else throw new StorageLockedError('database lock is being written by another process');
