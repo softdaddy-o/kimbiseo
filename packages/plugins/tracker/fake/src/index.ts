@@ -29,6 +29,8 @@ export interface FakeIssue {
   linkMark: string | null;
   /** A session of the other system is live for this issue. */
   liveSession: boolean;
+  /** Which installation the issue lives in (`RemoteView.site`); null when the fake names none. */
+  site?: string | null;
   summaries: string[];
 }
 
@@ -165,6 +167,7 @@ export function create(ctx: PluginContext): FakeTracker {
         state: i.state,
         assignBlock: blocked,
         url: `fake://${i.id}`,
+        site: i.site ?? null,
       };
     },
     mapState(s, c) {

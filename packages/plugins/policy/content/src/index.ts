@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
+import { CONTENT_FIELDS } from './match.js';
+import type { WireResult, WireRule } from './match.js';
 import type { PluginContext, PolicyAction, PolicyContext, PolicyPlugin, PolicyPluginModule, PolicyResult } from '@kimbiseo/contracts';
 
 // The general content rule engine behind the `content-policy` pack. The engine knows no banned word: the rules are data
@@ -10,9 +13,6 @@ export const RULES_SCHEMA_VERSION = 1;
 
 /** The action kinds this plugin decides. Both an external write is not undone by a later correction, so a plugin error asks. */
 export const ACTIONS = ['tracker.write'] as const;
-
-/** The payload fields of a `tracker.write` that carry content. The others (`tracker`, `externalId`, `field`) only say where it goes. */
-export const CONTENT_FIELDS = ['summary', 'text', 'mapped'] as const;
 
 export const MatchSchema = z.discriminatedUnion('kind', [
   /** The text appears anywhere. */
@@ -49,6 +49,10 @@ export const OptionsSchema = z
     rules: z.unknown().optional(),
     /** Or a path to a rules file. Giving both is an error. */
     rulesFile: z.string().min(1).optional(),
+    /** The most time one judgment may take before the write is denied. */
+    timeoutMs: z.number().int().min(10).max(10_000).default(250),
+    /** Turns off the structure check of regular expressions when the rules are read. The time limit still holds. For tests and for rules you have vetted. */
+    allowComplexPatterns: z.boolean().default(false),
   })
   .refine((o) => !(o.rules !== undefined && o.rulesFile !== undefined), 'give rules or rulesFile, not both');
 
@@ -153,8 +157,8 @@ export function unsafePattern(src: string): string | null {
   return null;
 }
 
-export function compile(rule: Rule): RegExp {
-  if (rule.match.kind === 'regex') {
+export function compile(rule: Rule, opts: { allowComplex?: boolean } = {}): RegExp {
+  if (rule.match.kind === 'regex' && !opts.allowComplex) {
     const bad = unsafePattern(rule.match.value);
     if (bad) throw new Error(`rule ${rule.id}: ${bad}`);
   }
@@ -173,56 +177,64 @@ export function compile(rule: Rule): RegExp {
   }
 }
 
-/** A field value is looked at up to this length, so a huge text cannot hold a regular expression for long. */
-const MAX_SCAN = 10_000;
+export { CONTENT_FIELDS } from './match.js';
 
-type Hit = { rule: Rule; field: string };
+type Hit = WireResult['hits'][number];
+const describe = (hits: Hit[]): string => hits.map((h) => `${h.id} in ${h.field}`).join(', ');
 
-/** What the rules say about one payload: the matching rules, and the payload with the `mask` matches replaced. */
-export function evaluate(rules: Array<{ rule: Rule; re: RegExp }>, payload: unknown): { hits: Hit[]; masked: Record<string, unknown> | null } {
-  const obj = payload && typeof payload === 'object' && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
-  if (!obj) return { hits: [], masked: null };
-  const hits: Hit[] = [];
-  const masked: Record<string, unknown> = { ...obj };
-  let changed = false;
-  for (const { rule, re } of rules) {
-    const fields = rule.fields ?? CONTENT_FIELDS;
-    for (const field of fields) {
-      const value = obj[field];
-      if (typeof value !== 'string') continue;
-      re.lastIndex = 0;
-      if (!re.test(value.slice(0, MAX_SCAN))) continue;
-      hits.push({ rule, field });
-      if (rule.action === 'mask') {
-        const now = masked[field];
-        if (typeof now === 'string') {
-          re.lastIndex = 0;
-          masked[field] = now.replace(re, () => rule.replacement);
-          changed = true;
-        }
-      }
-    }
-  }
-  return { hits, masked: changed ? masked : null };
+/** Raised when the matching did not finish in time. The write is then denied: an answer that cannot be had must not let the content go out. */
+export class MatchTimeout extends Error {
+  override name = 'MatchTimeout';
 }
 
-const describe = (hits: Hit[]): string => hits.map((h) => `${h.rule.id} in ${h.field}`).join(', ');
+/**
+ * Runs the rules over a payload in a worker thread and ends the worker when `timeoutMs` passes. A regular expression runs
+ * synchronously, so only a separate thread keeps a slow pattern from stopping the whole process.
+ */
+export function evaluateIsolated(rules: WireRule[], payload: unknown, timeoutMs: number): Promise<WireResult> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./worker.js', import.meta.url), { workerData: { rules, payload } });
+    const timer = setTimeout(() => {
+      void worker.terminate();
+      reject(new MatchTimeout(`the rules did not finish in ${timeoutMs} ms`));
+    }, timeoutMs);
+    worker.once('message', (r: WireResult) => {
+      clearTimeout(timer);
+      void worker.terminate();
+      resolve(r);
+    });
+    worker.once('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+  });
+}
+
+/** The wire form of a rule. `compile` has already checked it. */
+const toWire = (rule: Rule, re: RegExp): WireRule => ({ id: rule.id, source: re.source, flags: re.flags, action: rule.action, replacement: rule.replacement, fields: rule.fields ?? null });
 
 export function create(ctx: PluginContext): PolicyPlugin {
   const o = OptionsSchema.parse(ctx.options);
   const source = o.rulesFile !== undefined ? JSON.parse(readFileSync(o.rulesFile, 'utf8')) : (o.rules ?? { schemaVersion: RULES_SCHEMA_VERSION, rules: [] });
-  const compiled = parseRules(source).rules.map((rule) => ({ rule, re: compile(rule) }));
+  const wire = parseRules(source).rules.map((rule) => toWire(rule, compile(rule, { allowComplex: o.allowComplexPatterns })));
 
   return {
     actions: [...ACTIONS],
     irreversible: [...ACTIONS],
     async check(action: PolicyAction, ctx: PolicyContext): Promise<PolicyResult> {
-      const { hits, masked } = evaluate(compiled, action.payload);
-      const denies = hits.filter((h) => h.rule.action === 'deny');
+      let result: WireResult;
+      try {
+        result = wire.length === 0 ? { hits: [], masked: null } : await evaluateIsolated(wire, action.payload, o.timeoutMs);
+      } catch (e) {
+        if (e instanceof MatchTimeout) return { verdict: 'deny', reason: 'content rule: the rules took too long on this text' };
+        throw e;
+      }
+      const { hits, masked } = result;
+      const denies = hits.filter((h) => h.action === 'deny');
       if (denies.length) return { verdict: 'deny', reason: `content rule: ${describe(denies)}` };
       // An `allow` answer to an earlier ask settles the asks only; deny and mask still apply.
-      const asks = ctx?.answer === 'allow' ? [] : hits.filter((h) => h.rule.action === 'ask');
-      if (asks.length) return { verdict: 'ask', reason: `content rule: ${describe(asks)}`, key: `content:${asks.map((h) => `${h.rule.id}/${h.field}`).join(',')}` };
+      const asks = ctx?.answer === 'allow' ? [] : hits.filter((h) => h.action === 'ask');
+      if (asks.length) return { verdict: 'ask', reason: `content rule: ${describe(asks)}`, key: `content:${asks.map((h) => `${h.id}/${h.field}`).join(',')}` };
       if (masked) return { verdict: 'allow', reason: `masked by content rule: ${describe(hits)}`, rewrite: masked };
       return { verdict: 'allow', reason: 'no content rule matched' };
     },

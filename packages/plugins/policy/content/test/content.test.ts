@@ -217,3 +217,35 @@ describe('the structure check of regular expressions', () => {
     for (const p of bad) expect(unsafePattern(p), p).not.toBeNull();
   });
 });
+
+describe('the time limit (the main defence against a slow pattern)', () => {
+  const slow: Array<[string, string, string]> = [
+    ['nested groups', String.raw`((a)+)+$`, 'a'.repeat(40) + '!'],
+    ['a group with an optional part', String.raw`((\w+)\s?)+$`, 'abcdefghijklmnopqrstuvwxyz0123456789!'],
+    ['adjacent repeats without a group', String.raw`\d*\d*\d*z`, '1'.repeat(9000)],
+  ];
+  for (const [name, pattern, text] of slow) {
+    it(`${name}: the structure check refuses it on load, and with the check off the time limit denies the write without stopping the process`, async () => {
+      const rules = rulesOf(rule({ match: { kind: 'regex', value: pattern }, action: 'mask' }));
+      expect((await load({ rules })).failures.length).toBe(1);
+      const { plugin, failures } = await load({ rules, allowComplexPatterns: true, timeoutMs: 100 });
+      expect(failures).toEqual([]);
+      let ticks = 0;
+      const timer = setInterval(() => ticks++, 10);
+      const started = Date.now();
+      const out = await check(plugin, { text });
+      clearInterval(timer);
+      expect(out).toMatchObject({ verdict: 'deny', reason: expect.stringMatching(/took too long/) });
+      expect(Date.now() - started).toBeLessThan(3000);
+      expect(ticks).toBeGreaterThan(3);
+      expect(JSON.stringify(out)).not.toContain(pattern);
+    });
+  }
+
+  it('a normal text is judged in time, and a plugin with no rules does not start a worker', async () => {
+    const { plugin } = await load({ rules: rulesOf(rule({ action: 'mask' })), timeoutMs: 2000 });
+    expect((await check(plugin, { text: 'a banned b' })).rewrite).toMatchObject({ text: 'a [removed] b' });
+    const { plugin: empty } = await load({});
+    expect((await check(empty, { text: 'x' })).verdict).toBe('allow');
+  });
+});

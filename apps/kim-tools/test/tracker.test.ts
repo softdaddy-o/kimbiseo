@@ -766,6 +766,45 @@ describe('policy before external writes', () => {
   });
 });
 
+describe('one issue through one tracker: sites, unreadable and missing plugins, relink', () => {
+  it('a readable holder on another site does not block; an unreadable holder blocks (the safe side)', async () => {
+    const h = await boot({ second: true });
+    const { ext } = await taken(h, { site: 'a.example' });
+    h.world2!.addIssue({ id: ext, site: 'b.example' });
+    // The holder is readable and names another site: allowed.
+    expect(await h.tracker2Assign(ext)).toEqual({ ok: true });
+    const h2 = await boot({ second: true });
+    const t2 = await taken(h2, { site: 'a.example' });
+    h2.world2!.addIssue({ id: t2.ext, site: 'b.example' });
+    h2.world.down = true;
+    expect(await h2.tracker2Assign(t2.ext)).toMatchObject({ ok: false, reason: expect.stringMatching(/already linked through the tracker fake/) });
+  });
+
+  it('a holder whose plugin is not loaded blocks the link (the safe side)', async () => {
+    let dropped = false;
+    const h = await boot({ second: true, lookup: (base) => ({ get: (id) => (dropped && id === 'fake' ? undefined : base.get(id)), list: () => base.list() }) });
+    const { ext } = await taken(h, { site: 'a.example' });
+    dropped = true;
+    h.world2!.addIssue({ id: ext, site: 'b.example' });
+    expect(await h.tracker2Assign(ext)).toMatchObject({ ok: false, reason: expect.stringMatching(/already linked through the tracker fake/) });
+  });
+
+  it('relink checks the site: another site may keep its link, the same site may not', async () => {
+    const h = await boot({ second: true });
+    const { ext } = await taken(h, { site: 'a.example' });
+    await h.tracker.release({ commandId: h.cid(), tracker: 'fake', externalId: ext });
+    h.world2!.addIssue({ id: ext, site: 'b.example' });
+    expect(await h.tracker2Assign(ext)).toEqual({ ok: true });
+    expect(await h.tracker.relink({ commandId: h.cid(), tracker: 'fake', externalId: ext })).toEqual({ ok: true });
+    const g = await boot({ second: true });
+    const t = await taken(g, { site: 'a.example' });
+    await g.tracker.release({ commandId: g.cid(), tracker: 'fake', externalId: t.ext });
+    g.world2!.addIssue({ id: t.ext, site: 'a.example' });
+    expect(await g.tracker2Assign(t.ext)).toEqual({ ok: true });
+    expect(await g.tracker.relink({ commandId: g.cid(), tracker: 'fake', externalId: t.ext })).toMatchObject({ ok: false, reason: expect.stringMatching(/already linked through the tracker fake2/) });
+  });
+});
+
 describe('policy events and alerts for a held or denied write', () => {
   const rule = (f: (a: { payload: unknown }) => { verdict: 'allow' | 'deny' | 'ask'; reason: string }): PolicyPlugin => ({ actions: ['tracker.write'], irreversible: [], check: async (a) => f(a) });
   const hasBanned = (a: { payload: unknown }): boolean => JSON.stringify(a.payload).includes('banned-word');
