@@ -40,6 +40,13 @@ export function parseUsage(body: unknown, at: string): UsageReading[] {
   return out;
 }
 
+/**
+ * Subscription types whose usage numbers were checked against the real account screen. Another type (a team or
+ * enterprise plan, or a login that does not say) may report windows that mean something else, such as a pooled share,
+ * so it is not read: the answer is "cannot measure" and a separate usage plugin is needed for it.
+ */
+export const VERIFIED_SUBSCRIPTIONS = ['pro', 'max'];
+
 export interface ClaudeUsageOptions {
   /** Replaces `fetch` (tests). */
   fetch?: typeof fetch;
@@ -59,13 +66,17 @@ async function accessToken(account: UsageAccountRef, now: number): Promise<strin
   } catch {
     throw new Error('no Claude login found for this account');
   }
-  let oauth: { accessToken?: unknown; expiresAt?: unknown } | undefined;
+  let oauth: { accessToken?: unknown; expiresAt?: unknown; subscriptionType?: unknown } | undefined;
   try {
-    oauth = (JSON.parse(raw) as { claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown } }).claudeAiOauth;
+    oauth = (JSON.parse(raw) as { claudeAiOauth?: { accessToken?: unknown; expiresAt?: unknown; subscriptionType?: unknown } }).claudeAiOauth;
   } catch {
     throw new Error('the Claude login file is not valid JSON');
   }
   if (!oauth || typeof oauth.accessToken !== 'string' || oauth.accessToken === '') throw new Error('the Claude login file has no access token');
+  const kind = typeof oauth.subscriptionType === 'string' ? oauth.subscriptionType.toLowerCase() : '';
+  if (!VERIFIED_SUBSCRIPTIONS.includes(kind)) {
+    throw new Error(`unsupported-account: the subscription type ${kind === '' ? '(not stated)' : `"${kind}"`} is not verified for this plugin; a separate usage plugin is needed`);
+  }
   if (typeof oauth.expiresAt === 'number' && oauth.expiresAt <= now) throw new Error('the Claude login has expired; start the Claude CLI once to refresh it');
   return oauth.accessToken;
 }

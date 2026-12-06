@@ -42,7 +42,7 @@ describe('usage-claude', () => {
       return { ok: true, status: 200, json: async () => ({ five_hour: { utilization: 10, resets_at: '2030-01-01T04:00:00Z' }, seven_day: { utilization: 55, resets_at: '2030-01-05T00:00:00Z' } }) };
     }) as unknown as typeof fetch;
     const reader = create({ id: 'usage-claude', options: { fetch: f }, clock, logger: nullLogger });
-    const readings = await reader.readUsage(account(creds({ accessToken: 'secret-token', expiresAt: NOW.getTime() + 60_000 })));
+    const readings = await reader.readUsage(account(creds({ accessToken: 'secret-token', subscriptionType: 'max', expiresAt: NOW.getTime() + 60_000 })));
     expect(readings.map((r) => [r.kind, r.usedPct])).toEqual([['5h', 10], ['weekly', 55]]);
     expect(seen).toHaveLength(1);
     expect(String(seen[0])).toMatch(/^https:\/\/api\.anthropic\.com\//);
@@ -51,10 +51,28 @@ describe('usage-claude', () => {
   it('rejects without repeating the token when the login is missing, expired or refused', async () => {
     const make = (f: typeof fetch) => create({ id: 'usage-claude', options: { fetch: f }, clock, logger: nullLogger });
     await expect(make(reply(200, {})).readUsage(account(join(tmpdir(), 'kb-no-such-file.json')))).rejects.toThrow(/no Claude login/);
-    await expect(make(reply(200, {})).readUsage(account(creds({ accessToken: 'secret-token', expiresAt: NOW.getTime() - 1 })))).rejects.toThrow(/expired/);
-    const err = await make(reply(401, {})).readUsage(account(creds({ accessToken: 'secret-token' }))).catch((e: Error) => e);
+    await expect(make(reply(200, {})).readUsage(account(creds({ accessToken: 'secret-token', subscriptionType: 'max', expiresAt: NOW.getTime() - 1 })))).rejects.toThrow(/expired/);
+    const err = await make(reply(401, {})).readUsage(account(creds({ accessToken: 'secret-token', subscriptionType: 'max' }))).catch((e: Error) => e);
     expect((err as Error).message).toMatch(/answered 401/);
     expect((err as Error).message).not.toContain('secret-token');
+  });
+
+  it('does not read an account type whose numbers are not verified, and says a separate plugin is needed', async () => {
+    let called = 0;
+    const f = (async () => {
+      called++;
+      return { ok: true, status: 200, json: async () => ({ five_hour: { utilization: 0 } }) };
+    }) as unknown as typeof fetch;
+    const reader = create({ id: 'usage-claude', options: { fetch: f }, clock, logger: nullLogger });
+    for (const type of ['team', 'enterprise', 'Team', undefined, '']) {
+      const err = await reader.readUsage(account(creds({ accessToken: 'secret-token', expiresAt: NOW.getTime() + 60_000, ...(type === undefined ? {} : { subscriptionType: type }) }))).catch((e: Error) => e);
+      expect((err as Error).message, String(type)).toMatch(/unsupported-account.*separate usage plugin/);
+      expect((err as Error).message).not.toContain('secret-token');
+    }
+    // It never asked the endpoint, so no 0% can be stored for such an account.
+    expect(called).toBe(0);
+    // The verified types are read.
+    expect(await reader.readUsage(account(creds({ accessToken: 'secret-token', subscriptionType: 'pro', expiresAt: NOW.getTime() + 60_000 })))).toHaveLength(1);
   });
 
   it('never touches a real account in the conformance run', async () => {
