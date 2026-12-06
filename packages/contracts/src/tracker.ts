@@ -61,9 +61,9 @@ export interface TrackerPlugin {
   mapRemote(r: RemoteIssue): RemoteViewInput;
   /** Local state to external state value. Null means leave the state and write only a comment. */
   mapState(s: MappedTaskState, ctx: { waitLabel?: string; askId?: string }): string | null;
-  pushStatus(ref: Ref, v: { mapped: string | null; summary: string; expectVersion?: string }): Promise<{ version: string }>;
+  pushStatus(ref: Ref, v: { mapped: string | null; summary: string; expectVersion?: string }): Promise<{ version: string; /** True when the plugin wrote nothing (for example writes are turned off): the core does not count it as sent. */ skipped?: boolean }>;
   /** Idempotent by `localRef`: the same `localRef` twice returns the same external comment. */
-  pushComment(ref: Ref, c: { localRef: string; text: string }): Promise<{ externalCommentId: string }>;
+  pushComment(ref: Ref, c: { localRef: string; text: string }): Promise<{ externalCommentId: string; /** True when nothing was written; the core keeps the comment unsent. */ skipped?: boolean }>;
   /**
    * Writes (value) or removes (null) the link mark of a chat assignment. A plugin that declares `conditionalMark`
    * writes only when no live or reserved session exists for the issue and otherwise answers `{ refused }`.

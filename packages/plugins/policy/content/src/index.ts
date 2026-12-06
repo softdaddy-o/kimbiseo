@@ -69,7 +69,21 @@ export function parseRules(input: unknown): RulesFile {
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The compiled form of a rule: one global regular expression. Throws for a pattern that does not compile. */
+/**
+ * Refuses the pattern shapes that make a backtracking engine run for ever on a short text: a quantified group that itself holds a
+ * quantifier or an alternation (`(a+)+`, `(a|aa)*`), and back references. A rule that needs more is written as text or word.
+ */
+export function unsafePattern(src: string): string | null {
+  if (/\\[1-9]|\\k</.test(src)) return 'back references are not allowed';
+  if (/\((?:[^()\\]|\\.)*[+*{|](?:[^()\\]|\\.)*\)[+*{]/.test(src)) return 'a repeated group that holds a repeat or an alternative is not allowed';
+  return null;
+}
+
 export function compile(rule: Rule): RegExp {
+  if (rule.match.kind === 'regex') {
+    const bad = unsafePattern(rule.match.value);
+    if (bad) throw new Error(`rule ${rule.id}: ${bad}`);
+  }
   const flags = new Set(['g', ...(rule.match.kind === 'regex' ? rule.match.flags.split('') : [])]);
   if (rule.caseInsensitive) flags.add('i');
   let source: string;

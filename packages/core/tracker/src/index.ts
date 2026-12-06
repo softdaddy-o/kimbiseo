@@ -359,11 +359,16 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       if (gate.send) {
         const p = gate.payload as { mapped: string | null; summary: string };
         const out = await within(plugin.pushStatus(ref, { mapped: p.mapped, summary: p.summary, ...(link.remoteVersion && capsOf(link.tracker).versioned ? { expectVersion: link.remoteVersion } : {}) }), T.pluginTimeoutMs);
+        if (out.skipped) {
+          // Nothing was written (the plugin is read-only): not a push, so no hash, no count, no event; the next round tries again.
+          held = true;
+        } else {
         link.fieldHashes = { ...link.fieldHashes, state: stateHash ?? link.fieldHashes.state ?? null, summary: summaryHash };
         link.remoteVersion = out.version;
         await patchLink(link.id, { fieldHashes: link.fieldHashes, remoteVersion: out.version, lastPushAt: nowIso() });
         report.pushed += 1;
         await trace({ kind: 'action', name: 'tracker.sync.pushed', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'state', inputs: { link: link.id, mapped: want.mapped }, outcome: 'ok' });
+        }
       } else if (!gate.advance) {
         held = true;
       } else {
@@ -385,6 +390,10 @@ export async function createTracker(opts: TrackerOptions): Promise<{
           }
         } else {
           const out = await within(plugin.pushComment(ref, { localRef: String(row.seq), text: String((gate.payload as { text: string }).text) }), T.pluginTimeoutMs);
+          if (out.skipped) {
+            held = true;
+            break;
+          }
           link.commentPairs = { ...link.commentPairs, [out.externalCommentId]: String(row.seq) };
           report.pushed += 1;
         }

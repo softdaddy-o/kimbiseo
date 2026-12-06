@@ -176,7 +176,7 @@ export function create(ctx: PluginContext): JiraTracker {
       const key = ref.externalId;
       const issue = await need(key);
       const current = versionOf(issue);
-      if (!o.write) return { version: current };
+      if (!o.write) return { version: current, skipped: true };
       if (v.expectVersion !== undefined && contentOf(v.expectVersion) !== contentOf(current)) throw new Error(`stale version ${v.expectVersion}, the issue is at ${current}`);
 
       const from = issue.fields?.status?.name ?? '';
@@ -197,7 +197,7 @@ export function create(ctx: PluginContext): JiraTracker {
     },
 
     async pushComment(ref: Ref, c) {
-      if (!o.write) return { externalCommentId: `skipped:${c.localRef}` };
+      if (!o.write) return { externalCommentId: `skipped:${c.localRef}`, skipped: true };
       const mark = refMark(c.localRef);
       const prev = (await getComments(ref.externalId)).find((x) => commentText(x).includes(mark));
       if (prev) return { externalCommentId: prev.id };

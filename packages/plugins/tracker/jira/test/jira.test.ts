@@ -71,8 +71,8 @@ describe('settings', () => {
     const key = world.addIssue().key;
     const ref = { tracker: 'jira', externalId: key };
     const a = await plugin.pushStatus(ref, { mapped: 'In Progress', summary: 's' });
-    expect(a.version).toBe((await view(plugin, key)).version);
-    expect(await plugin.pushComment(ref, { localRef: 'r1', text: 'hello' })).toEqual({ externalCommentId: 'skipped:r1' });
+    expect(a).toEqual({ version: (await view(plugin, key)).version, skipped: true });
+    expect(await plugin.pushComment(ref, { localRef: 'r1', text: 'hello' })).toEqual({ externalCommentId: 'skipped:r1', skipped: true });
     expect(await plugin.mark!(key, 'cmd')).toEqual({ refused: expect.stringMatching(/turned off/) });
     expect(world.writes()).toEqual([]);
     expect(world.get(key).status).toBe('To Do');
