@@ -97,4 +97,35 @@ describe('M9 review regressions 4', () => {
     expect(await slots()).toEqual([]);
     expect((await tc.status({})).reasons).toEqual([]);
   });
+
+  it('an allowed hold that another policy keeps asking about shows policy-recheck, and sends when that policy allows', async () => {
+    const jira = await startFakeJira();
+    open.push(jira);
+    const storage = await createMemoryStorage();
+    open.push(storage);
+    const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
+    const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('task') });
+    const registry = await createTestRegistry({ plugins: [{ id: 'jira', package: '@kimbiseo/tracker-jira', options: { baseUrl: jira.url, write: true } }] });
+    let stillAsks = true;
+    const other: PolicyPlugin = { actions: ['tracker.write'], irreversible: [], async check(a, c) { return a && (c as { answer?: unknown }).answer === 'allow' && !stillAsks ? { verdict: 'allow', reason: 'ok' } : { verdict: 'ask', reason: 'second opinion' }; } };
+    const t = createInprocTransport({ validateResponses: true });
+    t.mount(ledgerContract, ledger.handlers);
+    const tracker = await createTracker({ storage: storage.namespace('tracker'), ledger: client(ledgerContract, t), plugins: registry.trackers, policy: createPolicyEngine({ plugins: () => [other], clock }), clock, logger: nullLogger } as never);
+    t.mount(trackerContract, tracker.handlers);
+    const tc = client(trackerContract, t);
+    const row = jira.world.addIssue({ summary: 'S', priority: 'High' });
+    await tc.assign({ commandId: 'a1', tracker: 'jira', externalId: row.key, via: 'e' });
+    await tc.sync({});
+    const [hold] = await tc.policyHolds({ state: 'pending' });
+    await tc.policyAnswer({ commandId: 'x1', key: hold!.key, verdict: 'allow' });
+    clock.advance(3 * 60_000);
+    await tc.sync({});
+    expect((await tc.status({})).reasons).toContain('policy-recheck');
+    expect(jira.world.writes().filter((w) => w.path.endsWith('/comment')).length).toBe(0);
+    stillAsks = false;
+    clock.advance(3 * 60_000);
+    await tc.sync({});
+    expect((await tc.status({})).reasons).not.toContain('policy-recheck');
+    expect(jira.world.writes().length).toBeGreaterThan(1);
+  });
 });

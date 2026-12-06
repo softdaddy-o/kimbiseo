@@ -183,6 +183,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
   /** How many times in a row the policy may fail to judge the same write (timeout, plugin error) before the write is denied. */
   const POLICY_RETRY_MAX = 3;
   const RETRY_PREFIX = 'policyRetry:';
+  /** Starts the reason of an allowed hold whose re-check was asked again by another policy. */
+  const RECHECK_MARK = 'recheck: ';
 
   /**
    * The policy could not judge (a plugin error or timeout, shown by `fallback`): hold the write and judge again at the next round, without a
@@ -248,9 +250,12 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         await judged(link, field);
         if (again.verdict !== 'allow') {
           // Send only when the re-check says allow itself. Anything else (ask again, a plugin failure that fell back to ask) keeps the hold and tries next round.
+          // The hold stays `allowed` (the user's answer stands); the reason marks that another policy still asks, which `status` shows.
+          await storage.transaction((tx) => tx.update('policyHolds', key, { reason: `${RECHECK_MARK}${again.reason}` }));
           await trace({ kind: 'decision', name: 'tracker.write.held', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'policy-recheck', inputs: { link: link.id, field, key, verdict: again.verdict, fallback: again.fallback }, outcome: 'held' });
           return { send: false, advance: false };
         }
+        if (String(hold.reason ?? '').startsWith(RECHECK_MARK)) await storage.transaction((tx) => tx.update('policyHolds', key, { reason: 'allowed' }));
         const out = again.payload && typeof again.payload === 'object' ? (again.payload as Record<string, unknown>) : payload;
         return { send: true, payload: { ...payload, ...stripKnown(out) } };
       }
@@ -819,6 +824,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       const holds = await storage.transaction((tx) => tx.find('policyHolds', {}));
       for (const h of holds) {
         if (h.state === 'pending') reasons.add('policy-ask');
+        if (h.state === 'allowed' && String(h.reason ?? '').startsWith(RECHECK_MARK)) reasons.add('policy-recheck');
         if (h.state === 'denied' && nowMs() - Date.parse(String(h.at)) < T.overwriteWindowMs) reasons.add('policy-deny');
       }
       return { links: counts, maxLagSec: maxLag, reasons: [...reasons].sort() };
