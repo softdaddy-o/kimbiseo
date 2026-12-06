@@ -1,0 +1,170 @@
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createHost } from '@kimbiseo/host';
+import { StorageLockedError, killTree, pidExists } from '@kimbiseo/contracts';
+import { kim, kimBackground, makeHome, readLines, waitFor } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+const homes: TestHome[] = [];
+const fresh = (...a: Parameters<typeof makeHome>) => {
+  const h = makeHome(...a);
+  homes.push(h);
+  return h;
+};
+afterEach(() => {
+  for (const h of homes.splice(0)) h.cleanup();
+});
+
+const taskIdFrom = (stdout: string) => /created task (\w+)/.exec(stdout)?.[1] as string;
+
+async function inspect(home: TestHome, taskId: string) {
+  const host = await createHost({ home: home.home, env: home.env });
+  try {
+    await host.flushTrace();
+    return {
+      task: await host.ledger.get({ id: taskId }),
+      transitions: await host.ledger.transitions({ taskId }),
+      runs: await host.sessions.byTask({ taskId }),
+      usage: await host.tokens.usage({ taskId }),
+      trace: await host.trace.query({ taskId, limit: 1000 }),
+    };
+  } finally {
+    await host.close();
+  }
+}
+
+describe('kim do', () => {
+  it('creates a task, runs it once, ends done, and shows the whole chain on one screen', async () => {
+    const home = fresh();
+    const r = await kim(home, ['do', 'say hello in one word']);
+    expect(r.code).toBe(0);
+    const id = taskIdFrom(r.stdout);
+    expect(r.stdout).toContain('state:  done');
+    expect(r.stdout).toContain('result: hello');
+    expect(r.stdout).toMatch(/usage run \w+: input 12, cached 5, output 3, cost \$0\.0012/);
+
+    const names = (r.stdout.split('trace:')[1] ?? '').split('\n').filter(Boolean).map((l) => /\s(\w+\.\w+(?:\.\w+)*)\s+\[/.exec(l)?.[1]);
+    const idx = (n: string, nth = 0) => names.map((x, i) => (x === n ? i : -1)).filter((i) => i >= 0)[nth] ?? -1;
+    // V1 -> candidate chosen -> run started -> V4 -> run ended -> V6
+    const chain = [idx('ledger.transition.applied', 0), idx('dispatcher.candidate.selected'), idx('sessions.run.started'), idx('ledger.transition.applied', 1), idx('sessions.run.ended'), idx('ledger.transition.applied', 2)];
+    expect(chain.every((i) => i >= 0)).toBe(true);
+    expect([...chain].sort((a, b) => a - b)).toEqual(chain);
+
+    const state = await inspect(home, id);
+    expect(state.task?.state).toBe('done');
+    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V6']);
+    expect(state.runs).toHaveLength(1);
+    expect(state.usage).toHaveLength(1);
+    expect(state.trace.some((e) => e.name === 'tokens.usage.recorded')).toBe(true);
+
+    const shown = await kim(home, ['show', id]);
+    expect(shown.code).toBe(0);
+    expect(shown.stdout).toContain('state:  done');
+    const traced = await kim(home, ['trace', '--task', id]);
+    expect(traced.stdout).toContain('ledger.transition.applied');
+    expect(traced.stdout).toContain('sessions.run.ended');
+  });
+
+  it('does not open a second process on the same database', async () => {
+    const home = fresh();
+    const host = await createHost({ home: home.home, env: home.env });
+    try {
+      const r = await kim(home, ['show', 'whatever']);
+      expect(r.code).toBe(3);
+      expect(r.stderr).toMatch(/in use/);
+      await expect(createHost({ home: home.home, env: home.env })).rejects.toBeInstanceOf(StorageLockedError);
+    } finally {
+      await host.close();
+    }
+  });
+
+  it('retries a failing run with backoff, then holds the task after the attempt limit', async () => {
+    const home = fresh({ maxAttempts: 3 });
+    const r = await kim(home, ['do', '[fail] this will not work']);
+    expect(r.code).toBe(1);
+    const id = taskIdFrom(r.stdout);
+    const state = await inspect(home, id);
+    expect(state.task?.state).toBe('held');
+    expect(state.task?.heldFrom).toBe('running');
+    expect(state.runs.map((x) => x.attempt)).toEqual([1, 2, 3]);
+    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V10', 'V4', 'V10', 'V4', 'V15']);
+    // One usage-less failure row per run is fine; what matters is that every run was settled once.
+    expect(state.trace.filter((e) => e.name === 'dispatcher.task.held')).toHaveLength(1);
+  });
+
+  it('holds a task whose provider executable cannot be started', async () => {
+    const home = fresh({ executable: 'definitely-not-a-real-program-xyz', prefixArgs: [] });
+    const r = await kim(home, ['do', 'hi']);
+    expect(r.code).toBe(1);
+    const state = await inspect(home, taskIdFrom(r.stdout));
+    expect(state.task?.state).toBe('held');
+    expect(state.trace.some((e) => e.name === 'dispatcher.run.start_failed')).toBe(true);
+  });
+});
+
+describe('restart recovery', () => {
+  /** Starts `kim do` in the background with a slow task and waits until the provider process is running. */
+  async function startSlow(home: TestHome, sleepMs: number) {
+    const marker = join(home.home, 'marker.txt');
+    const bg = kimBackground(home, ['do', `[mark=${marker}][sleepfirst=${sleepMs}] slow job`]);
+    const id = await waitFor('task id', () => taskIdFrom(bg.out.stdout) || undefined, 30_000);
+    await waitFor('provider start', () => readLines(marker).length > 0, 30_000);
+    const runsDir = join(home.home, 'runs');
+    const runId = await waitFor('run folder', () => readdirSync(runsDir)[0], 10_000);
+    const receipt = await waitFor('receipt', () => {
+      const p = join(runsDir, runId, 'receipt.json');
+      return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')) as { wrapperPid: number; childPid: number }) : undefined;
+    });
+    return { bg, id, marker, runDir: join(runsDir, runId), receipt };
+  }
+
+  it('re-attaches to a live wrapper after kim was killed, and applies the result exactly once', async () => {
+    const home = fresh();
+    const { bg, id, marker, receipt } = await startSlow(home, 4000);
+    bg.child.kill(); // hard stop of kim only
+    await bg.exited;
+    expect(pidExists(receipt.wrapperPid)).toBe(true); // the detached wrapper survived
+
+    const r = await kim(home, ['run']);
+    expect(r.code).toBe(0);
+    const state = await inspect(home, id);
+    expect(state.task?.state).toBe('done');
+    expect(readLines(marker)).toHaveLength(1); // the provider ran once
+    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V6']);
+    expect(state.usage).toHaveLength(1);
+  });
+
+  it('applies the exit file when the run finished while kim was down', async () => {
+    const home = fresh();
+    const { bg, id, marker, runDir } = await startSlow(home, 1500);
+    bg.child.kill();
+    await bg.exited;
+    await waitFor('exit file', () => existsSync(join(runDir, 'exit.json')), 30_000);
+
+    const r = await kim(home, ['run']);
+    expect(r.code).toBe(0);
+    const state = await inspect(home, id);
+    expect(state.task?.state).toBe('done');
+    expect(readLines(marker)).toHaveLength(1);
+    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V6']);
+    expect(state.runs[0]?.status).toBe('ended');
+  });
+
+  it('marks the run lost when the wrapper died too, runs the task once more, and applies one result', async () => {
+    const home = fresh();
+    const { bg, id, marker, receipt } = await startSlow(home, 30_000);
+    bg.child.kill();
+    await bg.exited;
+    killTree(receipt.wrapperPid);
+    await waitFor('wrapper gone', () => !pidExists(receipt.wrapperPid), 10_000);
+    const second = await kim(home, ['run']);
+    expect(second.code).toBe(0);
+    const state = await inspect(home, id);
+    expect(state.task?.state).toBe('done');
+    expect(state.runs.map((x) => x.status)).toEqual(['lost', 'ended']);
+    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V10', 'V4', 'V6']);
+    expect(readLines(marker)).toHaveLength(2); // run again exactly once
+    expect(state.usage).toHaveLength(1); // and only the finished run is billed
+  }, 120_000);
+});

@@ -1,0 +1,78 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Storage } from '@kimbiseo/contracts';
+import { createOutbox, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import { client, createInprocTransport, createPgliteStorage as createStorage, fixedClock } from '@kimbiseo/sdk/testing';
+import { traceContract } from '@kimbiseo/contracts';
+import { createTrace } from '@kimbiseo/trace';
+import type { OutboxSource } from '@kimbiseo/trace';
+
+let storage: Storage;
+beforeEach(async () => {
+  storage = await createStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+});
+afterEach(() => storage.close());
+
+async function moduleOutbox(name: string) {
+  const ns = storage.namespace(name);
+  await ns.define([traceOutboxSchema]);
+  const outbox = createOutbox(ns, fixedClock('2030-01-01T00:00:00.000Z', 1000));
+  const source: OutboxSource = {
+    traceOutbox: async (req) => (await outbox.read(req.afterSeq, req.limit)) as never,
+    traceAck: async (req) => outbox.ack(req.uptoSeq),
+  };
+  return { ns, outbox, source };
+}
+
+describe('trace', () => {
+  it('pulls module outboxes once, keeps them in time order and trims the outboxes', async () => {
+    const a = await moduleOutbox('alpha');
+    const b = await moduleOutbox('beta');
+    await a.outbox.recordAlone({ component: 'ledger', kind: 'action', name: 'ledger.transition.applied', actor: 'user', taskId: 'T1', reason: 'V1' });
+    await b.outbox.recordAlone({ component: 'sessions', kind: 'action', name: 'sessions.run.started', actor: 'sessions', taskId: 'T1', runId: 'R1' });
+    await a.outbox.recordAlone({ component: 'ledger', kind: 'action', name: 'ledger.transition.applied', actor: 'dispatcher', taskId: 'T2' });
+
+    const trace = await createTrace({ storage: storage.namespace('trace'), sources: { alpha: a.source, beta: b.source } });
+    const t = createInprocTransport({ validateResponses: true });
+    t.mount(traceContract, trace.handlers);
+    const c = client(traceContract, t);
+
+    expect(await trace.pull()).toBe(3);
+    expect(await trace.pull()).toBe(0);
+    const forT1 = await c.query({ taskId: 'T1' });
+    expect(forT1.map((e) => e.name)).toEqual(['ledger.transition.applied', 'sessions.run.started']);
+    expect(forT1[0]!.at <= forT1[1]!.at).toBe(true);
+    expect((await c.query({ runId: 'R1' })).map((e) => e.component)).toEqual(['sessions']);
+    expect(await a.ns.transaction((tx) => tx.read('trace_outbox', 0, 10))).toHaveLength(0);
+
+    await a.outbox.recordAlone({ component: 'ledger', kind: 'failure', name: 'ledger.transition.rejected', actor: 'user', taskId: 'T1' });
+    expect((await c.pull({})).pulled).toBe(1);
+    expect((await c.query({ taskId: 'T1', kind: 'failure' })).map((e) => e.name)).toEqual(['ledger.transition.rejected']);
+  });
+
+  it('does not let one unreadable module stop the others', async () => {
+    const good = await moduleOutbox('good');
+    await good.outbox.recordAlone({ component: 'ledger', kind: 'action', name: 'ledger.transition.applied', actor: 'user', taskId: 'T9' });
+    const broken: OutboxSource = {
+      traceOutbox: async () => {
+        throw new Error('down');
+      },
+      traceAck: async () => undefined,
+    };
+    const trace = await createTrace({ storage: storage.namespace('trace'), sources: { broken, good: good.source } });
+    expect(await trace.pull()).toBe(1);
+  });
+
+  it('rejects names and components outside the closed lists', async () => {
+    const a = await moduleOutbox('alpha');
+    await expect(a.ns.transaction((tx) => a.outbox.record(tx, { component: 'ledger', kind: 'action', name: 'ledger.made.up' as never, actor: 'x' }))).rejects.toThrow();
+    await expect(a.ns.transaction((tx) => a.outbox.record(tx, { component: 'Elsewhere', kind: 'action', name: 'ledger.transition.applied', actor: 'x' }))).rejects.toThrow();
+  });
+
+  it('redacts secrets before they reach the outbox', async () => {
+    const a = await moduleOutbox('alpha');
+    await a.outbox.recordAlone({ component: 'ledger', kind: 'action', name: 'ledger.transition.applied', actor: 'x', inputs: { apiKey: 'sk-abcdefghijklmnopqrstuvwxyz', note: 'ok' } });
+    const row = (await a.outbox.read(0, 1))[0] as { inputs: Record<string, string> };
+    expect(row.inputs.apiKey).toBe('[redacted]');
+    expect(row.inputs.note).toBe('ok');
+  });
+});

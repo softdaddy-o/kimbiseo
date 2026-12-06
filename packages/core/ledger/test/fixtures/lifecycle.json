@@ -1,0 +1,333 @@
+{
+  "module": "ledger",
+  "description": "create, replay, reject, start, retry, finish",
+  "steps": [
+    {
+      "op": "create",
+      "req": {
+        "commandId": "c1",
+        "title": "say hello",
+        "body": {
+          "prompt": "say hello"
+        },
+        "lane": "fast",
+        "actor": "user",
+        "ack": "auto"
+      },
+      "res": {
+        "ok": true,
+        "id": "task-0001",
+        "state": "ready",
+        "rev": 1
+      }
+    },
+    {
+      "op": "create",
+      "req": {
+        "commandId": "c1",
+        "title": "say hello",
+        "body": {
+          "prompt": "say hello"
+        },
+        "lane": "fast",
+        "actor": "user",
+        "ack": "auto"
+      },
+      "res": {
+        "ok": true,
+        "id": "task-0001",
+        "state": "ready",
+        "rev": 1
+      }
+    },
+    {
+      "op": "create",
+      "req": {
+        "commandId": "c2",
+        "title": "sneaky",
+        "lane": "fast",
+        "actor": "dispatcher"
+      },
+      "res": {
+        "ok": false,
+        "reason": "fast-lane-requires-user",
+        "state": null,
+        "rev": null
+      }
+    },
+    {
+      "op": "get",
+      "req": {
+        "id": "task-0001"
+      },
+      "res": {
+        "id": "task-0001",
+        "state": "ready",
+        "rev": 1,
+        "lane": "fast",
+        "priority": 500,
+        "title": "say hello",
+        "body": {
+          "prompt": "say hello"
+        },
+        "ack": "auto",
+        "tier": "small",
+        "nextRunAt": null,
+        "blockedBy": [],
+        "project": null,
+        "origin": "local",
+        "heldFrom": null,
+        "heldAt": null,
+        "runId": null,
+        "createdAt": "2030-01-01T00:00:00.000Z",
+        "updatedAt": "2030-01-01T00:00:00.000Z"
+      }
+    },
+    {
+      "op": "transition",
+      "req": {
+        "commandId": "t1",
+        "taskId": "task-0001",
+        "event": "run-start",
+        "rev": 1,
+        "actor": "dispatcher",
+        "evidence": {
+          "runId": "run-1"
+        }
+      },
+      "res": {
+        "ok": true,
+        "taskId": "task-0001",
+        "state": "running",
+        "rev": 2,
+        "transitionSeq": 2
+      }
+    },
+    {
+      "op": "transition",
+      "req": {
+        "commandId": "t2",
+        "taskId": "task-0001",
+        "event": "run-start",
+        "rev": 1,
+        "actor": "dispatcher",
+        "evidence": {
+          "runId": "run-2"
+        }
+      },
+      "res": {
+        "ok": false,
+        "reason": "rev-mismatch",
+        "state": "running",
+        "rev": 2
+      }
+    },
+    {
+      "op": "transition",
+      "req": {
+        "commandId": "t3",
+        "taskId": "task-0001",
+        "event": "run-end:fail",
+        "rev": 2,
+        "actor": "dispatcher",
+        "evidence": {
+          "runId": "run-1",
+          "attempt": 1,
+          "retryable": true
+        }
+      },
+      "res": {
+        "ok": true,
+        "taskId": "task-0001",
+        "state": "ready",
+        "rev": 3,
+        "transitionSeq": 3
+      }
+    },
+    {
+      "op": "get",
+      "req": {
+        "id": "task-0001"
+      },
+      "res": {
+        "id": "task-0001",
+        "state": "ready",
+        "rev": 3,
+        "lane": "fast",
+        "priority": 500,
+        "title": "say hello",
+        "body": {
+          "prompt": "say hello"
+        },
+        "ack": "auto",
+        "tier": "small",
+        "nextRunAt": "2030-01-01T00:05:00.000Z",
+        "blockedBy": [],
+        "project": null,
+        "origin": "local",
+        "heldFrom": null,
+        "heldAt": null,
+        "runId": null,
+        "createdAt": "2030-01-01T00:00:00.000Z",
+        "updatedAt": "2030-01-01T00:00:00.000Z"
+      }
+    },
+    {
+      "op": "transition",
+      "req": {
+        "commandId": "t4",
+        "taskId": "task-0001",
+        "event": "run-start",
+        "rev": 3,
+        "actor": "dispatcher",
+        "evidence": {
+          "runId": "run-3"
+        }
+      },
+      "res": {
+        "ok": true,
+        "taskId": "task-0001",
+        "state": "running",
+        "rev": 4,
+        "transitionSeq": 4
+      }
+    },
+    {
+      "op": "transition",
+      "req": {
+        "commandId": "t5",
+        "taskId": "task-0001",
+        "event": "run-end:result",
+        "rev": 4,
+        "actor": "dispatcher",
+        "evidence": {
+          "runId": "run-3",
+          "summary": "hello"
+        }
+      },
+      "res": {
+        "ok": true,
+        "taskId": "task-0001",
+        "state": "done",
+        "rev": 5,
+        "transitionSeq": 5
+      }
+    },
+    {
+      "op": "transitions",
+      "req": {
+        "taskId": "task-0001"
+      },
+      "res": [
+        {
+          "seq": 1,
+          "taskId": "task-0001",
+          "from": null,
+          "to": "ready",
+          "rule": "V1",
+          "event": "create",
+          "actor": "user",
+          "rev": 1,
+          "evidence": {},
+          "commandId": "c1",
+          "at": "2030-01-01T00:00:00.000Z"
+        },
+        {
+          "seq": 2,
+          "taskId": "task-0001",
+          "from": "ready",
+          "to": "running",
+          "rule": "V4",
+          "event": "run-start",
+          "actor": "dispatcher",
+          "rev": 2,
+          "evidence": {
+            "runId": "run-1"
+          },
+          "commandId": "t1",
+          "at": "2030-01-01T00:00:00.000Z"
+        },
+        {
+          "seq": 3,
+          "taskId": "task-0001",
+          "from": "running",
+          "to": "ready",
+          "rule": "V10",
+          "event": "run-end:fail",
+          "actor": "dispatcher",
+          "rev": 3,
+          "evidence": {
+            "runId": "run-1",
+            "attempt": 1,
+            "retryable": true
+          },
+          "commandId": "t3",
+          "at": "2030-01-01T00:00:00.000Z"
+        },
+        {
+          "seq": 4,
+          "taskId": "task-0001",
+          "from": "ready",
+          "to": "running",
+          "rule": "V4",
+          "event": "run-start",
+          "actor": "dispatcher",
+          "rev": 4,
+          "evidence": {
+            "runId": "run-3"
+          },
+          "commandId": "t4",
+          "at": "2030-01-01T00:00:00.000Z"
+        },
+        {
+          "seq": 5,
+          "taskId": "task-0001",
+          "from": "running",
+          "to": "done",
+          "rule": "V6",
+          "event": "run-end:result",
+          "actor": "dispatcher",
+          "rev": 5,
+          "evidence": {
+            "runId": "run-3",
+            "summary": "hello"
+          },
+          "commandId": "t5",
+          "at": "2030-01-01T00:00:00.000Z"
+        }
+      ]
+    },
+    {
+      "op": "find",
+      "req": {
+        "states": [
+          "done"
+        ]
+      },
+      "res": [
+        {
+          "id": "task-0001",
+          "state": "done",
+          "rev": 5,
+          "lane": "fast",
+          "priority": 500,
+          "title": "say hello",
+          "body": {
+            "prompt": "say hello"
+          },
+          "ack": "auto",
+          "tier": "small",
+          "nextRunAt": null,
+          "blockedBy": [],
+          "project": null,
+          "origin": "local",
+          "heldFrom": null,
+          "heldAt": null,
+          "runId": null,
+          "createdAt": "2030-01-01T00:00:00.000Z",
+          "updatedAt": "2030-01-01T00:00:00.000Z"
+        }
+      ]
+    }
+  ]
+}

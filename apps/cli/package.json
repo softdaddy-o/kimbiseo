@@ -1,0 +1,31 @@
+{
+  "name": "@kimbiseo/cli",
+  "version": "0.0.0",
+  "description": "The kim command",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "kim": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "@kimbiseo/host": "*",
+    "@kimbiseo/provider-claude": "*",
+    "@kimbiseo/storage-pglite": "*",
+    "commander": "15.1.0"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

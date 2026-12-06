@@ -1,0 +1,105 @@
+{
+  "module": "tokens",
+  "description": "stub reserve, record once, replay writes nothing",
+  "steps": [
+    {
+      "op": "reserve",
+      "req": {
+        "commandId": "r1",
+        "runKey": "task-0001:1:0",
+        "taskId": "task-0001",
+        "provider": "p",
+        "tier": "small",
+        "estimate": 100
+      },
+      "res": {
+        "allow": true,
+        "account": "default",
+        "reservationId": "tok-0001",
+        "reasonCode": "stub-allow",
+        "retryAt": null
+      }
+    },
+    {
+      "op": "reserve",
+      "req": {
+        "commandId": "r1",
+        "runKey": "task-0001:1:0",
+        "taskId": "task-0001",
+        "provider": "p",
+        "tier": "small",
+        "estimate": 100
+      },
+      "res": {
+        "allow": true,
+        "account": "default",
+        "reservationId": "tok-0001",
+        "reasonCode": "stub-allow",
+        "retryAt": null
+      }
+    },
+    {
+      "op": "record",
+      "req": {
+        "commandId": "u1",
+        "runId": "run-1",
+        "taskId": "task-0001",
+        "reservationId": "tok-0001",
+        "provider": "p",
+        "model": "m",
+        "usage": {
+          "input": 12,
+          "cachedInput": 5,
+          "output": 3,
+          "costUsd": 0.5
+        }
+      },
+      "res": {
+        "ok": true,
+        "recorded": true
+      }
+    },
+    {
+      "op": "record",
+      "req": {
+        "commandId": "u1",
+        "runId": "run-1",
+        "taskId": "task-0001",
+        "reservationId": "tok-0001",
+        "provider": "p",
+        "model": "m",
+        "usage": {
+          "input": 12,
+          "cachedInput": 5,
+          "output": 3,
+          "costUsd": 0.5
+        }
+      },
+      "res": {
+        "ok": true,
+        "recorded": false
+      }
+    },
+    {
+      "op": "usage",
+      "req": {
+        "taskId": "task-0001"
+      },
+      "res": [
+        {
+          "runId": "run-1",
+          "taskId": "task-0001",
+          "account": "default",
+          "provider": "p",
+          "model": "m",
+          "input": 12,
+          "cachedInput": 5,
+          "output": 3,
+          "costUsd": 0.5,
+          "costBasis": "reported",
+          "at": "2030-01-01T00:00:00.000Z"
+        }
+      ]
+    }
+  ]
+}
