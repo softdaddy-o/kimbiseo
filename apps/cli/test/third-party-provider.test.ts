@@ -65,7 +65,7 @@ describe('a third-party provider in the drop-in folder', () => {
     dropInProvider(home, 'third');
 
     const list = await kim(home, ['plugin', 'list']);
-    expect(list.stdout).toMatch(/third\s+provider\s+drop-in\s+loaded/);
+    expect(list.stdout).toMatch(/third\s+provider\s+drop-in\s+(?:on|off)\s+loaded/);
     const test = await kim(home, ['plugin', 'test', 'third']);
     expect(test.code, test.stdout + test.stderr).toBe(0);
     expect(test.stdout).toMatch(/pass\s+provider: command: refuses every guard it does not declare as enforced/);
