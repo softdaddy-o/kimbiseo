@@ -192,3 +192,5 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
 }
 export * from './client.js';
 export * from './outbox.js';
+export * from './config-migrate.js';
+export * from './service.js';
