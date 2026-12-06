@@ -1,5 +1,11 @@
 # KimBiseo
 
+**Welcome to Singletasking.** The more AI agents you run, the more your attention splinters.
+KimBiseo aims to give you one point of contact: you tell it what you need, it remembers
+what was handed off, spreads the work across workers and models, and reports back with evidence.
+Read the full pitch in [docs/singletasking.html](docs/singletasking.html). It describes the goal;
+what exists today is in Status below.
+
 KimBiseo is a small task ledger plus dispatcher that runs supervised, short-lived
 agent CLI sessions and records what happened. It is a monorepo of small modules that
 only talk through validated JSON contracts, with plugins for providers and storage.
