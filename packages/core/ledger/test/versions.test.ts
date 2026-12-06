@@ -43,8 +43,28 @@ describe('ledger data versions', () => {
     const stored = await ns.transaction((tx) => tx.read('events', 0, 50));
     expect(stored.some((r) => r.type === 'future.kind')).toBe(true);
     expect(stored.filter((r) => r.type !== 'future.kind' && r.type !== 'legacy.kind').every((r) => r.v === 2)).toBe(true);
+    const t0 = await mk(h);
+    await h.c.addThread({ commandId: h.cid(), taskId: t0.id, by: 'user', kind: 'comment', text: 'hi' });
+    const thread = await ns.transaction((tx) => tx.read('thread', 0, 10));
+    expect(thread.length).toBeGreaterThan(0);
+    expect(thread.every((r) => r.v === 2)).toBe(true);
     const moves = await ns.transaction((tx) => tx.find('transitions', {}));
     expect(moves.length).toBeGreaterThan(0);
     expect(moves.every((r) => r.v === 2)).toBe(true);
+  });
+});
+
+describe('ledger events with rows of a newer version', () => {
+  it('a subscriber moves past a whole batch of skipped rows', async () => {
+    const h = await boot();
+    const ns = h.storage.namespace('ledger');
+    await ns.transaction(async (tx) => {
+      for (let i = 0; i < 5; i++) await tx.append('events', { v: 99, type: 'future.kind', taskId: 'T', actor: 'x', payload: {}, at: h.iso() });
+      await tx.append('events', { v: 2, type: 'known.kind', taskId: 'T', actor: 'x', payload: {}, at: h.iso() });
+    });
+    const rows = (await h.c.events({ afterSeq: 0, limit: 3 })) as Array<{ seq: number; type: string }>;
+    expect(rows.map((r) => r.type)).toEqual(['known.kind']);
+    expect(rows[0]!.seq).toBe(6);
+    expect(await h.c.events({ afterSeq: 6, limit: 3 })).toEqual([]);
   });
 });

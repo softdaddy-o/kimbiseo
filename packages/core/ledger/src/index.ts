@@ -582,7 +582,19 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async events({ afterSeq, limit }) {
-      return (await storage.transaction((tx) => tx.read('events', afterSeq, limit))).filter(readable).map(external) as never;
+      // Rows of a newer version are skipped, not counted: keep reading until `limit` readable rows or the end of the log, so a
+      // batch made only of skipped rows never leaves a subscriber stuck at the same seq.
+      const out: Rec[] = [];
+      let at = afterSeq;
+      while (out.length < limit) {
+        const rows = await storage.transaction((tx) => tx.read('events', at, limit));
+        if (rows.length === 0) break;
+        for (const r of rows) {
+          at = Number(r.seq);
+          if (readable(r) && out.length < limit) out.push(external(r));
+        }
+      }
+      return out as never;
     },
 
     async waits({ taskId, open, dueBy, limit }) {
