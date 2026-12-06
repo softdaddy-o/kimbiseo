@@ -20,6 +20,7 @@
   ],
   "dependencies": {
     "@kimbiseo/contracts": "*",
+    "@kimbiseo/health": "*",
     "@kimbiseo/host": "*",
     "@kimbiseo/provider-claude": "*",
     "@kimbiseo/storage-pglite": "*",

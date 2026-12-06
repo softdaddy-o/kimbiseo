@@ -1,0 +1,242 @@
+import type { HealthLevel } from '@kimbiseo/contracts';
+
+type Reason = { taskId?: string; runId?: string; leaseId?: string; traceSeq?: number; note?: string };
+
+/**
+ * Everything the signals read, as plain data. The server fills it from the read contracts of the modules
+ * (core 4.9); `evaluate` never calls a module. A field that is `null` or missing means "not measured",
+ * which gives `unknown`, never red (fail-open).
+ */
+export interface HealthInputs {
+  now: Date;
+  /** Rounds of the last hour: when each ended and how long it took. */
+  rounds?: Array<{ atMs: number; ms: number }> | null;
+  /** The ready tasks with the time they became ready. */
+  readyTasks?: Array<{ taskId: string; since: string }> | null;
+  /** Open waits (unresolved), with their `escalateAfter` time. */
+  openWaits?: Array<{ waitId: string; taskId: string; escalateAfter: string }> | null;
+  /** Runs that finished in the last 24 hours. */
+  finishedRuns?: Array<{ runId: string; failed: boolean }> | null;
+  /** Tasks that waited for a budget refusal, with the time of the first refusal. */
+  budgetBlocked?: Array<{ taskId: string; since: string }> | null;
+  backup?: {
+    lastBackupAt: string | null;
+    /** `null` when no restore test ran yet. */
+    lastRestoreTest: { at: string; ok: boolean; backup: string } | null;
+    /** True when backups are turned off by settings. */
+    disabled: boolean;
+  } | null;
+  /** Rows waiting in module trace outboxes: when the oldest was written. */
+  traceOutbox?: Array<{ module: string; oldestAt: string }> | null;
+  /** Unresolved cross-module inconsistencies (core 4.14). */
+  inconsistencies?: Array<{ taskId: string; runId: string | null; ageSec: number }> | null;
+  /** The signals of the `context.*` family need M2 data (usage, `sessions.run.context`): not measured yet. */
+  context?: unknown;
+  /** Per signal, when it first became `unknown` (a derived cache of the server; `unknown` for over an hour counts as yellow). */
+  unknownSince?: Record<string, string>;
+}
+
+export interface Thresholds {
+  yellow: number;
+  red: number;
+}
+
+export interface Measure {
+  value: number | null;
+  reasons: Reason[];
+  /** A level the measurement forces regardless of the value (the backup signal has two measures). */
+  floor?: HealthLevel;
+  note?: string;
+}
+
+export interface SignalDef {
+  id: string;
+  module: string;
+  unit: string;
+  window: string;
+  direction: 'above' | 'below';
+  /** `gte`: "≥ yellow" (counts); `gt`: "> yellow" (durations and ratios). */
+  compare: 'gt' | 'gte';
+  defaults: Thresholds;
+  stage: 'M4' | 'M5' | 'M6' | 'M7';
+  measure(inputs: HealthInputs, th: Thresholds): Measure;
+}
+
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const ageSec = (now: Date, iso: string): number => Math.max(0, (now.getTime() - Date.parse(iso)) / 1000);
+const top = <T>(rows: T[], n = 20): T[] => rows.slice(0, n);
+
+export function percentile(values: number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const s = [...values].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)] as number;
+}
+
+const NOT_MEASURED = (note: string): Measure => ({ value: null, reasons: [], note });
+
+/** The signals this build measures. The `context.*` family is listed too, but reads M2 data that does not exist yet, so it is `unknown`. */
+export const SIGNALS: SignalDef[] = [
+  {
+    id: 'dispatcher.cycle_p95',
+    module: 'dispatcher',
+    unit: 's',
+    window: '1h',
+    direction: 'above',
+    compare: 'gt',
+    defaults: { yellow: 2, red: 5 },
+    stage: 'M4',
+    measure: (i) => {
+      const rows = i.rounds?.filter((r) => i.now.getTime() - r.atMs <= HOUR);
+      if (!rows || rows.length === 0) return NOT_MEASURED('no round in the last hour');
+      const p = percentile(rows.map((r) => r.ms), 95) as number;
+      return { value: p / 1000, reasons: rows.filter((r) => r.ms >= p).slice(0, 20).map((r) => ({ note: `round of ${r.ms} ms at ${new Date(r.atMs).toISOString()}` })) };
+    },
+  },
+  {
+    id: 'dispatcher.queue_age',
+    module: 'dispatcher',
+    unit: 'min',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    defaults: { yellow: 30, red: 120 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.readyTasks) return NOT_MEASURED('ready tasks were not read');
+      if (i.readyTasks.length === 0) return { value: 0, reasons: [] };
+      const sorted = [...i.readyTasks].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+      return { value: ageSec(i.now, (sorted[0] as { since: string }).since) / 60, reasons: top(sorted).map((t) => ({ taskId: t.taskId })) };
+    },
+  },
+  {
+    id: 'ledger.stalled_waits',
+    module: 'ledger',
+    unit: 'waits',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 5 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.openWaits) return NOT_MEASURED('waits were not read');
+      const late = i.openWaits.filter((w) => Date.parse(w.escalateAfter) < i.now.getTime());
+      return { value: late.length, reasons: top(late).map((w) => ({ taskId: w.taskId, note: `wait ${w.waitId}` })) };
+    },
+  },
+  {
+    id: 'sessions.failure_rate',
+    module: 'sessions',
+    unit: '%',
+    window: '24h',
+    direction: 'above',
+    compare: 'gt',
+    defaults: { yellow: 10, red: 25 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.finishedRuns) return NOT_MEASURED('finished runs are not read yet (needs the M2 sessions read model)');
+      if (i.finishedRuns.length < 5) return NOT_MEASURED(`only ${i.finishedRuns.length} finished runs (at least 5 are needed)`);
+      const failed = i.finishedRuns.filter((r) => r.failed);
+      return { value: (failed.length / i.finishedRuns.length) * 100, reasons: top(failed).map((r) => ({ runId: r.runId })) };
+    },
+  },
+  {
+    id: 'tokens.budget_blocked',
+    module: 'tokens',
+    unit: 'tasks',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.budgetBlocked) return NOT_MEASURED('budget refusals are not read yet (needs the M3 tokens read model)');
+      const long = i.budgetBlocked.filter((b) => ageSec(i.now, b.since) > 30 * 60);
+      const oldest = long.reduce((m, b) => Math.max(m, ageSec(i.now, b.since)), 0);
+      // Yellow for any task blocked over 30 minutes; red when the oldest has waited over 2 hours (the count has no red threshold of its own).
+      return { value: long.length, reasons: top(long).map((b) => ({ taskId: b.taskId })), ...(oldest > 2 * HOUR / 1000 ? { floor: 'red' as const } : {}) };
+    },
+  },
+  {
+    id: 'server.backup_freshness',
+    module: 'server',
+    unit: 'h',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    // Yellow: the last backup is older than 2 h. Red: older than 26 h. The restore test adds its own rule below.
+    defaults: { yellow: 2, red: 26 },
+    stage: 'M4',
+    measure: (i) => {
+      const b = i.backup;
+      if (!b) return NOT_MEASURED('backup state was not read');
+      if (b.disabled) return NOT_MEASURED('backups are turned off in the settings');
+      const reasons: Reason[] = [];
+      let floor: HealthLevel | undefined;
+      const t = b.lastRestoreTest;
+      if (t && !t.ok) {
+        floor = 'red';
+        reasons.push({ note: `the restore test of ${t.backup} failed at ${t.at}` });
+      } else if (t && ageSec(i.now, t.at) > 8 * 24 * 3600) {
+        floor = 'yellow';
+        reasons.push({ note: `the last restore test is older than 8 days (${t.at})` });
+      }
+      if (!b.lastBackupAt) return { value: null, reasons: [...reasons, { note: 'no backup has been written yet' }], ...(floor ? { floor } : {}), note: 'no backup has been written yet' };
+      return { value: ageSec(i.now, b.lastBackupAt) / 3600, reasons, ...(floor ? { floor } : {}) };
+    },
+  },
+  {
+    id: 'trace.write_failures',
+    module: 'trace',
+    unit: 'min',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    // Age of the oldest row still waiting in a module's trace outbox. Failure counts need a metric no module writes yet.
+    defaults: { yellow: 5, red: 60 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.traceOutbox) return NOT_MEASURED('trace outboxes were not read');
+      if (i.traceOutbox.length === 0) return { value: 0, reasons: [] };
+      const sorted = [...i.traceOutbox].sort((a, b) => Date.parse(a.oldestAt) - Date.parse(b.oldestAt));
+      return { value: ageSec(i.now, (sorted[0] as { oldestAt: string }).oldestAt) / 60, reasons: top(sorted).map((o) => ({ note: `module ${o.module}: oldest row ${o.oldestAt}` })) };
+    },
+  },
+  {
+    id: 'saga.inconsistency_age',
+    module: 'dispatcher',
+    unit: 'min',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    defaults: { yellow: 2, red: 15 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.inconsistencies) return NOT_MEASURED('inconsistencies were not read');
+      if (i.inconsistencies.length === 0) return { value: 0, reasons: [] };
+      const sorted = [...i.inconsistencies].sort((a, b) => b.ageSec - a.ageSec);
+      return { value: (sorted[0] as { ageSec: number }).ageSec / 60, reasons: top(sorted).map((c) => ({ taskId: c.taskId, ...(c.runId ? { runId: c.runId } : {}) })) };
+    },
+  },
+  ...[
+    ['context.base_tokens', '%', 80, 100],
+    ['context.after_mandatory_reads', '%', 50, 75],
+    ['context.compactions_per_run', 'compactions', 1, 3],
+    ['context.reread_ratio', '%', 20, 40],
+    ['context.calls_after_blocked', 'calls', 5, 20],
+  ].map(
+    ([id, unit, yellow, red]): SignalDef => ({
+      id: id as string,
+      module: 'sessions',
+      unit: unit as string,
+      window: id === 'context.calls_after_blocked' ? 'all runs' : '24h',
+      direction: 'above',
+      compare: id === 'context.compactions_per_run' ? 'gte' : 'gt',
+      defaults: { yellow: yellow as number, red: red as number },
+      stage: 'M4',
+      measure: () => NOT_MEASURED('needs the M2 usage and sessions.run.context data'),
+    }),
+  ),
+];
+
+export const SIGNAL_IDS: string[] = SIGNALS.map((s) => s.id);

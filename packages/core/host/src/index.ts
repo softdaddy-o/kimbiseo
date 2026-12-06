@@ -51,6 +51,8 @@ export interface HostOptions {
 
 export interface Host {
   home: string;
+  /** The settings folder this host read. */
+  configDir: string;
   config: Config;
   /** The pack layer this start applied (and the packs it had to leave out). */
   packs: PackLayer;
@@ -173,6 +175,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
 
     return {
       home,
+      configDir: loaded.configDir,
       config,
       packs: loaded.packLayer,
       messages: loaded.messages,

@@ -1,0 +1,51 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { client, healthContract } from '@kimbiseo/contracts';
+import { startServer } from '@kimbiseo/server';
+import type { RunningServer } from '@kimbiseo/server';
+import { connect, makeHome } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+const homes: TestHome[] = [];
+const servers: RunningServer[] = [];
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.stop().catch(() => undefined);
+  for (const h of homes.splice(0)) h.cleanup();
+});
+
+const logText = (home: string): string => (existsSync(join(home, 'logs', 'kim.log')) ? readFileSync(join(home, 'logs', 'kim.log'), 'utf8') : '');
+
+describe('health in the server', { timeout: 120_000 }, () => {
+  it('serves the report and one signal over the socket; thresholds come from health.json; a level change is logged', async () => {
+    const home = makeHome();
+    homes.push(home);
+    writeFileSync(join(home.home, 'config', 'health.json'), JSON.stringify({ schemaVersion: 1, signals: { 'dispatcher.queue_age': { yellow: 0 }, 'not.a.signal': { yellow: 1 } } }));
+    const s = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20, healthIntervalMs: 3_600_000, backup: { everyMs: 0 } });
+    servers.push(s);
+    expect(logText(home.home)).toMatch(/not\.a\.signal/);
+    const c = await connect(home.home);
+    try {
+      const h = client(healthContract, c.remote);
+      const r = await h.report({});
+      const ids = Object.values(r.modules).flatMap((m) => m.signals.map((x) => x.id));
+      expect(ids).toHaveLength(13);
+      expect(r.modules.dispatcher?.signals.find((x) => x.id === 'saga.inconsistency_age')?.level).toBe('green');
+      expect(r.modules.server?.signals[0]?.level).toBe('unknown'); // backups are off in this test
+      expect(await h.signal({ id: 'nope' })).toBeNull();
+
+      // Stop starting runs, so a ready task waits; with yellow 0 any waiting is yellow.
+      await c.server.drain({ commandId: 'd1' });
+      const made = await c.ledger.create({ commandId: 'h1', title: 'waits', body: { prompt: 'x' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      expect(made.ok).toBe(true);
+      await new Promise((res) => setTimeout(res, 50));
+      const sig = await h.signal({ id: 'dispatcher.queue_age' });
+      expect(sig?.level).toBe('yellow');
+      expect(sig?.reasons[0]).toMatchObject({ taskId: (made as { id: string }).id });
+      await s.evaluateHealth();
+      expect(logText(home.home)).toMatch(/health\.level_changed/);
+    } finally {
+      await c.remote.close();
+    }
+  });
+});

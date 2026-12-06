@@ -1,8 +1,10 @@
-import { ContractError, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import { ContractError, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
 import { appVersion, createHost, newServerToken, removeServerInfo, serverEndpoint, writeServerInfo } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
+import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
+import { createHealthService, loadHealthRules } from './health.js';
 import type { BackupJob } from './backup-job.js';
 
 export interface ServerOptions {
@@ -16,6 +18,8 @@ export interface ServerOptions {
   /** Listening endpoint; default is derived from the state folder. */
   endpoint?: string;
   /** Test hooks for the backup duty (core 4.20). */
+  /** Time between health evaluations. Default 1 minute (core 4.9). */
+  healthIntervalMs?: number;
   backup?: { firstDelayMs?: number; everyMs?: number; restoreTestEveryMs?: number };
 }
 
@@ -24,6 +28,8 @@ export interface RunningServer {
   host: Host;
   /** The backup duty, for tests that need to wait for a restore test. */
   backupJob: BackupJob;
+  /** One health evaluation now; level changes are logged as `health.level_changed`. */
+  evaluateHealth(): Promise<void>;
   /** Runs one round now (waits for a round in progress first). */
   roundNow(): Promise<void>;
   stop(): Promise<void>;
@@ -57,6 +63,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const startedAt = new Date().toISOString();
   const backupJob = createBackupJob({ host, startedAtMs: Date.now(), ...(opts.backup ?? {}) });
   const durations: number[] = [];
+  const roundLog: Array<{ atMs: number; ms: number }> = [];
   const stats = { rounds: 0, roundErrors: 0, lastRoundAt: null as string | null, lastRoundMs: null as number | null, lastRoundError: null as string | null };
   let stopping = false;
   let timer: NodeJS.Timeout | undefined;
@@ -87,6 +94,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       } finally {
         const ms = Date.now() - lastStart;
         durations.push(ms);
+        roundLog.push({ atMs: Date.now(), ms });
+        while (roundLog.length > 0 && Date.now() - (roundLog[0] as { atMs: number }).atMs > 3_600_000) roundLog.shift();
         if (durations.length > DURATIONS_KEPT) durations.shift();
         stats.rounds++;
         stats.lastRoundAt = new Date().toISOString();
@@ -129,6 +138,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     schedule(minGap - (Date.now() - lastStart));
   };
 
+  const health = createHealthService(
+    { host, configDir: host.configDir, rounds: () => roundLog, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups') },
+    loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' })),
+  );
   const inproc = await host.openTransport('inproc');
   const own = (inproc.local as NonNullable<typeof inproc.local>)();
   const handlers: Handlers<typeof serverContract> = {
@@ -161,11 +174,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
   };
   own.mount(serverContract, handlers);
+  own.mount(healthContract, {
+    report: () => health.report(),
+    signal: ({ id }) => health.signal(id),
+  });
 
   /** What the socket serves: the server's own module, and every module of the host, waking a round after a write. */
   const served: Transport = {
     async call(module, op, req) {
-      if (module === 'server') return own.call(module, op, req);
+      if (module === 'server' || module === 'health') return own.call(module, op, req);
       const res = await host.transport.call(module, op, req);
       if (module === 'ledger' && WRITE_OPS.has(op)) wake();
       return res;
@@ -192,11 +209,25 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const info: ServerInfoFile = { formatVersion: 1, pid: process.pid, endpoint, token, version: appVersion(), startedAt, home };
   writeServerInfo(home, { pid: info.pid, endpoint, token, version: info.version, startedAt, home });
   schedule(minGap);
+  const evaluateHealth = async (): Promise<void> => {
+    try {
+      const { changes } = await health.evaluateOnce();
+      for (const c of changes) {
+        const log = c.to === 'red' ? host.logger.error : c.to === 'yellow' ? host.logger.warn : host.logger.info;
+        log.call(host.logger, 'health level changed', { event: 'health.level_changed', signal: c.id, from: c.from, to: c.to, reasons: c.reasons });
+      }
+    } catch (e) {
+      host.logger.warn('health evaluation failed', { event: 'health.evaluate_failed', error: (e as Error).message });
+    }
+  };
+  const healthTimer = setInterval(() => void evaluateHealth(), opts.healthIntervalMs ?? 60_000);
+  healthTimer.unref();
 
   async function stop(): Promise<void> {
     if (stopping) return whenStopped;
     stopping = true;
     clearTimeout(timer);
+    clearInterval(healthTimer);
     try {
       await inRound;
       await backupJob.idle();
@@ -212,6 +243,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     info,
     host,
     backupJob,
+    evaluateHealth,
     roundNow: () => runRound(),
     stop,
     whenStopped,

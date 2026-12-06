@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Command } from 'commander';
-import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, serverContract, sleep } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, healthContract, serverContract, sleep } from '@kimbiseo/contracts';
 import { addPack, initValues, listPacks, removePack, rollbackPack, testPack, upgradePack } from '@kimbiseo/packs';
 import type { PackOps } from '@kimbiseo/packs';
 import { appVersion, backupHome, installService, loadConfig, migrateConfigFiles, probeServer, serviceStatus, startService, uninstallService, upgradeService } from '@kimbiseo/host';
@@ -221,6 +221,88 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
         }
       });
   }
+
+  server
+    .command('start')
+    .description('start kim-server in the background with no console window, and wait until it answers')
+    .action(async () => {
+      try {
+        const first = await probeServer({});
+        if (first.state === 'up') {
+          await first.remote.close();
+          io.out('server: already running');
+          return;
+        }
+        const entry = serverEntryFile();
+        if (!existsSync(entry)) {
+          io.err('error: server entry not found: ' + entry);
+          process.exitCode = 1;
+          return;
+        }
+        const child = spawn(process.execPath, [entry, '--home', loadConfig().home], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+        for (let i = 0; i < 300; i++) {
+          await sleep(200);
+          const p = await probeServer({});
+          if (p.state === 'up') {
+            await p.remote.close();
+            io.out('server: started (pid ' + child.pid + ')');
+            return;
+          }
+        }
+        io.err('error: the server did not answer in 60 seconds; see the log in the state folder');
+        process.exitCode = 3;
+      } catch (e) {
+        process.exitCode = d.reportFailure(io, e);
+      }
+    });
+
+  // ---- health ---------------------------------------------------------------------------------------------------------
+  program
+    .command('health')
+    .description('show the health score per module; --why <signal> shows what crossed the threshold')
+    .option('--why <signal>', 'one signal with the tasks, runs and notes that crossed its threshold')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { why?: string; json?: boolean }) => {
+      try {
+        const probe = await probeServer({});
+        if (probe.state !== 'up') {
+          io.err('error: no server is running, so there is nothing to measure (start it with kim server start)');
+          process.exitCode = 3;
+          return;
+        }
+        try {
+          const h = client(healthContract, probe.remote);
+          if (o.why) {
+            const s = await h.signal({ id: o.why });
+            if (!s) {
+              io.err('error: no such signal: ' + o.why);
+              process.exitCode = 2;
+              return;
+            }
+            d.emit(io, o.json, s, () => {
+              io.out(s.id + ': ' + s.level + (s.value === null ? '' : ' (' + Math.round(s.value * 100) / 100 + ' ' + s.unit + ')') + '  yellow ' + s.thresholds.yellow + ', red ' + s.thresholds.red + ', window ' + s.window);
+              if (s.note) io.out('  ' + s.note);
+              for (const r of s.reasons) io.out('  ' + [r.taskId ? 'task ' + r.taskId + ' (kim trace --task ' + r.taskId + ')' : '', r.runId ? 'run ' + r.runId + ' (kim trace --run ' + r.runId + ')' : '', r.note ?? ''].filter(Boolean).join('  '));
+            });
+            return;
+          }
+          const r = await h.report({});
+          d.emit(io, o.json, r, () => {
+            io.out('overall: ' + r.overall.level + (r.overall.score === null ? '' : ' (score ' + Math.round(r.overall.score) + ')'));
+            for (const [name, m] of Object.entries(r.modules)) {
+              io.out(name.padEnd(11) + m.level.padEnd(8) + (m.score === null ? '' : 'score ' + Math.round(m.score)));
+              for (const s of m.signals) io.out('  ' + s.id.padEnd(32) + s.level.padEnd(8) + (s.value === null ? (s.note ?? '') : Math.round(s.value * 100) / 100 + ' ' + s.unit));
+            }
+          });
+          if (r.overall.level === 'red') process.exitCode = 1;
+        } finally {
+          await probe.remote.close();
+        }
+      } catch (e) {
+        process.exitCode = d.reportFailure(io, e);
+      }
+    });
 
   // ---- service -------------------------------------------------------------------------------------------------------
   const svc = program.command('service').description('run the server at logon without a console window (Windows)');

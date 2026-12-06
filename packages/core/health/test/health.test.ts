@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest';
+import { SIGNALS, createMonitor, evaluate, signalsOf, unknownRuleKeys } from '@kimbiseo/health';
+import type { HealthInputs } from '@kimbiseo/health';
+
+const NOW = new Date('2030-01-01T12:00:00.000Z');
+const ago = (sec: number): string => new Date(NOW.getTime() - sec * 1000).toISOString();
+const base = (over: Partial<HealthInputs> = {}): HealthInputs => ({ now: NOW, ...over });
+const level = (inputs: HealthInputs, id: string, rules = {}) => signalsOf(evaluate({ inputs, rules })).find((s) => s.id === id)!;
+
+describe('signals (a row per threshold)', () => {
+  it('lists every M4 signal of the table, and all are unknown without inputs', () => {
+    expect(SIGNALS.map((s) => s.id)).toEqual([
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'server.backup_freshness', 'trace.write_failures', 'saga.inconsistency_age',
+      'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
+    ]);
+    const r = evaluate({ inputs: base() });
+    expect(signalsOf(r).every((s) => s.level === 'unknown')).toBe(true);
+    expect(r.overall.level).toBe('unknown');
+    expect(r.overall.score).toBeNull();
+  });
+
+  it.each([[1500, 'green'], [2500, 'yellow'], [6000, 'red']])('dispatcher.cycle_p95: p95 of %i ms is %s', (ms, want) => {
+    const rounds = Array.from({ length: 5 }, () => ({ atMs: NOW.getTime(), ms }));
+    expect(level(base({ rounds }), 'dispatcher.cycle_p95').level).toBe(want);
+  });
+
+  it('dispatcher.cycle_p95 uses the last hour only', () => {
+    const old = Array.from({ length: 5 }, () => ({ atMs: NOW.getTime() - 2 * 3600_000, ms: 6000 }));
+    expect(level(base({ rounds: old }), 'dispatcher.cycle_p95').level).toBe('unknown');
+  });
+
+  it.each([[10 * 60, 'green'], [31 * 60, 'yellow'], [121 * 60, 'red']])('dispatcher.queue_age: oldest ready task %i s is %s, with the task as reason', (sec, want) => {
+    const s = level(base({ readyTasks: [{ taskId: 'new', since: ago(5) }, { taskId: 'old', since: ago(sec) }] }), 'dispatcher.queue_age');
+    expect(s.level).toBe(want);
+    if (want !== 'green') expect(s.reasons[0]).toEqual({ taskId: 'old' });
+  });
+
+  it('dispatcher.queue_age: an empty queue is green, and a queue that was not read is unknown', () => {
+    expect(level(base({ readyTasks: [] }), 'dispatcher.queue_age').level).toBe('green');
+    expect(level(base(), 'dispatcher.queue_age').level).toBe('unknown');
+  });
+
+  it.each([[0, 'green'], [1, 'yellow'], [4, 'yellow'], [5, 'red']])('ledger.stalled_waits: %i late waits is %s', (n, want) => {
+    const openWaits = Array.from({ length: n }, (_, i) => ({ waitId: `w${i}`, taskId: `t${i}`, escalateAfter: ago(60) }));
+    openWaits.push({ waitId: 'future', taskId: 'tf', escalateAfter: new Date(NOW.getTime() + 60_000).toISOString() });
+    expect(level(base({ openWaits }), 'ledger.stalled_waits').level).toBe(want);
+  });
+
+  it.each([[9, 'green'], [11, 'yellow'], [26, 'red']])('sessions.failure_rate: %i of 100 is %s; under 5 runs it is unknown', (pct, want) => {
+    const finishedRuns = Array.from({ length: 100 }, (_, i) => ({ runId: `r${i}`, failed: i < pct }));
+    expect(level(base({ finishedRuns }), 'sessions.failure_rate').level).toBe(want);
+    expect(level(base({ finishedRuns: finishedRuns.slice(0, 4) }), 'sessions.failure_rate').level).toBe('unknown');
+  });
+
+  it('tokens.budget_blocked: blocked over 30 minutes is yellow, over 2 hours is red', () => {
+    expect(level(base({ budgetBlocked: [{ taskId: 'a', since: ago(10 * 60) }] }), 'tokens.budget_blocked').level).toBe('green');
+    expect(level(base({ budgetBlocked: [{ taskId: 'a', since: ago(40 * 60) }] }), 'tokens.budget_blocked').level).toBe('yellow');
+    expect(level(base({ budgetBlocked: [{ taskId: 'a', since: ago(3 * 3600) }] }), 'tokens.budget_blocked').level).toBe('red');
+  });
+
+  it('server.backup_freshness: age of the last backup and the state of the restore test', () => {
+    const b = (lastBackupAt: string | null, lastRestoreTest: { at: string; ok: boolean; backup: string } | null = null) => base({ backup: { lastBackupAt, lastRestoreTest, disabled: false } });
+    expect(level(b(ago(30 * 60)), 'server.backup_freshness').level).toBe('green');
+    expect(level(b(ago(3 * 3600)), 'server.backup_freshness').level).toBe('yellow');
+    expect(level(b(ago(27 * 3600)), 'server.backup_freshness').level).toBe('red');
+    expect(level(b(ago(60), { at: ago(9 * 86400), ok: true, backup: 'x' }), 'server.backup_freshness').level).toBe('yellow');
+    const failed = level(b(ago(60), { at: ago(60), ok: false, backup: 'x' }), 'server.backup_freshness');
+    expect(failed.level).toBe('red');
+    expect(failed.reasons[0]?.note).toMatch(/failed/);
+    expect(level(base({ backup: { lastBackupAt: null, lastRestoreTest: null, disabled: false } }), 'server.backup_freshness').level).toBe('unknown');
+    expect(level(base({ backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true } }), 'server.backup_freshness').level).toBe('unknown');
+  });
+
+  it('trace.write_failures: age of the oldest outbox row', () => {
+    expect(level(base({ traceOutbox: [] }), 'trace.write_failures').level).toBe('green');
+    expect(level(base({ traceOutbox: [{ module: 'ledger', oldestAt: ago(6 * 60) }] }), 'trace.write_failures').level).toBe('yellow');
+    expect(level(base({ traceOutbox: [{ module: 'ledger', oldestAt: ago(2 * 3600) }, { module: 'tokens', oldestAt: ago(10) }] }), 'trace.write_failures').level).toBe('red');
+  });
+
+  it('saga.inconsistency_age: yellow over 2 minutes, red over 15, with task and run ids', () => {
+    const inc = (ageSec: number) => base({ inconsistencies: [{ taskId: 't1', runId: 'r1', ageSec }] });
+    expect(level(base({ inconsistencies: [] }), 'saga.inconsistency_age').level).toBe('green');
+    expect(level(inc(130), 'saga.inconsistency_age').level).toBe('yellow');
+    const red = level(inc(16 * 60), 'saga.inconsistency_age');
+    expect(red.level).toBe('red');
+    expect(red.reasons).toEqual([{ taskId: 't1', runId: 'r1' }]);
+  });
+});
+
+describe('aggregation, settings and level changes', () => {
+  it('a module level is its worst signal, unknown is left out of scores, and unknown for over an hour counts as yellow', () => {
+    const inputs = base({ readyTasks: [{ taskId: 'o', since: ago(40 * 60) }], rounds: [{ atMs: NOW.getTime(), ms: 100 }] });
+    const r = evaluate({ inputs });
+    expect(r.modules.dispatcher).toMatchObject({ level: 'yellow' });
+    const stuck = evaluate({ inputs: { ...inputs, unknownSince: { 'tokens.budget_blocked': ago(2 * 3600) } } });
+    expect(signalsOf(stuck).find((s) => s.id === 'tokens.budget_blocked')?.level).toBe('yellow');
+    expect(r.overall.level).toBe('yellow');
+  });
+
+  it('health.json thresholds replace the defaults, and an unknown name is reported', () => {
+    const inputs = base({ readyTasks: [{ taskId: 'o', since: ago(10 * 60) }] });
+    expect(level(inputs, 'dispatcher.queue_age').level).toBe('green');
+    expect(level(inputs, 'dispatcher.queue_age', { 'dispatcher.queue_age': { yellow: 5 } }).level).toBe('yellow');
+    expect(unknownRuleKeys({ 'dispatcher.queue_age': {}, 'nope.signal': {} })).toEqual(['nope.signal']);
+  });
+
+  it('the same inputs and time give the same report', () => {
+    const inputs = base({ readyTasks: [{ taskId: 'o', since: ago(40 * 60) }] });
+    expect(evaluate({ inputs })).toEqual(evaluate({ inputs }));
+  });
+
+  it('downward moves apply at once, upward moves need two evaluations that agree, and a first green is not recorded', () => {
+    const m = createMonitor();
+    const at = (min: number) => base({ readyTasks: [{ taskId: 'o', since: ago(min * 60) }] });
+    const step = (min: number) => m.step(evaluate({ inputs: at(min) })).changes.filter((c) => c.id === 'dispatcher.queue_age');
+    expect(step(5)).toEqual([]);
+    expect(step(200)).toMatchObject([{ from: 'green', to: 'red' }]);
+    expect(step(5)).toEqual([]);
+    expect(step(5)).toMatchObject([{ from: 'red', to: 'green' }]);
+  });
+});

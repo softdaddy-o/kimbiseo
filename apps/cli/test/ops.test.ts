@@ -111,3 +111,20 @@ describe('kim operations commands', { timeout: 180_000 }, () => {
     expect(await exited).toBe(0);
   });
 });
+
+describe('kim server start and kim health', { timeout: 240_000 }, () => {
+  it('start brings a hidden server up, health reads it, stop ends it', async () => {
+    const home = fresh();
+    expect((await kim(home, ['health'])).code).toBe(3);
+    const started = await kim(home, ['server', 'start']);
+    expect(started.code, started.stderr).toBe(0);
+    expect(started.stdout).toMatch(/started/);
+    expect((await kim(home, ['server', 'start'])).stdout).toMatch(/already running/);
+    const json = JSON.parse((await kim(home, ['health', '--json'])).stdout);
+    expect(Object.values(json.modules).length).toBeGreaterThan(0);
+    const why = await kim(home, ['health', '--why', 'dispatcher.queue_age']);
+    expect(why.stdout).toMatch(/dispatcher\.queue_age: /);
+    expect((await kim(home, ['health', '--why', 'nope'])).code).toBe(2);
+    expect((await kim(home, ['server', 'stop'])).stdout).toMatch(/stop accepted/);
+  });
+});
