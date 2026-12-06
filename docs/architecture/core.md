@@ -247,11 +247,11 @@ interface Tx {
   - `kim events --follow [--task <id>] [--after <seq>] [--json]` streams ledger events ordered by `seq`, using the ledger event subscription (`afterSeq`). It is resumable with `--after` and runs over the local socket. The `http` transport serves the same stream as SSE.
   - `kim do ... --notify <channel-id>` selects a notification channel for that task (completion, question, failure). Channels, webhooks (POST callbacks) included, are registered once in `channels/*.json`. The CLI never accepts an arbitrary callback URL (secrets and validation).
   - Every command has `--json` output.
-  - If no resident host is reachable, `kim do` (without `--wait`) runs in the foreground in the same process, as with `--wait`, after printing "no server running; running in the foreground", so the task is never left unattended. The local outbox is only for commands that do not run tasks (answers, holds, notes) while the server is down.
-  - Until M4 (no resident server), `kim do` stays synchronous. `--wait` is accepted and is a no-op.
+  - If no resident host is reachable (always, before M4), `kim do` prints a warning and runs the task to the end in the same process; `--wait` is then a no-op.
+  - One rule for "no server": if the database lock is free, `kim` starts an in-process host and handles any command itself (including `kim do`, run in the foreground). Only when another host holds the lock but cannot be reached does `kim` report "server down" and put commands that do not run tasks (answers, holds, notes) into the outbox; `kim do` then fails with that message instead of queueing.
 - Server supervision and input during downtime:
   - An OS scheduled task (on Windows, a hidden `wscript` wrapper) watches and restarts the server. At start the server prepares in this order: lock, migration, run reattachment (5.4), open the listening socket (and HTTP if on).
-  - While the server is down, CLI and web writes return "server down" immediately. The CLI leaves the command file in a local retry queue (`<stateDir>/outbox/`) so that it can be sent again with the same `commandId`, and sends it when the server returns. The optional web front end shows the button as disabled.
+  - "Server down" means another host holds the database lock but cannot be reached (the rule above). Then CLI and web writes that do not run tasks return "server down" immediately, and the CLI leaves the command file in a local retry queue (`<stateDir>/outbox/`) so that it can be sent again with the same `commandId`, and sends it when the server returns. `kim do` is not queued; it fails with "server down". The optional web front end shows the button as disabled.
   - Log retention: `events`, `thread` and `transitions` are append-only. After a configured retention period (default 90 days), the logs of completed tasks are exported to compressed files (JSONL.gz) and deleted from Storage. Metrics: row count per collection and PGlite memory usage.
 
 #### Backend selection
@@ -767,7 +767,7 @@ export const ledgerContract = defineContract({
 ```
 
   - Default placement: one host, every module `inproc`, `kim` over `socket`, and one shared database file for storage (a namespace per module). HTTP is off. When using a web front end or a runner on another machine, add `"listen": {"http": "127.0.0.1:7420"}` to the host.
-  - If no host is up, `kim` starts a host in the same process on the spot when the database lock is free and handles the command (the same way as `kim do` of the first slice).
+  - If no host is up, the "no server" rule of 4.1 applies: when the database lock is free, `kim` starts a host in the same process on the spot and handles the command (`kim do` runs in the foreground, as in the first slice). If another host holds the lock but cannot be reached, `kim` reports "server down" (commands that do not run tasks go to the outbox, `kim do` fails).
   - `apps/server` is a module host started through `core/host`. It starts only the modules listed under its own host name in the placement file. The one-process run of `kim do` and `apps/kim-tools` use the same `core/host`. Starting several hosts splits the modules.
   - Start validation: each module appears only once in the whole placement (one writer per namespace). If two hosts refer to the same PGlite storage instance, start is refused (PGlite is opened by one process only, NOD 2).
   - Module loading and replacement: `core/host` dynamically loads every module by the name in `modules.<name>.package` (the default package of the default placement data file when the placement file does not list it). Plugging in a different package that implements the same contract is a replacement. It is loaded only if it passes that module's golden contract tests.
