@@ -75,6 +75,9 @@
     },
     {
       "path": "./packages/plugins/tracker/fake"
+    },
+    {
+      "path": "./packages/plugins/tracker/jira"
     }
   ]
 }

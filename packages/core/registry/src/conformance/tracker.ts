@@ -34,10 +34,10 @@ export const trackerCases: ConformanceCase<() => Promise<TrackerHarness>>[] = [
       const id = await seeded(h);
       const v = await view(h, id);
       assert(v.id === id, 'the view id differs from the issue id');
-      // A tracker with named priority levels cannot hold 400 exactly: it must answer the nearest level it declares.
+      // A tracker with named priority levels cannot hold 400 exactly: it must answer a level it declares that is as near to 400 as any other.
       const levels = h.plugin.priorityLevels;
-      const expected = levels && levels.length ? levels.reduce((best, l) => (Math.abs(l - 400) < Math.abs(best - 400) ? l : best)) : 400;
-      assert(v.title === 'conformance issue' && v.priority === expected, `the view does not carry the seeded content (priority ${v.priority}, expected ${expected})`);
+      const near = levels && levels.length ? levels.filter((l) => Math.abs(l - 400) === Math.min(...levels.map((x) => Math.abs(x - 400)))) : [400];
+      assert(v.title === 'conformance issue' && near.includes(v.priority), `the view does not carry the seeded content (priority ${v.priority}, expected ${near.join(' or ')})`);
       assert(v.closed === null && v.linkMark === null, 'a new issue is open and unmarked');
     },
   },

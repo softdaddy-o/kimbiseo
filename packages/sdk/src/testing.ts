@@ -7,6 +7,8 @@ export * from './index.js';
 export { client } from '@kimbiseo/contracts';
 export { storageCases, readOnlyStorageCases, transportCases, runCases, runConformance, storageReadHandlers } from '@kimbiseo/registry';
 export type { MakeStorage } from '@kimbiseo/registry';
+export { FakeJiraWorld, para as jiraDoc, startFakeJira } from './fake-jira.js';
+export type { FakeComment, FakeIssueRow, FakeJira, RequestRecord } from './fake-jira.js';
 
 const registry = await createTestRegistry({
   plugins: [
