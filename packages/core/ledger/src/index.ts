@@ -1,5 +1,5 @@
 import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
-import { createOutbox, iso, ledgerContract, newId, systemClock } from '@kimbiseo/contracts';
+import { SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
 import type { TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import type { Env, Plan } from './decide.js';
@@ -26,6 +26,12 @@ export {
 } from './model.js';
 export type { ActorClass, EventName, Exhaustion, LedgerConfig, RetryPolicy, TransitionRowDef, WaitPolicy } from './model.js';
 export type { TaskView } from '@kimbiseo/contracts';
+
+/** Version of the ledger collections. 0 -> 1 adopts data written before versions (the `v` column is added by `define`). */
+export const LEDGER_SCHEMA_VERSION = SCHEMA_VERSIONS.ledger!;
+const MIGRATIONS = [{ from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} }];
+/** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
+const ROW_V = majorOf(ledgerContract.version);
 
 export interface LedgerOptions {
   /** A storage handle already scoped to this module (`storage.namespace('ledger')`). */
@@ -54,6 +60,10 @@ class RevConflict extends Error {
   override name = 'RevConflict';
 }
 
+/** A row of a newer version stays in the store and is skipped by readers that cannot interpret it. */
+const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
+/** `v` is a storage detail of the row; the contract's row shape does not carry it. */
+const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 const view = (r: Rec): TaskView => r as unknown as TaskView;
 const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
 
@@ -67,6 +77,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     exhaustion: opts.exhaustion ?? DEFAULT_CONFIG.exhaustion,
   };
   await storage.define(ledgerSchema);
+  await ensureSchema({ storage, namespace: 'ledger', migrations: MIGRATIONS, current: LEDGER_SCHEMA_VERSION, appVersion: ledgerContract.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
 
   const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids });
@@ -82,15 +93,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     tx: Tx,
     t: { taskId: string; from: string | null; to: string; rule: string; branch: string; event: string; actor: string; rev: number; evidence: Rec; commandId: string; at: string; events?: Plan['events'] },
   ): Promise<number> {
-    const seq = await tx.append('transitions', { taskId: t.taskId, from: t.from, to: t.to, rule: t.rule, event: t.event, actor: t.actor, rev: t.rev, evidence: t.evidence, commandId: t.commandId, at: t.at });
-    await tx.append('events', {
+    const seq = await tx.append('transitions', { v: ROW_V, taskId: t.taskId, from: t.from, to: t.to, rule: t.rule, event: t.event, actor: t.actor, rev: t.rev, evidence: t.evidence, commandId: t.commandId, at: t.at });
+    await tx.append('events', { v: ROW_V,
       type: 'task.transitioned',
       taskId: t.taskId,
       actor: t.actor,
       payload: { from: t.from, to: t.to, rule: t.rule, branch: t.branch, event: t.event, transitionSeq: seq },
       at: t.at,
     });
-    for (const e of t.events ?? []) await tx.append('events', { type: e.type, taskId: t.taskId, actor: t.actor, payload: { ...e.payload, transitionSeq: seq }, at: t.at });
+    for (const e of t.events ?? []) await tx.append('events', { v: ROW_V, type: e.type, taskId: t.taskId, actor: t.actor, payload: { ...e.payload, transitionSeq: seq }, at: t.at });
     await outbox.record(tx, {
       component: 'ledger',
       kind: 'decision',
@@ -209,7 +220,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     if (p.newWait) await tx.insert('waits', p.newWait);
     for (const u of p.askUpdates) await tx.update('asks', u.id, u.patch);
     if (p.newAsk) await tx.insert('asks', p.newAsk);
-    for (const t of p.thread) await tx.append('thread', { taskId: task.id, at, by: t.by, kind: t.kind, text: t.text, runId: t.runId ?? null, ref: null });
+    for (const t of p.thread) await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: t.by, kind: t.kind, text: t.text, runId: t.runId ?? null, ref: null });
     const seq = await logTransition(tx, {
       taskId: task.id,
       from: task.state,
@@ -286,8 +297,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const at = stamp(env);
       const task = taskId ? await tx.get('tasks', taskId) : null;
       const key = taskId ?? 'judgment';
-      await tx.append('transitions', { taskId: key, from: task ? (task.state as string) : null, to: task ? (task.state as string) : 'none', rule: 'J0', event: `judgment:${op}`, actor: 'judgment', rev: task ? (task.rev as number) : 0, evidence: { reason }, commandId: subId, at });
-      await tx.append('events', { type: 'judgment.action.rejected', taskId: key, actor: 'judgment', payload: { op, reason, index }, at });
+      await tx.append('transitions', { v: ROW_V, taskId: key, from: task ? (task.state as string) : null, to: task ? (task.state as string) : 'none', rule: 'J0', event: `judgment:${op}`, actor: 'judgment', rev: task ? (task.rev as number) : 0, evidence: { reason }, commandId: subId, at });
+      await tx.append('events', { v: ROW_V, type: 'judgment.action.rejected', taskId: key, actor: 'judgment', payload: { op, reason, index }, at });
       await outbox.record(tx, { component: 'ledger', kind: 'failure', name: 'ledger.judgment_action.rejected', actor: 'judgment', taskId, commandId: subId, reason, inputs: { op, index }, outcome: 'rejected' });
       await remember(tx, `j:${subId}`, result, at);
       return result;
@@ -351,7 +362,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       case 'note': {
         const r = await storage.transaction(async (tx) => {
           if (!(await tx.get('tasks', a.taskId as string))) return 'no-such-task';
-          await tx.append('thread', { taskId: a.taskId, at: stamp(mkEnv(tx)), by: 'judgment', kind: 'note', text: a.text, runId, ref: null });
+          await tx.append('thread', { v: ROW_V, taskId: a.taskId, at: stamp(mkEnv(tx)), by: 'judgment', kind: 'note', text: a.text, runId, ref: null });
           return null;
         });
         if (r) return rejectJudgment(subId, index, op, r, taskId);
@@ -368,11 +379,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (op === 'route') {
             if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
             await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId });
-            await tx.append('events', { type: 'inbox.routed', taskId: a.taskId, actor: 'judgment', payload: { inboxId: row.id }, at });
+            await tx.append('events', { v: ROW_V, type: 'inbox.routed', taskId: a.taskId, actor: 'judgment', payload: { inboxId: row.id }, at });
             return { taskId: a.taskId as string };
           }
           await tx.update('inbox', row.id as string, { status: 'dropped', runId });
-          await tx.append('events', { type: 'inbox.dropped', taskId: 'judgment', actor: 'judgment', payload: { inboxId: row.id, reason: a.reason }, at });
+          await tx.append('events', { v: ROW_V, type: 'inbox.dropped', taskId: 'judgment', actor: 'judgment', payload: { inboxId: row.id, reason: a.reason }, at });
           return {};
         });
         if (out.reason) return rejectJudgment(subId, index, op, out.reason, taskId);
@@ -455,7 +466,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const env = mkEnv(tx);
         const at = stamp(env);
         // A post never changes the task (09 5.3): no rev bump, no transition.
-        const seq = await tx.append('thread', { taskId: req.taskId, at, by: req.by, kind: req.kind, text: req.text, runId: req.runId, ref: req.ref });
+        const seq = await tx.append('thread', { v: ROW_V, taskId: req.taskId, at, by: req.by, kind: req.kind, text: req.text, runId: req.runId, ref: req.ref });
         const result = { ok: true as const, seq };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -491,7 +502,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const at = stamp(env);
         const id = env.ids();
         await tx.insert('artifacts', { id, taskId: req.taskId, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: req.meta, registeredAt: at });
-        await tx.append('events', { type: 'artifact.registered', taskId: req.taskId, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
+        await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
         const result = { ok: true as const, id };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -563,11 +574,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async transitions({ taskId }) {
-      return (await storage.transaction((tx) => tx.find('transitions', { where: { taskId }, orderBy: [{ field: 'seq' }] }))) as never;
+      return (await storage.transaction((tx) => tx.find('transitions', { where: { taskId }, orderBy: [{ field: 'seq' }] }))).filter(readable).map(external) as never;
     },
 
     async events({ afterSeq, limit }) {
-      return (await storage.transaction((tx) => tx.read('events', afterSeq, limit))) as never;
+      return (await storage.transaction((tx) => tx.read('events', afterSeq, limit))).filter(readable).map(external) as never;
     },
 
     async waits({ taskId, open, dueBy, limit }) {
@@ -590,7 +601,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async thread({ taskId, limit }) {
-      return (await storage.transaction((tx) => tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq' }], limit }))) as never;
+      return (await storage.transaction((tx) => tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq' }], limit }))).filter(readable).map(external) as never;
     },
 
     async artifactsList({ taskId, kind, since, limit }) {

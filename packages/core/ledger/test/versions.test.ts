@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import { VersionError, readSchemaVersion } from '@kimbiseo/contracts';
+import { createLedger } from '@kimbiseo/ledger';
+import { boot, mk } from './helpers.js';
+
+describe('ledger data versions', () => {
+  it('a fresh ledger is stamped with the current version', async () => {
+    const h = await boot();
+    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(1);
+  });
+
+  it('a ledger without a _schema row (data from before versions) is adopted as version 1 and keeps its rows', async () => {
+    const h = await boot();
+    const ns = h.storage.namespace('ledger');
+    await ns.transaction(async (tx) => {
+      await tx.append('thread', { taskId: 'T', at: h.iso(), by: 'u', kind: 'comment', text: 'old', runId: null });
+      await tx.update('_schema', 'ledger', { version: 0 });
+    });
+    await createLedger({ storage: ns, clock: h.clock });
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(1);
+    const rows = await ns.transaction((tx) => tx.read('thread', 0, 10));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.v ?? null).toBeNull();
+  });
+
+  it('a ledger from a newer program refuses to start and changes nothing', async () => {
+    const h = await boot();
+    const ns = h.storage.namespace('ledger');
+    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 2 }));
+    await expect(createLedger({ storage: ns, clock: h.clock })).rejects.toBeInstanceOf(VersionError);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(2);
+  });
+
+  it('appended rows carry v; a row of a newer v is kept but not returned', async () => {
+    const h = await boot();
+    const ns = h.storage.namespace('ledger');
+    await ns.transaction((tx) => tx.append('events', { v: 99, type: 'future.kind', taskId: 'T', actor: 'x', payload: {}, at: h.iso() }));
+    await ns.transaction((tx) => tx.append('events', { type: 'legacy.kind', taskId: 'T', actor: 'x', payload: {}, at: h.iso() }));
+    await mk(h);
+    const rows = (await h.c.events({ afterSeq: 0, limit: 10 })) as Array<{ type: string }>;
+    expect(rows.map((r) => r.type)).not.toContain('future.kind');
+    expect(rows.map((r) => r.type)).toContain('legacy.kind');
+    const stored = await ns.transaction((tx) => tx.read('events', 0, 50));
+    expect(stored.some((r) => r.type === 'future.kind')).toBe(true);
+    expect(stored.filter((r) => r.type !== 'future.kind' && r.type !== 'legacy.kind').every((r) => r.v === 2)).toBe(true);
+    const moves = await ns.transaction((tx) => tx.find('transitions', {}));
+    expect(moves.length).toBeGreaterThan(0);
+    expect(moves.every((r) => r.v === 2)).toBe(true);
+  });
+});

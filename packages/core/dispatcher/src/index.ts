@@ -1,3 +1,4 @@
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { Clock, CollectionSchema, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
@@ -59,6 +60,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const tierProfiles = opts.tierProfiles ?? { small: 'worker-small', large: 'worker-large' };
   const say = opts.onProgress ?? (() => {});
   await opts.storage.define(dispatcherSchema);
+  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(opts.storage, clock);
   /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
   const startedHere = new Set<string>();

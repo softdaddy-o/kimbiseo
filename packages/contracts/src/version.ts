@@ -16,6 +16,15 @@ export const FORMAT_VERSIONS = {
   traceEvent: 1,
 } as const;
 
+/** The newest `_schema` version of each module's data this code knows. A backup head records these. */
+export const SCHEMA_VERSIONS: Record<string, number> = {
+  ledger: 1,
+  sessions: 1,
+  tokens: 1,
+  trace: 1,
+  dispatcher: 1,
+};
+
 export type VersionStatus = 'current' | 'older' | 'newer' | 'missing' | 'invalid';
 
 export interface VersionCheck {
@@ -141,3 +150,23 @@ export async function readSchemaVersion(storage: Storage, namespace: string): Pr
 export function majorOf(semver: string): number {
   return Number.parseInt(semver.split('.')[0] ?? '0', 10);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Append-only rows carry `v`, the version of the row's kind. A row written before versions has none, which reads as 0.
+
+/** The `v` field every append-only collection has. Nullable because a column cannot be added as required to a table that has rows. */
+export const rowVersionField = { type: 'int' as const, nullable: true };
+
+/** The version of a stored row (0 when the row has none). */
+export function rowVersion(rec: Record<string, unknown>): number {
+  const v = rec.v;
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0;
+}
+
+/** True when this program may interpret the row. A row of a newer version is left in the store untouched and skipped by readers. */
+export function rowReadable(rec: Record<string, unknown>, current: number): boolean {
+  return rowVersion(rec) <= current;
+}
+
+/** Step 0 -> 1 for a module whose first versioned layout is the layout it already had: it only stamps the version. */
+export const ADOPT_UNVERSIONED: DbMigration = { from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} };

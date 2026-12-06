@@ -1,6 +1,10 @@
 import type { Clock, CollectionSchema, Handlers, Rec, Storage } from '@kimbiseo/contracts';
-import { systemClock } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, SCHEMA_VERSIONS, ensureSchema, rowReadable, rowVersionField, systemClock, traceContract as contract } from '@kimbiseo/contracts';
 import type { traceContract } from '@kimbiseo/contracts';
+
+/** Version of the trace collections. 0 -> 1 adopts data written before versions (the `v` column is added by `define`). */
+export const TRACE_SCHEMA_VERSION = SCHEMA_VERSIONS.trace!;
+const MIGRATIONS = [{ from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} }];
 
 
 /** What `trace` needs from every module: the two outbox operations of its contract. */
@@ -14,6 +18,7 @@ export const traceSchema: CollectionSchema[] = [
     name: 'trace',
     kind: 'log',
     fields: {
+      v: rowVersionField,
       src: { type: 'string' },
       at: { type: 'timestamp' },
       component: { type: 'string' },
@@ -52,6 +57,7 @@ export async function createTrace(opts: TraceOptions): Promise<{
   const { storage, sources } = opts;
   void (opts.clock ?? systemClock);
   await storage.define(traceSchema);
+  await ensureSchema({ storage, namespace: 'trace', migrations: MIGRATIONS, current: TRACE_SCHEMA_VERSION, appVersion: contract.version, now: () => (opts.clock ?? systemClock).now() });
 
   async function pullOne(module: string, source: OutboxSource): Promise<number> {
     let total = 0;
@@ -117,7 +123,8 @@ export async function createTrace(opts: TraceOptions): Promise<{
       const rows = await storage.transaction((tx) =>
         tx.find('trace', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'at' }, { field: 'seq' }], limit }),
       );
-      return rows as never;
+      // A row written by a newer program stays in the store; this reader skips what it cannot interpret.
+      return rows.filter((r) => rowReadable(r, FORMAT_VERSIONS.traceEvent)) as never;
     },
   };
   return { handlers, pull };

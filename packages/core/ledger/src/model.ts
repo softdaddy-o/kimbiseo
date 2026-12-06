@@ -3,7 +3,7 @@
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
-import { OnExpire, WaitKind, traceOutboxSchema } from '@kimbiseo/contracts';
+import { OnExpire, WaitKind, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
 
 // ---------------------------------------------------------------------------------------------
@@ -132,6 +132,7 @@ export const ledgerSchema: CollectionSchema[] = [
     name: 'thread',
     kind: 'log',
     fields: {
+      v: rowVersionField,
       taskId: { type: 'string' },
       at: { type: 'timestamp' },
       by: { type: 'string' },
@@ -179,6 +180,7 @@ export const ledgerSchema: CollectionSchema[] = [
     name: 'transitions',
     kind: 'log',
     fields: {
+      v: rowVersionField,
       taskId: { type: 'string' },
       from: { type: 'string', nullable: true },
       to: { type: 'string' },
@@ -196,6 +198,7 @@ export const ledgerSchema: CollectionSchema[] = [
     name: 'events',
     kind: 'log',
     fields: {
+      v: rowVersionField,
       type: { type: 'string' },
       taskId: { type: 'string' },
       actor: { type: 'string' },

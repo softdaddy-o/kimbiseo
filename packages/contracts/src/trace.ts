@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { CollectionSchema, Rec, Storage, Tx } from './storage.js';
 import type { Clock } from './util.js';
 import { iso, redact } from './util.js';
+import { FORMAT_VERSIONS, rowVersionField } from './version.js';
 
 export const TRACE_COMPONENT = /^(ledger|dispatcher|sessions|resources|tokens|tracker|notify|trace|health|hookd|server|plugin:[a-z0-9-]+)$/;
 
@@ -56,6 +57,8 @@ export const TraceInputSchema = z.object({
 export type TraceInput = z.input<typeof TraceInputSchema>;
 
 export const TraceEventSchema = TraceInputSchema.extend({
+  /** Version of the event row; absent or null on rows written before versions (read as 0). */
+  v: z.number().int().nullable().optional(),
   seq: z.number().int(),
   at: z.string(),
 });
@@ -63,6 +66,7 @@ export type TraceEvent = z.output<typeof TraceEventSchema>;
 
 /** An outbox row: the event as written by its module, keyed by the module's own outbox sequence. */
 export const OutboxRowSchema = TraceInputSchema.extend({
+  v: z.number().int().nullable().optional(),
   outboxSeq: z.number().int(),
   at: z.string(),
 });
@@ -73,6 +77,7 @@ export const traceOutboxSchema: CollectionSchema = {
   name: OUTBOX,
   kind: 'log',
   fields: {
+    v: rowVersionField,
     at: { type: 'timestamp' },
     component: { type: 'string' },
     kind: { type: 'string', enum: ['decision', 'action', 'failure'] },
@@ -106,7 +111,7 @@ export interface Outbox {
 export function createOutbox(storage: Storage, clock: Clock): Outbox {
   const toRow = (input: TraceInput): Rec => {
     const parsed = TraceInputSchema.parse(redact(input));
-    return { ...parsed, at: iso(clock.now()) };
+    return { ...parsed, v: FORMAT_VERSIONS.traceEvent, at: iso(clock.now()) };
   };
   return {
     async record(tx, input) {

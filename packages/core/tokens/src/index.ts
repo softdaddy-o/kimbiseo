@@ -1,3 +1,4 @@
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, tokensContract as tokensContractDef } from '@kimbiseo/contracts';
 import type { Clock, CollectionSchema, Handlers, IdFactory, Rec, Storage } from '@kimbiseo/contracts';
 import { createOutbox, iso, newId, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { UsageRow, tokensContract } from '@kimbiseo/contracts';
@@ -55,6 +56,7 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
   const clock = opts.clock ?? systemClock;
   const ids = opts.ids ?? newId;
   await storage.define(tokensSchema);
+  await ensureSchema({ storage: storage, namespace: 'tokens', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.tokens!, appVersion: tokensContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
 
   const handlers: Handlers<typeof tokensContract> = {
