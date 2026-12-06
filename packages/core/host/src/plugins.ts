@@ -255,14 +255,21 @@ export async function removePlugin(id: string, o: PluginCommandOptions = {}): Pr
     logger.info('plugin removed', { event: 'registry.plugin.removed', id, action: 'declaration-removed' });
     return { id, action: 'declaration-removed', detail: `removed the entry from ${file}` };
   }
-  const dropIn = join(loaded.home, 'plugins');
-  if (!resolve(row.location).startsWith(resolve(dropIn) + sep)) {
-    throw new PluginCommandError(`"${id}" lives in ${row.location}, which is outside ${dropIn}; remove that folder yourself`);
+  // The trash folder sits in the same folder the plugin was found in, so the move never crosses a drive.
+  const roots = [join(loaded.home, 'plugins'), ...loaded.plugins.pluginDirs.map((d) => resolve(d))];
+  const location = resolve(row.location);
+  const holder = roots.find((r) => location.toLowerCase().startsWith(resolve(r).toLowerCase() + sep));
+  if (!holder) {
+    throw new PluginCommandError(`"${id}" lives in ${row.location}, which is not in the drop-in folder or a pluginDirs folder; remove that folder yourself`);
   }
-  const trash = join(dropIn, '.trash');
+  const trash = join(holder, '.trash');
   mkdirSync(trash, { recursive: true });
   const dest = join(trash, `${id}-${new Date().toISOString().replace(/[-:.]/g, '')}`);
-  renameSync(row.location, dest);
+  try {
+    renameSync(row.location, dest);
+  } catch (e) {
+    throw new PluginCommandError(`could not move ${row.location} to ${dest}: ${(e as Error).message}. Nothing was changed.`);
+  }
   logger.info('plugin removed', { event: 'registry.plugin.removed', id, action: 'moved-to-trash', to: dest });
   return { id, action: 'moved-to-trash', detail: `moved ${row.location} to ${dest}` };
 }

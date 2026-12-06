@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { ConfigError, StorageLockedError } from '@kimbiseo/contracts';
-import { BackupError, PluginCommandError, addPlugin, backupHome, createHost, listPlugins, loadConfig, makeLogger, removePlugin, restoreBackup, testPlugin } from '@kimbiseo/host';
+import { BackupError, PluginCommandError, addPlugin, backupHome, createHost, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import type { Host } from '@kimbiseo/host';
 
 interface Io {
@@ -209,6 +209,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .action(() => {
       try {
         const c = loadConfig();
+        resolveStorage(c);
         io.out(`configuration ok (${c.configDir})`);
         io.out(`  profiles: ${Object.keys(c.profiles).join(', ') || '(none)'}; resources: ${c.resources.length}; plugin declarations: ${c.plugins.plugins.length}`);
       } catch (e) {

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { isBackupable, monotonicClock, nullLogger } from '@kimbiseo/contracts';
+import { ConfigError } from '@kimbiseo/contracts';
 import type { Logger } from '@kimbiseo/contracts';
 import { loadRegistry } from '@kimbiseo/registry';
 import { defaultHome, loadConfig } from './config.js';
@@ -41,9 +42,40 @@ function* walkFiles(dir: string): Generator<string> {
   }
 }
 
+export interface StorageSettingsInput {
+  home: string;
+  /** `storagePlugin` and `dataDir` of kimbiseo.json. */
+  storagePlugin?: string | undefined;
+  dataDir?: string | undefined;
+  /** The entries of plugins.json, which may carry `options.dataDir` for the storage plugin. */
+  pluginEntries: ReadonlyArray<{ id: string; options?: Record<string, unknown> | undefined }>;
+}
+
+/**
+ * The one place that decides which storage plugin and which data folder a host uses.
+ * kimbiseo.json `dataDir` and a plugins.json `options.dataDir` for the storage plugin may each be given;
+ * when both are given and name different folders, nothing starts, backs up or restores.
+ */
+export function storageSettings(i: StorageSettingsInput): { id: string; dataDir: string } {
+  const id = i.storagePlugin ?? DEFAULT_STORAGE_ID;
+  const fromConfig = i.dataDir === undefined ? undefined : resolve(i.dataDir);
+  const declared = i.pluginEntries.find((e) => e.id === id && typeof e.options?.dataDir === 'string');
+  const fromPlugins = declared ? resolve(declared.options?.dataDir as string) : undefined;
+  if (fromConfig && fromPlugins && fromConfig.toLowerCase() !== fromPlugins.toLowerCase()) {
+    throw new ConfigError([
+      {
+        file: 'kimbiseo.json / plugins.json',
+        field: 'dataDir',
+        reason: `kimbiseo.json dataDir is ${fromConfig} but plugins.json options.dataDir of "${id}" is ${fromPlugins}; keep only one`,
+      },
+    ]);
+  }
+  return { id, dataDir: fromConfig ?? fromPlugins ?? resolve(join(i.home, 'data', 'db')) };
+}
+
 /** The storage settings a host would use, resolved the way `createHost` resolves them. */
 export function resolveStorage(loaded: LoadedConfig): { id: string; dataDir: string } {
-  return { id: loaded.config.storagePlugin ?? DEFAULT_STORAGE_ID, dataDir: resolve(loaded.config.dataDir ?? join(loaded.home, 'data', 'db')) };
+  return storageSettings({ home: loaded.home, storagePlugin: loaded.config.storagePlugin, dataDir: loaded.config.dataDir, pluginEntries: loaded.plugins.plugins });
 }
 
 async function openStorage(loaded: LoadedConfig, logger: Logger, extra: Record<string, unknown> = {}) {
@@ -190,33 +222,62 @@ export async function restoreBackup(opts: RestoreOptions): Promise<RestoreResult
     writes.push({ file: join(configDir, clean), data });
   }
   // Where the restored configuration says the data lives must be empty too, before anything is written.
+  // The same function that starts the host and writes backups decides it.
   const staged = new Map(writes.map((w) => [relative(configDir, w.file).split(sep).join('/'), w.data]));
-  const dataDirOverride = readDataDir(staged.get('kimbiseo.json'));
-  const dataDir = resolve(dataDirOverride ?? join(home, 'data', 'db'));
-  if (!isEmptyDir(dataDir)) throw new BackupError(`data folder is not empty: ${dataDir}. Restore into an empty state folder.`);
-
-  for (const w of writes) {
-    mkdirSync(dirname(w.file), { recursive: true });
-    writeFileSync(w.file, w.data);
+  const kimJson = readJson(staged.get('kimbiseo.json')) as { storagePlugin?: unknown; dataDir?: unknown } | undefined;
+  const plugJson = readJson(staged.get('plugins.json')) as { plugins?: Array<{ id?: unknown; options?: Record<string, unknown> }> } | undefined;
+  const planned = storageSettings({
+    home,
+    storagePlugin: typeof kimJson?.storagePlugin === 'string' ? kimJson.storagePlugin : undefined,
+    dataDir: typeof kimJson?.dataDir === 'string' ? kimJson.dataDir : undefined,
+    pluginEntries: (plugJson?.plugins ?? []).filter((e) => typeof e.id === 'string').map((e) => ({ id: e.id as string, options: e.options })),
+  });
+  if (planned.id !== m.storagePlugin) {
+    throw new BackupError(`the backup holds a ${m.storagePlugin} database but the restored configuration uses storage ${planned.id}`);
   }
-  mkdirSync(configDir, { recursive: true });
+  if (!isEmptyDir(planned.dataDir)) throw new BackupError(`data folder is not empty: ${planned.dataDir}. Restore into an empty state folder.`);
 
-  const dumpFile = join(from, m.db.file);
-  const loaded = loadConfig({ home, env });
-  const resolved = resolveStorage(loaded);
-  if (resolved.id !== m.storagePlugin) {
-    throw new BackupError(`the backup holds a ${m.storagePlugin} database but the restored configuration uses storage ${resolved.id}`);
+  // Everything written from here is undone if the restore fails, so a failed restore can be retried.
+  const configDirExisted = existsSync(configDir);
+  const dataDirExisted = existsSync(planned.dataDir);
+  const created: string[] = [];
+  try {
+    for (const w of writes) {
+      mkdirSync(dirname(w.file), { recursive: true });
+      writeFileSync(w.file, w.data);
+      created.push(w.file);
+    }
+    mkdirSync(configDir, { recursive: true });
+
+    const dumpFile = join(from, m.db.file);
+    const loaded = loadConfig({ home, env });
+    const resolved = resolveStorage(loaded);
+    const { storage } = await openStorage(loaded, opts.logger ?? nullLogger, { restoreFrom: dumpFile });
+    await storage.close();
+    return { home, dataDir: resolved.dataDir, configFiles: writes.length };
+  } catch (e) {
+    for (const file of created) rmSync(file, { force: true });
+    if (!configDirExisted) rmSync(configDir, { recursive: true, force: true });
+    else removeEmptyDirs(configDir);
+    if (!dataDirExisted) rmSync(planned.dataDir, { recursive: true, force: true });
+    throw e;
   }
-  const { storage } = await openStorage(loaded, opts.logger ?? nullLogger, { restoreFrom: dumpFile });
-  await storage.close();
-  return { home, dataDir: resolved.dataDir, configFiles: writes.length };
 }
 
-function readDataDir(kimbiseoJson: Buffer | undefined): string | undefined {
-  if (!kimbiseoJson) return undefined;
+function removeEmptyDirs(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) {
+      removeEmptyDirs(p);
+      if (readdirSync(p).length === 0) rmSync(p, { recursive: true, force: true });
+    }
+  }
+}
+
+function readJson(buf: Buffer | undefined): unknown {
+  if (!buf) return undefined;
   try {
-    const v = (JSON.parse(kimbiseoJson.toString('utf8')) as { dataDir?: unknown }).dataDir;
-    return typeof v === 'string' ? v : undefined;
+    return JSON.parse(buf.toString('utf8'));
   } catch {
     return undefined;
   }
