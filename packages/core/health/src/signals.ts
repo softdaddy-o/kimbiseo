@@ -49,6 +49,8 @@ export interface Measure {
   /** A level the measurement forces regardless of the value (the backup signal has two measures). */
   floor?: HealthLevel;
   note?: string;
+  /** See UNAVAILABLE. */
+  unavailable?: boolean;
 }
 
 export interface SignalDef {
@@ -75,7 +77,10 @@ export function percentile(values: number[], p: number): number | null {
   return s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)] as number;
 }
 
+/** A read that failed or returned nothing: `unknown`, and it turns yellow when it lasts over an hour. */
 const NOT_MEASURED = (note: string): Measure => ({ value: null, reasons: [], note });
+/** Cannot be measured here (no data source in this build, a provider that emits nothing, switched off, too few samples): `unknown` for good, never yellow. */
+const UNAVAILABLE = (note: string): Measure => ({ value: null, reasons: [], note, unavailable: true });
 
 /** The signals this build measures. The `context.*` family is listed too, but reads M2 data that does not exist yet, so it is `unknown`. */
 export const SIGNALS: SignalDef[] = [
@@ -90,7 +95,7 @@ export const SIGNALS: SignalDef[] = [
     stage: 'M4',
     measure: (i) => {
       const rows = i.rounds?.filter((r) => i.now.getTime() - r.atMs <= HOUR);
-      if (!rows || rows.length === 0) return NOT_MEASURED('no round in the last hour');
+      if (!rows || rows.length === 0) return UNAVAILABLE('no round in the last hour');
       const p = percentile(rows.map((r) => r.ms), 95) as number;
       return { value: p / 1000, reasons: rows.filter((r) => r.ms >= p).slice(0, 20).map((r) => ({ note: `round of ${r.ms} ms at ${new Date(r.atMs).toISOString()}` })) };
     },
@@ -136,8 +141,9 @@ export const SIGNALS: SignalDef[] = [
     defaults: { yellow: 10, red: 25 },
     stage: 'M4',
     measure: (i) => {
-      if (!i.finishedRuns) return NOT_MEASURED('finished runs are not read yet (needs the M2 sessions read model)');
-      if (i.finishedRuns.length < 5) return NOT_MEASURED(`only ${i.finishedRuns.length} finished runs (at least 5 are needed)`);
+      if (i.finishedRuns === undefined) return UNAVAILABLE('finished runs are not read yet (needs the M2 sessions read model)');
+      if (!i.finishedRuns) return NOT_MEASURED('finished runs could not be read');
+      if (i.finishedRuns.length < 5) return UNAVAILABLE(`only ${i.finishedRuns.length} finished runs (at least 5 are needed)`);
       const failed = i.finishedRuns.filter((r) => r.failed);
       return { value: (failed.length / i.finishedRuns.length) * 100, reasons: top(failed).map((r) => ({ runId: r.runId })) };
     },
@@ -152,7 +158,8 @@ export const SIGNALS: SignalDef[] = [
     defaults: { yellow: 1, red: 1_000_000 },
     stage: 'M4',
     measure: (i) => {
-      if (!i.budgetBlocked) return NOT_MEASURED('budget refusals are not read yet (needs the M3 tokens read model)');
+      if (i.budgetBlocked === undefined) return UNAVAILABLE('budget refusals are not read yet (needs the M3 tokens read model)');
+      if (!i.budgetBlocked) return NOT_MEASURED('budget refusals could not be read');
       const long = i.budgetBlocked.filter((b) => ageSec(i.now, b.since) > 30 * 60);
       const oldest = long.reduce((m, b) => Math.max(m, ageSec(i.now, b.since)), 0);
       // Yellow for any task blocked over 30 minutes; red when the oldest has waited over 2 hours (the count has no red threshold of its own).
@@ -172,7 +179,7 @@ export const SIGNALS: SignalDef[] = [
     measure: (i) => {
       const b = i.backup;
       if (!b) return NOT_MEASURED('backup state was not read');
-      if (b.disabled) return NOT_MEASURED('backups are turned off in the settings');
+      if (b.disabled) return UNAVAILABLE('backups are turned off in the settings');
       const reasons: Reason[] = [];
       let floor: HealthLevel | undefined;
       const t = b.lastRestoreTest;
@@ -250,7 +257,7 @@ export const SIGNALS: SignalDef[] = [
       compare: id === 'context.compactions_per_run' ? 'gte' : 'gt',
       defaults: { yellow: yellow as number, red: red as number },
       stage: 'M4',
-      measure: () => NOT_MEASURED('needs the M2 usage and sessions.run.context data'),
+      measure: () => UNAVAILABLE('needs the M2 usage and sessions.run.context data'),
     }),
   ),
 ];

@@ -26,6 +26,8 @@ export const HealthScoreSignal = z.object({
   reasons: z.array(HealthReason).max(20),
   /** Why the signal is `unknown`, or the way it was measured when that is not obvious. */
   note: z.string().nullable().default(null),
+  /** True when this build, this provider or the settings make the signal impossible to measure. Not a fault: it never ages into yellow. */
+  unavailable: z.boolean().default(false),
   computedAt: z.string(),
 });
 export type HealthScoreSignal = z.infer<typeof HealthScoreSignal>;

@@ -1,13 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { ConfigError, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import { ConfigError, PluginSlot, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
 
 /** The version of the pack format this program reads: a pack is loaded only when its major version is the same (packs.md 1.2). */
 export const PACK_API_MAJOR = 1;
 
-/** Slots the registry knows today. A pack that `requires` another slot is refused with the missing slot named. */
-export const KNOWN_SLOTS = ['provider', 'storage', 'transport'] as const;
+/** Slots the registry knows: the contracts' PluginSlot is the one list. A pack that `requires` another slot is refused with the missing slot named. */
+export const KNOWN_SLOTS: readonly string[] = PluginSlot.options;
 
 const ProvidesSchema = z
   .object({

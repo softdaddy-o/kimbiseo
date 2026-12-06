@@ -48,7 +48,8 @@ export function evaluate(args: { inputs: HealthInputs; rules?: HealthRules }): H
     if (m.value === null && !m.floor) {
       level = 'unknown';
       const since = inputs.unknownSince?.[def.id];
-      if (since && inputs.now.getTime() - Date.parse(since) > UNKNOWN_TO_YELLOW_MS) level = 'yellow';
+      // Only a failed read ages into yellow; a signal that cannot be measured here stays unknown (core 4.9).
+      if (!m.unavailable && since && inputs.now.getTime() - Date.parse(since) > UNKNOWN_TO_YELLOW_MS) level = 'yellow';
     } else {
       level = m.value === null ? 'green' : levelOf(def, m.value, th);
       if (m.floor) level = worst(level, m.floor);
@@ -63,6 +64,7 @@ export function evaluate(args: { inputs: HealthInputs; rules?: HealthRules }): H
       window: def.window,
       reasons: level === 'yellow' || level === 'red' ? m.reasons.slice(0, 20) : [],
       note: m.note ?? null,
+      unavailable: m.unavailable === true,
       computedAt,
     };
     (modules[def.module] ??= { level: 'unknown', score: null, signals: [] }).signals.push(signal);
@@ -113,11 +115,16 @@ export function createMonitor(): Monitor {
       const changes: LevelChange[] = [];
       const out: Record<string, HealthLevel> = {};
       for (const s of signalsOf(report)) {
-        if (s.level === 'unknown') {
+        if (s.level === 'unknown' && !s.unavailable) {
           if (!since.has(s.id)) since.set(s.id, report.computedAt);
         } else since.delete(s.id);
         const prev = shown.get(s.id) ?? null;
         let next: HealthLevel = s.level;
+        // A signal that goes unknown for a moment (one failed read) keeps its last level: no red/unknown/red flapping in the log.
+        if (s.level === 'unknown' && prev !== null && prev !== 'unknown' && !s.unavailable) {
+          out[s.id] = prev;
+          continue;
+        }
         if (prev !== null && RANK[s.level] < RANK[prev] && s.level !== 'unknown') {
           const p = pending.get(s.id);
           const count = p && p.level === s.level ? p.count + 1 : 1;

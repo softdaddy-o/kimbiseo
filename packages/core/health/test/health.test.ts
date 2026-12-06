@@ -101,8 +101,9 @@ describe('aggregation, settings and level changes', () => {
     const inputs = base({ readyTasks: [{ taskId: 'o', since: ago(40 * 60) }], rounds: [{ atMs: NOW.getTime(), ms: 100 }] });
     const r = evaluate({ inputs });
     expect(r.modules.dispatcher).toMatchObject({ level: 'yellow' });
-    const stuck = evaluate({ inputs: { ...inputs, unknownSince: { 'tokens.budget_blocked': ago(2 * 3600) } } });
-    expect(signalsOf(stuck).find((s) => s.id === 'tokens.budget_blocked')?.level).toBe('yellow');
+    // A read that failed (null) and stays failed for over an hour is yellow.
+    const stuck = evaluate({ inputs: { ...base({ readyTasks: null }), unknownSince: { 'dispatcher.queue_age': ago(2 * 3600) } } });
+    expect(signalsOf(stuck).find((s) => s.id === 'dispatcher.queue_age')?.level).toBe('yellow');
     expect(r.overall.level).toBe('yellow');
   });
 
@@ -126,5 +127,40 @@ describe('aggregation, settings and level changes', () => {
     expect(step(200)).toMatchObject([{ from: 'green', to: 'red' }]);
     expect(step(5)).toEqual([]);
     expect(step(5)).toMatchObject([{ from: 'red', to: 'green' }]);
+  });
+});
+
+describe('signals that cannot be measured here never turn yellow', () => {
+  it('a build without the data, a switched-off backup, too few runs and the context family stay unknown for good, and the score stays green', () => {
+    const inputs = base({
+      readyTasks: [],
+      openWaits: [],
+      rounds: [{ atMs: NOW.getTime(), ms: 100 }],
+      traceOutbox: [],
+      inconsistencies: [],
+      endpointProtection: { ok: true },
+      backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true },
+      finishedRuns: [{ runId: 'a', failed: true }],
+      // even if a cache said they were unknown for a day
+      unknownSince: Object.fromEntries(SIGNALS.map((x) => [x.id, ago(24 * 3600)])),
+    });
+    const r = evaluate({ inputs });
+    const by = (id: string) => signalsOf(r).find((x) => x.id === id)!;
+    for (const id of ['tokens.budget_blocked', 'server.backup_freshness', 'sessions.failure_rate', 'context.base_tokens', 'context.reread_ratio']) {
+      expect(by(id)).toMatchObject({ level: 'unknown', unavailable: true });
+    }
+    expect(r.overall.level).toBe('green');
+  });
+
+  it('the monitor does not start the one-hour clock for them, and a failed read that comes back does not flap', () => {
+    const m = createMonitor();
+    const t0 = evaluate({ inputs: base({ readyTasks: [{ taskId: 'o', since: ago(200 * 60) }] }) });
+    expect(m.step(t0).changes.filter((c) => c.id === 'dispatcher.queue_age')).toMatchObject([{ from: null, to: 'red' }]);
+    expect(Object.keys(m.unknownSince())).not.toContain('tokens.budget_blocked');
+    // one failed read: the shown level stays red and nothing is recorded
+    const failed = m.step(evaluate({ inputs: base({ readyTasks: null }) }));
+    expect(failed.changes.filter((c) => c.id === 'dispatcher.queue_age')).toEqual([]);
+    expect(failed.shown['dispatcher.queue_age']).toBe('red');
+    expect(m.unknownSince()['dispatcher.queue_age']).toBeDefined();
   });
 });
