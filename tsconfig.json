@@ -59,6 +59,9 @@
       "path": "./packages/core/dispatcher"
     },
     {
+      "path": "./packages/core/packs"
+    },
+    {
       "path": "./packages/core/host"
     },
     {
