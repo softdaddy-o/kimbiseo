@@ -1,0 +1,41 @@
+name: ci
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run build
+      - name: import boundaries
+        run: npm run check:boundaries
+      - name: tests (fake provider CLI, no real model calls)
+        run: npx vitest run
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: public gate (working tree)
+        run: node tools/public-gate.mjs --tree
+        env:
+          KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}
+      - name: public gate (commit messages and author emails)
+        run: node tools/public-gate.mjs --commits "$(git rev-list --max-parents=0 HEAD | tail -1)..HEAD"
+        env:
+          KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}

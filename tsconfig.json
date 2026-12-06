@@ -1,0 +1,41 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./packages/contracts"
+    },
+    {
+      "path": "./packages/core/registry"
+    },
+    {
+      "path": "./packages/plugins/storage/pglite"
+    },
+    {
+      "path": "./packages/sdk"
+    },
+    {
+      "path": "./packages/plugins/provider/claude"
+    },
+    {
+      "path": "./packages/core/ledger"
+    },
+    {
+      "path": "./packages/core/trace"
+    },
+    {
+      "path": "./packages/core/tokens"
+    },
+    {
+      "path": "./packages/core/sessions"
+    },
+    {
+      "path": "./packages/core/dispatcher"
+    },
+    {
+      "path": "./packages/core/host"
+    },
+    {
+      "path": "./apps/cli"
+    }
+  ]
+}

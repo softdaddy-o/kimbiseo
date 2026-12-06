@@ -1,0 +1,3 @@
+#!/bin/sh
+# Rejects commit messages (and non-noreply author emails) that the public gate forbids.
+exec node "$(git rev-parse --show-toplevel)/tools/public-gate.mjs" --message-file "$1"

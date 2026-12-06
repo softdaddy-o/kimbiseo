@@ -1,0 +1,33 @@
+{
+  "name": "kimbiseo-monorepo",
+  "private": true,
+  "version": "0.0.0",
+  "description": "KimBiseo: a small, modular task ledger and dispatcher for supervised agent CLI runs.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/contracts",
+    "packages/sdk",
+    "packages/core/*",
+    "packages/plugins/*/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "node tools/clean.mjs",
+    "check:boundaries": "node tools/check-boundaries.mjs",
+    "check:gate": "node tools/public-gate.mjs --tree",
+    "check": "npm run check:boundaries && npm run check:gate",
+    "test": "npm run build && vitest run",
+    "ci": "npm run check && npm test",
+    "golden": "npm run build && node tools/gen-golden.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

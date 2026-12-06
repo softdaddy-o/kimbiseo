@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+// Folder-based import boundary and literal checks for the monorepo (no external dependencies).
+//
+// Layout and what each folder may import (from package sources and package.json dependencies):
+//   packages/contracts          nothing from this repo
+//   packages/sdk                contracts; only src/testing.ts may also import plugins and the registry
+//   packages/core/<module>      contracts only; core/host (the composition root) may also import core
+//   packages/plugins/<s>/<n>    contracts only
+//   apps/<app>                  contracts, core; plugins are loaded at run time through the registry, so an
+//                               app's package.json (not its sources) may list the built-in plugins to install
+//   nothing imports apps
+//   tests import only contracts, their own package and `@kimbiseo/sdk/testing` (app tests may also import core)
+//
+// Rules reported:
+//   layer          : an import or dependency that the table above does not allow
+//   no-deep-import : `@kimbiseo/<pkg>/<internal path>` (`sdk/testing` excepted)
+//   test-import    : a test file importing anything but contracts, its own package or `sdk/testing`
+//   unknown-package: an `@kimbiseo/*` import that matches no package in the repository
+//   relative-escape: a relative import that leaves its own package
+//   id-literal     : provider or storage id string literals outside plugins
+import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
+import { basename, join, resolve, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const rootArg = process.argv.indexOf('--root');
+const root = resolve(rootArg > 0 ? process.argv[rootArg + 1] : fileURLToPath(new URL('..', import.meta.url)));
+const ID_LITERALS = /(['"`])(claude|codex|gemini|pglite|jira)\1/i;
+
+const SPEC = /^(@kimbiseo\/[^/]+)(?:\/(.+))?$/;
+
+const ALLOWED = {
+  contracts: new Set(),
+  sdk: new Set(['contracts', 'core', 'plugin']),
+  core: new Set(['contracts']),
+  plugin: new Set(['contracts']),
+  app: new Set(['contracts', 'core']),
+};
+
+const violations = [];
+const fail = (file, rule, detail) => violations.push(`${relative(root, file).split(sep).join('/')}: ${rule}: ${detail}`);
+
+function kindOf(rel) {
+  const parts = rel.split('/');
+  if (parts[0] === 'apps' && parts.length === 2) return 'app';
+  if (parts[0] !== 'packages') return null;
+  if (parts.length === 2 && parts[1] === 'contracts') return 'contracts';
+  if (parts.length === 2 && parts[1] === 'sdk') return 'sdk';
+  if (parts.length === 3 && parts[1] === 'core') return 'core';
+  if (parts.length === 4 && parts[1] === 'plugins') return 'plugin';
+  return null;
+}
+
+function listPackages() {
+  const out = [];
+  const visit = (dir, depth) => {
+    if (depth > 4 || !existsSync(dir)) return;
+    if (existsSync(join(dir, 'package.json')) && depth > 0) {
+      const rel = relative(root, dir).split(sep).join('/');
+      const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+      out.push({ dir, rel, kind: kindOf(rel), manifest });
+      return;
+    }
+    for (const name of readdirSync(dir)) {
+      if (name === 'node_modules' || name === 'dist') continue;
+      const p = join(dir, name);
+      if (statSync(p).isDirectory()) visit(p, depth + 1);
+    }
+  };
+  visit(join(root, 'packages'), 0);
+  visit(join(root, 'apps'), 0);
+  return out;
+}
+
+function* walk(dir) {
+  for (const entry of readdirSync(dir)) {
+    if (entry === 'node_modules' || entry === 'dist') continue;
+    const p = join(dir, entry);
+    if (statSync(p).isDirectory()) yield* walk(p);
+    else if (/\.(ts|mts|js|mjs)$/.test(entry)) yield p;
+  }
+}
+
+function specifiers(text) {
+  const found = [];
+  const re = /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)(['"])([^'"\n]+)\1/g;
+  let m;
+  while ((m = re.exec(text)) !== null) found.push(m[2]);
+  return found;
+}
+
+const packages = listPackages();
+const byName = new Map(packages.map((p) => [p.manifest.name, p]));
+
+const isHost = (pkg) => pkg.rel === 'packages/core/host';
+
+function layerCheck(file, pkg, targetName, how) {
+  const target = byName.get(targetName);
+  if (!target) return false;
+  if (pkg.kind === 'sdk' && target.kind !== 'contracts' && target.kind !== 'app' && basename(file) !== 'package.json' && basename(file) !== 'testing.ts') {
+    fail(file, 'layer', `sdk may import ${targetName} (${target.kind}) only from src/testing.ts`);
+    return true;
+  }
+  if (target.kind === 'app') {
+    fail(file, 'layer', `${how} ${targetName}: nothing may depend on an app`);
+  } else if (!pkg.kind) {
+    fail(file, 'layer', `package is outside the known folders, ${how} ${targetName}`);
+  } else if (basename(file) === 'package.json' && pkg.kind === 'app' && target.kind === 'plugin') {
+    // installation wiring only; sources are checked separately
+  } else if (!ALLOWED[pkg.kind].has(target.kind) && !(isHost(pkg) && target.kind === 'core')) {
+    fail(file, 'layer', `${pkg.kind} (${pkg.rel}) must not ${how} ${targetName} (${target.kind})`);
+  }
+  return true;
+}
+
+for (const pkg of packages) {
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    for (const dep of Object.keys(pkg.manifest[field] ?? {})) {
+      if (dep.startsWith('@kimbiseo/')) layerCheck(join(pkg.dir, 'package.json'), pkg, dep, 'depend on');
+    }
+  }
+
+  const testDir = join(pkg.dir, 'test');
+  if (pkg.kind && existsSync(testDir)) {
+    for (const file of walk(testDir)) {
+      for (const spec of specifiers(readFileSync(file, 'utf8'))) {
+        const m = SPEC.exec(spec);
+        if (!m) continue;
+        const [, name, sub] = m;
+        const target = byName.get(name);
+        const ok =
+          name === '@kimbiseo/contracts' ||
+          name === pkg.manifest.name ||
+          (name === '@kimbiseo/sdk' && sub === 'testing') ||
+          (pkg.kind === 'app' && target?.kind === 'core');
+        if (!ok) fail(file, 'test-import', spec);
+      }
+    }
+  }
+
+  const srcDir = join(pkg.dir, 'src');
+  if (!existsSync(srcDir)) continue;
+  for (const file of walk(srcDir)) {
+    const text = readFileSync(file, 'utf8');
+    const isTest = /\.test\.[mc]?[jt]s$/.test(file);
+    for (const spec of specifiers(text)) {
+      if (spec.startsWith('.')) {
+        const target = resolve(join(file, '..'), spec);
+        if (!target.startsWith(pkg.dir + sep)) fail(file, 'relative-escape', spec);
+        continue;
+      }
+      const m = /^(@kimbiseo\/[^/]+)(?:\/(.+))?$/.exec(spec);
+      if (!m) continue;
+      const [, name, sub] = m;
+      const target = byName.get(name);
+      if (!target) {
+        if (!isTest) fail(file, 'unknown-package', spec);
+        continue;
+      }
+      if (sub && !(target.kind === 'sdk' && sub === 'testing')) fail(file, 'no-deep-import', spec);
+      if (isTest) continue;
+      layerCheck(file, pkg, name, 'import');
+    }
+    if (pkg.kind !== 'plugin' && !isTest) {
+      text.split('\n').forEach((line, i) => {
+        if (ID_LITERALS.test(line)) fail(file, 'id-literal', `line ${i + 1}`);
+      });
+    }
+  }
+}
+
+if (violations.length) {
+  console.error('boundary check FAILED:');
+  for (const v of violations) console.error('  ' + v);
+  process.exit(1);
+}
+console.log('boundary check ok');
