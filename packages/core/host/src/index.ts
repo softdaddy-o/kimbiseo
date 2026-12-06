@@ -1,7 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import pino from 'pino';
 import type { ContractClient, Logger, Storage } from '@kimbiseo/contracts';
 import {
   client,
@@ -16,6 +15,7 @@ import {
 import { loadRegistry } from '@kimbiseo/registry';
 import { resolveStorage } from './backup.js';
 import { loadConfig } from './config.js';
+import { makeLogger } from './logger.js';
 import type { Config } from './config.js';
 import { createLedger } from '@kimbiseo/ledger';
 import { createTokens } from '@kimbiseo/tokens';
@@ -30,15 +30,9 @@ const SAME_PROCESS_TRANSPORT = 'inproc';
 
 export * from './config.js';
 export * from './backup.js';
+export * from './plugins.js';
+export { makeLogger } from './logger.js';
 export * from './topology.js';
-
-function makeLogger(file: string): { logger: Logger; flush: () => void } {
-  mkdirSync(dirname(file), { recursive: true });
-  const dest = pino.destination({ dest: file, sync: true, mkdir: true });
-  const p = pino({ level: 'info' }, dest);
-  const wrap = (level: 'debug' | 'info' | 'warn' | 'error') => (msg: string, fields?: Record<string, unknown>) => p[level](fields ?? {}, msg);
-  return { logger: { debug: wrap('debug'), info: wrap('info'), warn: wrap('warn'), error: wrap('error') }, flush: () => dest.flushSync() };
-}
 
 export interface HostOptions {
   home?: string;

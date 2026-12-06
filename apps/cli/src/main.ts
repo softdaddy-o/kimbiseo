@@ -1,6 +1,7 @@
+import { join } from 'node:path';
 import { Command } from 'commander';
 import { ConfigError, StorageLockedError } from '@kimbiseo/contracts';
-import { BackupError, backupHome, createHost, loadConfig, restoreBackup } from '@kimbiseo/host';
+import { BackupError, PluginCommandError, addPlugin, backupHome, createHost, listPlugins, loadConfig, makeLogger, removePlugin, restoreBackup, testPlugin } from '@kimbiseo/host';
 import type { Host } from '@kimbiseo/host';
 
 interface Io {
@@ -21,7 +22,7 @@ function reportFailure(io: Io, e: unknown): number {
     io.err(`error: ${e.message}. Another kim process is using this database; try again when it has finished.`);
     return 3;
   }
-  if (e instanceof BackupError) {
+  if (e instanceof BackupError || e instanceof PluginCommandError) {
     io.err(`error: ${e.message}`);
     return 1;
   }
@@ -210,6 +211,79 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         const c = loadConfig();
         io.out(`configuration ok (${c.configDir})`);
         io.out(`  profiles: ${Object.keys(c.profiles).join(', ') || '(none)'}; resources: ${c.resources.length}; plugin declarations: ${c.plugins.plugins.length}`);
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
+    });
+
+  const pluginCmd = program.command('plugin').description('list, add, remove and test plugins (changes apply at the next start)');
+  const pluginLogger = () => {
+    const home = loadConfig().home;
+    return makeLogger(join(home, 'logs', 'kim.log')).logger;
+  };
+  pluginCmd
+    .command('list')
+    .description('show every plugin with its slot, source, version, API version and load state')
+    .action(async () => {
+      try {
+        const rows = await listPlugins();
+        const cols = ['id', 'slot', 'source', 'status', 'version', 'api', 'location'];
+        const table = rows.map((r) => [r.id, r.slot ?? '?', r.origin, r.status === 'disabled' ? 'disabled' : r.status, r.version ?? '-', r.apiVersion ?? '-', r.location]);
+        const widths = cols.map((c, i) => Math.max(c.length, ...table.map((t) => (t[i] as string).length)));
+        const fmt = (cells: string[]) => cells.map((c, i) => c.padEnd(widths[i] as number)).join('  ').trimEnd();
+        io.out(fmt(cols));
+        for (const [i, t] of table.entries()) {
+          io.out(fmt(t as string[]));
+          const r = rows[i];
+          if (r?.message) io.out(`    ${r.status}: ${r.message}`);
+          for (const s of r?.shadowed ?? []) io.out(`    hides the ${s.origin} plugin of the same id at ${s.location}`);
+        }
+        if (rows.some((r) => r.status === 'failed')) process.exitCode = 1;
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
+    });
+  pluginCmd
+    .command('add')
+    .argument('<source>', 'a plugin folder, or an npm package name or tarball')
+    .description('check a plugin (manifest, API version, contract tests) and register it')
+    .action(async (source: string) => {
+      try {
+        const r = await addPlugin(source, { logger: pluginLogger() });
+        io.out(`added ${r.id} (${r.slot}) ${r.version ?? ''}`.trimEnd());
+        io.out(`  source: ${r.source}`);
+        io.out(`  integrity: ${r.integrity}`);
+        const pass = r.conformance.filter((c) => c.status === 'pass').length;
+        io.out(`  contract tests: ${pass} passed, ${r.conformance.filter((c) => c.status === 'skip').length} skipped`);
+        io.out('  takes effect at the next start');
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
+    });
+  pluginCmd
+    .command('remove')
+    .argument('<id>', 'plugin id')
+    .description('remove a declaration from plugins.json, or move a drop-in folder to the trash')
+    .action(async (id: string) => {
+      try {
+        const r = await removePlugin(id, { logger: pluginLogger() });
+        io.out(`${r.id}: ${r.detail}`);
+        io.out('  takes effect at the next start');
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
+    });
+  pluginCmd
+    .command('test')
+    .argument('<id>', 'plugin id')
+    .description('run the contract tests of the plugin slot against a plugin')
+    .action(async (id: string) => {
+      try {
+        const results = await testPlugin(id);
+        for (const r of results) io.out(`${r.status.padEnd(4)}  ${r.suite}: ${r.name}${r.message ? ` (${r.message})` : ''}`);
+        const failed = results.filter((r) => r.status === 'fail').length;
+        io.out(`${results.filter((r) => r.status === 'pass').length} passed, ${failed} failed, ${results.filter((r) => r.status === 'skip').length} skipped`);
+        if (failed > 0) process.exitCode = 1;
       } catch (e) {
         process.exitCode = reportFailure(io, e);
       }

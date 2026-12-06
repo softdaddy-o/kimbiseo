@@ -4,9 +4,9 @@ KimBiseo is a small task ledger plus dispatcher that runs supervised, short-live
 agent CLI sessions and records what happened. It is a monorepo of small modules that
 only talk through validated JSON contracts, with plugins for providers and storage.
 
-Status: first slice. `kim do "<task>"` creates a task, runs it once through a provider
+Status: foundation (M0). `kim do "<task>"` creates a task, runs it once through a provider
 plugin, records the result and token usage, and `kim trace --task <id>` shows the
-chain of decisions and actions.
+chain of decisions and actions. Storage, transports and providers are plugins behind a registry.
 
 ## Quick start
 
@@ -22,20 +22,22 @@ State lives under `~/.kimbiseo` (override with `KIMBISEO_HOME`).
 ## Layout
 
 - `packages/contracts`: interfaces, per-module contracts, plugin manifest schemas, trace event schema
-- `packages/core/<module>`: ledger, trace, sessions, tokens, dispatcher, registry (plugin loading, default plugin list, in-process transport), host (opens storage, loads plugins and mounts the modules in one process; a thin server app can wrap it later)
-- `packages/plugins/<slot>/<name>`: built-in plugins (`provider/claude`, `storage/pglite`)
-- `packages/sdk`: testing kit (scripted stand-in CLI and fake provider, golden replay, fixtures); `@kimbiseo/sdk/testing` also re-exports the test storage and transport wiring and is the only place that imports plugins for tests
-- `apps/cli`: the `kim` command, which starts the host in-process
+- `packages/core/<module>`: ledger, trace, sessions, tokens, dispatcher; registry (plugin sources, manifest checks, per-slot contract tests); host (configuration, module layout, backup, plugin commands, and the in-process composition of the built-in modules)
+- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/claude`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio}`
+- `packages/sdk`: testing kit (scripted stand-in CLI and fake provider, fake modules, golden replay, `createTestRegistry`); `@kimbiseo/sdk/testing` also re-exports the shared contract test suites
+- `apps/cli`: the `kim` command; `apps/kim-tools`: stand-alone tools that serve a module layout or one module over stdin and stdout
 - `tools/`: folder-based import-boundary check and the public gate
+- `docs/`: notes that are not code (name collision record)
 
 Import rules, enforced by `npm run check:boundaries` for sources, package manifests and tests:
 
-- core modules and plugins import only `contracts`; `core/host` is the composition root and may also import core
-- apps import `contracts` and core; plugins are loaded at run time through the registry (an app's
-  `package.json` may list the built-in plugins so they get installed, its sources may not import them)
+- `contract-only`: core modules and plugins import only `contracts`; `core/host` is the composition root and may also import core
+- `no-core-to-plugin`: nothing but a package manifest of an app names a plugin; plugins are reached at run time through the registry
+- `sdk` imports `contracts` and `core/registry` only, so tests reach plugins through `createTestRegistry` (by package name or folder)
 - nothing imports an app
 - tests import only `contracts`, their own package and `@kimbiseo/sdk/testing` (app tests may also import core);
   golden fixtures live in each module's `test/fixtures`
+- no provider or storage id literal in core or app sources
 
 npm package names are flat (`@kimbiseo/ledger`, `@kimbiseo/provider-claude`, ...).
 
@@ -45,14 +47,50 @@ npm package names are flat (`@kimbiseo/ledger`, `@kimbiseo/provider-claude`, ...
 cannot live in a module without breaking the import rules. This list is complete; anything else
 that runs belongs in a core module:
 
-- `defineContract`, `ContractError` and the storage error classes
+- `defineContract`, `client`, `ContractError` and the storage error classes
+- the shared storage field rule (`checkField`), the configuration error type and its helpers
 - clock, id, logger, `redact`, `deepFreeze` and `sleep` helpers
 - process helpers (liveness by pid and start time, tree kill)
 - trace outbox helpers
 
+## Configuration, backup and plugins
+
+The state folder is `~/.kimbiseo` (`KIMBISEO_HOME`); settings are files under its `config` folder:
+
+| File | Holds |
+|---|---|
+| `kimbiseo.json` | folders, retry and polling settings, backup target |
+| `profiles/<name>.json` | one run profile per file |
+| `resources.d/*.json` | resource definitions |
+| `plugins.json` | declared plugins (`id`, `package` or `path`, `options`, `enabled`) and extra `pluginDirs` |
+| `kimbiseo.topology.json` | which host runs which module, storage per module, transports |
+
+Every file is validated at start. A bad file refuses the start and each problem is reported with its file, field and
+reason (`kim config check` does only that). Secrets are never written in a file: a string under a key such as
+`token` or `password` is refused; write `{"env": "NAME"}` and keep the value in the environment.
+
+`kim backup [--to <dir>]` writes the database dump and the whole configuration folder, with checksums, into a
+new folder; `kim restore --from <backup folder>` puts both back into an empty state folder and refuses anything else.
+Both need the database to be free (no other `kim` process using it).
+
+Plugins come from three sources, in this priority: `plugins.json` (explicit), the drop-in folder
+`<home>/plugins/<id>/` and `pluginDirs`, and the built-in list. Each plugin folder has a `package.json` with a
+`kimbiseo` field (`slot`, `apiVersion`, `entry`, optional `id`). A higher source hides a lower one of the same id and
+a warning says so; `enabled: false` switches any plugin off; a plugin built for another major API version is refused.
+`kim plugin list|add|remove|test` shows, registers (after contract tests), removes and tests plugins; changes apply at the
+next start.
+
+## Module layouts
+
+Modules talk through contracts over a transport. `kimbiseo.topology.json` says which host runs which module, so the same
+modules run in one process (`inproc`) or in several (`stdio`) by changing that file only.
+`kim-tools serve --topology <file> --host <name>`, `kim-tools module <path|package>` and `kim-tools check <file>`
+serve, run alone and validate them. The built-in modules (ledger, tokens, sessions, dispatcher, trace) run in one
+process for now.
+
 ## Development
 
-`npm run ci` runs the boundary check, the public gate and the tests. Tests never call a
+`npm run ci` runs the boundary check, the public gate and the tests (Windows and Linux in CI). Tests never call a
 real model; they use a fake provider CLI. Install the commit hook once with
 `git config core.hooksPath .githooks`.
 

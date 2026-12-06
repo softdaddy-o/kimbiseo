@@ -27,6 +27,9 @@ function git(cwd: string, args: string[]) {
   execFileSync('git', args, { cwd, stdio: 'pipe', env: { ...process.env, ...identity } });
 }
 
+/** Assembled at run time so this file itself holds no mail address for the gate to find. */
+const personal = ['person', 'private-company.test'].join(String.fromCharCode(64));
+
 describe('public gate', () => {
   /** The deny list lives outside the scanned repository, as it does for real. */
   const outsideDirs: string[] = [];
@@ -55,6 +58,66 @@ describe('public gate', () => {
       expect(local.code).toBe(0);
       const withList = run(dir, ['--tree'], { CI: 'true', KIM_DENYLIST_FILE: denyFile('zzz-private-term\n') });
       expect(withList.code).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('catches a planted forbidden string in a file, in a commit message and in history, and an author email that is not a noreply address', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-gate-'));
+    try {
+      const env = { KIM_DENYLIST_FILE: denyFile('zzz-private-term\nsecond-term\n') };
+      git(dir, ['init', '-q']);
+      writeFileSync(join(dir, 'clean.txt'), 'nothing to see\n');
+      git(dir, ['add', '.']);
+      git(dir, ['commit', '-q', '-m', 'A clean start']);
+      expect(run(dir, ['--tree'], env).code).toBe(0);
+      expect(run(dir, ['--commits', 'HEAD'], env).code).toBe(0);
+      expect(run(dir, ['--history', 'HEAD'], env).code).toBe(0);
+
+      // a planted string in a file: found in the tree (tracked or not) and, once committed, in history
+      writeFileSync(join(dir, 'notes.txt'), 'see the ZZZ-Private-Term here\n');
+      const tree = run(dir, ['--tree'], env);
+      expect(tree.code).toBe(1);
+      expect(tree.out).toContain('notes.txt:1: denylist entry #1');
+      git(dir, ['add', '.']);
+      git(dir, ['commit', '-q', '-m', 'Add notes']);
+      expect(run(dir, ['--history', 'HEAD'], env).code).toBe(1);
+
+      // a planted string in a commit message, and a mail address in a file
+      writeFileSync(join(dir, 'clean.txt'), 'changed\n');
+      git(dir, ['commit', '-q', '-am', 'Mention second-term in the message']);
+      const messages = run(dir, ['--commits', 'HEAD'], env);
+      expect(messages.code).toBe(1);
+      expect(messages.out).toContain('message:1: denylist entry #2');
+      writeFileSync(join(dir, 'mail.txt'), `write to ${personal} please\n`);
+      expect(run(dir, ['--tree'], env).out).toContain('mail.txt:1: email');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses an author email that is not a noreply address, in the commit range and in the commit message hook', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-gate-'));
+    try {
+      const env = { KIM_DENYLIST_FILE: denyFile('zzz-private-term\n') };
+      git(dir, ['init', '-q']);
+      writeFileSync(join(dir, 'a.txt'), 'hello\n');
+      git(dir, ['add', '.']);
+      execFileSync('git', ['commit', '-q', '-m', 'Commit with a personal address'], {
+        cwd: dir,
+        stdio: 'pipe',
+        env: { ...process.env, ...identity, GIT_AUTHOR_EMAIL: personal, GIT_COMMITTER_EMAIL: personal },
+      });
+      const range = run(dir, ['--commits', 'HEAD'], env);
+      expect(range.code).toBe(1);
+      expect(range.out).toContain('author email is not a noreply address');
+      expect(range.out).toContain('committer email is not a noreply address');
+
+      const message = join(dir, 'MSG');
+      writeFileSync(message, 'A fine message\n');
+      expect(run(dir, ['--message-file', message], { ...env, GIT_AUTHOR_EMAIL: personal }).out).toContain('author email is not a noreply address');
+      expect(run(dir, ['--message-file', message], env).code).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

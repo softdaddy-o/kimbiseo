@@ -152,7 +152,8 @@ function readPackageJson(dir: string): { name?: string; version?: string; kimbis
   return JSON.parse(readFileSync(file, 'utf8')) as { name?: string; version?: string; kimbiseo?: unknown };
 }
 
-function metaOf(dir: string): { meta: PluginPackageMeta; version: string | null } {
+/** Reads and validates the `kimbiseo` field of the package.json in `dir`. */
+export function readPluginMeta(dir: string): { meta: PluginPackageMeta; version: string | null } {
   const pkg = readPackageJson(dir);
   if (pkg.kimbiseo === undefined) throw new Error(`package.json in ${dir} has no "kimbiseo" field`);
   const parsed = PluginPackageMetaSchema.safeParse(pkg.kimbiseo);
@@ -164,7 +165,7 @@ function metaOf(dir: string): { meta: PluginPackageMeta; version: string | null 
 
 function locate(where: Where, resolveFrom: string): Located {
   if (where.kind === 'dir') {
-    const { meta, version } = metaOf(where.dir);
+    const { meta, version } = readPluginMeta(where.dir);
     return { dir: where.dir, meta, version, entryFile: resolve(where.dir, meta.entry) };
   }
   const req = createRequire(pathToFileURL(resolve(resolveFrom, 'noop.js')).href);
@@ -176,7 +177,7 @@ function locate(where: Where, resolveFrom: string): Located {
     if (up === dir) throw new Error(`cannot find the package.json of ${where.spec}`);
     dir = up;
   }
-  const { meta, version } = metaOf(dir);
+  const { meta, version } = readPluginMeta(dir);
   return { dir, meta, version, entryFile: resolve(dir, meta.entry) };
 }
 
@@ -250,7 +251,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
     for (const entry of scanDir(root)) {
       let id = entry.name;
       try {
-        id = metaOf(entry.dir).meta.id ?? entry.name;
+        id = readPluginMeta(entry.dir).meta.id ?? entry.name;
       } catch (e) {
         dropInFailures.push({
           id,
