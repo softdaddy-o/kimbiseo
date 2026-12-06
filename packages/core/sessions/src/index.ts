@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
 import type {
@@ -11,6 +12,8 @@ import type {
   Logger,
   ParsedRun,
   Provider,
+  RunSpec,
+  WorkspaceLookup,
   ProviderLookup,
   Rec,
   Storage,
@@ -19,6 +22,9 @@ import type {
 } from '@kimbiseo/contracts';
 import {
   ACTIVE_RUN_STATUSES,
+  extractJson,
+  modelAllowed,
+  validateAgainstSchema,
   createOutbox,
   findNodeProcessesByCommandLine,
   iso,
@@ -88,6 +94,8 @@ export interface SessionsOptions {
   receiptTimeoutMs?: number;
   /** Override the wrapper script (defaults to the one next to this file). */
   wrapperPath?: string;
+  /** Opens workspace plugins for runs that name one. Without it a run that names a workspace cannot start. */
+  workspaces?: WorkspaceLookup;
 }
 
 interface RunRow extends Rec {
@@ -141,6 +149,47 @@ interface ExitFile {
   error?: string;
 }
 
+interface WorkspaceRecord {
+  formatVersion: number;
+  plugin: string;
+  options: Record<string, unknown>;
+  ref: unknown;
+  cwd: string;
+}
+
+interface RunWorkspace {
+  plugin: string;
+  options: Record<string, unknown>;
+  project: string | null;
+}
+
+const sha256 = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex');
+
+/** Name, size and hash of each instruction source of a run (the body is never recorded; core 4.4). */
+function instructionSources(spec: RunSpec): Array<{ name: string; bytes: number | null; hash: string | null }> {
+  const names = [spec.context?.systemAppend, ...(Array.isArray(spec.instructions) ? spec.instructions : []), ...(spec.context?.mandatoryReads ?? [])].filter((n): n is string => typeof n === 'string');
+  return names.map((name) => {
+    try {
+      const data = readFileSync(isAbsolute(name) ? name : resolve(spec.cwd, name));
+      return { name, bytes: data.length, hash: sha256(data) };
+    } catch {
+      return { name, bytes: null, hash: null };
+    }
+  });
+}
+
+/** What the guards say about a finished run, or null when it complies. */
+export function policyViolation(spec: RunSpec, parsed: ParsedRun): string | null {
+  const g = spec.guards;
+  const bad = parsed.modelsUsed.filter((m) => !modelAllowed(m, g.allowModels));
+  if (g.allowModels.length && bad.length) return `a model outside the allowed list ran: ${bad.join(', ')}`;
+  if (g.hooks.length && parsed.loaded) {
+    const missing = g.hooks.filter((h) => !parsed.loaded!.hooks.some((l) => l === h || l.includes(h)));
+    if (missing.length) return `guard hooks did not run: ${missing.join(', ')}`;
+  }
+  return null;
+}
+
 export async function createSessions(opts: SessionsOptions): Promise<{ handlers: Handlers<typeof sessionsContract> }> {
   const { storage, providers, runRoot } = opts;
   const clock = opts.clock ?? systemClock;
@@ -173,6 +222,32 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     runId: row.id as string,
     ...t,
   });
+
+  /** Starts the supervising wrapper detached and hidden (measured: no console window opens on Windows). */
+  function spawnWrapper(runId: string, runDir: string): { exited: () => boolean } {
+    let wrapperExited = false;
+    const wrapper = spawn(process.execPath, [wrapperPath, '--run-id', runId, '--run-dir', runDir], { detached: true, windowsHide: true, stdio: 'ignore', cwd: runDir });
+    wrapper.once('exit', () => (wrapperExited = true));
+    wrapper.once('error', () => (wrapperExited = true));
+    wrapper.unref();
+    return { exited: () => wrapperExited };
+  }
+
+  /** Tells the workspace plugin the run is over (once). Never deletes anything: leftovers are classified, not removed. */
+  async function closeWorkspace(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
+    const runDir = row.runDir as string;
+    const rec = readJson<WorkspaceRecord>(join(runDir, 'workspace.json'));
+    if (!rec || existsSync(join(runDir, 'workspace.finalized'))) return;
+    try {
+      const inst = await opts.workspaces?.open(rec.plugin, rec.options);
+      if (!inst) return;
+      const r = await inst.finalize(rec.ref, outcome);
+      writeFileSync(join(runDir, 'workspace.finalized'), String(Date.now()));
+      await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.finalized', reason: outcome, inputs: { plugin: rec.plugin, kept: r.kept }, outcome: r.kept ? 'kept' : 'cleaned' })));
+    } catch (e) {
+      logger.warn('workspace finalize failed', { runId: row.id as string, error: (e as Error).message });
+    }
+  }
 
   interface Receipt {
     wrapperPid: number;
@@ -268,12 +343,26 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     }
     let parsed: ParsedRun | null = null;
     let parseError: string | null = null;
+    const spec = row.spec as RunSpec;
     try {
       if (!provider) throw new Error(`provider ${String(row.provider)} is not loaded`);
       parsed = provider.parse(stdout, stderr, exit.code ?? -1);
     } catch (e) {
       parseError = (e as Error).message;
     }
+
+    // A provider whose structured output is only validated here gets one re-request when the answer does not match the schema.
+    let structured: unknown;
+    let schemaProblems: string[] | null = null;
+    const revalidatedFile = join(runDir, 'revalidated');
+    if (provider && parsed && spec.schema && provider.capabilities.structuredOutput === 'validated' && !exit.timedOut && !exit.error && !parsed.error && exit.code === 0) {
+      structured = parsed.structured ?? (parsed.text ? extractJson(parsed.text) : undefined);
+      schemaProblems = structured === undefined ? ['no JSON object found in the answer'] : validateAgainstSchema(structured, spec.schema);
+      if (schemaProblems.length === 0) schemaProblems = null;
+      else if (!existsSync(revalidatedFile)) return rerequest(row, provider, spec, parsed, schemaProblems);
+    }
+    const firstPass = readJson<{ usage?: { input: number; cachedInput: number; output: number; costUsd?: number } }>(revalidatedFile);
+    const violation = parsed && !parseError ? policyViolation(spec, parsed) : null;
 
     let outcome: RunView['outcome'];
     let result: Rec;
@@ -295,6 +384,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         retryable: reason !== 'auth' && reason !== 'tool',
         detail: parsed.error?.message ?? (stderr.trim().split(/\r?\n/).pop() || `exit code ${exit.code}`),
       };
+    } else if (violation) {
+      outcome = 'policy';
+      result = { reason: 'policy', retryable: false, detail: violation };
+    } else if (schemaProblems) {
+      outcome = 'invalid';
+      result = { reason: 'other', retryable: true, detail: `the answer does not match the required schema after one re-request: ${schemaProblems.join('; ')}` };
     } else if (!parsed.text.trim()) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: 'provider returned no result text' };
@@ -303,13 +398,16 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       result = { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto' };
     }
 
-    const usage = parsed?.usage ?? null;
-    const doc = { formatVersion: FORMAT_VERSIONS.runFile, outcome, result, usage, sessionId: parsed?.sessionId ?? null, modelsUsed: parsed?.modelsUsed ?? [], exit };
+    const last = parsed?.usage ?? null;
+    const before = firstPass?.usage ?? null;
+    const usage = last && before ? { input: last.input + before.input, cachedInput: last.cachedInput + before.cachedInput, output: last.output + before.output, ...(last.costUsd !== undefined || before.costUsd !== undefined ? { costUsd: (last.costUsd ?? 0) + (before.costUsd ?? 0) } : {}) } : (last ?? before);
+    const inputTokens = usage ? usage.input + usage.cachedInput : null;
+    const doc = { formatVersion: FORMAT_VERSIONS.runFile, outcome, result, usage, sessionId: parsed?.sessionId ?? null, modelsUsed: parsed?.modelsUsed ?? [], ...(structured !== undefined && !schemaProblems ? { structured } : {}), exit };
     const tmp = join(runDir, 'result.json.tmp');
     writeFileSync(tmp, JSON.stringify(doc, null, 2));
     renameSync(tmp, join(runDir, 'result.json'));
 
-    return advance(
+    const ended = await advance(
       row.id,
       ['launching', 'running'],
       {
@@ -326,19 +424,69 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         kind: outcome === 'result' ? 'action' : 'failure',
         name: 'sessions.run.ended',
         reason: outcome === 'result' ? 'exit-file' : ((result.reason as string | undefined) ?? 'invalid'),
-        inputs: { exitCode: exit.code, timedOut: exit.timedOut, usage, models: parsed?.modelsUsed ?? [] },
+        inputs: {
+          exitCode: exit.code,
+          timedOut: exit.timedOut,
+          usage,
+          models: parsed?.modelsUsed ?? [],
+          // The size of the start context is derived from the input of the run (the first turn for a single-call run); over budget never blocks.
+          inputTokens,
+          ...(spec.startBudget !== undefined ? { startBudget: spec.startBudget, overBudget: inputTokens !== null && inputTokens > spec.startBudget } : {}),
+        },
         outcome: outcome ?? null,
       }),
     );
+    if (ended && outcome === 'policy') {
+      // An alert: the run used something its profile forbids. It is not retried and goes to a judgment wait.
+      await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'failure', name: 'sessions.run.policy', reason: 'guard-violated', inputs: { detail: (result as { detail: string }).detail, models: parsed?.modelsUsed ?? [] }, outcome: 'policy' })));
+    }
+    if (ended) await closeWorkspace(row, outcome === 'result' ? 'done' : 'fail');
+    return ended;
+  }
+
+  /** The one re-request after a schema failure: the same run folder gets a second pass, so the run stays one run. */
+  async function rerequest(row: RunRow, provider: Provider, spec: RunSpec, first: ParsedRun, problems: string[]): Promise<RunRow | null> {
+    const runDir = row.runDir as string;
+    const correction = `Your previous answer did not match the required schema:\n${problems.map((x) => `- ${x}`).join('\n')}\nReply again with only a JSON object that matches this schema:\n${JSON.stringify(spec.schema)}`;
+    const resume = provider.capabilities.resume && first.sessionId;
+    const next: RunSpec = { ...spec, prompt: resume ? correction : `${spec.prompt}\n\n${correction}`, ...(resume ? { resumeSessionId: first.sessionId as string } : {}) };
+    let cmd: ReturnType<Provider['command']>;
+    let file: string;
+    try {
+      cmd = provider.command(next);
+      file = resolveExecutable(cmd.file);
+    } catch {
+      return markLost(row, 'rerequest-command-failed');
+    }
+    writeFileSync(join(runDir, 'revalidated'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, problems, ...(first.usage ? { usage: first.usage } : {}) }));
+    for (const [from, to] of [['stdout.jsonl', 'stdout.1.jsonl'], ['stderr.log', 'stderr.1.log'], ['exit.json', 'exit.1.json'], ['receipt.json', 'receipt.1.json']] as const) {
+      try {
+        renameSync(join(runDir, from), join(runDir, to));
+      } catch {
+        // a file the first pass never wrote
+      }
+    }
+    writeFileSync(join(runDir, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }));
+    const relaunch = await advance(
+      row.id,
+      ['launching', 'running'],
+      { status: 'launching', startedAt: iso(clock.now()), pid: null, childPid: null, bornAt: null, childBornAt: null, heartbeatAt: null },
+      traceFor(row, { kind: 'action', name: 'sessions.run.revalidated', reason: 'schema-mismatch', inputs: { problems, resumed: Boolean(resume) }, outcome: 'rerequested' }),
+    );
+    if (!relaunch) return (await getRow(row.id)) ?? null;
+    spawnWrapper(row.id, runDir);
+    return relaunch;
   }
 
   async function markLost(row: RunRow, reason: string): Promise<RunRow | null> {
-    return advance(
+    const lost = await advance(
       row.id,
       ['reserved', 'launching', 'running'],
       { status: 'lost', outcome: null, endedAt: iso(clock.now()) },
       traceFor(row, { kind: 'failure', name: 'sessions.run.lost', reason, inputs: { pid: row.pid ?? null, childPid: row.childPid ?? null }, outcome: 'lost' }),
     );
+    if (lost) await closeWorkspace(row, 'fail');
+    return lost;
   }
 
   const verifiedAt = new Map<string, number>();
@@ -421,7 +569,34 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         killTree(childPid); // overdue orphan of our own run, identity verified, ended by pid only
       }
     }
+    const recovered = await recoverFromOutput(row);
+    if (recovered) return recovered;
     return (await markLost(row, 'wrapper-gone')) ?? ((await getRow(row.id)) as RunRow);
+  }
+
+  /**
+   * Step (3) of adopt: the wrapper and the child are gone and there is no exit file, but the output may hold the finished
+   * answer. Only an output that shows a completed turn (usage is reported only at the end) is applied; anything else is lost.
+   */
+  async function recoverFromOutput(row: RunRow): Promise<RunRow | null> {
+    const runDir = row.runDir as string;
+    const provider = providers.get(row.provider as string) as Provider | undefined;
+    if (!provider) return null;
+    let stdout = '';
+    try {
+      stdout = readFileSync(join(runDir, 'stdout.jsonl'), 'utf8');
+    } catch {
+      return null;
+    }
+    let parsed: ParsedRun;
+    try {
+      parsed = provider.parse(stdout, '', 0);
+    } catch {
+      return null;
+    }
+    if (parsed.error || !parsed.text.trim() || !parsed.usage) return null;
+    logger.info('applying the result found in the output of a run whose wrapper is gone', { runId: row.id });
+    return finalize(row, { code: 0, signal: null, endedAt: iso(clock.now()), timedOut: false });
   }
 
   const handlers: Handlers<typeof sessionsContract> = {
@@ -449,7 +624,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
             account: req.account,
             reservationId: req.reservationId,
             runDir: join(runRoot, id),
-            spec: { ...req.spec, runId: id },
+            spec: { ...req.spec, runId: id, ...(req.workspace ? { workspace: req.workspace } : {}) },
             pid: null,
             childPid: null,
             bornAt: null,
@@ -484,17 +659,43 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         const lost = await markLost(row, 'provider-not-loaded');
         return { ok: false, reason: 'provider-not-loaded', run: toView((lost ?? row) as Rec) };
       }
-      const spec = row.spec as Parameters<Provider['command']>[0];
+      let spec = row.spec as Parameters<Provider['command']>[0];
       const runDir = row.runDir as string;
+      mkdirSync(runDir, { recursive: true });
+      const ws = (row.spec as { workspace?: RunWorkspace | null }).workspace ?? null;
+      if (ws) {
+        // Before the command is built: the run starts in the folder the workspace plugin prepares (core 4.15.1).
+        const inst = await opts.workspaces?.open(ws.plugin, ws.options);
+        if (!inst) {
+          const lost = await markLost(row, 'workspace-unavailable');
+          return { ok: false, reason: `workspace plugin ${ws.plugin} is not loaded`, run: toView((lost ?? row) as Rec) };
+        }
+        try {
+          const prepared = await inst.prepare({ id: row.taskId as string | null, project: ws.project }, { id: row.id });
+          spec = { ...spec, cwd: prepared.cwd };
+          const record: WorkspaceRecord = { formatVersion: FORMAT_VERSIONS.runFile, plugin: ws.plugin, options: ws.options, ref: prepared.ref, cwd: prepared.cwd };
+          writeFileSync(join(runDir, 'workspace.json'), JSON.stringify(record));
+          await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.prepared', reason: 'prepared', inputs: { plugin: ws.plugin }, outcome: 'prepared' })));
+        } catch (e) {
+          const lost = await markLost(row, 'workspace-prepare-failed');
+          return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
+        }
+      }
       let file: string;
-      const cmd = provider.command(spec);
+      let cmd: ReturnType<Provider['command']>;
+      try {
+        cmd = provider.command(spec);
+      } catch (e) {
+        // The provider refused to assemble the command (for example a guard it cannot keep): nothing is started.
+        const lost = await markLost(row, 'command-refused');
+        return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
+      }
       try {
         file = resolveExecutable(cmd.file);
       } catch (e) {
         const lost = await markLost(row, e instanceof ExecutableNotFound ? 'executable-not-found' : 'resolve-failed');
         return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
       }
-      mkdirSync(runDir, { recursive: true });
       mkdirSync(spec.cwd, { recursive: true });
       writeFileSync(
         join(runDir, 'spec.json'),
@@ -505,21 +706,26 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const launching = await advance(runId, ['reserved'], { status: 'launching', startedAt });
       if (!launching) return { ok: false, reason: 'raced', run: toView(((await getRow(runId)) ?? row) as Rec) };
 
-      let wrapperExited = false;
-      const wrapper = spawn(process.execPath, [wrapperPath, '--run-id', runId, '--run-dir', runDir], {
-        detached: true,
-        windowsHide: true,
-        stdio: 'ignore',
-        cwd: runDir,
-      });
-      wrapper.once('exit', () => (wrapperExited = true));
-      wrapper.once('error', () => (wrapperExited = true));
-      wrapper.unref();
+      // What the start context is made of: one event per run, with the size and hash of each instruction source.
+      await storage.transaction((tx) =>
+        outbox.record(
+          tx,
+          traceFor(row, {
+            kind: 'action',
+            name: 'sessions.run.context',
+            commandId,
+            reason: 'start-context',
+            inputs: { profile: row.profile, role: spec.role ?? 'worker', instructions: spec.instructions ?? 'inherit', sources: instructionSources(spec), ...(spec.startBudget !== undefined ? { startBudget: spec.startBudget } : {}) },
+            outcome: 'recorded',
+          }),
+        ),
+      );
+      const wrapperHandle = spawnWrapper(runId, runDir);
 
       const deadline = Date.now() + receiptTimeoutMs;
       let receipt = readReceipt(runDir);
       while (!receipt && Date.now() < deadline) {
-        if (wrapperExited && existsSync(join(runDir, 'exit.json'))) break;
+        if (wrapperHandle.exited() && existsSync(join(runDir, 'exit.json'))) break;
         await sleep(50);
         receipt = readReceipt(runDir);
       }
@@ -575,6 +781,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         { status: 'cancelled', endedAt: iso(clock.now()) },
         traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason, outcome: 'cancelled' }),
       );
+      if (cur) await closeWorkspace(row, 'fail');
       return { run: toView((cur ?? (await getRow(runId)) ?? row) as Rec) };
     },
 

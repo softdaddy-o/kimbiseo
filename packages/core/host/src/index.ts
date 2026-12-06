@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { ContractClient, Logger, Storage } from '@kimbiseo/contracts';
 import {
@@ -76,7 +77,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     dropInDir: join(home, 'plugins'),
     clock,
     logger,
-    optionDefaults: { [storageId]: { dataDir, strictIndexes: config.strictIndexes } },
+    optionDefaults: { [storageId]: { dataDir, strictIndexes: config.strictIndexes }, 'workspace-none': { dir: workDir } },
     resolveFrom: dirname(fileURLToPath(import.meta.url)),
   });
   const { storage } = await registry.openStorage(storageId);
@@ -101,6 +102,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ids,
       logger,
       receiptTimeoutMs: config.receiptTimeoutSec * 1000,
+      workspaces: registry.workspaces,
     });
 
     const transport = (inproc.local as NonNullable<typeof inproc.local>)({ validateResponses: env.KIM_VALIDATE_RESPONSES === '1' });
@@ -121,6 +123,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       providers: () => registry.providers.list(),
       profiles: loaded.profiles as Record<string, Profile>,
       workDir,
+      placement: { machineId: config.machineId ?? hostname().toLowerCase(), machines: loaded.machines },
       clock,
       logger,
       pollIntervalMs: config.pollIntervalMs,

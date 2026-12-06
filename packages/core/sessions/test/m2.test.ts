@@ -1,0 +1,295 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { killTree, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
+import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
+import { sessionsContract } from '@kimbiseo/contracts';
+import { client, createFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createSessions } from '@kimbiseo/sessions';
+
+// Sessions behaviour added in M2: policy outcome, the one schema re-request, adopt step (3), workspaces and the start-context event.
+
+let storage: Storage;
+let dir: string;
+let registry: Awaited<ReturnType<typeof createTestRegistry>>;
+let sessions: ContractClient<typeof sessionsContract>;
+const dirs: string[] = [];
+
+const emptyGuards = { hooks: [], allowTools: [], denyCommands: [], allowModels: [] };
+
+async function setup(extra: Record<string, Provider> = {}) {
+  storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  dir = mkdtempSync(join(tmpdir(), 'kb-m2-'));
+  dirs.push(dir);
+  registry = await createTestRegistry({
+    plugins: [
+      { id: 'cx', package: '@kimbiseo/provider-codex', options: { executable: process.execPath, prefixArgs: [fakeDialectCliPath, 'codex'] } },
+      { id: 'gm', package: '@kimbiseo/provider-gemini', options: { executable: process.execPath, prefixArgs: [fakeDialectCliPath, 'gemini'] } },
+      { id: 'ws-none', package: '@kimbiseo/workspace-none' },
+      { id: 'ws-git', package: '@kimbiseo/workspace-git-worktree' },
+    ],
+  });
+  const fake = createFakeProvider({ id: 'p1' });
+  const all = new Map<string, Provider>([['p1', fake], ...Object.entries(extra)]);
+  for (const id of ['cx', 'gm']) all.set(id, registry.providers.get(id) as Provider);
+  const providers: ProviderLookup = { get: (id) => all.get(id), list: () => [...all.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })) };
+  const mod = await createSessions({
+    storage: storage.namespace('sessions'),
+    providers,
+    runRoot: join(dir, 'runs'),
+    ids: sequentialIds('run'),
+    receiptTimeoutMs: 20_000,
+    workspaces: registry.workspaces,
+  });
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(sessionsContract, mod.handlers);
+  sessions = client(sessionsContract, t);
+}
+
+let n = 0;
+async function reserve(prompt: string, o: { provider?: string; model?: string; spec?: Record<string, unknown>; workspace?: { plugin: string; options?: Record<string, unknown>; project?: string | null } } = {}) {
+  n++;
+  const model = o.model ?? 'test-model';
+  const { run } = await sessions.reserveRun({
+    commandId: `m2c${n}`,
+    runKey: `m2task${n}:1:0`,
+    taskId: `m2task${n}`,
+    taskRev: 1,
+    provider: o.provider ?? 'p1',
+    model,
+    profile: 'worker-small',
+    attempt: 1,
+    spec: { prompt, cwd: join(dir, 'work'), model, profile: 'worker-small', guards: emptyGuards, timeoutSec: 30, runId: 'x', ...(o.spec ?? {}) } as never,
+    ...(o.workspace ? { workspace: { plugin: o.workspace.plugin, options: o.workspace.options ?? {}, project: o.workspace.project ?? null } } : {}),
+  });
+  return run;
+}
+
+async function until(runId: string, pred: (r: RunView) => boolean, ms = 40_000): Promise<RunView> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const { run } = await sessions.refresh({ runId });
+    if (run && pred(run)) return run;
+    if (Date.now() > end) throw new Error(`run ${runId} stuck in ${run?.status}`);
+    await sleep(50);
+  }
+}
+const finished = (r: RunView) => ['ended', 'lost', 'cancelled'].includes(r.status);
+
+async function events(): Promise<TraceEvent[]> {
+  return (await sessions.traceOutbox({ afterSeq: 0, limit: 500 })) as unknown as TraceEvent[];
+}
+const named = async (name: string) => (await events()).filter((e) => e.name === name);
+
+beforeEach(() => setup());
+afterEach(async () => {
+  await storage.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+});
+
+describe('policy: a run that used something its profile forbids', () => {
+  it('ends as policy, raises an alert event, and is not a plain failure', async () => {
+    const run = await reserve('hi', { spec: { guards: { ...emptyGuards, allowModels: ['only-this'] } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.status).toBe('ended');
+    expect(ended.outcome).toBe('policy');
+    expect(ended.result).toMatchObject({ reason: 'policy', retryable: false });
+    const alerts = await named('sessions.run.policy');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({ kind: 'failure', runId: run.id });
+  });
+
+  it('accepts a model that matches the allowed list by alias', async () => {
+    const run = await reserve('hi', { model: 'claude-test-model-1', spec: { guards: { ...emptyGuards, allowModels: ['test-model'] } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    expect((await until(run.id, finished)).outcome).toBe('result');
+  });
+
+  it('reports the size of the run input against the start budget without blocking the run', async () => {
+    const run = await reserve('hi', { spec: { startBudget: 5 } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('result');
+    const e = (await named('sessions.run.ended'))[0];
+    expect(e?.inputs).toMatchObject({ inputTokens: 17, startBudget: 5, overBudget: true });
+  });
+});
+
+describe('structured results: one re-request for a validated provider', () => {
+  const schema = { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } };
+
+  it('re-asks once when the answer is not valid JSON, then takes the valid answer, and adds up the usage', async () => {
+    const run = await reserve('[badjson] give me json', { provider: 'cx', model: 'default', spec: { schema } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('result');
+    expect(ended.result).toMatchObject({ text: '{"ok":true}' });
+    expect(ended.usage).toMatchObject({ input: 400, cachedInput: 2000, output: 40 });
+    expect(await named('sessions.run.revalidated')).toHaveLength(1);
+    expect(existsSync(join(ended.runDir, 'stdout.1.jsonl'))).toBe(true);
+    const doc = JSON.parse(readFileSync(join(ended.runDir, 'result.json'), 'utf8')) as { structured?: unknown };
+    expect(doc.structured).toEqual({ ok: true });
+  });
+
+  it('asks only once: a second bad answer ends the run as invalid, never a third pass', async () => {
+    const run = await reserve('[answer=still not json] give me json', { provider: 'cx', model: 'default', spec: { schema } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('invalid');
+    expect(ended.result).toMatchObject({ detail: expect.stringContaining('after one re-request') });
+    expect(await named('sessions.run.revalidated')).toHaveLength(1);
+    expect(existsSync(join(ended.runDir, 'stdout.2.jsonl'))).toBe(false);
+  });
+
+  it('does not re-ask when the first answer is valid, and a provider that is not validated is never re-asked', async () => {
+    const ok = await reserve('[answer={"ok":true}] go', { provider: 'gm', model: 'default', spec: { schema } });
+    await sessions.start({ commandId: 's1', runId: ok.id });
+    expect((await until(ok.id, finished)).outcome).toBe('result');
+    expect(await named('sessions.run.revalidated')).toHaveLength(0);
+    // p1 declares structuredOutput none: the schema is not its business, the answer is taken as it is.
+    const plain = await reserve('hello', { spec: { schema } });
+    await sessions.start({ commandId: 's2', runId: plain.id });
+    expect((await until(plain.id, finished)).outcome).toBe('result');
+    expect(await named('sessions.run.revalidated')).toHaveLength(0);
+  });
+});
+
+describe('adopt step (3): the wrapper is gone and left no exit file', () => {
+  const stream = (withUsage: boolean) =>
+    [
+      JSON.stringify({ type: 'system', subtype: 'init', model: 'test-model', session_id: 'sx' }),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'recovered answer', session_id: 'sx', ...(withUsage ? { usage: { input_tokens: 3, output_tokens: 2 } } : {}), modelUsage: { 'test-model': {} } }),
+    ].join('\n') + '\n';
+
+  async function killedMidRun(output: string): Promise<RunView> {
+    const run = await reserve('[sleep=60000] long');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started.run.status).toBe('running');
+    killTree(started.run.pid as number);
+    // The child died with the wrapper; what it had written stays in the output file.
+    for (let i = 0; i < 100 && !existsSync(join(started.run.runDir, 'stdout.jsonl')); i++) await sleep(50);
+    await sleep(500);
+    writeFileSync(join(started.run.runDir, 'stdout.jsonl'), output);
+    return until(run.id, finished);
+  }
+
+  it('applies a completed result found in the output instead of re-running the task', async () => {
+    const ended = await killedMidRun(stream(true));
+    expect(ended.status).toBe('ended');
+    expect(ended.outcome).toBe('result');
+    expect(ended.result).toMatchObject({ summary: 'recovered answer' });
+  });
+
+  it('calls the run lost when the output holds no completed turn', async () => {
+    const ended = await killedMidRun(JSON.stringify({ type: 'system', subtype: 'init', model: 'test-model' }) + '\n');
+    expect(ended.status).toBe('lost');
+  });
+});
+
+describe('start refusal', () => {
+  it('marks the run lost, starts nothing, and says why when the provider refuses to build the command', async () => {
+    await storage.close();
+    const refusing: Provider = {
+      ...createFakeProvider({ id: 'refuser' }),
+      command() {
+        throw new Error('refused: --bare reads no hooks');
+      },
+    };
+    await setup({ refuser: refusing });
+    const run = await reserve('hi', { provider: 'refuser' });
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started.ok).toBe(false);
+    expect(started.reason).toMatch(/--bare reads no hooks/);
+    expect(started.run.status).toBe('lost');
+    expect(existsSync(join(started.run.runDir, 'receipt.json'))).toBe(false);
+    expect((await named('sessions.run.lost'))[0]).toMatchObject({ reason: 'command-refused' });
+  });
+});
+
+describe('start context event', () => {
+  it('records name, size and hash of each instruction source, and never the text', async () => {
+    const work = join(dir, 'work');
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, 'rules.md'), 'secret-looking text that must not be recorded');
+    const run = await reserve('hi', { spec: { context: { systemAppend: 'rules.md', mandatoryReads: ['missing.md'] }, startBudget: 1000, role: 'worker' } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    await until(run.id, finished);
+    const ev = (await named('sessions.run.context'))[0];
+    expect(ev).toBeDefined();
+    const inputs = ev?.inputs as { sources: Array<{ name: string; bytes: number | null; hash: string | null }>; startBudget: number };
+    expect(inputs.startBudget).toBe(1000);
+    expect(inputs.sources[0]).toMatchObject({ name: 'rules.md', bytes: 45 });
+    expect(inputs.sources[0]?.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(inputs.sources[1]).toEqual({ name: 'missing.md', bytes: null, hash: null });
+    expect(JSON.stringify(ev)).not.toContain('secret-looking');
+  });
+});
+
+describe('workspaces', () => {
+  it('starts the run in the folder the workspace plugin prepares, and tells the plugin when the run ends', async () => {
+    const folder = join(dir, 'shared');
+    const run = await reserve('hi', { workspace: { plugin: 'ws-none', options: { dir: folder } } });
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const spec = JSON.parse(readFileSync(join(started.run.runDir, 'spec.json'), 'utf8')) as { cwd: string };
+    expect(spec.cwd).toBe(folder);
+    await until(run.id, finished);
+    expect((await named('sessions.workspace.prepared')).length).toBe(1);
+    expect((await named('sessions.workspace.finalized')).length).toBe(1);
+  });
+
+  it('refuses to start in a guessed folder when the workspace plugin is not loaded', async () => {
+    const run = await reserve('hi', { workspace: { plugin: 'nope' } });
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started.ok).toBe(false);
+    expect(started.run.status).toBe('lost');
+    expect((await named('sessions.run.lost'))[0]).toMatchObject({ reason: 'workspace-unavailable' });
+  });
+
+  it('gives each run its own git worktree as the run folder, and leaves it classified as an orphan after the run', async () => {
+    const repo = join(dir, 'repo');
+    mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+    git('init', '-q');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const root = join(dir, 'worktrees');
+    const options = { repo, root };
+    const run = await reserve('hi', { workspace: { plugin: 'ws-git', options } });
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const spec = JSON.parse(readFileSync(join(started.run.runDir, 'spec.json'), 'utf8')) as { cwd: string };
+    expect(spec.cwd).toBe(join(root, run.id));
+    expect(existsSync(join(spec.cwd, 'README.md'))).toBe(true);
+    const ws = await registry.workspaces.open('ws-git', options);
+    expect((await ws?.classify())?.map((c) => c.state)).toEqual(['active']);
+    await until(run.id, finished);
+    // The run is over: the worktree is still there, reported as left over, and nothing deleted it.
+    expect(existsSync(spec.cwd)).toBe(true);
+    expect((await ws?.classify())?.map((c) => c.state)).toEqual(['orphan']);
+  });
+});
+
+describe('no console window opens during a run (Windows)', () => {
+  const ps1 = fileURLToPath(new URL('../../../../tools/win-windows.ps1', import.meta.url));
+  const consoleClasses = new Set(['ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS', 'PseudoConsoleWindow']);
+  const snapshot = (): Array<{ hwnd: string; class: string }> =>
+    JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1, '-Snapshot'], { encoding: 'utf8', windowsHide: true }));
+
+  it.skipIf(process.platform !== 'win32')('detached start with a hidden window shows no console window while the wrapper and the provider run', async () => {
+    const before = new Set(snapshot().map((w) => w.hwnd));
+    const run = await reserve('[sleep=3000] hi');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started.run.status).toBe('running');
+    const seen = new Set<string>();
+    for (let i = 0; i < 4; i++) {
+      for (const w of snapshot()) if (!before.has(w.hwnd) && consoleClasses.has(w.class)) seen.add(`${w.class}:${w.hwnd}`);
+      await sleep(500);
+    }
+    await until(run.id, finished);
+    expect([...seen]).toEqual([]);
+  });
+});
