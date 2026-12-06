@@ -14,7 +14,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 - There are ten milestones, M0 to M9, plus the hardening milestone M10.
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
-- There are three parallel groups. After M0, {M1, M2, M3} run in parallel. After M4, {M5, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel.
+- There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel.
 - Packs ([packs.md](packs.md)): the pack format and `kim pack` come in M4. Assistant-style functions move as packs in the milestone in which the function arrives (M5 to M9).
 - The ledger is never migrated. Work enters through tracker links (core NOD 10). There is no move tool, freeze, tombstone, reverse mapping, delegated number issuing or merged screen.
 - The first slice, built right after the repository exists, is the thinnest end-to-end path: CLI input → a task → one short run through one provider plugin → result recording, completion and tracing. It brings forward parts of M0 to M4, and the rest is stubbed.
@@ -158,6 +158,7 @@ Success definition:
 - The acceptance scenarios for the run and session-lifetime category pass.
 - A git worktree is created for each run and `RunSpec.cwd` is that folder. After the run, `classify` shows leftover worktrees as `orphan` and does not delete them. A profile with `instructions=none` does not carry project instructions (measured).
 - The first-turn input per profile is at or below its `startBudget` (measured per provider). A provider that declares it cannot change a context item drops out of the candidates of profiles that require that item.
+- Hands-on use right after M2: the user handles 5 real small tasks with `kim do`.
 
 Depends on: M0. Parallel: M1, M3.
 
@@ -219,24 +220,40 @@ Depends on: M1, M2, M3.
 
 ### M5. Tracker integration and fast track
 
+M5 has two parts. Part A (build) needs only the ledger contract (M1) and the registry (M0), so it runs in parallel with M4. Part B (switchover and observation) needs the M4 server, dispatcher and CLI.
+
 Goal:
 - Fast-track tasks and issues that the user hands over by chat from an external tracker run to the end in KimBiseo. Any existing system keeps running.
 
+#### Part A. Build (parallel with M4)
+
 Deliverables:
-- An adapter package outside the repository: display names, rollback switches, version-control external signals, a safety-device policy file (`guards`)
-- The `tracker` package (standard interface, link table, chat assignment, push, pull, feedback-loop prevention, conflicts, disconnection, core 4.10), the `tracker` slot zod schema (core 4.12), and a fake tracker plugin contract test
-- A private tracker plugin for a local ledger (in the adapter): chat assignment (`/take`, `/release`, a link mark, core 4.10), a state projection table, comments and answer commands, periodic polling of linked issues. It uses only the core write commands of that system
-- The chat-assignment entrance: before M6, `kim take <id>` and `kim release <id>`; from M6, structured chat commands and the `assign` action of a judgment run (core 4.3)
-- The `tracker.assignments` intent record and the S5 row of the coordinator (core 4.14). The health signal `tracker.sync_lag`
-- The fast-track flow (core 10.2)
-- The minimal hook daemon (core 4.5): `@kimbiseo/hookd` (receiving inside the server) and `@kimbiseo/hook-client` (a thin connection piece), one provider plugin that declares the `hooks` capability (the default is `provider-claude`), the `observe` and `guard` kinds, local decisions with `guards.cache.json`, and the health signal `hookd.fallback`
-- Core extensions (core 4.15): the `policy` slot (the `command` action, called from `hookd` and `sessions`), the project `requireReview` and its policy link, git commit registration as `artifacts.kind=change`. The public pack `git-workflow` with a general merge-gate policy + private values (check commands)
-- First packs (packs.md): a minimal `secretary` (task description template, profile presets), `git-workflow`, and personal values
+- The `tracker` package (standard interface, link table, chat assignment with the intent record `tracker.assignments`, push, pull, feedback-loop prevention, conflicts, disconnection, core 4.10), the `tracker` slot zod schema (core 4.12), and a fake tracker plugin with the tracker contract test bundle (`conformance/tracker`)
+- The `policy` slot contract and its default behavior (core 4.15.4): the engine that asks the plugins and combines the answers (strictest wins, `rewrite` for writes only), the built-in irreversible patterns that block alone when no plugin can decide, the `policy.verdict` and `policy.fallback` events, the zod schema and the contract test bundle (`conformance/policy`)
+- A private adapter package outside the repository: display names, rollback switches, and one private tracker plugin for a local ledger (chat assignment, a link mark, a state projection table, comments and answer commands, periodic polling of linked issues; it uses only the write commands that system exposes). It depends only on the `contracts` package and is tested with a fake ledger of that system
 
 Success definition:
-- Chat assignment is atomic with respect to the linked system: a fault injection that terminates the assignment between the mark, the task and the link is continued by the coordinator or the mark is removed, with zero orphan marks.
+- Chat assignment is atomic with respect to the linked system: a fault injection that stops the assignment after the intent record, after the mark and after the task is created is continued by the next synchronization round, or the mark is removed, with zero orphan marks.
+- Feedback test: with a fake plugin that keeps changing the external state, overwriting stops at 2 times per hour and a `conflict` alert is raised. If the plugin is turned off or fails, tasks keep running, the link becomes `lagging` after 10 minutes, and after recovery one projection catches up.
+- The fake tracker plugin and the private plugin both pass the tracker contract bundle. A plugin that declares `mark` without having it, or `conditionalMark` without `mark`, is refused at load.
+- Without a policy plugin a command that matches a built-in irreversible pattern is denied and every other action passes unchanged. A plugin that fails or times out sends an irreversible action to `ask` and lets other actions pass with only the built-in patterns blocked. A policy plugin passes the policy contract bundle.
+
+Depends on: M0, M1. Parallel: M2, M3, M4.
+
+#### Part B. Switchover and observation (after M4)
+
+Deliverables:
+- The chat-assignment entrance: before M6, `kim take <id>` and `kim release <id>`; from M6, structured chat commands and the `assign` action of a judgment run (core 4.3)
+- The S5 row of the coordinator (core 4.14) on top of the intent record, and the health signal `tracker.sync_lag` (read from `tracker.status`)
+- The fast-track flow (core 10.2)
+- The minimal hook daemon (core 4.5): `@kimbiseo/hookd` (receiving inside the server) and `@kimbiseo/hook-client` (a thin connection piece), one provider plugin that declares the `hooks` capability (the default is `provider-claude`), the `observe` and `guard` kinds, local decisions with `guards.cache.json`, and the health signal `hookd.fallback`
+- Core extensions (core 4.15): the call sites of the `policy` slot (`hookd` and `sessions` for the `command` action), the project `requireReview` and its policy link, git commit registration as `artifacts.kind=change`. The public pack `git-workflow` with a general merge-gate policy + private values (check commands)
+- First packs (packs.md): a minimal `secretary` (task description template, profile presets), `git-workflow`, and personal values
+- The adapter's safety-device policy file (`guards`) and version-control external signals; the filter on the other ledger's side
+
+Success definition:
 - Zero double executions: no linked task has a live session in the linked system and a KimBiseo run at the same time. This holds in the fault-injection test and in real operation.
-- Feedback test: with a fake plugin that keeps changing the external state, overwriting stops at 2 times per hour and a `conflict` alert is raised. If the plugin is turned off, tasks keep running and `tracker.sync_lag` turns yellow or red. After recovery, one projection catches up.
+- With the tracker plugin turned off, `tracker.sync_lag` turns yellow or red.
 - For 3 days, 10 fast-track tasks and 10 issues handed over by chat finish in KimBiseo with zero manual ledger edits. The state and comments on the tracker side match the projection.
 - Request → run start p50 ≤ 30 seconds.
 - Every run has a usage row.
@@ -247,7 +264,7 @@ Success definition:
 - The tests for the filter on the other ledger's side (it excludes linked issues from its assignment paths) pass.
 - A merge command without a review `approve` is blocked by the policy plugin and a `policy` event is left. An `ask` decision during a run ends that run as one V9 question, and after the answer the next run passes the same command. If the policy plugin is turned off or raises an error, only built-in irreversible patterns are blocked.
 
-Depends on: M4. Parallel: M7, M8. Followed by: M6, M9.
+Depends on: M4, and part A. Parallel: M7, M8. Followed by: M6, M9.
 
 ### M6. Wait engine, judgment, notification and chat
 
