@@ -188,6 +188,7 @@ Goal:
 Deliverables:
 - `dispatcher`: run transitions, rounds, the judgment-batch skeleton, periodic jobs (`schedules`)
 - `apps/server`: the module host (not a web server). It owns Storage, one local socket is the only write entrance, reattaches runs at start, outputs metrics, and is supervised by a hidden scheduled task
+- CLI async contract (core 4.1): asynchronous `kim do` that prints the task id at once, `kim do --wait` (blocks until `done`, `held` or a question; non-zero exit unless `done`), `kim show` and `kim status`, `kim events --follow [--task] [--after] [--json]` (resumable event stream over the local socket, SSE over `http`), and `--json` output on every command
 - `apps/cli`: the default entrance to everything (tasks, answering questions, hold, close, trace, health, backup). A local retry queue while the server is down
 - Real use of the `socket` transport plugin (`kim` ↔ host, two hosts) and the switch from the M0 TCP loopback to named pipes (Windows) and Unix sockets (core 4.13); saga steps S1 to S8 and the coordinator (core 4.14); the health signal `saga.inconsistency_age`; the `dispatcher` as a thin policy that only composes contracts
 - Dispatcher decision events (candidates, selection, skip reasons), `kim trace --task|--run`
@@ -199,7 +200,7 @@ Deliverables:
 - Five context signals (`context.*`, core 4.9)
 
 Success definition:
-- With a fake provider, V1→V4→V5→V14→done runs with `kim` commands alone (HTTP off).
+- With a fake provider, V1→V4→V5→V14→done runs with `kim` commands alone (HTTP off). `kim do` returns the task id at once, `--wait` exits non-zero unless `done`, and `kim events --follow --after <seq>` resumes the stream without gaps or duplicates.
 - Running a round twice on the same input writes nothing the second time.
 - Round p95 ≤ 2 seconds (with 5,000 tasks loaded).
 - After a fault injection, the next round continues by itself.
@@ -256,6 +257,7 @@ Goal:
 Deliverables:
 - The full wait engine (core 5.2), judgment batches and the daily cap
 - The `notify` package (events → channels), the `channel` slot zod schema (core 4.12), the default `channel-webhook` (`send-only`) and the default `channel-telegram` (`conversation`; chat ids and so on are user values)
+- `kim do --notify <channel-id>`: a per-task notification channel (completion, question, failure) chosen from the channels registered in `channels/*.json`, webhooks included. The CLI takes no arbitrary callback URL
 - The chat entrance `kim chat` (entries without a task go to `inbox`, entries on a task go to `thread`), turning entries from channel plugins into events, the supervisor judgment run (`health.level_changed` → judgment → improvement task `create`), and the health signal `ledger.inbox_age`
 - Core extensions (core 4.15): the `Channel` interface (capability `mode` `send-only` and `conversation`, inbound entries, sending replies, button answers), project `onDone` and `onResult` follow-up tasks, the `secrets` slot with `secrets-env`, and an adapter secret resolver
 - Packs (packs.md): the full `secretary` (judgment prompts, notification rules), `supervisor`, `reports`, `roadmap`, `instruction-care` (instruction review, dreaming), `knowledge-harvest`, `usage-collectors`, and the bundle pack `secretary-kit`
