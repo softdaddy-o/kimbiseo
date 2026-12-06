@@ -11,6 +11,7 @@
     { "id": "remote-db", "package": "@kimbiseo/storage-remote" },
     { "id": "inproc", "package": "@kimbiseo/transport-inproc" },
     { "id": "stdio", "package": "@kimbiseo/transport-stdio" },
-    { "id": "socket", "package": "@kimbiseo/transport-socket" }
+    { "id": "socket", "package": "@kimbiseo/transport-socket" },
+    { "id": "resource-process", "package": "@kimbiseo/resource-process" }
   ]
 }

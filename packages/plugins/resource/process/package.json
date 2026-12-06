@@ -1,0 +1,30 @@
+{
+  "name": "@kimbiseo/resource-process",
+  "version": "0.0.0",
+  "description": "Resource plugin: a resource is a process that is up or not (existence only)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "resource",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}
