@@ -22,8 +22,10 @@ export function expandGlob(root: string, pattern: string): string[] {
 export const ScheduleDefSchema = z
   .object({
     id: z.string().min(1),
-    /** A fixed interval: a whole number and `s`, `m`, `h` or `d`. Cron expressions are not supported yet. */
-    every: z.string().regex(/^\d+[smhd]$/, 'use a whole number and s, m, h or d, for example 15m'),
+    /** A fixed interval: a whole number and `s`, `m`, `h` or `d`. */
+    every: z.string().regex(/^\d+[smhd]$/, 'use a whole number and s, m, h or d, for example 15m').optional(),
+    /** A standard five-field cron expression (minute hour day-of-month month day-of-week) in the local time of the server. Use this or `every`. */
+    cron: z.string().min(1).optional(),
     /** `skip`: a missed slot is not run later (only the slot of now). `catchup-one`: one run for however many slots were missed. */
     missedPolicy: z.enum(['skip', 'catchup-one']).default('skip'),
     enabled: z.boolean().default(true),
@@ -37,7 +39,8 @@ export const ScheduleDefSchema = z
       })
       .strict(),
   })
-  .strict();
+  .strict()
+  .refine((d) => (d.every === undefined) !== (d.cron === undefined), { message: 'give exactly one of every and cron', path: ['every'] });
 export type ScheduleDef = z.infer<typeof ScheduleDefSchema>;
 
 export function everyMs(every: string): number {

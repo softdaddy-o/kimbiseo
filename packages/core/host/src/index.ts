@@ -156,7 +156,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       clock,
       logger,
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
-      schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, everyMs: everyMs(sc.every), missedPolicy: sc.missedPolicy, template: sc.template })),
+      schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
       pollIntervalMs: config.pollIntervalMs,
       afterTick: async () => void (await holder.pull()),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),

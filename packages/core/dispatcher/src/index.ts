@@ -5,7 +5,8 @@ import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, token
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 import { classify, due } from './reconcile.js';
-import { planSchedule } from './schedules.js';
+import { parseCron, planCron, planSchedule } from './schedules.js';
+import type { CronExpr } from './schedules.js';
 import type { ScheduleSpec } from './schedules.js';
 import type { Inconsistency } from './reconcile.js';
 
@@ -519,13 +520,36 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   // ---- periodic jobs ------------------------------------------------------------------------------------------------------
 
   /** Creates the task of every schedule whose slot has come. The commandId names the slot, so a repeat creates nothing. */
+  const cronCache = new Map<string, CronExpr>();
+  const cronReported = new Set<string>();
+  const cronScanned = new Map<string, number>();
   async function runSchedules(): Promise<number> {
     const specs = opts.schedules?.() ?? [];
     let fired = 0;
     for (const spec of specs) {
       const nowMs = clock.now().getTime();
       const row = await opts.storage.transaction((tx) => tx.get('schedule_state', spec.key));
-      const plan = planSchedule(spec, row ? Number(row.lastSlot) : null, nowMs);
+      const last = row ? Number(row.lastSlot) : null;
+      let plan;
+      if (spec.cron !== undefined) {
+        let expr = cronCache.get(spec.cron);
+        if (!expr) {
+          try {
+            expr = parseCron(spec.cron);
+          } catch (e) {
+            if (!cronReported.has(spec.key)) {
+              cronReported.add(spec.key);
+              opts.logger?.warn('schedule has an invalid cron expression and is not run', { event: 'dispatcher.schedule.invalid', schedule: spec.key, error: (e as Error).message });
+            }
+            continue;
+          }
+          cronCache.set(spec.cron, expr);
+        }
+        plan = planCron(expr, spec.missedPolicy, last, nowMs, cronScanned.get(spec.key) ?? null);
+        cronScanned.set(spec.key, Math.floor(nowMs / 60_000));
+      } else {
+        plan = planSchedule({ everyMs: spec.everyMs as number, missedPolicy: spec.missedPolicy }, last, nowMs);
+      }
       if (plan.action === 'none') continue;
       if (plan.action === 'fire') {
         const created = await ledger.create({
