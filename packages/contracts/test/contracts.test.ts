@@ -89,4 +89,19 @@ describe('finding a process by its command line', () => {
       killTree(child.pid as number);
     }
   });
+
+  it('matches a path that contains a space, and still refuses a longer path that starts the same', async () => {
+    const { spawn } = await import('node:child_process');
+    const { findNodeProcessesByCommandLine, killTree } = await import('@kimbiseo/contracts');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', '--', 'kb dir/run-1000'], { stdio: 'ignore', windowsHide: true });
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      const hit = await findNodeProcessesByCommandLine('kb dir/run-1000');
+      if (hit === null) return; // the process list is not readable here
+      expect(hit.map((p) => p.pid)).toContain(child.pid);
+      expect(await findNodeProcessesByCommandLine('kb dir/run-100')).toEqual([]);
+    } finally {
+      killTree(child.pid as number);
+    }
+  });
 });

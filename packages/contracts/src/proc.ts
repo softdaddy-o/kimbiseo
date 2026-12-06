@@ -97,7 +97,7 @@ export async function findNodeProcessesByCommandLine(needle: string): Promise<Fo
         return { pid: Number(pid), startedAt: Number.isFinite(t) ? t : null };
       });
   }
-  const r = await run('ps', ['-eo', 'pid=,args=']);
+  const r = await run('ps', ['-wweo', 'pid=,args=']);
   if (!r.ok) return null;
   const out: FoundProcess[] = [];
   for (const line of r.stdout.split('\n')) {

@@ -129,6 +129,26 @@ describe('policy checks on a parsed run', () => {
   });
 });
 
+describe('a hook guard and a run that did not finish normally', () => {
+  const hookGuard = { ...emptyGuards, hooks: ['deny-rm'] };
+  it('is an ordinary retryable failure when the run hits a rate limit or crashes, because no hook report is expected then', async () => {
+    for (const marker of ['[rate]', '[crash]']) {
+      const run = await reserve(marker + ' go', { spec: { guards: hookGuard } });
+      await sessions.start({ commandId: 's' + marker, runId: run.id });
+      const ended = await until(run.id, finished);
+      expect(ended.outcome, marker).toBe('fail');
+    }
+  });
+
+  it('is policy when the run succeeded but no hook report came with it', async () => {
+    const run = await reserve('hi', { spec: { guards: hookGuard } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('policy');
+    expect(ended.result).toMatchObject({ detail: expect.stringContaining('guard hooks did not run') });
+  });
+});
+
 describe('a forbidden model that ran in a failed run', () => {
   it('ends as policy, not as a retryable failure', async () => {
     const run = await reserve('[fail][model=forbidden-pro] go', { provider: 'gm', model: 'fake-model', spec: { guards: { ...emptyGuards, allowModels: ['fake-model'] } } });
@@ -172,6 +192,14 @@ describe('structured results: one re-request for a validated provider', () => {
     expect(ended.outcome).toBe('result');
     expect(ended.modelsUsed).toEqual(['fake-model']);
     expect(JSON.parse(readFileSync(join(ended.runDir, 'revalidated'), 'utf8')).modelsUsed).toEqual(['fake-model']);
+  });
+
+  it('lists the models of both passes when they differ, and judges them together', async () => {
+    const run = await reserve('[badjson][model=fake-first] give me json', { provider: 'gm', model: 'fake-model', spec: { schema, guards: { ...emptyGuards, allowModels: ['fake'] } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('result');
+    expect([...(ended.modelsUsed ?? [])].sort()).toEqual(['fake-first', 'fake-model']);
   });
 
   it('asks only once: a second bad answer ends the run as invalid, never a third pass', async () => {

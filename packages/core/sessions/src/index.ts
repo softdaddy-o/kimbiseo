@@ -178,11 +178,16 @@ function instructionSources(spec: RunSpec): Array<{ name: string; bytes: number 
   });
 }
 
-/** What the guards say about a finished run, or null when it complies. */
-export function policyViolation(spec: RunSpec, parsed: ParsedRun): string | null {
+/** A model outside the allowed list that was seen running. This is an observed violation, so it counts even when the run then failed. */
+export function modelViolation(spec: RunSpec, parsed: ParsedRun): string | null {
   const g = spec.guards;
   const bad = parsed.modelsUsed.filter((m) => !modelAllowed(m, g.allowModels));
-  if (g.allowModels.length && bad.length) return `a model outside the allowed list ran: ${bad.join(', ')}`;
+  return g.allowModels.length && bad.length ? `a model outside the allowed list ran: ${bad.join(', ')}` : null;
+}
+
+/** A hook guard that cannot be shown to have held. Only meaningful for a run that finished normally: a crashed run reports nothing. */
+export function hookViolation(spec: RunSpec, parsed: ParsedRun): string | null {
+  const g = spec.guards;
   if (g.hooks.length) {
     // No report of what was loaded counts as a violation: the guard cannot be shown to have held.
     const loaded = parsed.loaded?.hooks ?? [];
@@ -190,6 +195,11 @@ export function policyViolation(spec: RunSpec, parsed: ParsedRun): string | null
     if (missing.length) return `guard hooks did not run: ${missing.join(', ')}`;
   }
   return null;
+}
+
+/** What the guards say about a run that finished normally, or null when it complies. */
+export function policyViolation(spec: RunSpec, parsed: ParsedRun): string | null {
+  return modelViolation(spec, parsed) ?? hookViolation(spec, parsed);
 }
 
 export async function createSessions(opts: SessionsOptions): Promise<{ handlers: Handlers<typeof sessionsContract> }> {
@@ -367,7 +377,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const firstPass = readJson<{ usage?: { input: number; cachedInput: number; output: number; costUsd?: number }; modelsUsed?: string[] }>(revalidatedFile);
     // The models of both passes count, so the stored list and the guard check cover the whole run.
     if (parsed && firstPass?.modelsUsed?.length) parsed.modelsUsed = [...new Set([...firstPass.modelsUsed, ...parsed.modelsUsed])];
-    const violation = parsed && !parseError ? policyViolation(spec, parsed) : null;
+    const modelBad = parsed && !parseError ? modelViolation(spec, parsed) : null;
+    const hookBad = parsed && !parseError ? hookViolation(spec, parsed) : null;
 
     let outcome: RunView['outcome'];
     let result: Rec;
@@ -380,10 +391,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else if (parseError || !parsed) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: parseError ?? 'no parsed output' };
-    } else if (violation) {
+    } else if (modelBad) {
       // A forbidden model that ran is a policy outcome even when the run then failed: it must not be retried as a plain failure.
       outcome = 'policy';
-      result = { reason: 'policy', retryable: false, detail: violation };
+      result = { reason: 'policy', retryable: false, detail: modelBad };
     } else if (parsed.error || exit.code !== 0) {
       const cls = provider!.classifyError(parsed, exit.code ?? -1);
       outcome = 'fail';
@@ -393,6 +404,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         retryable: reason !== 'auth' && reason !== 'tool',
         detail: parsed.error?.message ?? (stderr.trim().split(/\r?\n/).pop() || `exit code ${exit.code}`),
       };
+    } else if (hookBad) {
+      outcome = 'policy';
+      result = { reason: 'policy', retryable: false, detail: hookBad };
     } else if (schemaProblems) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: `the answer does not match the required schema after one re-request: ${schemaProblems.join('; ')}` };
