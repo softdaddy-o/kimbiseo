@@ -4,6 +4,7 @@ import { ConfigError, StorageLockedError, sleep } from '@kimbiseo/contracts';
 import type { TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
+import { registerOps } from './ext.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
@@ -533,6 +534,8 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         process.exitCode = reportFailure(io, e);
       }
     });
+
+  registerOps(program, io, { reportFailure, emit });
 
   await program.parseAsync(argv, { from: 'user' });
 }
