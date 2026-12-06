@@ -135,6 +135,55 @@
       ]
     },
     {
+      "row": "D6", "name": "a stale value before its reset time is a lower bound: over the ceiling it still refuses",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 100, "resetAt": "2030-01-01T04:00:00Z" } },
+        { "advance": 901 },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": false, "reasonCode": "budget-exhausted", "retryAt": "2030-01-01T04:00:00.000Z" } }
+      ]
+    },
+    {
+      "row": "D6", "name": "a stale value before its reset time that leaves room permits, marked unmeasured",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 40, "resetAt": "2030-01-01T04:00:00Z" } },
+        { "advance": 901 },
+        { "reserve": { "estimate": 500 }, "expect": { "allow": true, "reasonCode": "unmeasured" } },
+        { "reserve": { "estimate": 500 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } }
+      ]
+    },
+    {
+      "row": "D6", "name": "a stale value stops limiting once the reset time passes",
+      "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 100, "resetAt": "2030-01-01T01:00:00Z" } },
+        { "advance": 3601 },
+        { "reserve": { "estimate": 10 }, "expect": { "allow": true, "reasonCode": "unmeasured" } }
+      ]
+    },
+    {
+      "row": "D5", "name": "a permit past its reservation end is not replayed under the same command id",
+      "accounts": [{ "id": "a", "provider": "p", "staleAfterSec": 100000, "reservationTtlSec": 60, "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 0 } },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": true } },
+        { "advance": 61 },
+        { "reserve": { "key": "k2", "estimate": 800 }, "expect": { "allow": true } },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": false, "reasonCode": "budget-exhausted" } }
+      ]
+    },
+    {
+      "row": "D5", "name": "a permit whose reservation is still held is replayed as it was",
+      "accounts": [{ "id": "a", "provider": "p", "staleAfterSec": 100000, "reservationTtlSec": 60, "windows": { "5h": { "capacityTokens": 1000 } } }],
+      "steps": [
+        { "observe": { "account": "a", "kind": "5h", "usedPct": 0 } },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": true } },
+        { "reserve": { "key": "k1", "estimate": 800 }, "expect": { "allow": true } },
+        { "reserve": { "key": "k2", "estimate": 800 }, "expect": { "allow": false } }
+      ]
+    },
+    {
       "row": "D6", "name": "a measurement past its reset time is not used",
       "accounts": [{ "id": "a", "provider": "p", "windows": { "5h": { "capacityTokens": 1000 } } }],
       "steps": [

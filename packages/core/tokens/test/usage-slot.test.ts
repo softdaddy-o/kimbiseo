@@ -195,3 +195,37 @@ describe('the usage slot: reserve reads, and an unreadable window stays unmeasur
     expect(Date.now() - started).toBeLessThan(5000);
   });
 });
+
+describe('the usage slot: a value the reader returns is checked', () => {
+  const bads: Array<[string, Record<string, unknown>]> = [
+    ['a time that is not a time', { at: 'not-a-time' }],
+    ['a percent below 0', { usedPct: -50 }],
+    ['a percent that is a string', { usedPct: 'x' }],
+    ['a percent above 100', { usedPct: 150 }],
+    ['a reset time that is not a time', { resetAt: 'soon' }],
+    ['a kind the plugin does not declare', { kind: 'monthly' }],
+  ];
+  for (const [name, patch] of bads) {
+    it(`treats ${name} as that plugin's error: it is traced and skipped, nothing is stored`, async () => {
+      const s = script();
+      const { c } = await boot([acct('a1')], { 'usage-default': { script: s } });
+      s.readings = [{ ...reading('src', 10, 0), ...patch } as UsageReading];
+      const r = await c.refresh({ account: 'a1' });
+      expect(r).toMatchObject({ ok: false, reason: 'failed', applied: 0 });
+      expect((await c.status({}))[0]?.windows[0]).toMatchObject({ state: 'none' });
+      // The reservation does not throw and does not take the bad value as a measurement.
+      expect(await c.reserve({ commandId: 'r1', runKey: 'k', taskId: 't', provider: 'p', tier: 'small', estimate: 10 })).toMatchObject({ allow: true, reasonCode: 'unmeasured' });
+      const trace = await c.traceOutbox({ afterSeq: 0, limit: 50 });
+      expect(trace.some((e) => e.name === 'tokens.usage.read_failed' && e.reason === 'invalid-reading')).toBe(true);
+    });
+  }
+
+  it('asks the next reader when the first one answers with a bad value', async () => {
+    const bad = script();
+    const good = script();
+    const { c } = await boot([acct('a1')], { 'usage-a': { script: bad }, 'usage-b': { script: good } });
+    bad.readings = [{ ...reading('src', 10, 0), usedPct: -1 }];
+    good.readings = [reading('src2', 30, 0)];
+    expect(await c.refresh({ account: 'a1' })).toMatchObject({ ok: true, reader: 'usage-b', applied: 1 });
+  });
+});

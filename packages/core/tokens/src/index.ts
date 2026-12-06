@@ -1,5 +1,5 @@
-import { ADOPT_UNVERSIONED, AccountConfig, SCHEMA_VERSIONS, ensureSchema, evaluateModelPermission, tokensContract as tokensContractDef, usageCandidates } from '@kimbiseo/contracts';
-import type { Clock, CollectionSchema, DbMigration, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx, UsageLookup, UsageReading } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, AccountConfig, SCHEMA_VERSIONS, ensureSchema, evaluateModelPermission, tokensContract as tokensContractDef, usageCandidates, UsageReading } from '@kimbiseo/contracts';
+import type { Clock, CollectionSchema, DbMigration, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx, UsageLookup } from '@kimbiseo/contracts';
 import { createOutbox, iso, newId, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { AccountStatus, UsageRow, tokensContract } from '@kimbiseo/contracts';
 import { chooseAccount, effectiveWindow, evaluateAccount, mergeVerdict } from './decision.js';
@@ -128,6 +128,20 @@ const windowId = (account: string, kind: string, source: string): string => `${a
 /** Normalizes any parseable time to the stored form (`Z`, milliseconds). */
 const norm = (s: string): string => new Date(s).toISOString();
 
+/** Why a reader's answer is not usable, or null when every reading is valid. `kinds` are the windows its manifest declares. */
+function invalidReading(readings: unknown, kinds: readonly string[]): string | null {
+  if (!Array.isArray(readings)) return 'the answer is not a list';
+  for (const [i, raw] of readings.entries()) {
+    const p = UsageReading.safeParse(raw);
+    if (!p.success) return `reading ${i}: ${p.error.issues[0]?.path.join('.') || 'value'} is not valid`;
+    const r = p.data;
+    if (Number.isNaN(Date.parse(r.at))) return `reading ${i}: at is not a time`;
+    if (r.resetAt !== null && Number.isNaN(Date.parse(r.resetAt))) return `reading ${i}: resetAt is not a time`;
+    if (kinds.length > 0 && !kinds.includes(r.kind)) return `reading ${i}: kind is not one the plugin declares`;
+  }
+  return null;
+}
+
 const DEFAULT_ACCOUNT = 'default';
 const DEFAULT_TTL_SEC = 3600;
 
@@ -207,14 +221,33 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
       } finally {
         if (timer) clearTimeout(timer);
       }
-      if (!Array.isArray(readings) || readings.length === 0) continue;
+      if (Array.isArray(readings) && readings.length === 0) continue;
+      // A value the reader returns is checked like any input: a bad one is that plugin's error, not "cannot measure".
+      const bad = invalidReading(readings, catalog.find((c) => c.id === id)?.windows ?? []);
+      if (bad !== null) {
+        failed = true;
+        await storage.transaction((tx) =>
+          outbox.record(tx, { component: 'tokens', kind: 'failure', name: 'tokens.usage.read_failed', actor: 'tokens', reason: 'invalid-reading', inputs: { account: account.id, reader: id }, outcome: 'skipped', error: { class: 'usage-invalid', message: bad.slice(0, 200) } }),
+        );
+        continue;
+      }
       let applied = 0;
       await storage.transaction(async (tx) => {
-        for (const r of readings) if ((await applyReading(tx, account, { kind: r.kind, usedPct: r.usedPct, resetAt: r.resetAt, source: r.source, at: r.at })) === 'applied') applied++;
+        for (const r of readings as UsageReading[]) if ((await applyReading(tx, account, { kind: r.kind, usedPct: r.usedPct, resetAt: r.resetAt, source: r.source, at: r.at })) === 'applied') applied++;
       });
       return { reader: id, read: readings.length, applied, reason: 'ok' };
     }
     return { reader: null, read: 0, applied: 0, reason: failed ? 'failed' : 'empty' };
+  }
+
+  /** A remembered permit answers a replay only while its reservation is still held; after the end the command is decided again. */
+  async function replayable(tx: Tx, prev: Rec | null, now: Date): Promise<unknown> {
+    if (!prev) return undefined;
+    const result = prev.result as { reservationId?: string | null };
+    if (!result.reservationId) return undefined;
+    const r = await tx.get('reservations', result.reservationId);
+    if (!r || r.state !== 'held' || (r.expiresAt !== null && Date.parse(r.expiresAt as string) <= now.getTime())) return undefined;
+    return prev.result;
   }
 
   const heldOf = (rows: Rec[], account: string, now: number): number =>
@@ -222,7 +255,7 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
 
   const handlers: Handlers<typeof tokensContract> = {
     async reserve(req) {
-      const replay = await storage.transaction(async (tx) => (await tx.get('commands', req.commandId))?.result);
+      const replay = await storage.transaction(async (tx) => replayable(tx, await tx.get('commands', req.commandId), clock.now()));
       if (replay) return replay as never;
 
       const provider = req.provider;
@@ -242,14 +275,18 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
       }
 
       return storage.transaction(async (tx) => {
-        const prev = await tx.get('commands', req.commandId);
-        if (prev) return prev.result as never;
         const now = clock.now();
+        const prev = await tx.get('commands', req.commandId);
+        const again = await replayable(tx, prev, now);
+        if (again) return again as never;
         const at = iso(now);
         const base = { runKey: req.runKey, provider: req.provider, tier: req.tier, estimate: req.estimate };
         const finish = async (result: { allow: boolean; account: string | null; reservationId: string | null; reasonCode: string; retryAt: string | null }, name: 'tokens.reserve.allowed' | 'tokens.reserve.denied' | 'tokens.reserve.unmeasured', inputs: Record<string, unknown>) => {
           // Only a permit is remembered for replay. A refusal is decided again, because the budget moves with time.
-          if (result.allow) await tx.insert('commands', { id: req.commandId, result, at });
+          if (result.allow) {
+            if (prev) await tx.update('commands', req.commandId, { result, at });
+            else await tx.insert('commands', { id: req.commandId, result, at });
+          }
           await outbox.record(tx, {
             component: 'tokens',
             kind: 'decision',
@@ -417,6 +454,7 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
         for (const a of accounts.filter((x) => !account || x.id === account)) {
           const rows = (await tx.find('windows', { where: { account: a.id }, limit: 1000 })).map(windowRow);
           const heldTokens = heldOf(held, a.id, now.getTime());
+          const used = await tx.find('usage', { where: { account: a.id }, limit: 5000 });
           const kinds = [...new Set([...Object.keys(a.windows), ...rows.map((r) => r.kind)])];
           out.push({
             account: a.id,
@@ -427,6 +465,8 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
               const eff = effectiveWindow(rows.filter((r) => r.kind === kind), now, a.staleAfterSec);
               const capacity = a.windows[kind]?.capacityTokens;
               const heldPct = capacity ? (heldTokens / capacity) * 100 : 0;
+              // Tokens recorded after the measurement are not in it yet, so they count here as in the decision.
+              const sincePct = capacity && eff.state === 'measured' ? (used.filter((u) => Date.parse(u.at as string) > Date.parse(eff.row.observedAt)).reduce((n, u) => n + (u.input as number) + (u.output as number), 0) / capacity) * 100 : 0;
               const shown = eff.state === 'none' ? null : eff.row;
               return {
                 kind,
@@ -436,7 +476,7 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
                 source: shown?.source ?? null,
                 observedAt: shown?.observedAt ?? null,
                 heldPct,
-                headroomPct: eff.state === 'measured' ? Math.max(0, a.ceilingPct - eff.row.usedPct - heldPct) : null,
+                headroomPct: eff.state === 'measured' ? Math.max(0, a.ceilingPct - eff.row.usedPct - heldPct - sincePct) : null,
               };
             }),
           });

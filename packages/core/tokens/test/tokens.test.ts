@@ -105,3 +105,13 @@ describe('tokens: replaying a reserve command', () => {
     expect(await storage.namespace('tokens').transaction((tx) => tx.find('reservations', {}))).toHaveLength(1);
   });
 });
+
+describe('tokens: status', () => {
+  it('counts the tokens recorded after the measurement in the headroom, as the decision does', async () => {
+    const { c } = await boot();
+    await c.observe({ account: 'main', kind: '5h', usedPct: 10, resetAt: '2030-01-01T04:00:00Z', source: 'm', at: '2029-12-31T23:59:30Z' });
+    expect((await c.status({}))[0]?.windows[0]).toMatchObject({ state: 'measured', headroomPct: 90 });
+    await c.record({ commandId: 'a', runId: 'r1', provider: 'p', model: 'm', account: 'main', usage: { input: 60, cachedInput: 0, output: 40 } });
+    expect((await c.status({}))[0]?.windows[0]).toMatchObject({ headroomPct: 80 });
+  });
+});

@@ -31,8 +31,8 @@ export const ReserveRes = z.object({
 /** The state of one window of one account, as the decision sees it. */
 export const WindowStatus = z.object({
   kind: z.string(),
-  /** `measured`: a usable value. `stale`: the newest value is too old. `reset`: its window has reset. `none`: never measured. */
-  state: z.enum(['measured', 'stale', 'reset', 'none']),
+  /** `measured`: a usable value. `bound`: too old, but its reset time is ahead, so it serves as a lower bound. `stale`: too old, no reset time. `reset`: its window has reset. `none`: never measured. */
+  state: z.enum(['measured', 'bound', 'stale', 'reset', 'none']),
   usedPct: z.number().nullable(),
   resetAt: z.string().nullable(),
   source: z.string().nullable(),

@@ -13,13 +13,16 @@ export interface WindowRow {
   observedAt: string;
 }
 
-export type Effective = { state: 'measured'; row: WindowRow } | { state: 'stale' | 'reset'; row: WindowRow } | { state: 'none' };
+export type Effective = { state: 'measured' | 'bound' | 'stale' | 'reset'; row: WindowRow } | { state: 'none' };
 
 const ms = (s: string): number => Date.parse(s);
 
 /**
  * The value the decision uses for one (account, kind): the newest row that is neither stale nor past its reset
- * time; on a tie the larger `usedPct`. When no row is usable the state says why (`none`, `stale` or `reset`).
+ * time; on a tie the larger `usedPct`. When no row is usable the state says why:
+ * - `bound`: every row is stale but at least one has a reset time still ahead. Usage only grows inside a window, so the
+ *   largest such value is a lower bound of the real one and the decision may use it conservatively;
+ * - `reset`: the newest row is past its reset time; `stale`: stale and no reset time to tell; `none`: no row.
  */
 export function effectiveWindow(rows: readonly WindowRow[], now: Date, staleAfterSec: number): Effective {
   if (rows.length === 0) return { state: 'none' };
@@ -27,6 +30,8 @@ export function effectiveWindow(rows: readonly WindowRow[], now: Date, staleAfte
   const usable = rows.filter((r) => t - ms(r.observedAt) <= staleAfterSec * 1000 && (r.resetAt === null || ms(r.resetAt) > t));
   const order = (a: WindowRow, b: WindowRow): number => ms(b.observedAt) - ms(a.observedAt) || b.usedPct - a.usedPct;
   if (usable.length > 0) return { state: 'measured', row: [...usable].sort(order)[0] as WindowRow };
+  const ahead = rows.filter((r) => r.resetAt !== null && ms(r.resetAt) > t);
+  if (ahead.length > 0) return { state: 'bound', row: [...ahead].sort((a, b) => b.usedPct - a.usedPct || ms(b.observedAt) - ms(a.observedAt))[0] as WindowRow };
   const newest = [...rows].sort(order)[0] as WindowRow;
   return { state: newest.resetAt !== null && ms(newest.resetAt) <= t ? 'reset' : 'stale', row: newest };
 }
@@ -59,7 +64,7 @@ export interface WindowVerdict {
   kind: string;
   state: Effective['state'];
   usedPct: number | null;
-  /** The window as a percent after this reservation. Null when not measured. */
+  /** The window as a percent after this reservation (a lower bound for `bound`). Null when there is no value to use. */
   projectedPct: number | null;
   /** `ceilingPct` minus the projection, never below 0. Null when not measured. */
   headroomPct: number | null;
@@ -90,15 +95,16 @@ export function evaluateAccount(i: AccountInput): AccountVerdict {
       i.now,
       i.cfg.staleAfterSec,
     );
-    if (eff.state !== 'measured') return { kind, state: eff.state, usedPct: null, projectedPct: null, headroomPct: null, permit: true, retryAt: null };
+    if (eff.state !== 'measured' && eff.state !== 'bound') return { kind, state: eff.state, usedPct: null, projectedPct: null, headroomPct: null, permit: true, retryAt: null };
     const projected = eff.row.usedPct + pct(i.heldTokens + i.recordedSince(eff.row.observedAt) + i.estimate, capacity);
     const permit = projected <= i.cfg.ceilingPct;
     return {
       kind,
-      state: 'measured',
+      state: eff.state,
       usedPct: eff.row.usedPct,
       projectedPct: projected,
-      headroomPct: Math.max(0, i.cfg.ceilingPct - projected),
+      // A lower bound says nothing about the room left, so a bound never ranks as a measured account.
+      headroomPct: eff.state === 'bound' ? null : Math.max(0, i.cfg.ceilingPct - projected),
       permit,
       retryAt: permit ? null : eff.row.resetAt,
     };

@@ -67,8 +67,9 @@ describe('the decision table (core 4.15.16)', () => {
         if (s.reserve) {
           const q = s.reserve;
           const res = await c.reserve({
-            commandId: `cmd${++n}`,
-            runKey: `key${n}`,
+            // A step with a key keeps one command id, so a repeated key is a replay of the same command.
+            commandId: q.key ? `cmd-${q.key}` : `cmd${++n}`,
+            runKey: q.key ? `key-${q.key}` : `key${n}`,
             taskId: q.taskId ?? null,
             provider: q.provider ?? 'p',
             tier: 'small',
@@ -102,6 +103,8 @@ describe('the decision functions', () => {
     expect(effectiveWindow([], NOW, 900).state).toBe('none');
     expect(effectiveWindow([row('r', 40, '2030-01-01T00:00:00Z')], NOW, 900).state).toBe('stale');
     expect(effectiveWindow([row('r', 40, '2030-01-01T00:59:00Z', '2030-01-01T00:59:30Z')], NOW, 900).state).toBe('reset');
+    // Stale but its reset time is still ahead: the largest such value is a lower bound.
+    expect(effectiveWindow([row('r', 40, '2030-01-01T00:00:00Z', '2030-01-01T04:00:00Z'), row('m', 55, '2030-01-01T00:10:00Z', '2030-01-01T04:00:00Z')], NOW, 900)).toMatchObject({ state: 'bound', row: { usedPct: 55 } });
     // A fresh row of another source rescues a stale one.
     expect(effectiveWindow([row('r', 40, '2030-01-01T00:00:00Z'), row('m', 50, '2030-01-01T00:59:00Z')], NOW, 900)).toMatchObject({ state: 'measured', row: { source: 'm' } });
   });
