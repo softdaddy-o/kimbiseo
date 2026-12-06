@@ -68,4 +68,23 @@ describe('socket transport', () => {
     await expect(connectSocket({ file: process.execPath, args: ['-e', 'process.exit(0)'] })).rejects.toThrow(/exited/);
     await expect(connectSocket({ file: 'no-such-program-here', args: [] })).rejects.toThrow(/could not start|exited/);
   });
+
+  it('refuses to serve without a token, and closes a connection that never authenticates', async () => {
+    const noToken = spawn(target.file, target.args, { env: { ...process.env, ...target.env, KIM_SOCKET_TOKEN: '' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const code = await new Promise<number | null>((r) => noToken.once('exit', (c) => r(c)));
+    expect(code).not.toBe(0);
+
+    const child = spawn(target.file, target.args, { env: { ...process.env, ...target.env, KIM_SOCKET_TOKEN: 'secret-token' }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+    try {
+      const first = await new Promise<{ listen: { port: number } }>((res) => createInterface({ input: child.stdout }).once('line', (l) => res(JSON.parse(l))));
+      const sock = connect({ host: '127.0.0.1', port: first.listen.port });
+      sock.on('error', () => {});
+      const t0 = Date.now();
+      await new Promise<void>((r) => sock.once('close', () => r()));
+      expect(Date.now() - t0).toBeLessThan(6000);
+    } finally {
+      child.stdin.end();
+      await new Promise<void>((r) => child.once('exit', () => r()));
+    }
+  });
 });

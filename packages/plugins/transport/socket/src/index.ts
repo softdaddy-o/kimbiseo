@@ -23,6 +23,8 @@ export const manifest: TransportPlugin['manifest'] = {
 const LOOPBACK = '127.0.0.1';
 export const TOKEN_ENV = 'KIM_SOCKET_TOKEN';
 const READY_TIMEOUT_MS = 20_000;
+/** A connection that has not presented the token by then is closed. */
+const AUTH_TIMEOUT_MS = 3_000;
 
 interface Pending {
   resolve(v: unknown): void;
@@ -140,6 +142,8 @@ export async function connectSocket(target: ChildTarget): Promise<RemoteTranspor
  */
 export async function serveSocket(io: StreamIo, local: Transport): Promise<void> {
   const token = process.env[TOKEN_ENV] ?? '';
+  if (token === '') throw new ContractError(`the socket transport will not serve without ${TOKEN_ENV}: there is no unauthenticated mode`);
+  delete process.env[TOKEN_ENV]; // programs this process starts later do not inherit it
   const inflight = new Set<Promise<void>>();
   const sockets = new Set<Socket>();
   const server = createServer((sock) => {
@@ -149,7 +153,11 @@ export async function serveSocket(io: StreamIo, local: Transport): Promise<void>
     const send = (obj: unknown) => {
       if (!sock.destroyed) sock.write(JSON.stringify(obj) + '\n');
     };
-    let authed = token === '';
+    let authed = false;
+    const authTimer = setTimeout(() => {
+      if (!authed) sock.destroy();
+    }, AUTH_TIMEOUT_MS);
+    sock.once('close', () => clearTimeout(authTimer));
     createInterface({ input: sock }).on('line', (line) => {
       let msg: { auth?: string; id: number; module: string; op: string; req: unknown };
       try {
@@ -174,7 +182,6 @@ export async function serveSocket(io: StreamIo, local: Transport): Promise<void>
       inflight.add(job);
       void job.finally(() => inflight.delete(job));
     });
-    if (authed) send({ ready: true });
   });
   await new Promise<void>((res, rej) => {
     server.once('error', rej);

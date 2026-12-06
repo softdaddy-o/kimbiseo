@@ -47,7 +47,14 @@ export const transportCases: ConformanceCase<TransportKit>[] = [
       };
       const input = new PassThrough();
       const output = new PassThrough();
-      const done = kit.serve({ input, output }, local);
+      // A socket transport refuses to serve without a token; a stream transport ignores it.
+      const token = 'conformance-token';
+      const before = process.env.KIM_SOCKET_TOKEN;
+      process.env.KIM_SOCKET_TOKEN = token;
+      const done = kit.serve({ input, output }, local).finally(() => {
+        if (before === undefined) delete process.env.KIM_SOCKET_TOKEN;
+        else process.env.KIM_SOCKET_TOKEN = before;
+      });
       const control = createInterface({ input: output })[Symbol.asyncIterator]();
       const first = JSON.parse((await control.next()).value as string) as { ready?: boolean; listen?: { host: string; port: number } };
       assert.equal(first.ready, true);
@@ -61,6 +68,7 @@ export const transportCases: ConformanceCase<TransportKit>[] = [
         sock = s2;
         lines = createInterface({ input: s2 })[Symbol.asyncIterator]();
         write = (text) => void s2.write(text);
+        write(JSON.stringify({ auth: token }) + '\n');
         assert.deepEqual(JSON.parse((await lines.next()).value as string), { ready: true });
       }
       write(JSON.stringify({ id: 1, module: 'conformance-echo', op: 'add', req: { commandId: 'a', n: 3 } }) + '\n');
