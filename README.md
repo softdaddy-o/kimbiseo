@@ -1,11 +1,83 @@
 # KimBiseo
 
-**Welcome to Singletasking.** The more AI agents you run, the more your attention splinters.
-KimBiseo aims to give you one point of contact: you tell it what you need, it remembers
-what was handed off, spreads the work across workers and models, and reports back with evidence.
-Read the full pitch in [docs/singletasking.html](docs/singletasking.html). It describes the goal;
-what exists today is in the Status paragraph below. The design is in
-[docs/architecture](docs/architecture/README.md).
+**Welcome to Singletasking.**
+
+The more AI agents you run, the more your attention splinters. Now there is one to talk to.
+Tell KimBiseo. You can forget the rest.
+
+## Today: AI multitasking
+
+<p align="center"><img src="docs/images/multitasking.svg" alt="One person juggling six agent windows: waiting on me, stalled, out of quota, where was I, question buried, forgotten" width="400"></p>
+
+You hop between windows, check in, re-instruct, and remember what you handed off. All of it is on you.
+
+## With KimBiseo: singletasking
+
+<p align="center"><img src="docs/images/singletasking.svg" alt="You talk to KimBiseo alone, and KimBiseo hands the work to workers for research, code, writing and review" width="400"></p>
+
+You stay on the one thing you are doing. When something needs delegating, tell KimBiseo and go back to your work.
+
+## Why you can hand it off and walk away
+
+Singletasking starts with trust. You should never have to remember what you delegated.
+
+1. **Nothing gets dropped.** Every task you hand off lives in a ledger. If the chat drops or the computer shuts down, the work is still there. You are asked only what you must decide, and finished work comes back with evidence.
+2. **It sees things through.** If it gets stuck, it retries. If it has to wait, it waits and picks up again. When one model runs out of quota, another takes the baton.
+3. **Split up for peak efficiency.** Work is broken apart and spread across workers and machines, each task with the model that fits it. A different set of eyes does the review.
+
+## Behind the scenes
+
+You see one conversation. Behind it, a core remembers and routes the work, and packs add the capabilities you need.
+
+<p align="center"><img src="docs/images/behind-the-scenes.svg" alt="You connect to KimBiseo with one line; the system holds eight core modules, three built-in plugins, and as many packs as you add" width="860"></p>
+
+One conversation between you and KimBiseo. Behind it, eight core modules, built-in plugins, and as many packs as you add work together.
+
+## No gaps, even overnight
+
+When quota runs dry, when a computer restarts, when a reply is needed, the work does not vanish.
+
+<p align="center"><img src="docs/images/no-gaps.svg" alt="Timeline: one model runs out of quota and another takes over, work resumes after a restart, and decisions are asked in one batch in the morning" width="860"></p>
+
+State lives in KimBiseo's ledger, not in a chat window. So whatever shuts off, the work picks back up.
+
+## Share machines and apps without collisions
+
+Things only one session can use at a time, like an Unreal Editor, a build machine, or a design tool, are managed by ownership. Sessions never overwrite each other's work or shut each other down.
+
+<p align="center"><img src="docs/images/shared-resources.svg" alt="Four sessions ask the resource manager, which assigns machines and apps through ownership and a waiting line" width="860"></p>
+
+When Session A finishes with the editor, Session B takes it over automatically. If the session using it vanishes, the lock is reclaimed and passes to the next in line.
+
+## More trustworthy and more efficient with use
+
+KimBiseo does not just deliver results. It measures how it worked and fixes its own way of working for next time.
+
+- **More trustworthy.** Stalls, misses, and your corrections are recorded with their causes. Instead of a promise to be careful next time, you get a rule or check that actually changed, so the same mistake does not pull you back in. As your decisions accumulate, it asks less.
+- **More efficient.** Every run measures tokens and context size. It trims the bloat from the instructions read every time, saves expensive models for work that needs them, and adjusts order and model to your budget and limits. The more it does the same job, the less it costs.
+
+## Everything you need to use AI properly
+
+Using one agent well and getting real work done with many agents are different problems. KimBiseo fills the gap between them.
+
+- **Ledger.** The state of all work in one ledger. The ledger is the source of truth, not a chat window or a session's memory.
+- **Multi-agent.** Split work across several sessions at once, with different workers writing and reviewing.
+- **Multi-model.** Pick the right model for each job, and carry on with another model when one hits its limit.
+- **Multi-machine.** Run workers on your work PC, a build machine, and a laptop. Wherever they run, they report to the same ledger.
+- **Resource and app ownership.** Anything only one session can use at a time, like an editor or a build machine, is ordered by locks. No overwriting, no shutting each other down.
+- **Waits and retries.** Wait for a time, a human answer, or a resource, then continue. Failures are retried; if they keep failing, the task is parked and you are told.
+- **Decisions and reports.** Only what needs deciding is asked, with options. Finished work is reported with evidence in the channel you already use.
+- **Token management.** Budgets, startup-context budgets, per-run usage. Waste surfaces as a health signal.
+- **Instruction management.** The instructions your AI reads are checked and tidied on a schedule. Duplicates, conflicts, and broken references are found, and size stays in check.
+- **Continuous improvement.** Every failure leaves a cause and a prevention, hardened into a check so it does not happen again.
+- **Tracing.** Why it decided, what it ran: all recorded. You can retrace any step.
+- **Extend with packs.** Git, P4, Jira, Unreal, reports, oversight. Install from one git URL and fill in the values.
+
+<p align="center"><b>Remembering what you handed off is KimBiseo's job.<br>Yours is the one thing in front of you.</b></p>
+
+## What exists today
+
+This page describes the goal. What is built is the foundation, described below.
 
 KimBiseo is a small task ledger plus dispatcher that runs supervised, short-lived
 agent CLI sessions and records what happened. It is a monorepo of small modules that
@@ -15,6 +87,8 @@ Status: M0 (foundation) and M1 (task ledger) are done; every stored format carri
 The ledger enforces a data-defined transition table and invariants. `kim do "<task>"` creates a task, runs it once through a provider
 plugin, records the result and token usage, and `kim trace --task <id>` shows the
 chain of decisions and actions. Storage, transports and providers are plugins behind a registry.
+On the roadmap: multi-model handoff, chat, waits, resource ownership and self-improvement.
+The design is in [docs/architecture](docs/architecture/README.md).
 
 ## Quick start
 

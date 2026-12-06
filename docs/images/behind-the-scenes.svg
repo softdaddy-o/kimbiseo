@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-label="You connect to KimBiseo with one line, and KimBiseo connects to the system with one line. The system holds eight core modules, three built-in plugins, and as many packs as you add">
+<rect width="1000" height="420" fill="#ffffff"/>
+      <circle cx="40" cy="210" r="30" fill="#ffffff" stroke="#1f8a5b" stroke-width="2.5"/>
+      <text x="40" y="216" text-anchor="middle" fill="#1d1d1f" font-size="17" font-weight="700">You</text>
+      <line x1="70" y1="210" x2="96" y2="210" stroke="#1f8a5b" stroke-width="5" stroke-linecap="round"/>
+      <rect x="96" y="170" width="106" height="80" rx="14" fill="#1f8a5b"/>
+      <text x="149" y="206" text-anchor="middle" fill="#fff" font-size="16" font-weight="700">KimBiseo</text>
+      <text x="149" y="226" text-anchor="middle" fill="#fff" font-size="11">One conversation</text>
+      <line x1="202" y1="210" x2="248" y2="210" stroke="#1f8a5b" stroke-width="5" stroke-linecap="round"/>
+
+      <rect x="248" y="12" width="742" height="396" rx="20" fill="none" stroke="#2f5bd3" stroke-width="1.5" stroke-dasharray="6 5"/>
+      <text x="268" y="40" fill="#2f5bd3" font-size="13" font-weight="700">PACKS</text>
+      <g font-size="12">
+        <rect x="324" y="24" width="102" height="24" rx="12" fill="#e8eefc"/><text x="375" y="40" text-anchor="middle" fill="#1d1d1f">Secretary chat</text>
+        <rect x="432" y="24" width="82" height="24" rx="12" fill="#e8eefc"/><text x="473" y="40" text-anchor="middle" fill="#1d1d1f">Oversight</text>
+        <rect x="520" y="24" width="96" height="24" rx="12" fill="#e8eefc"/><text x="568" y="40" text-anchor="middle" fill="#1d1d1f">Instructions</text>
+        <rect x="622" y="24" width="70" height="24" rx="12" fill="#e8eefc"/><text x="657" y="40" text-anchor="middle" fill="#1d1d1f">Reports</text>
+        <rect x="698" y="24" width="102" height="24" rx="12" fill="#e8eefc"/><text x="749" y="40" text-anchor="middle" fill="#1d1d1f">Git · P4</text>
+        <rect x="806" y="24" width="46" height="24" rx="12" fill="#e8eefc"/><text x="829" y="40" text-anchor="middle" fill="#1d1d1f">Jira</text>
+        <rect x="858" y="24" width="62" height="24" rx="12" fill="#e8eefc"/><text x="889" y="40" text-anchor="middle" fill="#1d1d1f">Unreal</text>
+        <rect x="926" y="24" width="56" height="24" rx="12" fill="none" stroke="#e3e0d8" stroke-dasharray="3 3"/><text x="954" y="40" text-anchor="middle" fill="#5f6368">+ more</text>
+      </g>
+
+      <rect x="268" y="64" width="702" height="208" rx="16" fill="#ffffff" stroke="#1f8a5b" stroke-width="2"/>
+      <text x="288" y="90" fill="#1f8a5b" font-size="14" font-weight="700">KIMBISEO CORE</text>
+      <g font-size="12" text-anchor="middle">
+        <rect x="288" y="104" width="158" height="70" rx="10" fill="#e3f4ec" stroke="#1f8a5b"/>
+        <text x="367" y="134" fill="#1d1d1f" font-size="15" font-weight="700">Ledger</text><text x="367" y="155" fill="#5f6368">One record of all work</text>
+        <rect x="458" y="104" width="158" height="70" rx="10" fill="#e8eefc"/>
+        <text x="537" y="134" fill="#1d1d1f" font-size="15" font-weight="700">Judgment</text><text x="537" y="155" fill="#5f6368">Words into tasks, decisions</text>
+        <rect x="628" y="104" width="158" height="70" rx="10" fill="#e8eefc"/>
+        <text x="707" y="134" fill="#1d1d1f" font-size="15" font-weight="700">Dispatcher</text><text x="707" y="155" fill="#5f6368">Routing, priority, retries</text>
+        <rect x="798" y="104" width="158" height="70" rx="10" fill="#e8eefc"/>
+        <text x="877" y="134" fill="#1d1d1f" font-size="15" font-weight="700">Sessions</text><text x="877" y="155" fill="#5f6368">Workers across machines</text>
+        <rect x="288" y="186" width="158" height="70" rx="10" fill="#e8eefc"/>
+        <text x="367" y="216" fill="#1d1d1f" font-size="15" font-weight="700">Waits</text><text x="367" y="237" fill="#5f6368">Time, answers, resources</text>
+        <rect x="458" y="186" width="158" height="70" rx="10" fill="#e8eefc"/>
+        <text x="537" y="216" fill="#1d1d1f" font-size="15" font-weight="700">Resources</text><text x="537" y="237" fill="#5f6368">Machine and app ownership</text>
+        <rect x="628" y="186" width="158" height="70" rx="10" fill="#e8eefc"/>
+        <text x="707" y="216" fill="#1d1d1f" font-size="15" font-weight="700">Tokens</text><text x="707" y="237" fill="#5f6368">Budgets, quota handoff</text>
+        <rect x="798" y="186" width="158" height="70" rx="10" fill="#fbf0de" stroke="#b4690e"/>
+        <text x="877" y="216" fill="#1d1d1f" font-size="15" font-weight="700">Tracing</text><text x="877" y="237" fill="#5f6368">Records, health, fixes</text>
+      </g>
+
+      <text x="288" y="300" fill="#5f6368" font-size="13" font-weight="700">BUILT-IN PLUGINS</text>
+      <g font-size="12" text-anchor="middle">
+        <rect x="288" y="312" width="216" height="70" rx="12" fill="#ffffff" stroke="#e3e0d8"/>
+        <text x="396" y="342" fill="#1d1d1f" font-size="15" font-weight="700">Channels</text><text x="396" y="363" fill="#5f6368">Web · Telegram · chat</text>
+        <rect x="516" y="312" width="216" height="70" rx="12" fill="#ffffff" stroke="#e3e0d8"/>
+        <text x="624" y="342" fill="#1d1d1f" font-size="15" font-weight="700">Model providers</text><text x="624" y="363" fill="#5f6368">Claude · Codex · ...</text>
+        <rect x="744" y="312" width="212" height="70" rx="12" fill="#ffffff" stroke="#e3e0d8"/>
+        <text x="850" y="342" fill="#1d1d1f" font-size="15" font-weight="700">Storage</text><text x="850" y="363" fill="#5f6368">Embedded DB · backups</text>
+      </g>
+    </svg>

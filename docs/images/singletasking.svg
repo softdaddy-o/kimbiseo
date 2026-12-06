@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="230" viewBox="0 0 400 230" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" role="img" aria-label="You talk to KimBiseo alone, and KimBiseo hands the work to several workers behind the scenes">
+<rect width="400" height="230" fill="#ffffff"/>
+        <circle cx="50" cy="115" r="24" fill="#ffffff" stroke="#1f8a5b" stroke-width="2"/>
+        <text x="50" y="120" text-anchor="middle" font-size="14" fill="#1d1d1f" font-weight="700">You</text>
+        <line x1="74" y1="115" x2="126" y2="115" stroke="#1f8a5b" stroke-width="3"/>
+        <rect x="128" y="85" width="112" height="60" rx="12" fill="#1f8a5b"/>
+        <text x="184" y="112" text-anchor="middle" font-size="14" fill="#fff" font-weight="700">KimBiseo</text>
+        <text x="184" y="130" text-anchor="middle" font-size="11" fill="#fff">One point of contact</text>
+        <g stroke="#5f6368" stroke-width="1.2" fill="none">
+          <path d="M240,105 C265,105 270,35 292,35"/><path d="M240,110 C265,110 270,80 292,80"/>
+          <path d="M240,120 C265,120 270,150 292,150"/><path d="M240,125 C265,125 270,195 292,195"/>
+        </g>
+        <g font-size="11" fill="#5f6368">
+          <rect x="292" y="20" width="102" height="30" rx="7" fill="#e8eefc"/><text x="302" y="40">Worker: research</text>
+          <rect x="292" y="65" width="102" height="30" rx="7" fill="#e8eefc"/><text x="302" y="85">Worker: code</text>
+          <rect x="292" y="135" width="102" height="30" rx="7" fill="#e8eefc"/><text x="302" y="155">Worker: writing</text>
+          <rect x="292" y="180" width="102" height="30" rx="7" fill="#e8eefc"/><text x="302" y="200">Worker: review</text>
+        </g>
+      </svg>
