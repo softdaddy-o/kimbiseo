@@ -4,13 +4,15 @@
 KimBiseo aims to give you one point of contact: you tell it what you need, it remembers
 what was handed off, spreads the work across workers and models, and reports back with evidence.
 Read the full pitch in [docs/singletasking.html](docs/singletasking.html). It describes the goal;
-what exists today is in Status below.
+what exists today is in the Status paragraph below. The design is in
+[docs/architecture](docs/architecture/README.md).
 
 KimBiseo is a small task ledger plus dispatcher that runs supervised, short-lived
 agent CLI sessions and records what happened. It is a monorepo of small modules that
 only talk through validated JSON contracts, with plugins for providers and storage.
 
-Status: foundation (M0). `kim do "<task>"` creates a task, runs it once through a provider
+Status: M0 (foundation) and M1 (task ledger) are done; every stored format carries a version.
+The ledger enforces a data-defined transition table and invariants. `kim do "<task>"` creates a task, runs it once through a provider
 plugin, records the result and token usage, and `kim trace --task <id>` shows the
 chain of decisions and actions. Storage, transports and providers are plugins behind a registry.
 
