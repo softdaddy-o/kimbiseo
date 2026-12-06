@@ -39,6 +39,7 @@ describe('the server backup duty', { timeout: 240_000 }, () => {
     const made = readdirSync(dir).filter((n) => n.startsWith('kimbiseo-'));
     expect(made).toHaveLength(1);
     expect(logLines(home.home, 'server.backup.written').length).toBeGreaterThanOrEqual(1);
+    expect(readdirSync(join(dir, 'config')).filter((n) => n.startsWith('config-'))).toHaveLength(1);
     await s.roundNow();
     await s.backupJob.idle();
     const rec = JSON.parse(readFileSync(join(dir, 'restore-test.json'), 'utf8'));

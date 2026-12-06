@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FORMAT_VERSIONS } from '@kimbiseo/contracts';
-import { lastBackupTime, pruneBackups, restoreBackup } from '@kimbiseo/host';
+import { backupConfigFolder, lastBackupTime, pruneBackups, restoreBackup } from '@kimbiseo/host';
 import type { Host } from '@kimbiseo/host';
 
 const MIN = 60_000;
@@ -88,9 +88,23 @@ export function createBackupJob(o: BackupJobOptions): BackupJob {
     writeFileSync(restoreTestFile(target), JSON.stringify(record, null, 2));
   }
 
+  let lastConfigCheck = 0;
+  /** Settings-only backup: on every change and once a day, at most one check a minute. */
+  function configTick(t: Date): void {
+    if (t.getTime() - lastConfigCheck < MIN) return;
+    lastConfigCheck = t.getTime();
+    try {
+      const r = backupConfigFolder(host.configDir, target, t);
+      if (r.written) host.logger.info('settings backup written', { event: 'server.backup.config_written', reason: r.reason, file: r.written, removed: r.removed.length });
+    } catch (e) {
+      host.logger.error('settings backup FAILED', { event: 'server.backup.failed', error: (e as Error).message });
+    }
+  }
+
   async function tick(): Promise<void> {
     if (everyMs <= 0 || running) return;
     const t = now();
+    configTick(t);
     const last = lastBackupTime(target);
     const due = last ? t.getTime() - last.getTime() >= everyMs : t.getTime() - startedAt >= firstDelay;
     // After a failed attempt wait a while before trying again, so a full disk is not retried every round.

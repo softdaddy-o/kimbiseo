@@ -35,6 +35,7 @@ const SAME_PROCESS_TRANSPORT = 'inproc';
 export * from './config.js';
 export * from './backup.js';
 export * from './backup-retention.js';
+export * from './config-backup.js';
 export * from './plugins.js';
 export { makeLogger } from './logger.js';
 export * from './topology.js';
