@@ -98,7 +98,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     opts.onProgress?.(`warning: pack ${f.packId} was left out: ${f.problems.map((x) => x.reason).join('; ')}`);
   }
   for (const w of loaded.packLayer.warnings) logger.warn(w);
-  for (const sh of loaded.shadowed) logger.warn('pack setting shadowed by a user file', sh);
+  for (const sh of loaded.shadowed) logger.warn('a setting was overridden by a later layer', { event: 'server.config.shadowed', ...sh });
 
   const registry = await loadRegistry({
     explicit: pluginsFile.plugins,

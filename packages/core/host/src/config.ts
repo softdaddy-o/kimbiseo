@@ -82,7 +82,8 @@ export interface LoadedConfig {
   /** Display wording: the packs' message lists, then the user's `messages/*.json` on top. */
   messages: Record<string, string>;
   /** Pack settings that a user file of the same name hides (the user file wins). */
-  shadowed: Array<{ kind: 'profile'; name: string; pack: string }>;
+  /** Overlapping keys (core 4.7): `by` is the layer that won, `over` the layer that lost. */
+  shadowed: Array<{ kind: 'profile' | 'message'; name: string; by: 'user' | 'pack'; over: 'core' | 'pack'; pack: string }>;
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -170,13 +171,17 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const userProfileFiles = jsonFilesIn(join(configDir, 'profiles'));
   const userProfileNames = new Set(userProfileFiles.map((f) => basename(f, '.json')));
   const shadowed: LoadedConfig['shadowed'] = [];
+  const packProfileOwner = new Map<string, string>();
   for (const pp of packLayer.profiles) {
     const parsedPack = ProfileSchema.safeParse(pp.doc);
     if (!parsedPack.success) {
       packLayer.failures.push({ packId: pp.packId, problems: zodProblems(pp.file, parsedPack.error) });
       continue;
     }
-    if (userProfileNames.has(pp.name)) shadowed.push({ kind: 'profile', name: pp.name, pack: pp.packId });
+    if (userProfileNames.has(pp.name)) shadowed.push({ kind: 'profile', name: pp.name, by: 'user', over: 'pack', pack: pp.packId });
+    else if (packProfileOwner.has(pp.name)) shadowed.push({ kind: 'profile', name: pp.name, by: 'pack', over: 'pack', pack: packProfileOwner.get(pp.name) as string });
+    else if (pp.name in profiles) shadowed.push({ kind: 'profile', name: pp.name, by: 'pack', over: 'core', pack: pp.packId });
+    packProfileOwner.set(pp.name, pp.packId);
     const { schemaVersion: _pv, ...body } = parsedPack.data;
     profiles[pp.name] = body;
   }
@@ -225,7 +230,13 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const messages: Record<string, string> = { ...packLayer.messages };
   for (const file of jsonFilesIn(join(configDir, 'messages'))) {
     const doc = parseWith(file, readJson(file, problems), z.object({ schemaVersion: z.literal(FORMAT_VERSIONS.config) }).catchall(z.string()), problems);
-    if (doc) for (const [k, v] of Object.entries(doc)) if (k !== 'schemaVersion') messages[k] = v as string;
+    if (doc) {
+      for (const [k, v] of Object.entries(doc)) {
+        if (k === 'schemaVersion') continue;
+        if (k in packLayer.messages) shadowed.push({ kind: 'message', name: k, by: 'user', over: 'pack', pack: '' });
+        messages[k] = v as string;
+      }
+    }
   }
 
   if (problems.length > 0 || !config) throw new ConfigError(problems);

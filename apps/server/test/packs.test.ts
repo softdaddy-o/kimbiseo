@@ -94,6 +94,27 @@ describe('a pack in a running server', () => {
     }
   });
 
+  it('records every overlapping key: a user file over a pack, and the pack over a core default', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const o = { paths: { home: home.home, configDir: join(home.home, 'config') }, coreVersion: '0.0.0' };
+    await addPack(o, writePack());
+    writeFileSync(join(o.paths.configDir, 'packs.values', 'reports.json'), JSON.stringify({ schemaVersion: 1, values: { subject: 'sales' } }));
+    expect(loadConfig({ home: home.home, env: home.env }).shadowed).toEqual([]);
+    writeFileSync(join(o.paths.configDir, 'profiles', 'reporter.json'), JSON.stringify({ schemaVersion: 1, model: 'mine', timeoutSec: 30, prefer: ['fake-llm'] }));
+    mkdirSync(join(o.paths.configDir, 'messages'), { recursive: true });
+    writeFileSync(join(o.paths.configDir, 'messages', 'my.json'), JSON.stringify({ schemaVersion: 1, 'task.done': 'Mine' }));
+    const loaded = loadConfig({ home: home.home, env: home.env });
+    expect(loaded.shadowed).toEqual(
+      expect.arrayContaining([
+        { kind: 'profile', name: 'reporter', by: 'user', over: 'pack', pack: 'reports' },
+        { kind: 'message', name: 'task.done', by: 'user', over: 'pack', pack: '' },
+      ]),
+    );
+    expect(loaded.profiles.reporter?.model).toBe('mine');
+    expect(loaded.messages['task.done']).toBe('Mine');
+  });
+
   it('leaves a pack with an empty required value out, and the server still starts and works', async () => {
     const home = makeHome();
     homes.push(home);
