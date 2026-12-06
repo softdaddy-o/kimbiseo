@@ -6,7 +6,7 @@ import type { Storage } from '@kimbiseo/contracts';
 import { VersionError, nullLogger, readSchemaVersion, systemClock } from '@kimbiseo/contracts';
 import { createTestStorage as createStorage } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
-import { removeDirPatiently } from './rmdir.js';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 let storage: Storage;
 let dir: string;

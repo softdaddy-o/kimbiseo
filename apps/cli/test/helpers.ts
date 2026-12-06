@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fakeProviderCliPath } from '@kimbiseo/sdk/testing';
+import { fakeProviderCliPath, removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 export const kimBin = join(root, 'apps', 'cli', 'dist', 'bin.js');
@@ -12,7 +12,7 @@ export const fakeCli = fakeProviderCliPath;
 export interface TestHome {
   home: string;
   env: NodeJS.ProcessEnv;
-  cleanup(): void;
+  cleanup(): Promise<void>;
 }
 
 export interface HomeOptions {
@@ -51,7 +51,7 @@ export function makeHome(o: HomeOptions = {}): TestHome {
   return {
     home,
     env: { ...process.env, KIMBISEO_HOME: home, KIM_VALIDATE_RESPONSES: '1' },
-    cleanup: () => rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
+    cleanup: () => removeDirPatiently(home),
   };
 }
 

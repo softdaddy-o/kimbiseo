@@ -68,13 +68,13 @@ export interface FoundProcess {
   startedAt: number | null;
 }
 
-/** Finds processes of the current runtime whose command line contains `needle`. Null when the list is unavailable. */
+/** Finds processes of the current runtime whose command line contains `needle` (a plain substring, not a pattern). Null when the list is unavailable. */
 export async function findNodeProcessesByCommandLine(needle: string): Promise<FoundProcess[] | null> {
-  if (!/^[A-Za-z0-9_.:-]+$/.test(needle)) throw new Error('needle must be a plain token');
+  if (!needle || /[\x00-\x1f]/.test(needle)) throw new Error('needle must be a non-empty single line');
   if (IS_WIN) {
     const name = basename(process.execPath);
     const r = await powershell(
-      `Get-CimInstance Win32_Process -Filter "Name='${name}'" | Where-Object { $_.CommandLine -like '*${needle}*' -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o'))" }`,
+      `Get-CimInstance Win32_Process -Filter "Name='${name}'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${needle.replace(/'/g, "''")}') -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o'))" }`,
     );
     if (!r.ok) return null;
     return r.stdout

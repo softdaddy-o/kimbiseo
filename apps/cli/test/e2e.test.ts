@@ -13,8 +13,8 @@ const fresh = (...a: Parameters<typeof makeHome>) => {
   homes.push(h);
   return h;
 };
-afterEach(() => {
-  for (const h of homes.splice(0)) h.cleanup();
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
 });
 
 const taskIdFrom = (stdout: string) => /created task (\w+)/.exec(stdout)?.[1] as string;

@@ -8,8 +8,8 @@ import type { TestHome } from './helpers.js';
 // It must pass `kim plugin test`, and then take part in candidate selection with no code change.
 
 const homes: TestHome[] = [];
-afterEach(() => {
-  for (const h of homes.splice(0)) h.cleanup();
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
 });
 
 /** A provider plugin that runs the scripted stand-in CLI. `drops` makes it silently ignore guards, which the contract tests must catch. */

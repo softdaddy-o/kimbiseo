@@ -15,7 +15,7 @@ import {
 import type { ContractClient, ProviderLookup, Storage } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
 import { createSessions } from '@kimbiseo/sessions';
-import { removeDirPatiently } from './rmdir.js';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 
 let storage: Storage;
@@ -266,7 +266,7 @@ describe('sessions', () => {
     while ((pidExists(wrapperPid) || pidExists(childPid)) && Date.now() < end) await sleep(100);
     expect(pidExists(wrapperPid)).toBe(false);
     expect(pidExists(childPid)).toBe(false);
-    const left = await findNodeProcessesByCommandLine(run.id);
+    const left = await findNodeProcessesByCommandLine(run.runDir);
     if (left !== null) expect(left).toEqual([]); // null: the process list is not readable here
   });
 
@@ -335,7 +335,7 @@ describe('sessions', () => {
     const run = await reserve('[sleep=20000]');
     const started = await sessions.start({ commandId: 's', runId: run.id });
     const wrapperPid = started.run.pid as number;
-    if ((await findNodeProcessesByCommandLine(run.id)) === null) {
+    if ((await findNodeProcessesByCommandLine(run.runDir)) === null) {
       await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'skip' });
       ctx.skip(); // the process list is not readable here
     }

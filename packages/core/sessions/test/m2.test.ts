@@ -9,7 +9,7 @@ import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceE
 import { sessionsContract } from '@kimbiseo/contracts';
 import { client, createFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
-import { removeDirPatiently } from './rmdir.js';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 // Sessions behaviour added in M2: policy outcome, the one schema re-request, adopt step (3), workspaces and the start-context event.
 

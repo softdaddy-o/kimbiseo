@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { kim, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
@@ -20,9 +21,9 @@ const tmp = () => {
   scratch.push(d);
   return d;
 };
-afterEach(() => {
-  for (const h of homes.splice(0)) h.cleanup();
-  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
+  for (const d of scratch.splice(0)) await removeDirPatiently(d);
 });
 
 const npmCli = [process.env.npm_execpath, join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')].find((c) => c && c.endsWith('npm-cli.js') && existsSync(c));

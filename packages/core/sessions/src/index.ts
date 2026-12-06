@@ -307,7 +307,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   async function adoptOrLost(row: RunRow, receipt: Receipt): Promise<{ row: RunRow | null; lost: boolean }> {
     const adopted = await adoptReceipt(row, receipt, 'receipt');
     if (adopted) return { row: adopted, lost: false };
-    const found = await findNodeProcessesByCommandLine(row.id as string);
+    const found = await findNodeProcessesByCommandLine(row.runDir as string);
     if (found?.some((p) => p.pid === receipt.wrapperPid)) {
       const byCommandLine = await adoptReceipt(row, receipt, 'command-line', { trustOs: true });
       if (byCommandLine) return { row: byCommandLine, lost: false };
@@ -528,7 +528,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const age = clock.now().getTime() - Date.parse(row.startedAt as string);
       if (age < receiptTimeoutMs) return row;
       // Past the receipt deadline: look for our wrapper by its command line before declaring it lost.
-      const found = await findNodeProcessesByCommandLine(row.id as string);
+      const found = await findNodeProcessesByCommandLine(row.runDir as string);
       if (found === null) return row; // no evidence either way
       const mine = found[0];
       if (mine) return (await adoptReceipt(row, { wrapperPid: mine.pid, childPid: null, wrapperBornAt: mine.startedAt === null ? null : new Date(mine.startedAt).toISOString() }, 'command-line')) ?? ((await getRow(row.id)) as RunRow);
@@ -772,7 +772,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         }
       } else {
         // No receipt yet: find the wrapper by its run id on the command line and end that tree by pid.
-        const found = await findNodeProcessesByCommandLine(runId);
+        const found = await findNodeProcessesByCommandLine(row.runDir as string);
         for (const p of found ?? []) killTree(p.pid);
       }
       const cur = await advance(

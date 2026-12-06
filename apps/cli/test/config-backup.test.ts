@@ -1,7 +1,8 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { createHost } from '@kimbiseo/host';
 import { kim, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
@@ -18,9 +19,9 @@ const tmp = (what: string) => {
   scratch.push(d);
   return d;
 };
-afterEach(() => {
-  for (const h of homes.splice(0)) h.cleanup();
-  for (const d of scratch.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
+  for (const d of scratch.splice(0)) await removeDirPatiently(d);
 });
 
 const readTree = (dir: string, base = dir): Record<string, string> => {
