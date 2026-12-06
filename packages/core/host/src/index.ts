@@ -176,3 +176,5 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     throw e;
   }
 }
+export * from './client.js';
+export * from './outbox.js';

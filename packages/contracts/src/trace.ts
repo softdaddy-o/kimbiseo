@@ -18,6 +18,7 @@ export const TRACE_NAMES = [
   'dispatcher.task.held',
   'dispatcher.recovery.adopted',
   'dispatcher.run.resumed',
+  'dispatcher.reconcile.acted',
   'dispatcher.run.reattached',
   'sessions.run.reserved',
   'sessions.run.started',

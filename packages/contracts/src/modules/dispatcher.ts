@@ -22,7 +22,14 @@ export const dispatcherContract = defineContract({
   queries: {
     status: {
       req: z.object({}).default({}),
-      res: z.object({ activeRuns: z.number().int(), ready: z.number().int(), running: z.number().int() }),
+      res: z.object({
+        activeRuns: z.number().int(),
+        ready: z.number().int(),
+        running: z.number().int(),
+        /** Cross-module inconsistencies found by the last reconciliation step (09 4.14); the source of `saga.inconsistency_age`. */
+        inconsistencies: z.array(z.object({ row: z.string(), taskId: z.string(), runId: z.string().nullable(), ageSec: z.number() })).default([]),
+        oldestInconsistencyAgeSec: z.number().nullable().default(null),
+      }),
     },
     ...traceOutboxOps.queries,
   },

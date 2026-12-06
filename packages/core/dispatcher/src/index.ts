@@ -4,6 +4,10 @@ import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } 
 import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
+import { classify, due } from './reconcile.js';
+import type { Inconsistency } from './reconcile.js';
+
+export * from './reconcile.js';
 
 
 export type Profile = ProfileBody;
@@ -54,6 +58,8 @@ export interface DispatcherOptions {
   maxStartFailures?: number;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
+  /** Grace time `G` of the reconciliation table: an inconsistency is acted on only when it is at least this old. Default 60 seconds (09 4.14). */
+  graceMs?: number;
   /** Asked before a new run is started. False stops new starts while running runs are still settled (upgrade drain). */
   acceptNew?: () => boolean;
   /** Human-readable progress lines. */
@@ -269,7 +275,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const pickProvider = (profile: Profile) => selectProviders(opts.providers(), profile);
 
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
-    const due = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
+    const due = [...(await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 }))];
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
     due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
     let stalled: string | null = null;
@@ -421,8 +427,88 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     return { started: false, stalled, applied };
   }
 
+  // ---- Saga coordinator (09 4.14): find cross-module inconsistencies with read contracts and act on the old ones ----------
+
+  const graceMs = opts.graceMs ?? 60_000;
+  let found: Inconsistency[] = [];
+
+  /**
+   * Looks at every live run and every running task, classifies each pair with the decision table (first match
+   * wins) and acts when the inconsistency is at least `G` old. Ages come from timestamps stored by the modules, never
+   * from memory, so a restart does not reset them. Every action uses the same commandId as the step it repeats.
+   */
+  async function reconcile(): Promise<number> {
+    const nowMs = clock.now().getTime();
+    const pairs = new Map<string, { task: TaskView; run: RunView | null }>();
+    for (const run of await sessions.active({})) {
+      if (!run.taskId) continue;
+      const task = await ledger.get({ id: run.taskId });
+      if (task) pairs.set(`${task.id}:${run.id}`, { task, run });
+    }
+    for (const task of await ledger.find({ states: ['running'], limit: 200 })) {
+      const run = task.runId ? await sessions.get({ runId: task.runId }) : null;
+      pairs.set(`${task.id}:${run?.id ?? 'none'}`, { task, run });
+    }
+    const now: Inconsistency[] = [];
+    let acted = 0;
+    for (const { task, run } of pairs.values()) {
+      const rows = await ledger.transitions({ taskId: task.id });
+      const lastV4 = [...rows].reverse().find((r) => r.event === 'run-start');
+      const lastV4RunId = typeof lastV4?.evidence.runId === 'string' ? lastV4.evidence.runId : null;
+      const openAsks = (await ledger.asks({ taskId: task.id, status: 'open', limit: 1 })).length;
+      const applied = !(run && task.state === 'running' && task.runId === run.id);
+      const d = classify({ task, run, lastV4RunId, openAsks, applied });
+      if (!d.def || !d.def.inconsistent) continue;
+      let basis: string | null | undefined;
+      switch (d.def.ageBasis) {
+        case 'run.reservedAt':
+          basis = run?.reservedAt;
+          break;
+        case 'rev-raising transition at':
+          basis = rows.find((r) => run && r.rev > run.taskRev)?.at ?? task.updatedAt;
+          break;
+        case 'V4 at or run.endedAt':
+          basis = run?.endedAt ?? lastV4?.at ?? task.updatedAt;
+          break;
+        case 'run.endedAt':
+          basis = run?.endedAt;
+          break;
+      }
+      const ageMs = Math.max(0, nowMs - Date.parse(basis ?? task.updatedAt));
+      now.push({ row: d.row as Inconsistency['row'], taskId: task.id, runId: run?.id ?? null, ageMs });
+      if (!due(d, ageMs, graceMs)) continue;
+      await trace({ kind: 'action', name: 'dispatcher.reconcile.acted', taskId: task.id, ...(run ? { runId: run.id } : {}), reason: d.row as string, inputs: { action: d.action, ageSec: Math.round(ageMs / 1000), graceSec: Math.round(graceMs / 1000) }, outcome: d.action });
+      switch (d.action) {
+        case 'repair-v4':
+          if (run) await repairV4(run);
+          break;
+        case 'cancel-run':
+          if (run) {
+            await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `task-${task.state}` });
+            if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
+          }
+          break;
+        case 'mark-lost':
+          if (run) await applyRun({ ...run, status: run.status === 'cancelled' ? 'cancelled' : 'lost' });
+          else
+            await ledger.transition({ commandId: `apply:${task.runId ?? task.id}`, taskId: task.id, event: 'run-end:lost', rev: task.rev, actor: ACTOR, evidence: { runId: task.runId, attempt: 1, detail: 'run row missing' } });
+          break;
+        case 'apply-result':
+          if (run) await applyRun(run);
+          break;
+        case 'none':
+          break;
+      }
+      acted++;
+    }
+    found = now;
+    return acted;
+  }
+
   async function tick(): Promise<{ applied: number; started: number; stalled: string | null }> {
     let applied = await settle();
+    // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
+    applied += await reconcile();
     let started = 0;
     let stalled: string | null = null;
     const active = await sessions.active({});
@@ -478,7 +564,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         ledger.find({ states: ['running'], limit: 1000 }),
         sessions.active({}),
       ]);
-      return { activeRuns: active.length, ready: ready.length, running: running.length };
+      const oldest = found.length ? Math.max(...found.map((f) => f.ageMs)) : null;
+      return {
+        activeRuns: active.length,
+        ready: ready.length,
+        running: running.length,
+        inconsistencies: found.map((f) => ({ row: f.row, taskId: f.taskId, runId: f.runId, ageSec: Math.round(f.ageMs / 1000) })),
+        oldestInconsistencyAgeSec: oldest === null ? null : Math.round(oldest / 1000),
+      };
     },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;

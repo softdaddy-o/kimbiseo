@@ -1,0 +1,106 @@
+import { StorageLockedError, client, dispatcherContract, ledgerContract, serverContract, sessionsContract, tokensContract, traceContract } from '@kimbiseo/contracts';
+import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
+import { createHost, flushOutbox, loadConfig, probeServer } from '@kimbiseo/host';
+import type { FlushResult } from '@kimbiseo/host';
+
+/**
+ * What a command works against: the resident server over its local socket, or, when no server is running and
+ * the database lock is free, a host started in this process (09 4.1, "no server" rule). Commands do not
+ * know which one they have, except where the contract says so (`kim do` runs in the foreground without a server).
+ */
+export interface Backend {
+  mode: 'server' | 'local';
+  home: string;
+  ledger: ContractClient<typeof ledgerContract>;
+  sessions: ContractClient<typeof sessionsContract>;
+  tokens: ContractClient<typeof tokensContract>;
+  trace: ContractClient<typeof traceContract>;
+  dispatcher: ContractClient<typeof dispatcherContract>;
+  /** Only with a server. */
+  server: ContractClient<typeof serverContract> | null;
+  /** Local mode: rounds until nothing is ready or running. */
+  drain(): Promise<{ stalled: string | null }>;
+  flushTrace(): Promise<void>;
+  /** Sends the commands that were queued while the server was down. */
+  flushOutbox(): Promise<FlushResult>;
+  close(): Promise<void>;
+}
+
+export type OpenResult =
+  | { ok: true; backend: Backend }
+  /** Another host holds the database but does not answer. */
+  | { ok: false; kind: 'down'; reason: string }
+  /** server.json is from a newer program or unreadable. */
+  | { ok: false; kind: 'unsupported'; reason: string };
+
+export interface OpenOptions {
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  onProgress?: (line: string) => void;
+  /** Never start a host in this process (commands that only make sense with a server). */
+  serverOnly?: boolean;
+}
+
+function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTransport | { call: RemoteTransport['call'] }, extra: Pick<Backend, 'drain' | 'close'>): Backend {
+  const ledger = client(ledgerContract, t);
+  return {
+    mode,
+    home,
+    ledger,
+    sessions: client(sessionsContract, t),
+    tokens: client(tokensContract, t),
+    trace: client(traceContract, t),
+    dispatcher: client(dispatcherContract, t),
+    server: mode === 'server' ? client(serverContract, t) : null,
+    async flushTrace() {
+      await client(traceContract, t).pull({});
+    },
+    async flushOutbox() {
+      return flushOutbox(home, async (item) => {
+        const task = await ledger.get({ id: item.taskId });
+        if (!task) return 'no such task';
+        const r = await ledger.transition({ commandId: item.commandId, taskId: item.taskId, event: item.event, rev: task.rev, actor: item.actor, evidence: item.evidence });
+        return r.ok ? null : r.reason;
+      });
+    },
+    ...extra,
+  };
+}
+
+export async function openBackend(o: OpenOptions = {}): Promise<OpenResult> {
+  const env = o.env ?? process.env;
+  const home = loadConfig({ ...(o.home ? { home: o.home } : {}), env }).home;
+  const probe = await probeServer({ home, env });
+  if (probe.state === 'up') {
+    const remote = probe.remote;
+    return {
+      ok: true,
+      backend: fromTransport('server', home, remote, {
+        drain: async () => {
+          await client(serverContract, remote).wake({});
+          return { stalled: null };
+        },
+        close: () => remote.close(),
+      }),
+    };
+  }
+  if (probe.state === 'unsupported') return { ok: false, kind: 'unsupported', reason: probe.reason };
+  if (o.serverOnly) return { ok: false, kind: 'down', reason: probe.state === 'unreachable' ? probe.reason : 'no server is running' };
+  // No server answered. If the database lock is free we are the host; if not, someone else holds it.
+  try {
+    const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}) });
+    return {
+      ok: true,
+      backend: fromTransport('local', home, host.transport, {
+        drain: () => host.drain(),
+        close: () => host.close(),
+      }),
+    };
+  } catch (e) {
+    if (e instanceof StorageLockedError) {
+      const why = probe.state === 'unreachable' ? probe.reason : 'a process holds the database but announces no server';
+      return { ok: false, kind: 'down', reason: `server down: ${why} (${e.message})` };
+    }
+    throw e;
+  }
+}
