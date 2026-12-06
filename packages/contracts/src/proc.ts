@@ -68,19 +68,29 @@ export interface FoundProcess {
   startedAt: number | null;
 }
 
-/** Finds processes of the current runtime whose command line contains `needle` (a plain substring, not a pattern). Null when the list is unavailable. */
+/** True when `needle` occurs in `line` and is followed by the end of the line, a space, or a quote. */
+function endsAtBoundary(line: string, needle: string): boolean {
+  for (let i = line.indexOf(needle); i >= 0; i = line.indexOf(needle, i + 1)) {
+    const next = line[i + needle.length];
+    if (next === undefined || next === ' ' || next === '"' || next === "'") return true;
+  }
+  return false;
+}
+
+/** Finds processes of the current runtime whose command line contains `needle` as a whole argument ending (a plain substring followed by the end of the line, a space or a quote, so `run-1` does not match `run-10`). Null when the list is unavailable. */
 export async function findNodeProcessesByCommandLine(needle: string): Promise<FoundProcess[] | null> {
   if (!needle || /[\x00-\x1f]/.test(needle)) throw new Error('needle must be a non-empty single line');
   if (IS_WIN) {
     const name = basename(process.execPath);
     const r = await powershell(
-      `Get-CimInstance Win32_Process -Filter "Name='${name}'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${needle.replace(/'/g, "''")}') -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o'))" }`,
+      `Get-CimInstance Win32_Process -Filter "Name='${name}'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${needle.replace(/'/g, "''")}') -and $_.ProcessId -ne ${process.pid} } | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.ToUniversalTime().ToString('o')) $($_.CommandLine)" }`,
     );
     if (!r.ok) return null;
     return r.stdout
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean)
+      .filter((l) => endsAtBoundary(l.split(' ').slice(2).join(' '), needle))
       .map((l) => {
         const [pid, when] = l.split(' ');
         const t = Date.parse(when ?? '');
@@ -92,7 +102,7 @@ export async function findNodeProcessesByCommandLine(needle: string): Promise<Fo
   const out: FoundProcess[] = [];
   for (const line of r.stdout.split('\n')) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    if (!m || !m[2].includes(needle) || !m[2].includes(basename(process.execPath)) || Number(m[1]) === process.pid) continue;
+    if (!m || !endsAtBoundary(m[2], needle) || !m[2].includes(basename(process.execPath)) || Number(m[1]) === process.pid) continue;
     out.push({ pid: Number(m[1]), startedAt: await processStartTime(Number(m[1])) });
   }
   return out;

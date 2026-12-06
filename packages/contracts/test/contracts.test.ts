@@ -73,3 +73,20 @@ describe('process helpers', () => {
     }
   });
 });
+
+describe('finding a process by its command line', () => {
+  it('does not match a longer argument that starts with the same text', async () => {
+    const { spawn } = await import('node:child_process');
+    const { findNodeProcessesByCommandLine, killTree } = await import('@kimbiseo/contracts');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', '--', 'kbprefix-10000'], { stdio: 'ignore', windowsHide: true });
+    try {
+      await new Promise((r) => setTimeout(r, 300));
+      const hit = await findNodeProcessesByCommandLine('kbprefix-10000');
+      if (hit === null) return; // the process list is not readable here
+      expect(hit.map((p) => p.pid)).toContain(child.pid);
+      expect(await findNodeProcessesByCommandLine('kbprefix-1000')).toEqual([]);
+    } finally {
+      killTree(child.pid as number);
+    }
+  });
+});
