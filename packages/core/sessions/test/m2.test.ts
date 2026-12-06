@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,7 @@ import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceE
 import { sessionsContract } from '@kimbiseo/contracts';
 import { client, createFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
+import { removeDirPatiently } from './rmdir.js';
 
 // Sessions behaviour added in M2: policy outcome, the one schema re-request, adopt step (3), workspaces and the start-context event.
 
@@ -87,7 +88,7 @@ const named = async (name: string) => (await events()).filter((e) => e.name === 
 beforeEach(() => setup());
 afterEach(async () => {
   await storage.close();
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  for (const d of dirs.splice(0)) await removeDirPatiently(d);
 });
 
 describe('policy: a run that used something its profile forbids', () => {

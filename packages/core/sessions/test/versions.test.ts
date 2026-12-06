@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,6 +6,7 @@ import type { Storage } from '@kimbiseo/contracts';
 import { VersionError, nullLogger, readSchemaVersion, systemClock } from '@kimbiseo/contracts';
 import { createTestStorage as createStorage } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
+import { removeDirPatiently } from './rmdir.js';
 
 let storage: Storage;
 let dir: string;
@@ -15,7 +16,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await storage.close();
-  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await removeDirPatiently(dir);
 });
 
 describe('sessions data version', () => {

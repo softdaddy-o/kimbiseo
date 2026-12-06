@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import {
 import type { ContractClient, ProviderLookup, Storage } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
 import { createSessions } from '@kimbiseo/sessions';
+import { removeDirPatiently } from './rmdir.js';
 
 
 let storage: Storage;
@@ -73,7 +74,7 @@ async function until(runId: string, pred: (s: string) => boolean, ms = 30_000) {
 beforeEach(() => setup());
 afterEach(async () => {
   await storage.close();
-  for (const d of allDirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  for (const d of allDirs.splice(0)) await removeDirPatiently(d);
 });
 
 describe('sessions', () => {
