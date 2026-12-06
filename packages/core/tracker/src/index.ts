@@ -186,21 +186,22 @@ export async function createTracker(opts: TrackerOptions): Promise<{
 
   /**
    * The policy could not judge (a plugin error or timeout, shown by `fallback`): hold the write and judge again at the next round, without a
-   * user question. After POLICY_RETRY_MAX failures in a row the write is denied. Nothing unchecked is sent. The count lives in the link's
-   * field hashes under the write's own key, so changed content starts again.
+   * user question. After POLICY_RETRY_MAX failures in a row the write is denied. Nothing unchecked is sent.
+   * The state is one slot per write field of the link, `policyRetry:<field>` = {h: content hash, n: count, since}. A different content
+   * overwrites the same slot and counts again from one, so an old content cannot leave a key behind.
    */
   async function unjudged(link: LinkRow, field: string, key: string, payloadHash: string, reason: string): Promise<Gate> {
-    const k = `${RETRY_PREFIX}${key}`;
-    const n = Number(link.fieldHashes[k] ?? 0) + 1;
+    const slot = `${RETRY_PREFIX}${field}`;
+    const prev = readRetry(link, field);
+    const n = (prev && prev.h === payloadHash ? prev.n : 0) + 1;
     if (n < POLICY_RETRY_MAX) {
-      link.fieldHashes = { ...link.fieldHashes, [k]: String(n) };
+      const since = prev && prev.h === payloadHash ? prev.since : nowIso();
+      link.fieldHashes = { ...link.fieldHashes, [slot]: JSON.stringify({ h: payloadHash, n, since }) };
       await patchLink(link.id, { fieldHashes: link.fieldHashes });
       await trace({ kind: 'decision', name: 'tracker.write.held', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'policy-unavailable', inputs: { link: link.id, field, key, payloadHash, attempt: n }, outcome: 'held' });
       return { send: false, advance: false };
     }
-    const { [k]: _gone, ...rest } = link.fieldHashes;
-    link.fieldHashes = rest;
-    await patchLink(link.id, { fieldHashes: rest });
+    await judged(link, field);
     const row = { id: key, key, taskId: link.taskId, action: 'tracker.write', field, payloadHash, state: 'denied', at: nowIso(), reason: `policy-unavailable after ${n} tries: ${reason}` };
     await storage.transaction(async (tx) => {
       if (await tx.get('policyHolds', key)) await tx.update('policyHolds', key, row);
@@ -210,13 +211,24 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     return { send: false, advance: true };
   }
 
-  /** A judgment was reached: the retry count of this write is no longer needed. */
-  async function judged(link: LinkRow, key: string): Promise<void> {
-    const k = `${RETRY_PREFIX}${key}`;
-    if (!(k in link.fieldHashes)) return;
-    const { [k]: _gone, ...rest } = link.fieldHashes;
-    link.fieldHashes = rest;
-    await patchLink(link.id, { fieldHashes: rest });
+  /** The retry slot of a write field, or null (an old-format key or a damaged value counts as no slot). */
+  function readRetry(link: Pick<LinkRow, 'fieldHashes'>, field: string): { h: string; n: number; since: string } | null {
+    const raw = link.fieldHashes[`${RETRY_PREFIX}${field}`];
+    if (typeof raw !== 'string') return null;
+    try {
+      const v = JSON.parse(raw) as { h?: unknown; n?: unknown; since?: unknown };
+      return typeof v.h === 'string' && typeof v.n === 'number' && typeof v.since === 'string' ? { h: v.h, n: v.n, since: v.since } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A judgment was reached for this field: its retry slot is cleared (and any key of the older per-content format with it). */
+  async function judged(link: LinkRow, field: string): Promise<void> {
+    const keep = Object.entries(link.fieldHashes).filter(([k]) => !(k === `${RETRY_PREFIX}${field}` || (k.startsWith(RETRY_PREFIX) && k.includes(`:${field}:`))));
+    if (keep.length === Object.keys(link.fieldHashes).length) return;
+    link.fieldHashes = Object.fromEntries(keep);
+    await patchLink(link.id, { fieldHashes: link.fieldHashes });
   }
 
   async function gateWrite(link: LinkRow, field: string, payload: Record<string, unknown>): Promise<Gate> {
@@ -233,7 +245,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
           return { send: false, advance: true };
         }
         if (again.verdict === 'ask' && again.fallback) return unjudged(link, field, key, payloadHash, again.reason);
-        await judged(link, key);
+        await judged(link, field);
         if (again.verdict !== 'allow') {
           // Send only when the re-check says allow itself. Anything else (ask again, a plugin failure that fell back to ask) keeps the hold and tries next round.
           await trace({ kind: 'decision', name: 'tracker.write.held', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'policy-recheck', inputs: { link: link.id, field, key, verdict: again.verdict, fallback: again.fallback }, outcome: 'held' });
@@ -246,7 +258,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     }
     const d = await opts.policy.decide({ kind: 'tracker.write', payload: { tracker: link.tracker, externalId: link.externalId, field, ...payload } }, { taskId: link.taskId, actor: actorOf(link.tracker) });
     if (d.verdict === 'ask' && d.fallback) return unjudged(link, field, key, payloadHash, d.reason);
-    await judged(link, key);
+    await judged(link, field);
     if (d.verdict === 'allow') {
       const out = (d.payload && typeof d.payload === 'object' ? d.payload : payload) as Record<string, unknown>;
       return { send: true, payload: { ...payload, ...stripKnown(out) } };
@@ -402,6 +414,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     const stateHash = want.mapped === null ? null : hashValue(want.mapped);
     const summaryHash = hashValue(want.summary);
     const changed = (stateHash !== null && stateHash !== link.fieldHashes.state) || summaryHash !== link.fieldHashes.summary;
+    // Nothing to write any more (the content went back to what Jira already has): a retry waiting for the old content has no meaning.
+    if (!changed) await judged(link, 'state');
     if (link.dirty && changed && pushes('state')) {
       const gate = await gateWrite(link, 'state', { mapped: want.mapped, summary: want.summary });
       if (gate.send) {
@@ -796,7 +810,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       const reasons = new Set<string>();
       for (const l of links) {
         counts[l.syncState] = (counts[l.syncState] ?? 0) + 1;
-        if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX))) reasons.add('policy-unavailable');
+        if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX) && readRetry(l, k.slice(RETRY_PREFIX.length)) !== null)) reasons.add('policy-unavailable');
         if (l.failingSince) {
           maxLag = Math.max(maxLag, Math.floor((nowMs() - Date.parse(l.failingSince)) / 1000));
           reasons.add(l.error?.includes(PLUGIN_MISSING) ? 'plugin-missing' : 'plugin-error');
