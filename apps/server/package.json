@@ -1,0 +1,33 @@
+{
+  "name": "@kimbiseo/server",
+  "version": "0.0.0",
+  "description": "The resident KimBiseo server: one module host, one local socket as the only write entrance, rounds of the dispatcher",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "kim-server": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "@kimbiseo/host": "*",
+    "@kimbiseo/provider-claude": "*",
+    "@kimbiseo/storage-pglite": "*",
+    "@kimbiseo/storage-memory": "*",
+    "@kimbiseo/transport-inproc": "*",
+    "@kimbiseo/transport-socket": "*"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

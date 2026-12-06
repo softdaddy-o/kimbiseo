@@ -2,7 +2,7 @@ import { dirname, join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { ContractClient, Logger, Storage } from '@kimbiseo/contracts';
+import type { ContractClient, Logger, Storage, Transport, TransportKit } from '@kimbiseo/contracts';
 import {
   client,
   dispatcherContract,
@@ -34,11 +34,15 @@ export * from './backup.js';
 export * from './plugins.js';
 export { makeLogger } from './logger.js';
 export * from './topology.js';
+export * from './server-file.js';
+export { appVersion } from './app-version.js';
 
 export interface HostOptions {
   home?: string;
   onProgress?: (line: string) => void;
   env?: NodeJS.ProcessEnv;
+  /** Asked before a new run is started; false while the server drains for an upgrade. */
+  acceptNew?: () => boolean;
 }
 
 export interface Host {
@@ -49,6 +53,13 @@ export interface Host {
   tokens: ContractClient<typeof tokensContract>;
   trace: ContractClient<typeof traceContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
+  /** Reaches every module of this host (what the server serves on its local socket). */
+  transport: Transport;
+  /** Loads a transport plugin by id (the server needs the one that listens). */
+  openTransport(id: string): Promise<TransportKit>;
+  /** One dispatcher round, then the trace pull. */
+  tick(): Promise<{ applied: number; started: number; stalled: string | null }>;
+  logger: Logger;
   /** Runs rounds until no task is ready or running. Re-attaches to unfinished runs first. */
   drain(): Promise<DrainResult>;
   /** Pulls every module's trace outbox into the trace log. */
@@ -126,6 +137,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       placement: { machineId: config.machineId ?? hostname().toLowerCase(), machines: loaded.machines },
       clock,
       logger,
+      ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
       pollIntervalMs: config.pollIntervalMs,
       afterTick: async () => void (await holder.pull()),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
@@ -151,6 +163,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       tokens: tokensC,
       trace: client(traceContract, transport),
       dispatcher: dispatcherC,
+      transport,
+      openTransport: async (id) => (await registry.openTransport(id)).kit,
+      tick: () => dispatcher.tick(),
+      logger,
       drain: () => dispatcher.drain(),
       flushTrace: async () => void (await trace.pull()),
       close: () => storage.close(),

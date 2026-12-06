@@ -1,0 +1,209 @@
+import { ContractError, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
+import { appVersion, createHost, newServerToken, removeServerInfo, serverEndpoint, writeServerInfo } from '@kimbiseo/host';
+import type { Host, ServerInfoFile } from '@kimbiseo/host';
+
+export interface ServerOptions {
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  onProgress?: (line: string) => void;
+  /** Time between rounds when nothing is happening. Default 30 seconds (09 5.6). */
+  idleTickMs?: number;
+  /** Smallest gap between two rounds when something wakes the server. Default 2 seconds (09 5.6). */
+  minRoundGapMs?: number;
+  /** Listening endpoint; default is derived from the state folder. */
+  endpoint?: string;
+}
+
+export interface RunningServer {
+  info: ServerInfoFile;
+  host: Host;
+  /** Runs one round now (waits for a round in progress first). */
+  roundNow(): Promise<void>;
+  stop(): Promise<void>;
+  whenStopped: Promise<void>;
+}
+
+const DURATIONS_KEPT = 200;
+const WRITE_OPS = new Set(Object.keys(ledgerContract.commands));
+
+export function percentile(values: number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)] as number;
+}
+
+/**
+ * Starts the resident server. The order is the contract (09 4.1): the database lock (createHost), migration
+ * (inside createHost), re-attachment of unfinished runs (the first round), and only then the listening socket.
+ */
+export async function startServer(opts: ServerOptions = {}): Promise<RunningServer> {
+  const idleMs = opts.idleTickMs ?? 30_000;
+  const minGap = opts.minRoundGapMs ?? 2_000;
+  let accepting = true;
+  const host = await createHost({
+    ...(opts.home ? { home: opts.home } : {}),
+    ...(opts.env ? { env: opts.env } : {}),
+    ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
+    acceptNew: () => accepting,
+  });
+  const home = host.home;
+  const startedAt = new Date().toISOString();
+  const durations: number[] = [];
+  const stats = { rounds: 0, roundErrors: 0, lastRoundAt: null as string | null, lastRoundMs: null as number | null, lastRoundError: null as string | null };
+  let stopping = false;
+  let timer: NodeJS.Timeout | undefined;
+  let inRound: Promise<void> | null = null;
+  let rerun = false;
+  let lastStart = 0;
+  let listener: ListeningServer | undefined;
+  let resolveStopped: () => void = () => {};
+  const whenStopped = new Promise<void>((r) => {
+    resolveStopped = r;
+  });
+
+  const runRound = (): Promise<void> => {
+    if (inRound) {
+      rerun = true;
+      return inRound;
+    }
+    inRound = (async () => {
+      lastStart = Date.now();
+      try {
+        await host.tick();
+        stats.lastRoundError = null;
+      } catch (e) {
+        stats.roundErrors++;
+        stats.lastRoundError = (e as Error).message;
+        host.logger.warn('round failed', { error: (e as Error).message });
+      } finally {
+        const ms = Date.now() - lastStart;
+        durations.push(ms);
+        if (durations.length > DURATIONS_KEPT) durations.shift();
+        stats.rounds++;
+        stats.lastRoundAt = new Date().toISOString();
+        stats.lastRoundMs = ms;
+      }
+    })().finally(() => {
+      inRound = null;
+    });
+    return inRound;
+  };
+
+  const schedule = (delay: number): void => {
+    if (stopping) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => void loop(), Math.max(0, delay));
+  };
+
+  async function loop(): Promise<void> {
+    if (stopping) return;
+    await runRound();
+    if (stopping) return;
+    let busy = false;
+    try {
+      const s = await host.dispatcher.status({});
+      busy = s.activeRuns + s.running > 0 || (accepting && s.ready > 0);
+    } catch {
+      busy = false;
+    }
+    const next = rerun ? minGap : busy ? Math.max(minGap, host.config.pollIntervalMs) : idleMs;
+    rerun = false;
+    schedule(next);
+  }
+
+  const wake = (): void => {
+    if (stopping) return;
+    if (inRound) {
+      rerun = true;
+      return;
+    }
+    schedule(minGap - (Date.now() - lastStart));
+  };
+
+  const inproc = await host.openTransport('inproc');
+  const own = (inproc.local as NonNullable<typeof inproc.local>)();
+  const handlers: Handlers<typeof serverContract> = {
+    async wake() {
+      wake();
+      return { ok: true as const };
+    },
+    async drain() {
+      accepting = false;
+      return { ok: true as const };
+    },
+    async stop() {
+      setImmediate(() => void stop());
+      return { ok: true as const };
+    },
+    async info(): Promise<ServerInfo> {
+      return {
+        pid: process.pid,
+        version: appVersion(),
+        startedAt,
+        home,
+        rounds: stats.rounds,
+        roundErrors: stats.roundErrors,
+        lastRoundAt: stats.lastRoundAt,
+        lastRoundMs: stats.lastRoundMs,
+        roundP95Ms: percentile(durations, 95),
+        lastRoundError: stats.lastRoundError,
+        draining: !accepting,
+      };
+    },
+  };
+  own.mount(serverContract, handlers);
+
+  /** What the socket serves: the server's own module, and every module of the host, waking a round after a write. */
+  const served: Transport = {
+    async call(module, op, req) {
+      if (module === 'server') return own.call(module, op, req);
+      const res = await host.transport.call(module, op, req);
+      if (module === 'ledger' && WRITE_OPS.has(op)) wake();
+      return res;
+    },
+  };
+
+  const token = newServerToken();
+  const endpoint = opts.endpoint ?? serverEndpoint(home);
+  const kit = await host.openTransport('socket');
+  if (!kit.listen) {
+    await host.close();
+    throw new ContractError('the socket transport cannot listen');
+  }
+
+  // Re-attach to runs left by an earlier server before anyone can talk to us.
+  await runRound();
+  try {
+    listener = await kit.listen({ endpoint, token }, served);
+  } catch (e) {
+    await host.close();
+    throw e;
+  }
+  // We hold the database lock, so a server.json that is still here belongs to a server that is gone.
+  const info: ServerInfoFile = { formatVersion: 1, pid: process.pid, endpoint, token, version: appVersion(), startedAt, home };
+  writeServerInfo(home, { pid: info.pid, endpoint, token, version: info.version, startedAt, home });
+  schedule(minGap);
+
+  async function stop(): Promise<void> {
+    if (stopping) return whenStopped;
+    stopping = true;
+    clearTimeout(timer);
+    try {
+      await inRound;
+      await listener?.close();
+    } finally {
+      removeServerInfo(home, process.pid);
+      await host.close();
+      resolveStopped();
+    }
+  }
+
+  return {
+    info,
+    host,
+    roundNow: () => runRound(),
+    stop,
+    whenStopped,
+  };
+}

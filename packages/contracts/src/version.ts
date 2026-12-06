@@ -14,6 +14,10 @@ export const FORMAT_VERSIONS = {
   lock: 1,
   /** `formatVersion` of a backup manifest (the bundle head). Version 1 had no schema or engine information. */
   backup: 2,
+  /** `formatVersion` of server.json, the file a running server writes so clients can find it (09 4.18). */
+  serverInfo: 1,
+  /** `formatVersion` of one item of the CLI retry queue (outbox) when the server is down. */
+  outbox: 1,
   /** `v` of a trace event row. */
   traceEvent: 1,
 } as const;

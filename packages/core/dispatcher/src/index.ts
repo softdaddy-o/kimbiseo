@@ -54,6 +54,8 @@ export interface DispatcherOptions {
   maxStartFailures?: number;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
+  /** Asked before a new run is started. False stops new starts while running runs are still settled (upgrade drain). */
+  acceptNew?: () => boolean;
   /** Human-readable progress lines. */
   onProgress?: (line: string) => void;
 }
@@ -424,7 +426,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     let started = 0;
     let stalled: string | null = null;
     const active = await sessions.active({});
-    if (active.length === 0) {
+    if (active.length === 0 && (opts.acceptNew?.() ?? true)) {
       const r = await startOne();
       applied += r.applied;
       if (r.started) started = 1;

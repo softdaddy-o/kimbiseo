@@ -1,0 +1,84 @@
+import { existsSync } from 'node:fs';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ContractError, StorageLockedError } from '@kimbiseo/contracts';
+import { serverFilePath } from '@kimbiseo/host';
+import { startServer } from '@kimbiseo/server';
+import type { RunningServer } from '@kimbiseo/server';
+import { connect, makeHome, waitFor } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+const homes: TestHome[] = [];
+const servers: RunningServer[] = [];
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.stop().catch(() => undefined);
+  for (const h of homes.splice(0)) h.cleanup();
+});
+
+async function up(o: Parameters<typeof makeHome>[0] = {}) {
+  const home = makeHome(o);
+  homes.push(home);
+  const server = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20 });
+  servers.push(server);
+  return { home, server };
+}
+
+describe('resident server', () => {
+  it('runs a task to done with no command but the create: a write wakes a round', async () => {
+    const { home } = await up();
+    const c = await connect(home.home);
+    try {
+      const created = await c.ledger.create({ commandId: 'c1', title: 'say hello', body: { prompt: 'say hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      expect(created.ok).toBe(true);
+      const id = (created as { id: string }).id;
+      const task = await waitFor('task done', async () => {
+        const t = await c.ledger.get({ id });
+        return t?.state === 'done' ? t : null;
+      });
+      expect(task.state).toBe('done');
+      const info = await c.server.info({});
+      expect(info.rounds).toBeGreaterThan(0);
+      expect(info.roundP95Ms).not.toBeNull();
+      expect(info.pid).toBe(process.pid);
+      expect(info.draining).toBe(false);
+    } finally {
+      await c.remote.close();
+    }
+  });
+
+  it('is the only owner of the database: a second server on the same state folder is refused', async () => {
+    const { home } = await up();
+    await expect(startServer({ home: home.home, env: home.env })).rejects.toBeInstanceOf(StorageLockedError);
+  });
+
+  it('refuses a client with the wrong token, and removes server.json when it stops', async () => {
+    const { home, server } = await up();
+    await expect(connect(home.home, 'x'.repeat(48))).rejects.toBeInstanceOf(ContractError);
+    expect(existsSync(serverFilePath(home.home))).toBe(true);
+    await server.stop();
+    expect(existsSync(serverFilePath(home.home))).toBe(false);
+  });
+
+  it('stops starting new runs after drain, and a new server re-attaches and runs the waiting task', async () => {
+    const { home, server } = await up();
+    const c = await connect(home.home);
+    await c.server.drain({ commandId: 'd1' });
+    expect((await c.server.info({})).draining).toBe(true);
+    const created = await c.ledger.create({ commandId: 'c2', title: 'later', body: { prompt: 'later' }, lane: 'fast', actor: 'user', ack: 'auto' });
+    const id = (created as { id: string }).id;
+    await server.roundNow();
+    expect((await c.ledger.get({ id }))?.state).toBe('ready');
+    await c.remote.close();
+    await server.stop();
+    servers.splice(0);
+
+    const again = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20 });
+    servers.push(again);
+    const c2 = await connect(home.home);
+    try {
+      const t = await waitFor('task done after restart', async () => ((await c2.ledger.get({ id }))?.state === 'done' ? true : null));
+      expect(t).toBe(true);
+    } finally {
+      await c2.remote.close();
+    }
+  });
+});

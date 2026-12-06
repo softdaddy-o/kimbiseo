@@ -90,6 +90,9 @@
     },
     {
       "path": "./apps/runner"
+    },
+    {
+      "path": "./apps/server"
     }
   ]
 }
