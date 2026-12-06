@@ -1,0 +1,25 @@
+{
+  "name": "@kimbiseo/runner",
+  "version": "0.0.0",
+  "description": "The remote runner: starts assigned runs on its own machine and reports them to the server",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*",
+    "@kimbiseo/sessions": "*"
+  }
+}

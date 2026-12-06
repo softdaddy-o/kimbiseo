@@ -1,0 +1,240 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { nullLogger, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
+import type { Handlers, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
+import { client, createFakeProvider, createInprocTransport, createTestStorage, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createSessions } from '@kimbiseo/sessions';
+import { createRunner } from '@kimbiseo/runner';
+import type { Runner } from '@kimbiseo/runner';
+
+type Assignment = ReturnType<typeof assignment>;
+
+const dirs: string[] = [];
+const storages: Storage[] = [];
+const runners: Runner[] = [];
+afterEach(async () => {
+  for (const r of runners.splice(0)) await r.stop();
+  for (const s of storages.splice(0)) await s.close();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+});
+
+let n = 0;
+function assignment(dir: string, prompt: string, timeoutSec = 30) {
+  n++;
+  return {
+    runKey: `task${n}:1:0`,
+    taskId: `task${n}`,
+    taskRev: 1,
+    provider: 'p1',
+    model: 'test-model',
+    profile: 'worker-small',
+    account: null,
+    reservationId: null,
+    attempt: 1,
+    spec: { prompt, cwd: join(dir, 'work'), model: 'test-model', profile: 'worker-small', guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec, runId: 'x' },
+  };
+}
+
+/** The server side as a test double: it keeps a queue of work and records what the runner reports. */
+function fakeServer() {
+  const state = {
+    queue: [] as Assignment[],
+    cancel: [] as string[],
+    log: [] as string[],
+    receipts: [] as RunView[],
+    results: [] as RunView[],
+    heartbeats: [] as Array<{ runId: string; liveness: string }>,
+    /** Calls that throw while this is true: the link is down. */
+    down: false,
+    claims: [] as number[],
+  };
+  const guard = () => {
+    if (state.down) throw new Error('link down');
+  };
+  const handlers: Handlers<typeof runnerContract> = {
+    async hello() {
+      guard();
+      state.log.push('hello');
+      return { ok: true };
+    },
+    async claim({ max }) {
+      guard();
+      state.claims.push(max);
+      const assignments = state.queue.splice(0, max);
+      const cancel = state.cancel.splice(0);
+      return { assignments, cancel };
+    },
+    async receipt({ run }) {
+      guard();
+      state.log.push(`receipt:${run.id}`);
+      state.receipts.push(run);
+      return { ok: true };
+    },
+    async heartbeat({ runId, liveness }) {
+      guard();
+      state.heartbeats.push({ runId, liveness });
+      return { ok: true };
+    },
+    async result({ run }) {
+      guard();
+      state.log.push(`result:${run.id}`);
+      state.results.push(run);
+      return { ok: true };
+    },
+  };
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(runnerContract, handlers);
+  return { state, link: client(runnerContract, t) };
+}
+
+async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?: number } = {}) {
+  const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  storages.push(storage);
+  const dir = mkdtempSync(join(tmpdir(), 'kb-runner-'));
+  dirs.push(dir);
+  const provider = createFakeProvider({ id: 'p1', executable: process.execPath });
+  const providers: ProviderLookup = { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] };
+  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), ids: sequentialIds('run'), receiptTimeoutMs: 20_000 });
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(sessionsContract, mod.handlers);
+  const sessions = client(sessionsContract, t);
+  const server = fakeServer();
+  const make = () => {
+    const r = createRunner({ runnerId: 'runner-a', machineId: 'pc-render', link: server.link, sessions, logger: nullLogger, ...opts });
+    runners.push(r);
+    return r;
+  };
+  return { dir, sessions, server, make };
+}
+
+async function until(pred: () => boolean | Promise<boolean>, what: string, ms = 30_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await pred())) {
+    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    await sleep(60);
+  }
+}
+
+describe('remote runner', () => {
+  it('takes an assignment, starts it locally, and reports receipt, heartbeat and result in that order', async () => {
+    const { dir, server, make } = await setup();
+    const runner = make();
+    server.state.queue.push(assignment(dir, 'hi'));
+    await until(async () => (await runner.step()).results > 0 || server.state.results.length > 0, 'result');
+    expect(server.state.log[0]).toBe('hello');
+    const iRec = server.state.log.findIndex((l) => l.startsWith('receipt:'));
+    const iRes = server.state.log.findIndex((l) => l.startsWith('result:'));
+    expect(iRec).toBeGreaterThan(0);
+    expect(iRes).toBeGreaterThan(iRec);
+    const done = server.state.results[0]!;
+    expect(done).toMatchObject({ status: 'ended', outcome: 'result' });
+    expect(done.result).toMatchObject({ summary: 'hello' });
+    expect(done.usage).toMatchObject({ input: 12, cachedInput: 5, output: 3 });
+    expect(server.state.receipts[0]).toMatchObject({ id: done.id });
+    expect(runner.tracking()).toEqual([]);
+  });
+
+  it('decides liveness locally: a run with a fresh heartbeat file is alive, one with an old file is unknown, never dead', async () => {
+    const fresh = await setup({ staleSec: 3600 });
+    const r1 = fresh.make();
+    fresh.server.state.queue.push(assignment(fresh.dir, '[sleep=5000] hi'));
+    await until(async () => {
+      await r1.step();
+      return fresh.server.state.heartbeats.length > 0;
+    }, 'heartbeat of a fresh run');
+    expect(fresh.server.state.heartbeats[0]?.liveness).toBe('alive');
+    await until(async () => (await r1.step(), fresh.server.state.results.length > 0), 'result');
+
+    const stale = await setup({ staleSec: 0 });
+    const r2 = stale.make();
+    stale.server.state.queue.push(assignment(stale.dir, '[sleep=5000] hi'));
+    await until(async () => {
+      await r2.step();
+      return stale.server.state.heartbeats.length > 0;
+    }, 'heartbeat of a stale run');
+    expect(stale.server.state.heartbeats.every((h) => h.liveness === 'unknown')).toBe(true);
+    await until(async () => (await r2.step(), stale.server.state.results.length > 0), 'result');
+  });
+
+  it('keeps local runs going when the link is down and delivers the result once it is back', async () => {
+    const { dir, server, make, sessions } = await setup();
+    const runner = make();
+    server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
+    await runner.step(); // claim + start while the link is up
+    const [runId] = runner.tracking();
+    expect(server.state.results).toHaveLength(0);
+    server.state.down = true;
+    let report = await runner.step();
+    expect(report.linked).toBe(false);
+    // The run ends while nobody can be told.
+    await until(async () => (await sessions.refresh({ runId: runId! })).run?.status === 'ended', 'local run ended');
+    for (let i = 0; i < 3; i++) report = await runner.step();
+    expect(report.linked).toBe(false);
+    expect(server.state.results).toHaveLength(0);
+    expect(runner.tracking()).toHaveLength(1);
+    server.state.down = false;
+    await until(async () => (await runner.step(), server.state.results.length > 0), 'result after link is back');
+    expect(server.state.results[0]).toMatchObject({ status: 'ended', outcome: 'result' });
+    expect(runner.tracking()).toEqual([]);
+  });
+
+  it('a run that the server cancels ends cancelled and is reported as such', async () => {
+    const { dir, server, make } = await setup();
+    const runner = make();
+    server.state.queue.push(assignment(dir, '[sleep=20000] hi'));
+    await runner.step();
+    const [id] = runner.tracking();
+    server.state.cancel.push(id!);
+    await until(async () => (await runner.step(), server.state.results.length > 0), 'cancelled result');
+    expect(server.state.results[0]).toMatchObject({ id, status: 'cancelled' });
+  });
+
+  it('asks for no more than it has room for', async () => {
+    const { dir, server, make } = await setup({ maxConcurrent: 1 });
+    const runner = make();
+    server.state.queue.push(assignment(dir, '[sleep=6000] one'), assignment(dir, 'two'));
+    await runner.step();
+    expect(server.state.claims[0]).toBe(1);
+    await runner.step();
+    expect(server.state.claims[1]).toBe(0);
+    expect(server.state.queue).toHaveLength(1);
+    await until(async () => (await runner.step(), server.state.results.length > 0), 'first result');
+    await until(async () => (await runner.step(), server.state.results.length > 1), 'second result');
+    expect(server.state.queue).toHaveLength(0);
+  });
+
+  it('a restarted runner takes back the runs the machine already has and reports their results', async () => {
+    const { dir, server, make } = await setup();
+    const first = make();
+    server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
+    await first.step();
+    expect(first.tracking()).toHaveLength(1);
+    await first.stop();
+    const second = make(); // no memory of the first one
+    expect(second.tracking()).toEqual([]);
+    await until(async () => (await second.step(), server.state.results.length > 0), 'result from the adopted run');
+    expect(server.state.results).toHaveLength(1);
+  });
+
+  it('reports the same result again without harm: the command id is the run', async () => {
+    const { dir, server, make } = await setup();
+    const runner = make();
+    server.state.queue.push(assignment(dir, 'hi'));
+    await until(async () => (await runner.step(), server.state.results.length > 0), 'result');
+    expect(server.state.results.filter((r) => r.id === server.state.results[0]!.id)).toHaveLength(1);
+  });
+
+  it('start() runs steps by itself until stop()', async () => {
+    const { dir, server, make } = await setup({ pollMs: 30 });
+    const runner = make();
+    server.state.queue.push(assignment(dir, 'hi'));
+    runner.start();
+    await until(() => server.state.results.length > 0, 'result from the loop');
+    await runner.stop();
+    const claims = server.state.claims.length;
+    await sleep(200);
+    expect(server.state.claims.length).toBe(claims);
+  });
+});

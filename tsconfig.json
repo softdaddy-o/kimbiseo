@@ -87,6 +87,9 @@
     },
     {
       "path": "./packages/plugins/resource/process"
+    },
+    {
+      "path": "./apps/runner"
     }
   ]
 }
