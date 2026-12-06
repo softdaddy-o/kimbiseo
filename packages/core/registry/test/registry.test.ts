@@ -29,7 +29,7 @@ interface Fake {
 }
 
 const STORAGE_CAPS = '{ durable: false, exclusiveLock: false, readOnly: false }';
-const PROVIDER_CAPS = `{ structuredOutput: 'none', sessionId: true, resume: false, reportsCostUsd: true, hooks: 'none', enforces: { hooks: false, denyCommands: false, allowTools: false, allowModels: false }, windows: [] }`;
+const PROVIDER_CAPS = `{ structuredOutput: 'none', sessionId: true, resume: false, reportsCostUsd: true, hooks: 'none', enforces: { hooks: false, denyCommands: false, allowTools: false, allowModels: false }, windows: [], context: [] }`;
 
 /** A throwaway plugin folder: package.json with a `kimbiseo` field and an entry module. */
 function plugin(parent: string, folder: string, f: Fake = {}): string {
@@ -66,7 +66,7 @@ describe('registry: the shipped list', () => {
     const ids = r.list().map((p) => p.id);
     expect(ids).toEqual(expect.arrayContaining(['claude', 'main-db', 'memory-db', 'remote-db', 'inproc', 'stdio']));
     expect(r.list().every((p) => p.status === 'loaded' && p.origin === 'builtin')).toBe(true);
-    for (const id of ['memory-db', 'main-db', 'remote-db', 'inproc', 'stdio']) {
+    for (const id of ['claude', 'memory-db', 'main-db', 'remote-db', 'inproc', 'stdio']) {
       const results = await runConformance(r, id);
       expect(results.length).toBeGreaterThan(0);
       expect(results.filter((x) => x.status === 'fail'), id).toEqual([]);
@@ -252,7 +252,7 @@ export function create(ctx) { return { id: ctx.id, capabilities: ${PROVIDER_CAPS
   it('accepts a provider whose capabilities equal its manifest, whatever the property order', async () => {
     const base = scratch();
     const dir = plugin(base, 'prov', { slot: 'provider' });
-    const reordered = `{ windows: [], enforces: { allowModels: false, allowTools: false, denyCommands: false, hooks: false }, hooks: 'none', reportsCostUsd: true, resume: false, sessionId: true, structuredOutput: 'none' }`;
+    const reordered = `{ context: [], windows: [], enforces: { allowModels: false, allowTools: false, denyCommands: false, hooks: false }, hooks: 'none', reportsCostUsd: true, resume: false, sessionId: true, structuredOutput: 'none' }`;
     writeFileSync(
       join(dir, 'index.mjs'),
       `export const manifest = { slot: 'provider', apiVersion: '1.0.0', capabilities: ${PROVIDER_CAPS} };

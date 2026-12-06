@@ -15,6 +15,7 @@ const capabilities: ProviderCapabilities = {
   hooks: 'none',
   enforces: { hooks: false, denyCommands: false, allowTools: false, allowModels: false },
   windows: [],
+  context: [],
 };
 
 interface Line {

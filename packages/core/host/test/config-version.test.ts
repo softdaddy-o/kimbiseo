@@ -83,3 +83,21 @@ describe('configuration file versions', () => {
     expect(upgradeConfigDoc('f', [1])).toEqual({ doc: [1], migrated: false });
   });
 });
+
+describe('machines.json', () => {
+  const body = { machines: { m1: { p1: { plugin: 'workspace-none', options: { dir: '/x' } } } } };
+
+  it('is absent by default, and a file written before versions is upgraded in memory', () => {
+    expect(loadConfig({ home: home({ 'kimbiseo.json': { schemaVersion: 1 } }) }).machines).toEqual({ schemaVersion: 1, machines: {} });
+    const c = loadConfig({ home: home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': body }) });
+    expect(c.machines.schemaVersion).toBe(FORMAT_VERSIONS.config);
+    expect(c.machines.machines.m1?.p1).toEqual({ plugin: 'workspace-none', options: { dir: '/x' } });
+  });
+
+  it('a newer version is refused, naming the file, and a folder field is refused like any unknown key', () => {
+    const newer = home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': { schemaVersion: 9, ...body } });
+    expect(reasons(() => loadConfig({ home: newer })).join('\n')).toMatch(/newer version/);
+    const bad = home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': { schemaVersion: 1, machines: { m1: { p1: { plugin: 'x', folder: '/no' } } } } });
+    expect(reasons(() => loadConfig({ home: bad })).join('\n')).toMatch(/folder/);
+  });
+});

@@ -3,18 +3,37 @@
   "profiles": {
     "worker-small": {
       "model": "haiku",
+      "models": { "codex": "default", "gemini": "flash" },
       "timeoutSec": 300,
-      "prefer": [
-        "claude"
-      ],
-      "requires": {
-        "structuredOutput": [
-          "none",
-          "validated",
-          "native"
-        ]
-      },
-      "estimateTokens": 2000
+      "prefer": ["claude", "codex", "gemini"],
+      "requires": { "structuredOutput": ["none", "validated", "native"] },
+      "estimateTokens": 2000,
+      "instructions": "inherit",
+      "context": { "tools": [], "skills": "none", "mcp": "none" },
+      "startBudget": 25000
+    },
+    "worker-large": {
+      "model": "sonnet",
+      "models": { "codex": "default", "gemini": "pro" },
+      "timeoutSec": 1800,
+      "prefer": ["claude", "codex", "gemini"],
+      "requires": { "structuredOutput": ["none", "validated", "native"] },
+      "estimateTokens": 20000,
+      "instructions": "inherit",
+      "context": { "skills": "none", "mcp": "none" },
+      "startBudget": 40000
+    },
+    "judgment": {
+      "model": "sonnet",
+      "models": { "codex": "default", "gemini": "pro" },
+      "role": "judgment",
+      "timeoutSec": 600,
+      "prefer": ["claude", "codex", "gemini"],
+      "requires": { "structuredOutput": ["none", "validated", "native"] },
+      "estimateTokens": 6000,
+      "instructions": "none",
+      "context": { "tools": ["Read", "Grep", "Glob"], "skills": "none", "mcp": "none" },
+      "startBudget": 16000
     }
   }
 }

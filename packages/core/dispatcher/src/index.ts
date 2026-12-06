@@ -2,16 +2,29 @@ import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as
 import type { Clock, CollectionSchema, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
-import { dispatcherContract } from '@kimbiseo/contracts';
+import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
+import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 
 
-export interface Profile {
-  model: string;
-  timeoutSec: number;
-  /** Provider plugin ids in order of preference. Data, not code. */
-  prefer: string[];
-  requires?: { structuredOutput?: string[] };
-  estimateTokens?: number;
+export type Profile = ProfileBody;
+
+/**
+ * Providers whose declared abilities cover the profile, in the profile's preference order and then by id.
+ * Data in, data out: the plugin ids are opaque, so no code here branches on a provider name.
+ */
+export function selectProviders(catalog: ProviderCatalogEntry[], profile: Profile): { fit: ProviderCatalogEntry[]; dropped: Array<{ id: string; reasons: string[] }> } {
+  const fit: ProviderCatalogEntry[] = [];
+  const dropped: Array<{ id: string; reasons: string[] }> = [];
+  for (const p of catalog) {
+    const r = providerFits(p.capabilities, profile);
+    if (r.ok) fit.push(p);
+    else dropped.push({ id: p.id, reasons: r.reasons });
+  }
+  const rank = (id: string) => {
+    const i = profile.prefer.indexOf(id);
+    return i < 0 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  return { fit: fit.sort((a, b) => rank(a.id) - rank(b.id) || a.id.localeCompare(b.id)), dropped };
 }
 
 export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema];
@@ -27,8 +40,13 @@ export interface DispatcherOptions {
   profiles: Record<string, Profile>;
   /** Profile used per task tier. */
   tierProfiles?: Record<string, string>;
-  /** Working directory handed to runs. */
+  /** Working directory handed to runs that name no workspace (the `workspace-none` default). */
   workDir: string;
+  /**
+   * Which machine this dispatcher places runs on and what `machines.json` says about its workspaces (core 4.15.1).
+   * Without it every run starts in `workDir`, as on a machine with no mapping at all.
+   */
+  placement?: { machineId: string; machines: MachinesFile };
   clock?: Clock;
   logger?: Logger;
   pollIntervalMs?: number;
@@ -64,6 +82,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const outbox = createOutbox(opts.storage, clock);
   /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
   const startedHere = new Set<string>();
+  /** Unmapped (task, project) pairs already reported for the current `machines.json`, so a repeated skip is recorded once. */
+  const reportedUnmapped = new Set<string>();
+  const machinesStamp = opts.placement ? JSON.stringify(opts.placement.machines) : '';
   const reattached = new Set<string>();
 
   const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
@@ -112,7 +133,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
     const attempt = run.attempt;
     const evidenceBase = { runId: run.id, attempt, outcome: run.outcome, status: run.status };
-    let event: 'run-end:result' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost';
+    let event: 'run-end:result' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
     let evidence: Record<string, unknown>;
     if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
       event = 'run-end:result';
@@ -123,6 +144,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     } else if (run.status === 'ended' && run.outcome === 'fail' && run.result && 'retryable' in run.result) {
       event = 'run-end:fail';
       evidence = { ...evidenceBase, retryable: run.result.retryable, reason: run.result.reason, detail: run.result.detail };
+    } else if (run.status === 'ended' && run.outcome === 'policy') {
+      // Not retried: it goes to a judgment wait so the same forbidden model is not used again.
+      event = 'run-end:policy';
+      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'policy violation', models: run.modelsUsed };
     } else if (run.status === 'ended') {
       event = 'run-end:invalid';
       evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'invalid result' };
@@ -239,15 +264,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   // ---- S1: start one candidate ------------------------------------------------------------------------------
 
-  function pickProvider(profile: Profile): ProviderCatalogEntry[] {
-    const allowed = profile.requires?.structuredOutput;
-    const list = opts.providers().filter((p) => !allowed || allowed.includes(p.capabilities.structuredOutput));
-    const rank = (id: string) => {
-      const i = profile.prefer.indexOf(id);
-      return i < 0 ? Number.MAX_SAFE_INTEGER : i;
-    };
-    return list.sort((a, b) => rank(a.id) - rank(b.id));
-  }
+  const pickProvider = (profile: Profile) => selectProviders(opts.providers(), profile);
 
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
     const due = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
@@ -272,11 +289,27 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         stalled = `no profile ${profileName}`;
         continue;
       }
-      const providers = pickProvider(profile);
+      const { fit: providers, dropped } = pickProvider(profile);
       if (providers.length === 0) {
-        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName }, outcome: 'skipped' });
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName, dropped }, outcome: 'skipped' });
         stalled = 'no provider declares the capabilities this profile requires';
         continue;
+      }
+
+      // Where the run starts is a property of this machine (machines.json), decided by code. An unmapped project never starts in a guessed folder.
+      let workspace: { plugin: string; options: Record<string, unknown>; project: string | null } | null = null;
+      if (opts.placement) {
+        const res = resolveWorkspace(opts.placement.machines, opts.placement.machineId, task.project ?? null);
+        if (res.kind === 'unmapped') {
+          const key = `${task.id}|${res.project}|${machinesStamp}`;
+          if (!reportedUnmapped.has(key)) {
+            reportedUnmapped.add(key);
+            await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'workspace-unmapped', inputs: { project: res.project, machineId: res.machineId }, outcome: 'skipped' });
+          }
+          stalled = `no workspace for project ${res.project} on machine ${res.machineId}`;
+          continue;
+        }
+        if (res.kind === 'mapped') workspace = { plugin: res.entry.plugin, options: res.entry.options, project: task.project ?? null };
       }
 
       const attempt = runs.length + 1;
@@ -321,17 +354,24 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         taskId: task.id,
         taskRev: task.rev,
         provider: reservation.provider.id,
-        model: profile.model,
+        model: profile.models?.[reservation.provider.id] ?? profile.model,
         profile: profileName,
         account: reservation.account,
         reservationId: reservation.reservationId,
         attempt,
+        workspace,
         spec: {
           prompt,
           cwd: opts.workDir,
-          model: profile.model,
+          model: profile.models?.[reservation.provider.id] ?? profile.model,
           profile: profileName,
-          guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] },
+          guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [], ...(profile.guards ?? {}) },
+          ...(profile.effort ? { effort: profile.effort } : {}),
+          ...(profile.role ? { role: profile.role } : {}),
+          ...(profile.startBudget ? { startBudget: profile.startBudget } : {}),
+          ...(task.body.resultSchema && typeof task.body.resultSchema === 'object' ? { schema: task.body.resultSchema as Record<string, unknown> } : {}),
+          ...(profile.instructions !== undefined ? { instructions: profile.instructions } : {}),
+          ...(profile.context ? { context: profile.context } : {}),
           timeoutSec: profile.timeoutSec,
           runId: 'assigned-by-sessions',
         },

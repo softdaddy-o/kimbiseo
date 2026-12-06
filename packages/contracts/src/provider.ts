@@ -3,6 +3,9 @@ import type { Logger, Clock } from './util.js';
 import type { Storage } from './storage.js';
 import { TrackerManifestSchema } from './tracker.js';
 import { PolicyManifestSchema } from './policy.js';
+import { CONTEXT_ITEMS } from './profile.js';
+import { WorkspaceManifestSchema } from './workspace.js';
+import type { ContextItem, Instructions, ProfileContext } from './profile.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
 
@@ -22,6 +25,8 @@ export interface ProviderCapabilities {
   enforces: Enforces;
   /** Names of the budget windows this provider reports. */
   windows: string[];
+  /** Start-context items this provider can convert from a profile (core 4.2). An item not listed cannot be changed. */
+  context: ContextItem[];
 }
 
 export interface Guards {
@@ -41,6 +46,16 @@ export interface RunSpec {
   runId: string;
   effort?: string;
   resumeSessionId?: string;
+  /** Core role of the profile: `judgment` runs are read-only. Absent means `worker`. */
+  role?: 'worker' | 'judgment';
+  /** Instructions the run carries (core 4.15.13). Absent means `inherit`. */
+  instructions?: Instructions;
+  /** Start-context settings of the profile (core 4.2). */
+  context?: ProfileContext;
+  /** A JSON Schema subset the structured result must satisfy (see `validateAgainstSchema`). */
+  schema?: Record<string, unknown>;
+  /** Start-context budget in tokens (the profile's `startBudget`). Reported, never enforced. */
+  startBudget?: number;
 }
 
 export interface CommandSpec {
@@ -65,6 +80,10 @@ export interface ParsedRun {
   /** Model names that actually appeared in the output (includes automatic fallbacks). */
   modelsUsed: string[];
   usage?: Usage;
+  /** The structured result when the provider produced one (native) or it was extracted from the text (validated). */
+  structured?: unknown;
+  /** What the provider reports it actually loaded for this run. Absent when the provider does not report it. */
+  loaded?: { hooks: string[]; tools: string[]; mcp: string[] };
   /** Present when the provider itself reported a failed run. */
   error?: { message: string; status?: number };
 }
@@ -102,6 +121,7 @@ export const ProviderManifestSchema = z.object({
     hooks: z.enum(['command', 'http', 'none']),
     enforces: enforcesSchema,
     windows: z.array(z.string()),
+    context: z.array(z.enum(CONTEXT_ITEMS)),
   }),
 });
 
@@ -117,7 +137,7 @@ export const TransportManifestSchema = z.object({
   capabilities: z.object({ crossProcess: z.boolean(), events: z.boolean(), zeroCopy: z.boolean() }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema]);
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {
@@ -165,7 +185,7 @@ export const RunResultSchema = z.object({
 });
 
 export const RunFailSchema = z.object({
-  reason: z.enum(['quota', 'rate', 'auth', 'api', 'tool', 'crash', 'timeout', 'other']),
+  reason: z.enum(['quota', 'rate', 'auth', 'api', 'tool', 'crash', 'timeout', 'policy', 'other']),
   retryable: z.boolean(),
   detail: z.string(),
 });

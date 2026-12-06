@@ -1,18 +1,22 @@
 import type { ErrorClass, ParsedRun, PluginContext, Provider, ProviderPlugin, RunSpec } from '@kimbiseo/contracts';
+import { modelAllowed } from '@kimbiseo/contracts';
 
 export const manifest: ProviderPlugin['manifest'] = {
   slot: 'provider',
   apiVersion: '1.0.0',
   capabilities: {
-    // The first slice does not request schema-validated output; the final answer is plain text.
+    // The final answer is plain text; schema-validated output is not requested yet.
     structuredOutput: 'none',
     sessionId: true,
     resume: true,
     reportsCostUsd: true,
     hooks: 'command',
-    // The user's own settings and hooks stay active, so no guard is enforced by this plugin yet.
-    enforces: { hooks: false, denyCommands: false, allowTools: false, allowModels: false },
+    // hooks: the run reports which hooks it loaded (`system/hook_started`), so a missing guard hook is detected.
+    // allowTools and denyCommands are passed as `--tools` and `--disallowedTools`. allowModels is checked before
+    // the run (the `--model` argument) and after it (the models that appeared in the output).
+    enforces: { hooks: true, denyCommands: true, allowTools: true, allowModels: true },
     windows: ['5h', 'weekly'],
+    context: ['settings', 'tools', 'mcp', 'skills', 'systemAppend', 'instructions', 'bare'],
   },
 };
 
@@ -28,6 +32,9 @@ interface StreamLine {
   subtype?: string;
   model?: string;
   session_id?: string;
+  hook_name?: string;
+  tools?: string[];
+  mcp_servers?: Array<{ name?: string }>;
   message?: { model?: string };
   result?: string;
   is_error?: boolean;
@@ -40,6 +47,9 @@ interface StreamLine {
 export function parseStream(stdout: string, stderr: string, exitCode: number): ParsedRun {
   let sessionId: string | undefined;
   const models = new Set<string>();
+  const hooks = new Set<string>();
+  let tools: string[] | undefined;
+  let mcp: string[] | undefined;
   let result: StreamLine | undefined;
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
@@ -52,11 +62,18 @@ export function parseStream(stdout: string, stderr: string, exitCode: number): P
     }
     if (obj.session_id) sessionId = obj.session_id;
     if (obj.type === 'system' && obj.model) models.add(obj.model);
+    if (obj.type === 'system' && obj.subtype === 'init') {
+      if (Array.isArray(obj.tools)) tools = obj.tools;
+      if (Array.isArray(obj.mcp_servers)) mcp = obj.mcp_servers.map((m) => m.name ?? '').filter(Boolean);
+    }
+    if (obj.type === 'system' && obj.subtype === 'hook_started' && obj.hook_name) hooks.add(obj.hook_name);
     if (obj.type === 'assistant' && obj.message?.model) models.add(obj.message.model);
     if (obj.type === 'result') result = obj;
   }
   if (result?.modelUsage) for (const m of Object.keys(result.modelUsage)) models.add(m);
   const out: ParsedRun = { text: '', modelsUsed: [...models], ...(sessionId ? { sessionId } : {}) };
+  // The init event is only reported by a run that got as far as starting; without it nothing is claimed about what loaded.
+  if (tools || mcp) out.loaded = { hooks: [...hooks], tools: tools ?? [], mcp: mcp ?? [] };
   if (result) {
     out.text = typeof result.result === 'string' ? result.result : '';
     const u = result.usage;
@@ -88,32 +105,48 @@ export function classify(p: ParsedRun, exitCode: number): { class: ErrorClass; r
   return { class: 'crash' };
 }
 
+const EMPTY_MCP = '{"mcpServers":{}}';
+
+/** Converts a run spec into Claude Code arguments. Refuses (throws) when a guard would be dropped by a shrinking item. */
+export function buildArgs(spec: RunSpec): string[] {
+  const g = spec.guards;
+  const c = spec.context ?? {};
+  if (c.bare && g.hooks.length) {
+    throw new Error('refused: --bare reads no hooks, so it cannot be used with a profile that has a hook guard');
+  }
+  if (g.allowModels.length && !modelAllowed(spec.model, g.allowModels)) {
+    throw new Error(`refused: model ${spec.model} is not in the allowed model list`);
+  }
+  if (Array.isArray(spec.instructions)) throw new Error('refused: this provider cannot select individual instruction files; use inherit or none');
+  if (Array.isArray(c.skills)) throw new Error('refused: this provider cannot select individual skills; use none');
+  if (c.settings && c.settings.length === 0) throw new Error('refused: settings sources cannot all be turned off here; use bare for that');
+  if (spec.instructions === 'none' && c.settings?.includes('project')) throw new Error('refused: instructions none conflicts with the project settings source');
+
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model, '--no-session-persistence'];
+  if (c.bare) args.push('--bare');
+  // Tools: an allow list from the guards wins over the profile list; with neither, the provider default applies.
+  const tools = g.allowTools.length ? g.allowTools : c.tools;
+  if (tools) args.push('--tools', tools.join(','));
+  if (g.denyCommands.length) args.push('--disallowedTools', ...g.denyCommands);
+  if (c.skills === 'none') args.push('--disable-slash-commands');
+  // Measured: `--setting-sources user` drops the project instructions (CLAUDE.md) and the project settings.
+  const sources = c.settings ?? (spec.instructions === 'none' ? ['user'] : undefined);
+  if (sources) args.push('--setting-sources', sources.join(','));
+  if (c.mcp === 'none') args.push('--strict-mcp-config', '--mcp-config', EMPTY_MCP);
+  else if (c.mcp) args.push('--strict-mcp-config', '--mcp-config', c.mcp);
+  if (c.systemAppend) args.push('--append-system-prompt-file', c.systemAppend);
+  if (spec.effort) args.push('--effort', spec.effort);
+  if (spec.resumeSessionId) args.push('--resume', spec.resumeSessionId);
+  return args;
+}
+
 export function create(ctx: PluginContext): Provider {
   const options = ctx.options as ClaudeOptions;
   return {
     id: ctx.id,
     capabilities: manifest.capabilities,
     command(spec: RunSpec) {
-      const g = spec.guards;
-      if (g.hooks.length || g.allowTools.length || g.denyCommands.length || g.allowModels.length) {
-        throw new Error('this provider cannot enforce guards yet; refusing to run a profile that requires them');
-      }
-      const args = [
-        ...(options.prefixArgs ?? []),
-        '-p',
-        '--output-format',
-        'stream-json',
-        '--verbose',
-        '--model',
-        spec.model,
-        '--no-session-persistence',
-        '--tools',
-        '',
-        '--disable-slash-commands',
-      ];
-      if (spec.effort) args.push('--effort', spec.effort);
-      if (spec.resumeSessionId) args.push('--resume', spec.resumeSessionId);
-      return { file: options.executable ?? 'claude', args, env: {}, stdin: spec.prompt };
+      return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs(spec)], env: {}, stdin: spec.prompt };
     },
     parse: parseStream,
     classifyError: classify,

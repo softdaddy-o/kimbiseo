@@ -2,8 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { ConfigError, FORMAT_VERSIONS, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
-import type { ConfigProblem } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import type { ConfigProblem, MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 import { loadPluginsFile } from '@kimbiseo/registry';
 import type { PluginsFile } from '@kimbiseo/registry';
 
@@ -22,6 +22,8 @@ export const ConfigSchema = z
       })
       .strict()
       .optional(),
+    /** Id of this machine in `machines.json`. Defaults to the host name. */
+    machineId: z.string().min(1).optional(),
     dataDir: z.string().optional(),
     runDir: z.string().optional(),
     workDir: z.string().optional(),
@@ -46,17 +48,8 @@ export const ConfigSchema = z
   .strict();
 export type Config = z.infer<typeof ConfigSchema>;
 
-/** What a profile is, without its file's version (the shipped defaults hold profiles under one file version). */
-export const ProfileBodySchema = z
-  .object({
-    model: z.string().min(1),
-    timeoutSec: z.number().int().min(1),
-    prefer: z.array(z.string().min(1)),
-    requires: z.object({ structuredOutput: z.array(z.string()).optional() }).strict().optional(),
-    estimateTokens: z.number().int().optional(),
-  })
-  .strict();
-export type ProfileConfig = z.infer<typeof ProfileBodySchema>;
+export { ProfileBodySchema };
+export type ProfileConfig = ProfileBody;
 /** A profile file: the body plus the file's version. */
 export const ProfileSchema = ProfileBodySchema.extend({ schemaVersion: z.literal(FORMAT_VERSIONS.config) }).strict();
 
@@ -80,6 +73,8 @@ export interface LoadedConfig {
   /** Defaults overlaid with `profiles/*.json` (file name without `.json` is the profile name). */
   profiles: Record<string, ProfileConfig>;
   resources: ResourceDef[];
+  /** `machines.json`: the default workspace per (machine, project). Empty when the file is absent. */
+  machines: MachinesFile;
   plugins: PluginsFile;
   /** Path of the topology file when one exists (loaded by `loadTopologyFile`). */
   topologyFile: string | null;
@@ -186,6 +181,9 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     resources.push(r);
   }
 
+  const machinesFile = join(configDir, 'machines.json');
+  const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.config, machines: {} };
+
   let plugins: PluginsFile = { schemaVersion: FORMAT_VERSIONS.config, pluginDirs: [], plugins: [] };
   const pluginsFile = join(configDir, 'plugins.json');
   try {
@@ -199,7 +197,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const topologyFile = join(configDir, 'kimbiseo.topology.json');
 
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null };
+  return { home, configDir, config, profiles, resources, machines, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

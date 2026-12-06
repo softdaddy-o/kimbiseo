@@ -1,9 +1,15 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Transport } from '@kimbiseo/contracts';
 import type { Registry } from '../registry.js';
 import { readOnlyStorageCases, storageCases } from './storage.js';
+import { providerCases } from './provider.js';
 import { transportCases } from './transport.js';
 import { trackerCases } from './tracker.js';
 import { policyCases } from './policy.js';
+import { workspaceCases } from './workspace.js';
 import type { ConformanceResult } from './types.js';
 import { runCases } from './types.js';
 
@@ -15,6 +21,8 @@ export { transportCases } from './transport.js';
 export { trackerCases } from './tracker.js';
 export type { TrackerHarness } from './tracker.js';
 export { policyCases } from './policy.js';
+export { providerCases } from './provider.js';
+export { workspaceCases } from './workspace.js';
 
 /** A stand-in owner for read-only storages: every read finds nothing. */
 const emptyReader: Transport = {
@@ -49,5 +57,33 @@ export async function runConformance(registry: Registry, id: string): Promise<Co
     if (!plugin) return [{ suite: 'policy', name: 'plugin is loaded', status: 'fail', message: `no loaded policy plugin with id ${id}` }];
     return runCases('policy', policyCases, async () => plugin);
   }
-  return [{ suite: manifest.slot, name: 'conformance suite', status: 'skip', message: `the ${manifest.slot} suite arrives with its milestone` }];
+  if (manifest.slot === 'provider') {
+    const provider = registry.providers.get(id);
+    if (!provider) return [{ suite: 'provider', name: 'plugin is loaded', status: 'fail', message: `provider ${id} is not loaded` }];
+    return runCases('provider', providerCases, provider);
+  }
+  // The remaining slot is `workspace`. A plugin that needs git gets a throwaway repository and worktree folder.
+  const caps = manifest.capabilities;
+  let options: Record<string, unknown> = { dir: mkdtempSync(join(tmpdir(), 'kb-conf-ws-')) };
+  if (caps.needsGit) {
+    const repo = mkdtempSync(join(tmpdir(), 'kb-conf-repo-'));
+    try {
+      const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=conformance', '-c', 'user.email=conformance@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+      git('init', '-q');
+      writeFileSync(join(repo, 'README.md'), 'conformance\n');
+      git('add', '.');
+      git('commit', '-q', '-m', 'init');
+    } catch (e) {
+      return [{ suite: 'workspace', name: 'git is available', status: 'skip', message: `cannot prepare a repository: ${(e as Error).message}` }];
+    }
+    options = { repo, root: mkdtempSync(join(tmpdir(), 'kb-conf-wt-')) };
+  }
+  return runCases('workspace', workspaceCases, {
+    isolated: caps.isolated,
+    open: async () => {
+      const ws = await registry.workspaces.open(id, options);
+      if (!ws) throw new Error(`workspace plugin ${id} is not loaded`);
+      return ws;
+    },
+  });
 }

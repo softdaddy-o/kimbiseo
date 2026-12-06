@@ -27,7 +27,7 @@ describe('provider-claude', () => {
   it('declares its capabilities honestly', () => {
     expect(manifest.slot).toBe('provider');
     expect(manifest.capabilities.structuredOutput).toBe('none');
-    expect(Object.values(manifest.capabilities.enforces).every((v) => v === false)).toBe(true);
+    expect(manifest.capabilities.enforces).toEqual({ hooks: true, denyCommands: true, allowTools: true, allowModels: true });
   });
 
   it('builds a hidden-friendly headless command with the prompt on stdin', () => {
@@ -46,9 +46,36 @@ describe('provider-claude', () => {
     expect([c.file, c.args[0]]).toEqual(['node', 'fake.mjs']);
   });
 
-  it('refuses to run a profile whose guards it cannot enforce', () => {
+  it('interprets the profile context as arguments', () => {
     const p = create({ id: 'x', options: {}, clock: systemClock, logger: nullLogger });
-    expect(() => p.command({ ...spec, guards: { ...spec.guards, hooks: ['deny-rm'] } })).toThrow(/cannot enforce/);
+    const small = p.command({ ...spec, instructions: 'inherit', context: { tools: [], skills: 'none', mcp: 'none' } }).args;
+    expect(small).toEqual(expect.arrayContaining(['--tools', '', '--disable-slash-commands', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']));
+    expect(small).not.toContain('--setting-sources');
+    // Measured: user settings only drops the project instructions.
+    expect(p.command({ ...spec, instructions: 'none' }).args).toEqual(expect.arrayContaining(['--setting-sources', 'user']));
+    // No context: the provider default tools, nothing removed.
+    expect(p.command(spec).args).not.toContain('--tools');
+    const guarded = p.command({ ...spec, guards: { hooks: ['h'], allowTools: ['Read', 'Grep'], denyCommands: ['Bash(rm:*)'], allowModels: ['haiku'] } }).args;
+    expect(guarded).toEqual(expect.arrayContaining(['--tools', 'Read,Grep', '--disallowedTools', 'Bash(rm:*)']));
+  });
+
+  it('refuses --bare for a profile that has a hook guard, and a model outside the allowed list', () => {
+    const p = create({ id: 'x', options: {}, clock: systemClock, logger: nullLogger });
+    expect(() => p.command({ ...spec, context: { bare: true }, guards: { ...spec.guards, hooks: ['deny-rm'] } })).toThrow(/--bare reads no hooks/);
+    expect(p.command({ ...spec, context: { bare: true } }).args).toContain('--bare');
+    expect(() => p.command({ ...spec, guards: { ...spec.guards, allowModels: ['sonnet'] } })).toThrow(/not in the allowed model list/);
+    expect(() => p.command({ ...spec, instructions: ['a.md'] })).toThrow(/individual instruction files/);
+  });
+
+  it('reports the hooks, tools and MCP servers the run loaded', () => {
+    const out = [
+      JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup', session_id: 's' }),
+      JSON.stringify({ type: 'system', subtype: 'hook_started', hook_name: 'SessionStart:startup', session_id: 's' }),
+      JSON.stringify({ type: 'system', subtype: 'init', model: 'm', tools: ['Read'], mcp_servers: [{ name: 'one' }], session_id: 's' }),
+      JSON.stringify({ type: 'result', subtype: 'success', result: 'ok' }),
+    ].join('\n');
+    expect(parseStream(out, '', 0).loaded).toEqual({ hooks: ['SessionStart:startup'], tools: ['Read'], mcp: ['one'] });
+    expect(parseStream(success, '', 0).loaded).toBeUndefined();
   });
 
   it('parses text, session id, models and usage from the stream', () => {

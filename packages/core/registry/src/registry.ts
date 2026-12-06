@@ -11,6 +11,7 @@ import type {
   PluginPackageMeta,
   PluginSlot as Slot,
   Provider,
+  ProviderCapabilities,
   ProviderLookup,
   ProviderPlugin,
   PolicyLookup,
@@ -23,6 +24,9 @@ import type {
   TrackerPluginModule,
   TransportKit,
   TransportPlugin,
+  WorkspaceInstance,
+  WorkspaceLookup,
+  WorkspacePlugin,
 } from '@kimbiseo/contracts';
 import {
   API_VERSION_MAJOR,
@@ -119,6 +123,8 @@ export interface Registry {
   providers: ProviderLookup;
   trackers: TrackerLookup;
   policies: PolicyLookup;
+  /** Opens workspace plugins by id with the options of a `machines.json` entry. */
+  workspaces: WorkspaceLookup;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
   openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
   /** The transport kit of the plugin with this id. */
@@ -203,6 +209,22 @@ function locate(where: Where, resolveFrom: string): Located {
   return { dir, meta, version, entryFile: resolve(dir, meta.entry) };
 }
 
+/**
+ * A provider instance may declare fewer abilities than its manifest (for example when a needed option is not set),
+ * never more. Returns what is wrong, or null.
+ */
+export function capabilitiesOutsideManifest(inst: ProviderCapabilities, man: ProviderCapabilities): string | null {
+  for (const k of ['structuredOutput', 'sessionId', 'resume', 'reportsCostUsd', 'hooks'] as const) {
+    if (inst[k] !== man[k]) return k;
+  }
+  if (stableJson(inst.windows) !== stableJson(man.windows)) return 'windows';
+  for (const k of Object.keys(man.enforces) as Array<keyof ProviderCapabilities['enforces']>) {
+    if (inst.enforces[k] && !man.enforces[k]) return `enforces.${k}`;
+  }
+  const extra = inst.context.filter((i) => !man.context.includes(i));
+  return extra.length ? `context: ${extra.join(', ')}` : null;
+}
+
 /** JSON with sorted object keys, so equal values compare equal whatever their property order. */
 function stableJson(v: unknown): string {
   if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
@@ -244,6 +266,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const providers = new Map<string, Provider>();
   const storagePlugins = new Map<string, { plugin: StoragePlugin; options: Record<string, unknown> }>();
   const transportKits = new Map<string, TransportKit>();
+  const workspacePlugins = new Map<string, { plugin: WorkspacePlugin; options: Record<string, unknown> }>();
+  const workspaceInstances = new Map<string, WorkspaceInstance>();
   const manifests = new Map<string, Manifest>();
   const trackers = new Map<string, TrackerPlugin>();
   const policies = new Map<string, PolicyPlugin>();
@@ -362,7 +386,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       if (typeof mod.create !== 'function') throw new Error('plugin does not export create');
       if (manifest.slot === 'provider') {
         const provider = await ({ manifest, create: mod.create } as unknown as ProviderPlugin).create(ctx);
-        if (stableJson(provider.capabilities) !== stableJson(manifest.capabilities)) throw new Error('provider capabilities differ from its manifest');
+        const diff = capabilitiesOutsideManifest(provider.capabilities, manifest.capabilities);
+        if (diff) throw new Error(`provider capabilities differ from its manifest: ${diff}`);
         providers.set(id, { ...provider, id });
       } else if (manifest.slot === 'storage') {
         storagePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as StoragePlugin, options });
@@ -381,6 +406,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         const unknown = plugin.irreversible.filter((a) => !plugin.actions.includes(a));
         if (unknown.length) throw new Error(`policy irreversible actions not in actions: ${unknown.join(', ')}`);
         policies.set(id, plugin);
+      } else if (manifest.slot === 'workspace') {
+        workspacePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as WorkspacePlugin, options });
       } else {
         transportKits.set(id, await ({ manifest, create: mod.create } as unknown as TransportPlugin).create(ctx));
       }
@@ -410,6 +437,20 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
     providers: {
       get: (id) => providers.get(id),
       list: () => [...providers.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })),
+    },
+    workspaces: {
+      async open(id, extra) {
+        const found = workspacePlugins.get(id);
+        if (!found) return undefined;
+        const options = { ...found.options, ...extra };
+        const key = `${id} ${stableJson(options)}`;
+        let inst = workspaceInstances.get(key);
+        if (!inst) {
+          inst = await found.plugin.create({ id, options, clock: opts.clock, logger: opts.logger });
+          workspaceInstances.set(key, inst);
+        }
+        return inst;
+      },
     },
     async openStorage(id, extraOptions) {
       const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.entries()][0]?.[1] : undefined;

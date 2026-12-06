@@ -82,6 +82,7 @@ interface World {
   failNextTransition: boolean;
   startResult: { ok: boolean; reason: string | null; run: RunView } | null;
   reserveRunKeys: string[];
+  reserveRequests: Array<Record<string, unknown>>;
 }
 
 function world(initial: { tasks: TaskView[]; runs: RunView[] }): World {
@@ -92,10 +93,11 @@ function world(initial: { tasks: TaskView[]; runs: RunView[] }): World {
     failNextTransition: false,
     startResult: null,
     reserveRunKeys: [],
+    reserveRequests: [],
   };
 }
 
-async function build(w: World, startFailures = 3) {
+async function build(w: World, startFailures = 3, extra: Record<string, unknown> = {}) {
   const log = (s: string) => w.calls.push(s);
   const ledger = {
     registerArtifact: async () => ({ ok: true, id: 'art-1' }),
@@ -131,6 +133,7 @@ async function build(w: World, startFailures = 3) {
     },
     reserveRun: async (req: { runKey: string; taskId: string; taskRev: number; attempt: number }) => {
       log(`reserveRun ${req.runKey}`);
+      w.reserveRequests.push(req as unknown as Record<string, unknown>);
       w.reserveRunKeys.push(req.runKey);
       const r = run({ id: `new-${w.reserveRunKeys.length}`, runKey: req.runKey, status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, taskRev: req.taskRev, attempt: req.attempt });
       w.runs.push(r);
@@ -157,7 +160,8 @@ async function build(w: World, startFailures = 3) {
     profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } },
     workDir: '/work',
     maxStartFailures: startFailures,
-  });
+    ...extra,
+  } as never);
   return d;
 }
 
@@ -219,5 +223,47 @@ describe('dispatcher saga recovery', () => {
     await d.tick();
     expect(w.reserveRunKeys.at(-1)).toBe('t1:1:2');
     expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(true);
+  });
+});
+
+describe('dispatcher placement (machines.json)', () => {
+  const machines = (m: Record<string, Record<string, { plugin: string; options?: Record<string, unknown> }>>) => ({
+    schemaVersion: 1,
+    machines: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).map(([p, e]) => [p, { plugin: e.plugin, options: e.options ?? {} }]))])),
+  });
+
+  it('does not start a task whose project has no workspace on this machine, and says so once per change', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ other: { p1: { plugin: 'workspace-none' } } }) } });
+    const first = await d.tick();
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+    expect(first.stalled).toMatch(/no workspace for project p1 on machine m1/);
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 });
+    const skipped = out.filter((e) => e.name === 'dispatcher.candidate.skipped');
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toMatchObject({ reason: 'workspace-unmapped', taskId: 't1', inputs: { project: 'p1', machineId: 'm1' } });
+  });
+
+  it('hands the mapped workspace of this machine to the run, and uses the default folder when the task has no project', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/r' } } }, other: { p1: { plugin: 'workspace-none' } } }) } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ workspace: { plugin: 'workspace-git-worktree', options: { repo: '/r' }, project: 'p1' } });
+
+    const w2 = world({ tasks: [task()], runs: [] });
+    const d2 = await build(w2, 3, { placement: { machineId: 'm1', machines: machines({}) } });
+    await d2.tick();
+    expect(w2.reserveRequests[0]).toMatchObject({ workspace: null });
+  });
+});
+
+describe('dispatcher: a run that broke its guards', () => {
+  it('goes to a judgment wait (policy), never to a retry', async () => {
+    const policy = ended({ outcome: 'policy', result: { reason: 'policy', retryable: false, detail: 'a model outside the allowed list ran: x' } as never, modelsUsed: ['x'] });
+    const w = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [policy] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls).toContain('transition run-end:policy apply:r1');
   });
 });

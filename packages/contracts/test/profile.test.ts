@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest';
+import {
+  MachinesFileSchema,
+  ProfileBodySchema,
+  extractJson,
+  modelAllowed,
+  providerFits,
+  requiredContextItems,
+  requiredGuards,
+  resolveWorkspace,
+  validateAgainstSchema,
+} from '@kimbiseo/contracts';
+import type { ProviderCapabilities } from '@kimbiseo/contracts';
+
+const caps = (over: Partial<ProviderCapabilities> = {}): ProviderCapabilities => ({
+  structuredOutput: 'none',
+  sessionId: true,
+  resume: true,
+  reportsCostUsd: false,
+  hooks: 'none',
+  enforces: { hooks: false, denyCommands: false, allowTools: false, allowModels: false },
+  windows: [],
+  context: [],
+  ...over,
+});
+const profile = (over: Record<string, unknown> = {}) => ProfileBodySchema.parse({ model: 'm', timeoutSec: 5, prefer: [], ...over });
+
+describe('profile data', () => {
+  it('reads what a profile asks for from its keys: context items, instructions other than inherit, filled guard lists', () => {
+    const p = profile({ context: { tools: [], mcp: 'none', mandatoryReads: ['a.md'] }, instructions: 'none', guards: { hooks: ['h'], denyCommands: [] } });
+    expect(requiredContextItems(p)).toEqual(['instructions', 'mcp', 'tools']);
+    expect(requiredGuards(p)).toEqual(['hooks']);
+    expect(requiredContextItems(profile({ instructions: 'inherit' }))).toEqual([]);
+    expect(requiredGuards(profile())).toEqual([]);
+  });
+
+  it('refuses unknown keys, so a misspelled guard or context item is an error and not a silent drop', () => {
+    expect(ProfileBodySchema.safeParse({ model: 'm', timeoutSec: 5, prefer: [], guard: {} }).success).toBe(false);
+    expect(ProfileBodySchema.safeParse({ model: 'm', timeoutSec: 5, prefer: [], context: { tool: [] } }).success).toBe(false);
+    expect(ProfileBodySchema.safeParse({ model: 'm', timeoutSec: 5, prefer: [], instructions: 'some' }).success).toBe(false);
+  });
+
+  it('fits a provider only when it covers structured output, every guard and every context item', () => {
+    const p = profile({ requires: { structuredOutput: ['validated'] }, guards: { allowTools: ['Read'] }, context: { skills: 'none' } });
+    expect(providerFits(caps(), p)).toEqual({ ok: false, reasons: ['structured-output', 'guard:allowTools', 'context:skills'] });
+    const full = caps({ structuredOutput: 'validated', enforces: { hooks: false, denyCommands: false, allowTools: true, allowModels: false }, context: ['skills'] });
+    expect(providerFits(full, p)).toEqual({ ok: true, reasons: [] });
+  });
+
+  it('matches a model against the allowed list by name or alias, and allows any model when the list is empty', () => {
+    expect(modelAllowed('claude-haiku-5-5', ['haiku'])).toBe(true);
+    expect(modelAllowed('claude-sonnet-5-5', ['haiku'])).toBe(false);
+    expect(modelAllowed('anything', [])).toBe(true);
+  });
+});
+
+describe('structured result check', () => {
+  const schema = { type: 'object', required: ['ok', 'items'], properties: { ok: { type: 'boolean' }, items: { type: 'array', items: { type: 'string' } }, kind: { enum: ['a', 'b'] } } };
+
+  it('accepts a matching value and names each problem of a wrong one', () => {
+    expect(validateAgainstSchema({ ok: true, items: ['x'], kind: 'a' }, schema)).toEqual([]);
+    expect(validateAgainstSchema({ ok: 'yes', items: [1], kind: 'c' }, schema)).toEqual(['$.ok: expected boolean, got string', '$.items[0]: expected string, got integer', '$.kind: not one of the allowed values']);
+    expect(validateAgainstSchema({}, schema)).toEqual(['$.ok: required', '$.items: required']);
+    expect(validateAgainstSchema([], schema)).toEqual(['$: expected object, got array']);
+  });
+
+  it('finds the JSON object in prose, in a fenced block, and ignores braces inside strings', () => {
+    expect(extractJson('Here: {"a": 1} done')).toEqual({ a: 1 });
+    expect(extractJson('text\n```json\n{"a": {"b": "}"}}\n```')).toEqual({ a: { b: '}' } });
+    expect(extractJson('no object here')).toBeUndefined();
+    expect(extractJson('{broken')).toBeUndefined();
+  });
+});
+
+describe('machines.json resolution', () => {
+  const file = MachinesFileSchema.parse({
+    schemaVersion: 1,
+    machines: {
+      m1: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/a' } }, '*': { plugin: 'workspace-none', options: { dir: '/d' } } },
+      m2: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/b' } } },
+    },
+  });
+
+  it('gives the same project a different folder on each machine', () => {
+    expect(resolveWorkspace(file, 'm1', 'p1')).toMatchObject({ kind: 'mapped', entry: { options: { repo: '/a' } } });
+    expect(resolveWorkspace(file, 'm2', 'p1')).toMatchObject({ kind: 'mapped', entry: { options: { repo: '/b' } } });
+  });
+
+  it('uses the * entry for a task with no project, and the run folder when there is none', () => {
+    expect(resolveWorkspace(file, 'm1', null)).toMatchObject({ kind: 'mapped', entry: { options: { dir: '/d' } } });
+    expect(resolveWorkspace(file, 'm2', null)).toEqual({ kind: 'default' });
+    expect(resolveWorkspace(file, 'unknown-machine', null)).toEqual({ kind: 'default' });
+  });
+
+  it('never guesses: a project with no entry on this machine is unmapped, even when the machine has a * entry', () => {
+    expect(resolveWorkspace(file, 'm1', 'p9')).toEqual({ kind: 'unmapped', machineId: 'm1', project: 'p9' });
+    expect(resolveWorkspace(file, 'unknown-machine', 'p1')).toEqual({ kind: 'unmapped', machineId: 'unknown-machine', project: 'p1' });
+  });
+
+  it('is a versioned file that refuses extra keys', () => {
+    expect(MachinesFileSchema.safeParse({ machines: {} }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 1, machines: { m: { p: { plugin: 'x', folder: '/no' } } } }).success).toBe(false);
+  });
+});

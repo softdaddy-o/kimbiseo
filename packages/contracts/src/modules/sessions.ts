@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
+import { InstructionsSchema, ProfileContextSchema } from '../profile.js';
 import { RunFailSchema, RunOutcomeKind, RunResultSchema, RunStatus } from '../provider.js';
 
 export const RunSpecSchema = z.object({
@@ -18,7 +19,15 @@ export const RunSpecSchema = z.object({
   runId: z.string(),
   effort: z.string().optional(),
   resumeSessionId: z.string().optional(),
+  role: z.enum(['worker', 'judgment']).optional(),
+  instructions: InstructionsSchema.optional(),
+  context: ProfileContextSchema.optional(),
+  schema: z.record(z.string(), z.unknown()).optional(),
+  startBudget: z.number().int().min(1).optional(),
 });
+
+/** Where a run starts: a workspace plugin id with the options of its `machines.json` entry (core 4.15.1). */
+export const RunWorkspaceSchema = z.object({ plugin: z.string().min(1), options: z.record(z.string(), z.unknown()).default({}), project: z.string().nullable().default(null) });
 
 export const RunView = z.object({
   id: z.string(),
@@ -70,6 +79,7 @@ export const sessionsContract = defineContract({
         reservationId: z.string().nullable().default(null),
         attempt: z.number().int().min(1),
         spec: RunSpecSchema,
+        workspace: RunWorkspaceSchema.nullable().default(null),
       }),
       res: z.object({ run: RunView, created: z.boolean() }),
     },

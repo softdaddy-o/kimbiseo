@@ -35,7 +35,7 @@ describe('configuration files', () => {
   it('uses defaults when there is no configuration folder', () => {
     const c = loadConfig({ home: home() });
     expect(c.config.retry.maxAttempts).toBe(3);
-    expect(Object.keys(c.profiles)).toEqual(['worker-small']);
+    expect(Object.keys(c.profiles).sort()).toEqual(['judgment', 'worker-large', 'worker-small']);
     expect(c.resources).toEqual([]);
   });
 
@@ -49,7 +49,7 @@ describe('configuration files', () => {
     });
     expect(c.config.retry.maxAttempts).toBe(5);
     expect(c.config.backup?.target).toBe('backups/off-site');
-    expect(Object.keys(c.profiles).sort()).toEqual(['review', 'worker-small']);
+    expect(Object.keys(c.profiles).sort()).toEqual(['judgment', 'review', 'worker-large', 'worker-small']);
     expect(c.resources).toEqual([{ id: 'editor', plugin: 'process', enabled: true, options: { name: 'editor.exe' } }]);
   });
 
