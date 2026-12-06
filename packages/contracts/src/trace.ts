@@ -41,6 +41,8 @@ export const TRACE_NAMES = [
   'tracker.sync.failed',
   'tracker.sync.conflict',
   'tracker.sync.recovered',
+  'tracker.write.denied',
+  'tracker.write.held',
   'policy.verdict',
   'policy.fallback',
   'policy.rewrite',

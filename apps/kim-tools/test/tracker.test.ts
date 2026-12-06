@@ -37,6 +37,12 @@ interface H {
   statusWrites(): number;
   cid(): string;
   trace(): Promise<string[]>;
+  /** The events the policy engine recorded (its `record` hook). */
+  policyEvents: Array<{ name: string; reason?: string | null; outcome?: string | null }>;
+  /** The world of the second fake tracker plugin (`fake2`), when booted with `second`. */
+  world2: World | null;
+  /** Assigns through the second tracker plugin. */
+  tracker2Assign(externalId: string): Promise<{ ok: boolean; reason?: string }>;
 }
 
 const open: Storage[] = [];
@@ -44,12 +50,13 @@ afterEach(async () => {
   for (const s of open.splice(0)) await s.close();
 });
 
-async function boot(o: { database?: boolean; lookup?: (base: TrackerLookup) => TrackerLookup; tracker?: Partial<TrackerOptions>; policies?: PolicyPlugin[] } = {}): Promise<H> {
+async function boot(o: { database?: boolean; lookup?: (base: TrackerLookup) => TrackerLookup; tracker?: Partial<TrackerOptions>; policies?: PolicyPlugin[]; second?: boolean } = {}): Promise<H> {
   const storage = o.database ? await createTestStorage({ options: { strictIndexes: false } }) : await createMemoryStorage();
   open.push(storage);
   const clock = fixedClock(T0, 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('task') });
-  const registry = await createTestRegistry({ plugins: [{ id: 'fake', package: '@kimbiseo/tracker-fake' }] });
+  const registry = await createTestRegistry({ plugins: [{ id: 'fake', package: '@kimbiseo/tracker-fake' }, ...(o.second ? [{ id: 'fake2', package: '@kimbiseo/tracker-fake' }] : [])] });
+  const policyEvents: H['policyEvents'] = [];
   const base = registry.trackers;
   const tracker = await createTracker({
     storage: storage.namespace('tracker'),
@@ -61,7 +68,7 @@ async function boot(o: { database?: boolean; lookup?: (base: TrackerLookup) => T
     plugins: o.lookup ? o.lookup(base) : base,
     clock,
     logger: nullLogger,
-    ...(o.policies ? { policy: createPolicyEngine({ plugins: () => o.policies as PolicyPlugin[], clock }) } : {}),
+    ...(o.policies ? { policy: createPolicyEngine({ plugins: () => o.policies as PolicyPlugin[], clock, record: (t) => void policyEvents.push({ name: String(t.name), reason: t.reason ?? null, outcome: t.outcome ?? null }) }) } : {}),
     ...o.tracker,
   });
   const t = createInprocTransport({ validateResponses: true });
@@ -80,6 +87,12 @@ async function boot(o: { database?: boolean; lookup?: (base: TrackerLookup) => T
     statusWrites: () => world.writes.filter((w) => w.op === 'status').length,
     cid: () => `cmd-${++n}`,
     trace: async () => (await tc.traceOutbox({ afterSeq: 0, limit: 1000 })).map((r) => `${r.name}:${r.reason ?? ''}`),
+    policyEvents,
+    world2: o.second ? (base.get('fake2') as unknown as { world: World }).world : null,
+    tracker2Assign: async (externalId) => {
+      const r = await tc.assign({ commandId: `cmd2-${++n}`, tracker: 'fake2', externalId, via: 'entry-2' });
+      return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+    },
   };
 }
 
@@ -736,6 +749,82 @@ describe('policy before external writes', () => {
     const { ext } = await taken(h);
     await h.sync();
     expect((h.world.issues.get(ext) as unknown as { summaries: string[] }).summaries[0]).toMatch(/^state: ready/);
+  });
+});
+
+describe('policy events and alerts for a held or denied write', () => {
+  const rule = (f: (a: { payload: unknown }) => { verdict: 'allow' | 'deny' | 'ask'; reason: string }): PolicyPlugin => ({ actions: ['tracker.write'], irreversible: [], check: async (a) => f(a) });
+  const hasBanned = (a: { payload: unknown }): boolean => JSON.stringify(a.payload).includes('banned-word');
+
+  it('a deny leaves the policy event, a tracker event with the reason policy-deny, and the alert reason', async () => {
+    const h = await boot({ policies: [rule((a) => (hasBanned(a) ? { verdict: 'deny', reason: 'banned content' } : { verdict: 'allow', reason: 'ok' }))] });
+    const { ext, taskId } = await taken(h);
+    await h.ledger.addThread({ commandId: h.cid(), taskId, by: 'user', kind: 'comment', text: 'this has a banned-word in it' });
+    await h.sync();
+    expect(h.world.issues.get(ext)?.comments.map((c) => c.text) ?? []).not.toContain('this has a banned-word in it');
+    expect(h.policyEvents).toEqual([expect.objectContaining({ name: 'policy.verdict', outcome: 'deny' })]);
+    expect(await h.trace()).toContain('tracker.write.denied:policy-deny');
+    expect((await h.tracker.status({})).reasons).toContain('policy-deny');
+    // the state write of the same task is not touched
+    expect(h.statusWrites()).toBe(1);
+  });
+
+  it('an ask holds the write and leaves the tracker event that notification is built from', async () => {
+    const h = await boot({ policies: [rule((a) => (hasBanned(a) ? { verdict: 'ask', reason: 'confirm' } : { verdict: 'allow', reason: 'ok' }))] });
+    const { taskId } = await taken(h);
+    await h.ledger.addThread({ commandId: h.cid(), taskId, by: 'user', kind: 'comment', text: 'banned-word' });
+    await h.sync();
+    expect(h.policyEvents).toEqual([expect.objectContaining({ name: 'policy.verdict', outcome: 'ask' })]);
+    expect(await h.trace()).toContain('tracker.write.held:policy-ask');
+    expect((await h.tracker.status({})).reasons).toContain('policy-ask');
+  });
+
+  it('the content of a held or denied write is not in the recorded events', async () => {
+    const h = await boot({ policies: [rule(() => ({ verdict: 'deny', reason: 'no' }))] });
+    const { taskId } = await taken(h);
+    await h.ledger.addThread({ commandId: h.cid(), taskId, by: 'user', kind: 'comment', text: 'secret-looking text' });
+    await h.sync();
+    const out = await h.tracker.traceOutbox({ afterSeq: 0, limit: 1000 });
+    expect(JSON.stringify(out)).not.toContain('secret-looking text');
+  });
+});
+
+describe('one external issue is never linked through two trackers', () => {
+  it('refuses to link an issue whose key an active link of another tracker plugin already holds, and writes nothing', async () => {
+    const h = await boot({ second: true });
+    const { ext } = await taken(h);
+    const same = h.world2!.addIssue({ id: ext });
+    const r = await h.tracker2Assign(same.id);
+    expect(r).toMatchObject({ ok: false, reason: expect.stringMatching(/already linked through the tracker fake/) });
+    expect(h.world2!.writes).toEqual([]);
+    expect(await h.tracker.links({ tracker: 'fake2' })).toEqual([]);
+    expect(await h.ledger.find({ limit: 10 })).toHaveLength(1);
+  });
+
+  it('a link that was sent back no longer holds the issue, so the other tracker can take it', async () => {
+    const h = await boot({ second: true });
+    const { ext } = await taken(h);
+    await h.tracker.release({ commandId: h.cid(), tracker: 'fake', externalId: ext });
+    h.world2!.addIssue({ id: ext });
+    expect(await h.tracker2Assign(ext)).toEqual({ ok: true });
+  });
+
+  it('the first tracker cannot relink while the other one holds the issue (and can after that one lets go)', async () => {
+    const h = await boot({ second: true });
+    const { ext } = await taken(h);
+    await h.tracker.release({ commandId: h.cid(), tracker: 'fake', externalId: ext });
+    h.world2!.addIssue({ id: ext });
+    expect(await h.tracker2Assign(ext)).toEqual({ ok: true });
+    expect(await h.tracker.relink({ commandId: h.cid(), tracker: 'fake', externalId: ext })).toMatchObject({ ok: false, reason: expect.stringMatching(/already linked through the tracker fake2/) });
+    await h.tracker.release({ commandId: h.cid(), tracker: 'fake2', externalId: ext });
+    expect(await h.tracker.relink({ commandId: h.cid(), tracker: 'fake', externalId: ext })).toEqual({ ok: true });
+  });
+
+  it('different keys on the two trackers do not interfere', async () => {
+    const h = await boot({ second: true });
+    await taken(h);
+    const other = h.world2!.addIssue({ id: 'OTHER-1' });
+    expect(await h.tracker2Assign(other.id)).toEqual({ ok: true });
   });
 });
 

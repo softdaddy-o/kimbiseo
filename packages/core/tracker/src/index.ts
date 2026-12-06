@@ -195,7 +195,10 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       return { send: true, payload: { ...payload, ...stripKnown(out) } };
     }
     await storage.transaction((tx) => tx.insert('policyHolds', { id: key, key, taskId: link.taskId, action: 'tracker.write', field, payloadHash, state: d.verdict === 'deny' ? 'denied' : 'pending', at: nowIso(), reason: d.reason }));
-    return { send: false, advance: d.verdict === 'deny' };
+    // The record the alert and the notification are built from (the policy engine leaves its own `policy.verdict` event; the content itself is never recorded).
+    const denied = d.verdict === 'deny';
+    await trace({ kind: 'decision', name: denied ? 'tracker.write.denied' : 'tracker.write.held', actor: actorOf(link.tracker), taskId: link.taskId, reason: denied ? 'policy-deny' : 'policy-ask', inputs: { link: link.id, field, key, payloadHash }, outcome: denied ? 'skipped' : 'held' });
+    return { send: false, advance: denied };
   }
   /** The fields the engine put in the policy payload for the plugin's information only. */
   const stripKnown = ({ tracker: _t, externalId: _e, field: _f, ...rest }: Record<string, unknown>): Record<string, unknown> => rest;
@@ -459,7 +462,16 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     if (view.linkMark && view.linkMark !== commandId) return 'the issue already carries a link mark';
     const existing = await getLink(linkId(tracker, view.id));
     if (existing) return 'the issue is already linked';
-    return null;
+    return otherTrackerHolding(tracker, view.id);
+  }
+
+  /**
+   * One external issue is worked through one tracker only (core 4.10): the same external id held by an active link of a
+   * different tracker plugin refuses the new link. An `unlinked` link has let go of the issue, so it does not hold it.
+   */
+  async function otherTrackerHolding(tracker: string, externalId: string): Promise<string | null> {
+    const held = (await allLinks()).find((l) => l.externalId === externalId && l.tracker !== tracker && l.syncState !== 'unlinked');
+    return held ? `the issue is already linked through the tracker ${held.tracker}` : null;
   }
 
   async function cancelAssign(a: AssignRow, reason: string, plugin: TrackerPlugin | undefined, marked: boolean): Promise<AssignResult> {
@@ -641,6 +653,10 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     const link = await getLink(linkId(req.tracker, req.externalId));
     if (!link) return { ok: false, reason: 'no such link' };
     if (nextLinkState(link.syncState, 'relink') === null) return link.syncState === 'ok' ? { ok: true } : { ok: false, reason: `a ${link.syncState} link cannot be relinked` };
+    if (link.syncState === 'unlinked') {
+      const other = await otherTrackerHolding(link.tracker, link.externalId);
+      if (other) return { ok: false, reason: other };
+    }
     const plugin = pluginFor(link.tracker);
     let mark: string | null = link.mark;
     if (link.syncState === 'unlinked' && plugin?.mark) {

@@ -64,6 +64,11 @@ export interface TrackerPlugin {
    * writes only when no live or reserved session exists for the issue and otherwise answers `{ refused }`.
    */
   mark?(externalId: string, value: string | null): Promise<void | { refused: string }>;
+  /**
+   * Optional (added with the Jira plugin): the priority values the tracker can represent, when it has fewer than the 0 to 1000
+   * of the ledger (named levels). `mapRemote` then returns one of them, and the contract tests expect the nearest to what they seeded.
+   */
+  priorityLevels?: readonly number[];
   /** Contract-test support: creates an issue in the plugin's own test world and returns its external id. */
   testSeed?(issue: { title: string; body: string; priority: number }): Promise<string>;
 }
