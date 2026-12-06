@@ -2,6 +2,8 @@ import { ContractError, ledgerContract, serverContract } from '@kimbiseo/contrac
 import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
 import { appVersion, createHost, newServerToken, removeServerInfo, serverEndpoint, writeServerInfo } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
+import { createBackupJob } from './backup-job.js';
+import type { BackupJob } from './backup-job.js';
 
 export interface ServerOptions {
   home?: string;
@@ -13,11 +15,15 @@ export interface ServerOptions {
   minRoundGapMs?: number;
   /** Listening endpoint; default is derived from the state folder. */
   endpoint?: string;
+  /** Test hooks for the backup duty (core 4.20). */
+  backup?: { firstDelayMs?: number; everyMs?: number; restoreTestEveryMs?: number };
 }
 
 export interface RunningServer {
   info: ServerInfoFile;
   host: Host;
+  /** The backup duty, for tests that need to wait for a restore test. */
+  backupJob: BackupJob;
   /** Runs one round now (waits for a round in progress first). */
   roundNow(): Promise<void>;
   stop(): Promise<void>;
@@ -49,6 +55,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   });
   const home = host.home;
   const startedAt = new Date().toISOString();
+  const backupJob = createBackupJob({ host, startedAtMs: Date.now(), ...(opts.backup ?? {}) });
   const durations: number[] = [];
   const stats = { rounds: 0, roundErrors: 0, lastRoundAt: null as string | null, lastRoundMs: null as number | null, lastRoundError: null as string | null };
   let stopping = false;
@@ -72,6 +79,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       try {
         await host.tick();
         stats.lastRoundError = null;
+        await backupJob.tick();
       } catch (e) {
         stats.roundErrors++;
         stats.lastRoundError = (e as Error).message;
@@ -191,6 +199,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     clearTimeout(timer);
     try {
       await inRound;
+      await backupJob.idle();
       await listener?.close();
     } finally {
       removeServerInfo(home, process.pid);
@@ -202,6 +211,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   return {
     info,
     host,
+    backupJob,
     roundNow: () => runRound(),
     stop,
     whenStopped,

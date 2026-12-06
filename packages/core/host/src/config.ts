@@ -34,8 +34,12 @@ export const ConfigSchema = z
       .object({
         /** Folder `kim backup` writes into. Should be on another disk than the data. */
         target: z.string().min(1).optional(),
-        /** How long scheduled backups are kept (reserved: scheduled backups arrive with M4). */
+        /** Kept for older files; scheduled backups follow the hourly and daily retention of the server. */
         keepDays: z.number().int().min(1).optional(),
+        /** Minutes between backups made by the resident server. Default 60; 0 turns them off. */
+        everyMinutes: z.number().int().min(0).optional(),
+        /** Days between the restore tests of the newest backup. Default 7; 0 turns them off. */
+        restoreTestEveryDays: z.number().int().min(0).optional(),
       })
       .strict()
       .optional(),

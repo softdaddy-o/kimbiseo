@@ -16,7 +16,8 @@ import {
 import { everyMs } from '@kimbiseo/packs';
 import type { PackLayer } from '@kimbiseo/packs';
 import { loadRegistry } from '@kimbiseo/registry';
-import { resolveStorage } from './backup.js';
+import { backupFromStorage, resolveStorage } from './backup.js';
+import type { BackupOptions, BackupResult } from './backup.js';
 import { loadConfig } from './config.js';
 import { makeLogger } from './logger.js';
 import type { Config } from './config.js';
@@ -33,6 +34,7 @@ const SAME_PROCESS_TRANSPORT = 'inproc';
 
 export * from './config.js';
 export * from './backup.js';
+export * from './backup-retention.js';
 export * from './plugins.js';
 export { makeLogger } from './logger.js';
 export * from './topology.js';
@@ -69,6 +71,8 @@ export interface Host {
   drain(): Promise<DrainResult>;
   /** Pulls every module's trace outbox into the trace log. */
   flushTrace(): Promise<void>;
+  /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
+  backup(opts?: BackupOptions): Promise<BackupResult>;
   close(): Promise<void>;
 }
 
@@ -183,6 +187,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       logger,
       drain: () => dispatcher.drain(),
       flushTrace: async () => void (await trace.pull()),
+      backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),
       close: () => storage.close(),
     };
   } catch (e) {
