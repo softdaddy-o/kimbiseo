@@ -39,7 +39,7 @@ export interface LedgerOptions {
    * Test seam. Runs inside the write transaction after a transition is applied and before the invariants are checked,
    * so a test can corrupt the state and watch the write roll back. Never set in production.
    */
-  afterApply?: (tx: Tx, taskId: string) => Promise<void>;
+  unsafeTestAfterApply?: (tx: Tx, taskId: string) => Promise<void>;
 }
 
 export interface Ledger {
@@ -224,7 +224,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       at,
       events: p.events,
     });
-    if (opts.afterApply) await opts.afterApply(tx, task.id);
+    if (opts.unsafeTestAfterApply) await opts.unsafeTestAfterApply(tx, task.id);
     await assertTask(tx, task.id);
     const out: Applied = { ok: true, taskId: task.id, state: p.to, rev, transitionSeq: seq };
     if (p.extra.waitId) out.waitId = p.extra.waitId;

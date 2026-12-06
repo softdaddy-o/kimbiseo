@@ -114,13 +114,31 @@ export const ThreadView = z.object({
 });
 export type ThreadView = z.infer<typeof ThreadView>;
 
+/** A follow-up task a project creates when a task finishes (09 4.15.10). */
+export const FollowUp = z.object({ title: z.string().min(1), body: json.default({}), tier: z.enum(['small', 'large']).default('small') }).strict();
+
+/**
+ * The settings of a project. Only the keys in use are allowed; anything else is refused, in particular any
+ * workspace, folder or path: where work happens is a property of the machine, not of the project.
+ */
+export const ProjectSettings = z
+  .object({
+    requireReview: z.boolean(),
+    queuePolicy: z.enum(['gate', 'exempt']),
+    onDone: z.array(FollowUp).max(20),
+    onResult: z.array(FollowUp).max(20),
+  })
+  .partial()
+  .strict();
+export type ProjectSettings = z.infer<typeof ProjectSettings>;
+
 export const ProjectView = z.object({
   id: z.string(),
   title: z.string(),
   status: z.enum(['planned', 'active', 'parked', 'retired']),
   goal: json,
   /** Per-project settings the ledger reads: `requireReview`. Others (`queuePolicy`, `onDone`) are read by other modules. */
-  settings: json,
+  settings: ProjectSettings,
 });
 export type ProjectView = z.infer<typeof ProjectView>;
 
@@ -336,7 +354,7 @@ export const ledgerContract = defineContract({
         title: z.string().min(1),
         status: ProjectView.shape.status.default('planned'),
         goal: json.default({}),
-        settings: json.default({}),
+        settings: ProjectSettings.default({}),
       }),
       res: z.object({ ok: z.literal(true), id: z.string() }),
     },

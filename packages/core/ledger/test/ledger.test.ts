@@ -110,7 +110,7 @@ describe('invariants (09 5.1)', () => {
   it('a write that breaks an invariant is rolled back whole (I3 forced inside the transaction)', async () => {
     let corrupt = false;
     const h = await boot({
-      afterApply: async (tx, taskId) => {
+      unsafeTestAfterApply: async (tx, taskId) => {
         if (!corrupt) return;
         await tx.insert('asks', { id: 'rogue', taskId, kind: 'direction', subject: 'rogue', question: 'q', options: [], recommend: null, reversible: true, status: 'open', createdAt: T0, answeredAt: null, answer: null, answeredBy: null, fromWait: null });
       },
@@ -217,6 +217,16 @@ describe('collections', () => {
     expect((await h.c.artifactsGet({ id: change }))?.meta).toMatchObject({ ref: 'abc123' });
     expect(await h.c.artifactsGet({ id: 'none' })).toBeNull();
     expect(await h.c.artifactsList({ since: h.iso(HOUR) })).toHaveLength(0);
+  });
+
+  it('project settings accept only the keys in use and refuse workspace-like keys', async () => {
+    const h = await boot();
+    const put = (settings: unknown) => h.c.putProject({ commandId: h.cid(), id: 'p', title: 'p', settings: settings as never });
+    await ok(put({ requireReview: true, queuePolicy: 'gate', onDone: [{ title: 'harvest' }], onResult: [] }));
+    expect((await h.c.projects({ id: 'p' }))[0]!.settings).toMatchObject({ requireReview: true, queuePolicy: 'gate' });
+    for (const bad of [{ mystery: 1 }, { workspace: 'work/x' }, { cwd: '/x' }, { path: '/x' }, { requireReview: 'yes' }, { queuePolicy: 'always' }, { onDone: [{ title: '', }] }, { onDone: [{ title: 't', workspace: 'x' }] }]) {
+      await expect(put(bad)).rejects.toThrow();
+    }
   });
 
   it('tasks.needs is stored and read back (G-2)', async () => {
