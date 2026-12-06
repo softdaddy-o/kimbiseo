@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
-import { isBackupable, monotonicClock, nullLogger } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, SCHEMA_VERSIONS, checkVersion, isBackupable, monotonicClock, nullLogger, readSchemaVersion } from '@kimbiseo/contracts';
 import { ConfigError } from '@kimbiseo/contracts';
 import type { Logger } from '@kimbiseo/contracts';
 import { loadRegistry } from '@kimbiseo/registry';
+import { appVersion } from './app-version.js';
 import { defaultHome, loadConfig } from './config.js';
 import type { LoadedConfig } from './config.js';
 
@@ -16,15 +17,23 @@ const MAX_CONFIG_BYTES = 32 * 1024 * 1024;
 
 const ManifestSchema = z.object({
   format: z.literal(BACKUP_FORMAT),
-  version: z.literal(1),
+  /** `formatVersion` from format 2 on. Format 1 called it `version`; the reader accepts both. */
+  formatVersion: z.number().int().optional(),
+  version: z.number().int().optional(),
   createdAt: z.string(),
   storagePlugin: z.string(),
   db: z.object({ file: z.string(), sha256: z.string(), bytes: z.number().int() }),
   config: z.object({ file: z.string(), sha256: z.string(), files: z.number().int() }),
+  /** Format 2: the program that wrote the backup. */
+  app: z.object({ version: z.string() }).optional(),
+  /** Format 2: the engine and data format of the dump. */
+  engine: z.object({ name: z.string(), format: z.string() }).optional(),
+  /** Format 2: the `_schema` version of each module's data in the dump. */
+  schemas: z.record(z.string(), z.number().int()).optional(),
 });
 
 const ConfigBundleSchema = z.object({
-  version: z.literal(1),
+  version: z.number().int(),
   files: z.array(z.object({ path: z.string(), sha256: z.string(), base64: z.string() })),
 });
 
@@ -126,6 +135,12 @@ export async function backupHome(opts: BackupOptions = {}): Promise<BackupResult
   const { id, storage } = await openStorage(loaded, logger);
   try {
     if (!isBackupable(storage)) throw new BackupError(`storage plugin ${id} cannot dump its data`);
+    const engine = await storage.engineInfo();
+    const schemas: Record<string, number> = {};
+    for (const ns of Object.keys(SCHEMA_VERSIONS)) {
+      const v = await readSchemaVersion(storage.namespace(ns), ns);
+      if (v > 0) schemas[ns] = v;
+    }
     const db = await storage.dumpDataDir();
 
     const files: Array<{ path: string; sha256: string; base64: string }> = [];
@@ -153,8 +168,11 @@ export async function backupHome(opts: BackupOptions = {}): Promise<BackupResult
       JSON.stringify(
         {
           format: BACKUP_FORMAT,
-          version: 1,
+          formatVersion: FORMAT_VERSIONS.backup,
           createdAt: now.toISOString(),
+          app: { version: appVersion() },
+          engine,
+          schemas,
           storagePlugin: id,
           db: { file: 'db.tar.gz', sha256: sha256(db), bytes: db.length },
           config: { file: 'config.json', sha256: sha256(configJson), files: files.length },
@@ -199,14 +217,28 @@ export async function restoreBackup(opts: RestoreOptions): Promise<RestoreResult
     return readFileSync(file);
   };
   const manifestRaw = readIn('manifest.json');
-  const manifest = ManifestSchema.safeParse(JSON.parse(manifestRaw.toString('utf8')));
+  const manifestDoc = JSON.parse(manifestRaw.toString('utf8')) as Record<string, unknown> | null;
+  // The format version is read before the shape, so a newer backup is refused as newer, not as malformed.
+  const head = manifestDoc && typeof manifestDoc === 'object' ? checkVersion(manifestDoc.formatVersion ?? manifestDoc.version, FORMAT_VERSIONS.backup) : null;
+  if (head?.status === 'newer') throw new BackupError(`the backup in ${from} is format ${head.found}; this program reads up to ${FORMAT_VERSIONS.backup}. Restore it with a newer version.`);
+  const manifest = ManifestSchema.safeParse(manifestDoc);
   if (!manifest.success) throw new BackupError(`unsupported backup manifest in ${from}: ${manifest.error.issues.map((i) => i.message).join('; ')}`);
   const m = manifest.data;
+  const manifestVersion = m.formatVersion ?? m.version;
+  const vcheck = checkVersion(manifestVersion, FORMAT_VERSIONS.backup);
+  if (vcheck.status !== 'current' && vcheck.status !== 'older') throw new BackupError(`the backup in ${from} has no valid format version`);
+  // The data in the backup must not be newer than this program: a newer module layout cannot be read. An older one is
+  // migrated when the program starts, so it is restored as it is.
+  for (const [ns, v] of Object.entries(m.schemas ?? {})) {
+    const known = SCHEMA_VERSIONS[ns];
+    if (known !== undefined && v > known) throw new BackupError(`the backup holds ${ns} data of version ${v}; this program reads up to ${known}. Restore it with a newer version.`);
+  }
   const db = readIn(m.db.file);
   const configJson = readIn(m.config.file);
   if (sha256(db) !== m.db.sha256) throw new BackupError(`database dump in ${from} does not match its checksum`);
   if (sha256(configJson) !== m.config.sha256) throw new BackupError(`configuration bundle in ${from} does not match its checksum`);
   const bundle = ConfigBundleSchema.parse(JSON.parse(configJson.toString('utf8')));
+  if (bundle.version > 1) throw new BackupError(`the configuration bundle in ${from} is version ${bundle.version}; this program reads up to 1`);
 
   const env = opts.env ?? process.env;
   const home = resolve(opts.home ?? defaultHome(env));
@@ -253,7 +285,17 @@ export async function restoreBackup(opts: RestoreOptions): Promise<RestoreResult
     const loaded = loadConfig({ home, env });
     const resolved = resolveStorage(loaded);
     const { storage } = await openStorage(loaded, opts.logger ?? nullLogger, { restoreFrom: dumpFile });
-    await storage.close();
+    try {
+      // A dump from another engine format is not loaded as it is; it must go through an export from the old program.
+      if (m.engine && isBackupable(storage)) {
+        const now = await storage.engineInfo();
+        if (now.format !== m.engine.format) {
+          throw new BackupError(`the backup was made with ${m.engine.format} but this program uses ${now.format}. Restore it with the older program, export the data, and import it here.`);
+        }
+      }
+    } finally {
+      await storage.close();
+    }
     return { home, dataDir: resolved.dataDir, configFiles: writes.length };
   } catch (e) {
     for (const file of created) rmSync(file, { force: true });

@@ -73,7 +73,14 @@ describe('kim backup and kim restore', () => {
     expect(dirName).toMatch(/^kimbiseo-\d{8}T\d{9}Z$/);
     const backupDir = join(target, dirName as string);
     expect(readdirSync(backupDir).sort()).toEqual(['config.json', 'db.tar.gz', 'manifest.json']);
-    expect(JSON.parse(readFileSync(join(backupDir, 'manifest.json'), 'utf8'))).toMatchObject({ format: 'kimbiseo-backup', version: 1, storagePlugin: 'main-db' });
+    expect(JSON.parse(readFileSync(join(backupDir, 'manifest.json'), 'utf8'))).toMatchObject({
+      format: 'kimbiseo-backup',
+      formatVersion: 2,
+      storagePlugin: 'main-db',
+      app: { version: expect.any(String) },
+      engine: { name: 'pglite', format: expect.stringMatching(/^postgres-[0-9]+$/) },
+      schemas: { ledger: 1, sessions: 1, tokens: 1, trace: 1 },
+    });
 
     const empty = tmp('restored');
     const env = { ...home.env, KIMBISEO_HOME: empty };
@@ -86,6 +93,65 @@ describe('kim backup and kim restore', () => {
     expect(after.code, after.stderr).toBe(0);
     expect(after.stdout).toBe(before.stdout);
     expect((await kim(restored, ['config', 'check'])).code).toBe(0);
+  });
+
+  describe('backup head versions', () => {
+    async function backupCopy(): Promise<{ home: TestHome; copy: string; manifest: Record<string, unknown> }> {
+      const home = fresh();
+      expect((await kim(home, ['do', 'say hello in one word'])).code).toBe(0);
+      const target = tmp('backups');
+      expect((await kim(home, ['backup', '--to', target])).code).toBe(0);
+      const copy = tmp('copy');
+      cpSync(join(target, readdirSync(target)[0] as string), copy, { recursive: true });
+      return { home, copy, manifest: JSON.parse(readFileSync(join(copy, 'manifest.json'), 'utf8')) as Record<string, unknown> };
+    }
+    const restoreInto = async (home: TestHome, from: string) => {
+      const empty = tmp('restored');
+      const r = await kim({ home: empty, env: { ...home.env, KIMBISEO_HOME: empty }, cleanup: () => undefined }, ['restore', '--from', from]);
+      return { r, empty };
+    };
+
+    it('an older (format 1) backup without schema or engine information restores', async () => {
+      const { home, copy, manifest } = await backupCopy();
+      const { formatVersion: _f, app: _a, engine: _e, schemas: _s, ...rest } = manifest;
+      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...rest, version: 1 }));
+      const { r, empty } = await restoreInto(home, copy);
+      expect(r.code, r.stderr).toBe(0);
+      expect(existsSync(join(empty, 'config'))).toBe(true);
+    });
+
+    it('a backup of a newer format is refused as newer, and nothing is written', async () => {
+      const { home, copy, manifest } = await backupCopy();
+      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, formatVersion: 99, somethingNew: true }));
+      const { r, empty } = await restoreInto(home, copy);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toMatch(/format 99.*newer version/);
+      expect(existsSync(join(empty, 'config'))).toBe(false);
+    });
+
+    it('a backup without any format version is refused', async () => {
+      const { home, copy, manifest } = await backupCopy();
+      const { formatVersion: _f, ...rest } = manifest;
+      writeFileSync(join(copy, 'manifest.json'), JSON.stringify(rest));
+      const { r } = await restoreInto(home, copy);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toMatch(/no valid format version/);
+    });
+
+    it('data of a newer module version is refused; a different engine format is refused and rolled back', async () => {
+      const { home, copy, manifest } = await backupCopy();
+      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, schemas: { ledger: 7 } }));
+      const a = await restoreInto(home, copy);
+      expect(a.r.code).toBe(1);
+      expect(a.r.stderr).toMatch(/ledger data of version 7/);
+      expect(existsSync(join(a.empty, 'config'))).toBe(false);
+
+      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, engine: { name: 'pglite', format: 'postgres-1' } }));
+      const b = await restoreInto(home, copy);
+      expect(b.r.code).toBe(1);
+      expect(b.r.stderr).toMatch(/postgres-1/);
+      expect(existsSync(join(b.empty, 'config'))).toBe(false);
+    });
   });
 
   it('refuses to restore over existing configuration or data, and changes nothing', async () => {
