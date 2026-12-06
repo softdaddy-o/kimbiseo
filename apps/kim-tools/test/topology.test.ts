@@ -34,9 +34,9 @@ const modules = {
 };
 
 /** The only thing that differs between the two runs below is this file. */
-function writeLayout(dir: string, hosts: Topology['hosts']): string {
+function writeLayout(dir: string, hosts: Topology['hosts'], crossProcess?: string): string {
   const file = join(dir, 'kimbiseo.topology.json');
-  writeFileSync(file, JSON.stringify({ hosts, modules }));
+  writeFileSync(file, JSON.stringify({ hosts, modules, ...(crossProcess ? { transport: { sameProcess: 'inproc', crossProcess } } : {}) }));
   return file;
 }
 
@@ -86,6 +86,19 @@ describe('the same modules in one process and in two', () => {
     expect(await where(inOne, 'beta')).toBe(process.pid);
     expect(await where(inTwo, 'alpha')).toBe(process.pid);
     expect(await where(inTwo, 'beta')).not.toBe(process.pid);
+  });
+
+  it('give the same golden results over a loopback socket as over stdio; only the layout file differs', async () => {
+    const home = tmp();
+    const two = writeLayout(tmp(), { main: { modules: ['alpha'] }, second: { modules: ['beta'] } }, 'socket');
+    const host = await start(two, 'main', home);
+    expect(host.children).toEqual(['second']);
+    for (const name of ['alpha', 'beta'] as const) {
+      expect(await runGolden(host.transport, golden(name)), `socket ${name}`).toEqual([]);
+    }
+    const where = async (module: string) => ((await host.transport.call(module, 'where', {})) as { pid: number }).pid;
+    expect(await where('alpha')).toBe(process.pid);
+    expect(await where('beta')).not.toBe(process.pid);
   });
 
   it('keeps module storage apart: each module sees only its own namespace', async () => {

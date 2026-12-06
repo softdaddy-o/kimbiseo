@@ -12,6 +12,7 @@ const registry = await createTestRegistry({
   plugins: [
     { id: 'test-inproc', package: '@kimbiseo/transport-inproc' },
     { id: 'test-stdio', package: '@kimbiseo/transport-stdio' },
+    { id: 'test-socket', package: '@kimbiseo/transport-socket' },
     { id: 'test-memory', package: '@kimbiseo/storage-memory' },
     { id: 'test-db', package: '@kimbiseo/storage-pglite' },
   ],

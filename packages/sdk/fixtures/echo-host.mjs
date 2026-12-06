@@ -18,6 +18,7 @@ const registry = await createTestRegistry({
   plugins: [
     { id: 'inproc', package: '@kimbiseo/transport-inproc' },
     { id: 'stdio', package: '@kimbiseo/transport-stdio' },
+    { id: 'socket', package: '@kimbiseo/transport-socket' },
   ],
 });
 const local = (await registry.openTransport('inproc')).kit.local();
@@ -29,4 +30,5 @@ local.mount(contract, {
     throw new Error('echo failed on purpose');
   },
 });
-await (await registry.openTransport('stdio')).kit.serve({ input: process.stdin, output: process.stdout }, local);
+// KIM_ECHO_TRANSPORT picks the cross-process transport this child serves with (default stdio).
+await (await registry.openTransport(process.env.KIM_ECHO_TRANSPORT ?? 'stdio')).kit.serve({ input: process.stdin, output: process.stdout }, local);

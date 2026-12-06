@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { connect } from 'node:net';
+import type { Socket } from 'node:net';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
 import { z } from 'zod';
@@ -46,14 +48,28 @@ export const transportCases: ConformanceCase<TransportKit>[] = [
       const input = new PassThrough();
       const output = new PassThrough();
       const done = kit.serve({ input, output }, local);
-      const lines = createInterface({ input: output })[Symbol.asyncIterator]();
-      assert.deepEqual(JSON.parse((await lines.next()).value as string), { ready: true });
-      input.write(JSON.stringify({ id: 1, module: 'conformance-echo', op: 'add', req: { commandId: 'a', n: 3 } }) + '\n');
+      const control = createInterface({ input: output })[Symbol.asyncIterator]();
+      const first = JSON.parse((await control.next()).value as string) as { ready?: boolean; listen?: { host: string; port: number } };
+      assert.equal(first.ready, true);
+      // A stream transport answers on the stream itself; a socket transport announces where it listens and answers there.
+      let lines = control;
+      let write = (text: string) => void input.write(text);
+      let sock: Socket | undefined;
+      if (first.listen) {
+        assert.equal(first.listen.host, '127.0.0.1', 'a socket transport listens on the loopback address only');
+        const s2 = connect({ host: first.listen.host, port: first.listen.port });
+        sock = s2;
+        lines = createInterface({ input: s2 })[Symbol.asyncIterator]();
+        write = (text) => void s2.write(text);
+        assert.deepEqual(JSON.parse((await lines.next()).value as string), { ready: true });
+      }
+      write(JSON.stringify({ id: 1, module: 'conformance-echo', op: 'add', req: { commandId: 'a', n: 3 } }) + '\n');
       assert.deepEqual(JSON.parse((await lines.next()).value as string), { id: 1, ok: true, res: { total: 3 } });
-      input.write(JSON.stringify({ id: 2, module: 'conformance-echo', op: 'add', req: { commandId: 'a', n: 'x' } }) + '\n');
+      write(JSON.stringify({ id: 2, module: 'conformance-echo', op: 'add', req: { commandId: 'a', n: 'x' } }) + '\n');
       const bad = JSON.parse((await lines.next()).value as string) as { id: number; ok: boolean };
       assert.equal(bad.id, 2);
       assert.equal(bad.ok, false);
+      sock?.destroy();
       input.end();
       await done;
     },

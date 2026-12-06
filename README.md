@@ -23,7 +23,7 @@ State lives under `~/.kimbiseo` (override with `KIMBISEO_HOME`).
 
 - `packages/contracts`: interfaces, per-module contracts, plugin manifest schemas, trace event schema
 - `packages/core/<module>`: ledger, trace, sessions, tokens, dispatcher; registry (plugin sources, manifest checks, per-slot contract tests); host (configuration, module layout, backup, plugin commands, and the in-process composition of the built-in modules)
-- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/claude`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio}`
+- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/claude`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio,socket}`
 - `packages/sdk`: testing kit (scripted stand-in CLI and fake provider, fake modules, golden replay, `createTestRegistry`); `@kimbiseo/sdk/testing` also re-exports the shared contract test suites
 - `apps/cli`: the `kim` command; `apps/kim-tools`: stand-alone tools that serve a module layout or one module over stdin and stdout
 - `tools/`: folder-based import-boundary check and the public gate
@@ -83,7 +83,7 @@ next start.
 ## Module layouts
 
 Modules talk through contracts over a transport. `kimbiseo.topology.json` says which host runs which module, so the same
-modules run in one process (`inproc`) or in several (`stdio`) by changing that file only.
+modules run in one process (`inproc`) or in several (`stdio`, or `socket` on 127.0.0.1 only) by changing that file only.
 `kim-tools serve --topology <file> --host <name>`, `kim-tools module <path|package>` and `kim-tools check <file>`
 serve, run alone and validate them. The built-in modules (ledger, tokens, sessions, dispatcher, trace) run in one
 process for now.
