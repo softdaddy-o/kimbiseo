@@ -184,8 +184,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
    * start time is never replaced by whatever the pid looks like now or made up. With no evidence it stays null.
    * Returns null when the pid belongs to another process.
    */
-  async function adoptReceipt(row: RunRow, receipt: Receipt, how: string, opts: { force?: boolean } = {}): Promise<RunRow | null> {
-    const wrapper = await checkIdentity(receipt.wrapperPid, validIso(receipt.wrapperBornAt));
+  async function adoptReceipt(row: RunRow, receipt: Receipt, how: string, opts: { force?: boolean; trustOs?: boolean } = {}): Promise<RunRow | null> {
+    const wrapper = await checkIdentity(receipt.wrapperPid, opts.trustOs ? null : validIso(receipt.wrapperBornAt));
     if (wrapper.result === 'mismatch' && !opts.force) return null;
     const child = receipt.childPid ? await checkIdentity(receipt.childPid, validIso(receipt.childBornAt)) : { result: 'unverified' as const, bornAt: null };
     const hb = heartbeatAt(row.runDir as string);
@@ -201,6 +201,23 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         outcome: 'running',
       }),
     );
+  }
+
+  /**
+   * Adopts a receipt whose start time disagrees with the OS only when the pid's command line names this run
+   * (the wrapper's own estimate can be off on a loaded machine). Otherwise the pid belongs to another process.
+   */
+  async function adoptOrLost(row: RunRow, receipt: Receipt): Promise<{ row: RunRow | null; lost: boolean }> {
+    const adopted = await adoptReceipt(row, receipt, 'receipt');
+    if (adopted) return { row: adopted, lost: false };
+    const found = await findNodeProcessesByCommandLine(row.id as string);
+    if (found?.some((p) => p.pid === receipt.wrapperPid)) {
+      const byCommandLine = await adoptReceipt(row, receipt, 'command-line', { trustOs: true });
+      if (byCommandLine) return { row: byCommandLine, lost: false };
+      return { row: (await getRow(row.id)) as RunRow, lost: false };
+    }
+    const lost = await markLost(row, 'receipt-pid-reused');
+    return { row: lost ?? ((await getRow(row.id)) as RunRow), lost: true };
   }
 
   function heartbeatAt(runDir: string): string | null {
@@ -329,10 +346,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     if (row.status === 'launching') {
       const receipt = readReceipt(runDir);
       if (receipt) {
-        const adopted = await adoptReceipt(row, receipt, 'receipt');
-        if (adopted) return adopted;
-        // The receipt's pid now belongs to another process: the wrapper it names is gone.
-        return (await markLost(row, 'receipt-pid-reused')) ?? ((await getRow(row.id)) as RunRow);
+        // A pid that does not match the receipt (and is not this run's wrapper by command line) is another process.
+        return (await adoptOrLost(row, receipt)).row as RunRow;
       }
       const age = clock.now().getTime() - Date.parse(row.startedAt as string);
       if (age < receiptTimeoutMs) return row;
@@ -481,17 +496,11 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         receipt = readReceipt(runDir);
       }
       if (receipt) {
-        const adopted = await adoptReceipt(launching, receipt, 'receipt');
-        if (!adopted) {
-          const cur = await getRow(runId);
-          if (cur && cur.status === 'launching') {
-            const lost = await markLost(cur, 'receipt-pid-reused');
-            return { ok: false, reason: 'receipt-pid-reused', run: toView((lost ?? cur) as Rec) };
-          }
-        }
-        const cur = (adopted ?? (await getRow(runId))) as RunRow;
+        const { row: cur, lost } = await adoptOrLost(launching, receipt);
+        if (lost) return { ok: false, reason: 'receipt-pid-reused', run: toView(cur as Rec) };
         logger.info('run started', { runId, pid: receipt.wrapperPid });
-        return { ok: true, reason: null, run: toView(cur) };
+        // Another refresh may have moved the run on already; report what it is now.
+        return { ok: cur?.status === 'running' || cur?.status === 'ended', reason: null, run: toView(cur as Rec) };
       }
       // No receipt: it may have failed instantly (exit file) or be lost; refresh decides from the evidence.
       const after = await refreshRow((await getRow(runId)) as RunRow);

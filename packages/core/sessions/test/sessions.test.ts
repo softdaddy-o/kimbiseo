@@ -131,7 +131,8 @@ describe('sessions', () => {
     expect(started.run.pid).toBeGreaterThan(0);
     // Still alive: refresh must keep it running.
     expect((await sessions.refresh({ runId: run.id })).run?.status).toBe('running');
-    if (!killTree(started.run.pid as number)) {
+    // Skip only when the process could not be ended AND is still there; a wrapper that died on its own is a failure.
+    if (!killTree(started.run.pid as number) && pidExists(started.run.pid as number)) {
       // This environment does not let us end processes; the evidence this test needs cannot be produced.
       await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'skip' });
       ctx.skip();
@@ -289,6 +290,26 @@ describe('sessions', () => {
     const receipt = JSON.parse(readFileSync(join(run.runDir, 'receipt.json'), 'utf8')) as { wrapperBornAt: string };
     // The stored start time is the wrapper's own report (within clock tolerance), not a value taken from now.
     expect(started.run.bornAt).toBe(new Date(receipt.wrapperBornAt).toISOString());
+    await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'done' });
+  });
+
+  it('adopts a live wrapper whose own start-time estimate is far off, because its command line names the run', async (ctx) => {
+    const run = await reserve('[sleep=20000]');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const wrapperPid = started.run.pid as number;
+    if ((await findNodeProcessesByCommandLine(run.id)) === null) {
+      await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'skip' });
+      ctx.skip(); // the process list is not readable here
+    }
+    const receiptPath = join(run.runDir, 'receipt.json');
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as Record<string, unknown>;
+    writeFileSync(receiptPath, JSON.stringify({ ...receipt, wrapperBornAt: '2000-01-01T00:00:00.000Z' }));
+    await patchRun(run.id, { status: 'launching', pid: null, childPid: null, bornAt: null, childBornAt: null });
+    const { run: after } = await sessions.refresh({ runId: run.id });
+    expect(after?.status).toBe('running');
+    expect(after?.pid).toBe(wrapperPid);
+    expect(Date.parse(after?.bornAt as string)).toBeGreaterThan(Date.now() - 3_600_000); // an OS reading, not the bad claim
+    expect((await sessions.refresh({ runId: run.id })).run?.status).toBe('running');
     await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'done' });
   });
 

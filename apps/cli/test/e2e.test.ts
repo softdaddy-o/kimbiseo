@@ -171,7 +171,7 @@ describe('restart recovery', () => {
     const { bg, id, marker, receipt } = await startSlow(home, 30_000);
     bg.child.kill();
     await bg.exited;
-    if (!killTree(receipt.wrapperPid)) {
+    if (!killTree(receipt.wrapperPid) && pidExists(receipt.wrapperPid)) {
       ctx.skip(); // this environment does not let us end processes
     }
     await waitFor('wrapper gone', () => !pidExists(receipt.wrapperPid), 10_000);
