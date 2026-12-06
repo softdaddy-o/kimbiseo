@@ -247,7 +247,7 @@ interface Tx {
   - `kim events --follow [--task <id>] [--after <seq>] [--json]` streams ledger events ordered by `seq`, using the ledger event subscription (`afterSeq`). It is resumable with `--after` and runs over the local socket. The `http` transport serves the same stream as SSE.
   - `kim do ... --notify <channel-id>` selects a notification channel for that task (completion, question, failure). Channels, webhooks (POST callbacks) included, are registered once in `channels/*.json`. The CLI never accepts an arbitrary callback URL (secrets and validation).
   - Every command has `--json` output.
-  - If no resident host is reachable (always, before M4), `kim do` prints a warning and runs the task to the end in the same process; `--wait` is then a no-op.
+  - If no host holds the database lock (always, before M4), `kim do` prints a warning and runs the task to the end in the same process; `--wait` is then a no-op.
   - One rule for "no server": if the database lock is free, `kim` starts an in-process host and handles any command itself (including `kim do`, run in the foreground). Only when another host holds the lock but cannot be reached does `kim` report "server down" and put commands that do not run tasks (answers, holds, notes) into the outbox; `kim do` then fails with that message instead of queueing.
 - Server supervision and input during downtime:
   - An OS scheduled task (on Windows, a hidden `wscript` wrapper) watches and restarts the server. At start the server prepares in this order: lock, migration, run reattachment (5.4), open the listening socket (and HTTP if on).
