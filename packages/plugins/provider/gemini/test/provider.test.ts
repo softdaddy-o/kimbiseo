@@ -57,7 +57,7 @@ describe('provider-gemini', () => {
   it('classifies failures, including the ineligible-account stop seen with the real CLI', () => {
     const err = JSON.stringify({ type: 'result', status: 'error', error: { message: 'quota exhausted for today' } });
     expect(classify(parseStream(err, '', 1), 1).class).toBe('quota');
-    const stderr = 'IneligibleTierError: This client is no longer supported';
+    const stderr = 'IneligibleTierError: This client is no longer supported\n    at throwIneligible (file:///x.js:1:1)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)';
     expect(classify(parseStream('', stderr, 1), 1).class).toBe('auth');
     expect(classify(parseStream(ok, '', 0), 0).class).toBe('none');
   });

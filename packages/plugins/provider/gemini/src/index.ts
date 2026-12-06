@@ -45,6 +45,12 @@ interface Event {
   };
 }
 
+/** A stack trace ends in frames; the line that names the failure is the last non-frame line that mentions an error. */
+function errorLine(stderr: string): string {
+  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('at '));
+  return [...lines].reverse().find((l) => /error/i.test(l)) ?? lines.at(-1) ?? '';
+}
+
 export function parseStream(stdout: string, stderr: string, exitCode: number): ParsedRun {
   let sessionId: string | undefined;
   let text = '';
@@ -81,7 +87,7 @@ export function parseStream(stdout: string, stderr: string, exitCode: number): P
   if (error) {
     const status = /\b(4\d\d|5\d\d)\b/.exec(error.message)?.[1];
     out.error = { message: error.message, ...(status ? { status: Number(status) } : {}) };
-  } else if (exitCode !== 0) out.error = { message: stderr.trim().split(/\r?\n/).filter((l) => l.trim()).pop() || `exit code ${exitCode}` };
+  } else if (exitCode !== 0) out.error = { message: errorLine(stderr) || `exit code ${exitCode}` };
   return out;
 }
 
