@@ -380,6 +380,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else if (parseError || !parsed) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: parseError ?? 'no parsed output' };
+    } else if (violation) {
+      // A forbidden model that ran is a policy outcome even when the run then failed: it must not be retried as a plain failure.
+      outcome = 'policy';
+      result = { reason: 'policy', retryable: false, detail: violation };
     } else if (parsed.error || exit.code !== 0) {
       const cls = provider!.classifyError(parsed, exit.code ?? -1);
       outcome = 'fail';
@@ -389,9 +393,6 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         retryable: reason !== 'auth' && reason !== 'tool',
         detail: parsed.error?.message ?? (stderr.trim().split(/\r?\n/).pop() || `exit code ${exit.code}`),
       };
-    } else if (violation) {
-      outcome = 'policy';
-      result = { reason: 'policy', retryable: false, detail: violation };
     } else if (schemaProblems) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: `the answer does not match the required schema after one re-request: ${schemaProblems.join('; ')}` };

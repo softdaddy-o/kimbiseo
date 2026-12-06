@@ -8,7 +8,7 @@ import { killTree, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
 import { client, createFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
-import { createSessions } from '@kimbiseo/sessions';
+import { createSessions, policyViolation } from '@kimbiseo/sessions';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 // Sessions behaviour added in M2: policy outcome, the one schema re-request, adopt step (3), workspaces and the start-context event.
@@ -120,6 +120,25 @@ describe('policy: a run that used something its profile forbids', () => {
   });
 });
 
+describe('policy checks on a parsed run', () => {
+  const spec = (guards: Record<string, string[]>) => ({ guards: { ...emptyGuards, ...guards } }) as never;
+  it('treats a missing hook report as a violation when a hook guard is set, and not when none is', () => {
+    expect(policyViolation(spec({ hooks: ['deny-rm'] }), { text: '', modelsUsed: [] } as never)).toMatch(/guard hooks did not run: deny-rm/);
+    expect(policyViolation(spec({ hooks: ['deny-rm'] }), { text: '', modelsUsed: [], loaded: { hooks: ['x/deny-rm.js'] } } as never)).toBeNull();
+    expect(policyViolation(spec({}), { text: '', modelsUsed: [] } as never)).toBeNull();
+  });
+});
+
+describe('a forbidden model that ran in a failed run', () => {
+  it('ends as policy, not as a retryable failure', async () => {
+    const run = await reserve('[fail][model=forbidden-pro] go', { provider: 'gm', model: 'fake-model', spec: { guards: { ...emptyGuards, allowModels: ['fake-model'] } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('policy');
+    expect(ended.result).toMatchObject({ reason: 'policy', retryable: false });
+  });
+});
+
 describe('structured results: one re-request for a validated provider', () => {
   const schema = { type: 'object', required: ['ok'], properties: { ok: { type: 'boolean' } } };
 
@@ -144,6 +163,15 @@ describe('structured results: one re-request for a validated provider', () => {
     expect(ended.modelsUsed).toContain('forbidden-pro');
     expect(await named('sessions.run.revalidated')).toHaveLength(0);
     expect(await named('sessions.run.policy')).toHaveLength(1);
+  });
+
+  it('counts the models of both passes: a re-requested run lists its model once and passes the guard', async () => {
+    const run = await reserve('[badjson][model=fake-model] give me json', { provider: 'gm', model: 'fake-model', spec: { schema, guards: { ...emptyGuards, allowModels: ['fake-model'] } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('result');
+    expect(ended.modelsUsed).toEqual(['fake-model']);
+    expect(JSON.parse(readFileSync(join(ended.runDir, 'revalidated'), 'utf8')).modelsUsed).toEqual(['fake-model']);
   });
 
   it('asks only once: a second bad answer ends the run as invalid, never a third pass', async () => {

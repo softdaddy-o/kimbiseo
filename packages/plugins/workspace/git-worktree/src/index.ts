@@ -69,10 +69,10 @@ export function create(ctx: PluginContext): WorkspaceInstance {
   return {
     async prepare(task, runRef) {
       const name = safe(template.replace('{run}', runRef.id).replace('{task}', task.id ?? 'none'));
+      if (base.startsWith('-')) throw new Error(`the base ${base} looks like an option`);
       const dir = join(root, name);
       if (existsSync(dir)) throw new Error(`the worktree folder ${dir} already exists`);
       mkdirSync(root, { recursive: true });
-      if (base.startsWith('-')) throw new Error(`the base ${base} looks like an option`);
       await git(['worktree', 'add', '--detach', dir, base]);
       writeMeta(root, name, { formatVersion: 1, runId: runRef.id, taskId: task.id, state: 'running' });
       return { cwd: dir, ref: { dir, name } };
