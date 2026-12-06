@@ -37,10 +37,8 @@ export function makeHome(o: HomeOptions = {}): TestHome {
       ],
     }),
   );
-  writeFileSync(
-    join(config, 'profiles.json'),
-    JSON.stringify({ profiles: { 'worker-small': { model: 'test-model', timeoutSec: 60, prefer: ['fake-llm'], estimateTokens: 100 } } }),
-  );
+  mkdirSync(join(config, 'profiles'), { recursive: true });
+  writeFileSync(join(config, 'profiles', 'worker-small.json'), JSON.stringify({ model: 'test-model', timeoutSec: 60, prefer: ['fake-llm'], estimateTokens: 100 }));
   writeFileSync(
     join(config, 'kimbiseo.json'),
     JSON.stringify({

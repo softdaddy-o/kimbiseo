@@ -1,8 +1,6 @@
-import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { z } from 'zod';
 import pino from 'pino';
 import type { ContractClient, Logger, Storage } from '@kimbiseo/contracts';
 import {
@@ -15,7 +13,10 @@ import {
   tokensContract,
   traceContract,
 } from '@kimbiseo/contracts';
-import { loadPluginsFile, loadRegistry } from '@kimbiseo/registry';
+import { loadRegistry } from '@kimbiseo/registry';
+import { resolveStorage } from './backup.js';
+import { loadConfig } from './config.js';
+import type { Config } from './config.js';
 import { createLedger } from '@kimbiseo/ledger';
 import { createTokens } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
@@ -24,47 +25,11 @@ import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
 import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
 
-export const ConfigSchema = z.object({
-  dataDir: z.string().optional(),
-  runDir: z.string().optional(),
-  workDir: z.string().optional(),
-  storagePlugin: z.string().optional(),
-  retry: z
-    .object({ baseSec: z.number().min(0).default(300), capSec: z.number().min(0).default(3600), maxAttempts: z.number().int().min(1).default(3) })
-    .default({ baseSec: 300, capSec: 3600, maxAttempts: 3 }),
-  receiptTimeoutSec: z.number().min(1).default(30),
-  pollIntervalMs: z.number().int().min(10).default(500),
-  strictIndexes: z.boolean().default(false),
-});
-export type Config = z.infer<typeof ConfigSchema>;
+/** Id the shipped plugin list gives to the same-process transport. */
+const SAME_PROCESS_TRANSPORT = 'inproc';
 
-/** Plugin ids the shipped plugin list gives to the default storage and the same-process transport. */
-const DEFAULT_STORAGE_ID = 'main-db';
-const DEFAULT_SAME_PROCESS_TRANSPORT = 'inproc';
-
-export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
-  return resolve(env.KIMBISEO_HOME ?? join(homedir(), '.kimbiseo'));
-}
-
-function readJsonFile<T>(path: string, schema: z.ZodType<T>): T | null {
-  if (!existsSync(path)) return null;
-  const parsed = schema.safeParse(JSON.parse(readFileSync(path, 'utf8')));
-  if (!parsed.success) throw new Error(`invalid config file ${path}: ${parsed.error.message}`);
-  return parsed.data;
-}
-
-const ProfilesFileSchema = z.object({
-  profiles: z.record(
-    z.string(),
-    z.object({
-      model: z.string(),
-      timeoutSec: z.number().int().min(1),
-      prefer: z.array(z.string()),
-      requires: z.object({ structuredOutput: z.array(z.string()).optional() }).optional(),
-      estimateTokens: z.number().int().optional(),
-    }),
-  ),
-});
+export * from './config.js';
+export * from './backup.js';
 
 function makeLogger(file: string): { logger: Logger; flush: () => void } {
   mkdirSync(dirname(file), { recursive: true });
@@ -98,10 +63,10 @@ export interface Host {
 /** Opens the database (exclusive), loads plugins, and mounts the modules in one process. */
 export async function createHost(opts: HostOptions = {}): Promise<Host> {
   const env = opts.env ?? process.env;
-  const home = resolve(opts.home ?? defaultHome(env));
-  const configDir = join(home, 'config');
-  const config = readJsonFile(join(configDir, 'kimbiseo.json'), ConfigSchema) ?? ConfigSchema.parse({});
-  const dataDir = resolve(config.dataDir ?? join(home, 'data', 'db'));
+  // A configuration problem anywhere refuses the start and says which file, which field and why.
+  const loaded = loadConfig({ ...(opts.home ? { home: opts.home } : {}), env });
+  const { home, config, plugins: pluginsFile } = loaded;
+  const { id: storageId, dataDir } = resolveStorage(loaded);
   const runDir = resolve(config.runDir ?? join(home, 'runs'));
   const workDir = resolve(config.workDir ?? join(home, 'work'));
   mkdirSync(runDir, { recursive: true });
@@ -110,10 +75,6 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
   const { logger } = makeLogger(join(home, 'logs', 'kim.log'));
   const clock = monotonicClock();
 
-  const pluginsFile = loadPluginsFile(join(configDir, 'plugins.json'));
-  const profilesFile = readJsonFile(join(configDir, 'profiles.json'), ProfilesFileSchema) ?? ProfilesFileSchema.parse(JSON.parse(readFileSync(new URL('../profiles.default.json', import.meta.url), 'utf8')));
-
-  const storageId = config.storagePlugin ?? DEFAULT_STORAGE_ID;
   const registry = await loadRegistry({
     explicit: pluginsFile.plugins,
     pluginDirs: pluginsFile.pluginDirs,
@@ -124,7 +85,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     resolveFrom: dirname(fileURLToPath(import.meta.url)),
   });
   const { storage } = await registry.openStorage(storageId);
-  const inproc = (await registry.openTransport(DEFAULT_SAME_PROCESS_TRANSPORT)).kit;
+  const inproc = (await registry.openTransport(SAME_PROCESS_TRANSPORT)).kit;
 
   try {
     const scoped = (name: string): Storage => storage.namespace(name);
@@ -163,7 +124,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       sessions: sessionsC,
       tokens: tokensC,
       providers: () => registry.providers.list(),
-      profiles: profilesFile.profiles as Record<string, Profile>,
+      profiles: loaded.profiles as Record<string, Profile>,
       workDir,
       clock,
       logger,

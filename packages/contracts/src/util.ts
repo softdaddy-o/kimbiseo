@@ -36,6 +36,9 @@ export interface Logger {
 export const nullLogger: Logger = { debug() {}, info() {}, warn() {}, error() {} };
 
 const SECRET_KEYS = /(token|secret|password|api[-_]?key|authorization|cookie)/i;
+
+/** True for property names that usually hold a secret (a string under such a key is treated as one). */
+export const isSecretKey = (key: string): boolean => SECRET_KEYS.test(key);
 const SECRET_VALUES: RegExp[] = [/sk-[A-Za-z0-9_-]{16,}/g, /gh[pousr]_[A-Za-z0-9]{20,}/g, /Bearer\s+[A-Za-z0-9._~+/=-]{16,}/g];
 
 /** Masks secret-looking keys and values in a JSON-like structure. */

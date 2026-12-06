@@ -1,6 +1,6 @@
 import { Command } from 'commander';
-import { StorageLockedError } from '@kimbiseo/contracts';
-import { createHost } from '@kimbiseo/host';
+import { ConfigError, StorageLockedError } from '@kimbiseo/contracts';
+import { BackupError, backupHome, createHost, loadConfig, restoreBackup } from '@kimbiseo/host';
 import type { Host } from '@kimbiseo/host';
 
 interface Io {
@@ -10,15 +10,31 @@ interface Io {
 
 const stdio: Io = { out: (l) => process.stdout.write(l + '\n'), err: (l) => process.stderr.write(l + '\n') };
 
+/** Prints a failure the user can act on. Returns the exit code to use. */
+function reportFailure(io: Io, e: unknown): number {
+  if (e instanceof ConfigError) {
+    io.err('error: the configuration cannot be used, nothing was started:');
+    for (const p of e.problems) io.err(`  ${p.file}${p.field ? `: ${p.field}` : ''}: ${p.reason}`);
+    return 2;
+  }
+  if (e instanceof StorageLockedError) {
+    io.err(`error: ${e.message}. Another kim process is using this database; try again when it has finished.`);
+    return 3;
+  }
+  if (e instanceof BackupError) {
+    io.err(`error: ${e.message}`);
+    return 1;
+  }
+  io.err(`error: ${(e as Error).message}`);
+  return 3;
+}
+
 async function withHost<T>(io: Io, fn: (host: Host) => Promise<T>, quiet = false): Promise<T | undefined> {
   let host: Host;
   try {
     host = await createHost({ ...(quiet ? {} : { onProgress: (l: string) => io.err(l) }) });
   } catch (e) {
-    if (e instanceof StorageLockedError) {
-      io.err(`error: ${e.message}. Another kim process is using this database; try again when it has finished.`);
-    } else io.err(`error: ${(e as Error).message}`);
-    process.exitCode = 3;
+    process.exitCode = reportFailure(io, e);
     return undefined;
   }
   try {
@@ -154,6 +170,49 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         },
         true,
       );
+    });
+
+  program
+    .command('backup')
+    .description('write a backup (database dump and configuration folder) into a folder')
+    .option('--to <dir>', 'folder to write into (default: backup.target of the configuration, then <home>/backups)')
+    .action(async (o: { to?: string }) => {
+      try {
+        const r = await backupHome({ ...(o.to ? { to: o.to } : {}) });
+        for (const w of r.warnings) io.err(`warning: ${w}`);
+        io.out(`backup written: ${r.dir}`);
+        io.out(`  database: ${r.dbBytes} bytes, configuration: ${r.configFiles} files`);
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
+    });
+
+  program
+    .command('restore')
+    .description('restore a backup into an empty state folder')
+    .requiredOption('--from <dir>', 'backup folder written by kim backup')
+    .action(async (o: { from: string }) => {
+      try {
+        const r = await restoreBackup({ from: o.from });
+        io.out(`restored into ${r.home}`);
+        io.out(`  configuration: ${r.configFiles} files, data: ${r.dataDir}`);
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
+    });
+
+  const configCmd = program.command('config').description('inspect the configuration');
+  configCmd
+    .command('check')
+    .description('validate every configuration file and report each problem with its file and field')
+    .action(() => {
+      try {
+        const c = loadConfig();
+        io.out(`configuration ok (${c.configDir})`);
+        io.out(`  profiles: ${Object.keys(c.profiles).join(', ') || '(none)'}; resources: ${c.resources.length}; plugin declarations: ${c.plugins.plugins.length}`);
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
     });
 
   await program.parseAsync(argv, { from: 'user' });

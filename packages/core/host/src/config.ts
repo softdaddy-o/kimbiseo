@@ -1,0 +1,194 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { z } from 'zod';
+import { ConfigError, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import type { ConfigProblem } from '@kimbiseo/contracts';
+import { loadPluginsFile } from '@kimbiseo/registry';
+import type { PluginsFile } from '@kimbiseo/registry';
+
+/** A secret is never written in a config file; the file names where to find it. */
+export const SecretRefSchema = z.object({ env: z.string().min(1) }).strict();
+
+export const ConfigSchema = z
+  .object({
+    server: z
+      .object({
+        /** Where clients reach the server (reserved: the server arrives with a later milestone). */
+        address: z.string().min(1).optional(),
+        bind: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+    dataDir: z.string().optional(),
+    runDir: z.string().optional(),
+    workDir: z.string().optional(),
+    storagePlugin: z.string().optional(),
+    backup: z
+      .object({
+        /** Folder `kim backup` writes into. Should be on another disk than the data. */
+        target: z.string().min(1).optional(),
+        /** How long scheduled backups are kept (reserved: scheduled backups arrive with M4). */
+        keepDays: z.number().int().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+    retry: z
+      .object({ baseSec: z.number().min(0).default(300), capSec: z.number().min(0).default(3600), maxAttempts: z.number().int().min(1).default(3) })
+      .strict()
+      .default({ baseSec: 300, capSec: 3600, maxAttempts: 3 }),
+    receiptTimeoutSec: z.number().min(1).default(30),
+    pollIntervalMs: z.number().int().min(10).default(500),
+    strictIndexes: z.boolean().default(false),
+  })
+  .strict();
+export type Config = z.infer<typeof ConfigSchema>;
+
+export const ProfileSchema = z
+  .object({
+    model: z.string().min(1),
+    timeoutSec: z.number().int().min(1),
+    prefer: z.array(z.string().min(1)),
+    requires: z.object({ structuredOutput: z.array(z.string()).optional() }).strict().optional(),
+    estimateTokens: z.number().int().optional(),
+  })
+  .strict();
+export type ProfileConfig = z.infer<typeof ProfileSchema>;
+
+export const ResourceDefSchema = z
+  .object({
+    id: z.string().min(1),
+    /** Id of the resource plugin that knows this resource (opaque to the core). */
+    plugin: z.string().min(1),
+    enabled: z.boolean().default(true),
+    options: z.record(z.string(), z.unknown()).default({}),
+  })
+  .strict();
+export type ResourceDef = z.infer<typeof ResourceDefSchema>;
+
+export interface LoadedConfig {
+  home: string;
+  configDir: string;
+  config: Config;
+  /** Defaults overlaid with `profiles/*.json` (file name without `.json` is the profile name). */
+  profiles: Record<string, ProfileConfig>;
+  resources: ResourceDef[];
+  plugins: PluginsFile;
+  /** Path of the topology file when one exists (loaded by `loadTopologyFile`). */
+  topologyFile: string | null;
+}
+
+export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
+  return resolve(env.KIMBISEO_HOME ?? join(homedir(), '.kimbiseo'));
+}
+
+export function defaultConfigDir(home: string, env: NodeJS.ProcessEnv = process.env): string {
+  return resolve(env.KIMBISEO_CONFIG_DIR ?? join(home, 'config'));
+}
+
+/** Finds string values that sit under a secret-looking key. Such a value belongs in the environment, not in a file. */
+export function findPlainSecrets(file: string, value: unknown, path: string[] = []): ConfigProblem[] {
+  const out: ConfigProblem[] = [];
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => out.push(...findPlainSecrets(file, v, [...path, String(i)])));
+  } else if (value && typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (isSecretKey(k) && typeof v === 'string') {
+        out.push({ file, field: [...path, k].join('.'), reason: `looks like a secret value; write a reference such as {"env": "NAME"} and keep the value in the environment` });
+      } else out.push(...findPlainSecrets(file, v, [...path, k]));
+    }
+  }
+  return out;
+}
+
+function readJson(file: string, problems: ConfigProblem[]): unknown {
+  try {
+    return parseJsonFile(file, readFileSync(file, 'utf8'));
+  } catch (e) {
+    if (e instanceof ConfigError) problems.push(...e.problems);
+    else problems.push({ file, field: '', reason: (e as Error).message });
+    return undefined;
+  }
+}
+
+function parseWith<T>(file: string, raw: unknown, schema: z.ZodType<T>, problems: ConfigProblem[]): T | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    problems.push(...zodProblems(file, parsed.error));
+    return undefined;
+  }
+  problems.push(...findPlainSecrets(file, raw));
+  return parsed.data;
+}
+
+function jsonFilesIn(dir: string): string[] {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
+  return readdirSync(dir)
+    .filter((n) => n.endsWith('.json') && !n.startsWith('.'))
+    .sort()
+    .map((n) => join(dir, n));
+}
+
+export interface LoadConfigOptions {
+  home?: string;
+  configDir?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Reads and validates every configuration file. All problems are collected and reported together, each
+ * with the file, the field and the reason, so one start attempt shows everything to fix.
+ */
+export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
+  const env = opts.env ?? process.env;
+  const home = resolve(opts.home ?? defaultHome(env));
+  const configDir = resolve(opts.configDir ?? defaultConfigDir(home, env));
+  const problems: ConfigProblem[] = [];
+
+  const mainFile = join(configDir, 'kimbiseo.json');
+  const rawMain = existsSync(mainFile) ? readJson(mainFile, problems) : {};
+  const config = parseWith(mainFile, rawMain, ConfigSchema, problems);
+
+  const profiles: Record<string, ProfileConfig> = { ...defaultProfiles() };
+  for (const file of jsonFilesIn(join(configDir, 'profiles'))) {
+    const p = parseWith(file, readJson(file, problems), ProfileSchema, problems);
+    if (p) profiles[basename(file, '.json')] = p;
+  }
+
+  const resources: ResourceDef[] = [];
+  const seen = new Map<string, string>();
+  for (const file of jsonFilesIn(join(configDir, 'resources.d'))) {
+    const r = parseWith(file, readJson(file, problems), ResourceDefSchema, problems);
+    if (!r) continue;
+    const earlier = seen.get(r.id);
+    if (earlier) problems.push({ file, field: 'id', reason: `resource id "${r.id}" is already defined in ${earlier}` });
+    seen.set(r.id, file);
+    resources.push(r);
+  }
+
+  let plugins: PluginsFile = { pluginDirs: [], plugins: [] };
+  const pluginsFile = join(configDir, 'plugins.json');
+  try {
+    plugins = loadPluginsFile(pluginsFile);
+    if (existsSync(pluginsFile)) problems.push(...findPlainSecrets(pluginsFile, JSON.parse(readFileSync(pluginsFile, 'utf8'))));
+  } catch (e) {
+    if (e instanceof ConfigError) problems.push(...e.problems);
+    else throw e;
+  }
+
+  const topologyFile = join(configDir, 'kimbiseo.topology.json');
+
+  if (problems.length > 0 || !config) throw new ConfigError(problems);
+  return { home, configDir, config, profiles, resources, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null };
+}
+
+let cachedDefaults: Record<string, ProfileConfig> | undefined;
+
+/** The profiles that ship with the host (a data file). */
+export function defaultProfiles(): Record<string, ProfileConfig> {
+  cachedDefaults ??= z
+    .object({ profiles: z.record(z.string(), ProfileSchema) })
+    .parse(JSON.parse(readFileSync(new URL('../profiles.default.json', import.meta.url), 'utf8'))).profiles;
+  return cachedDefaults;
+}

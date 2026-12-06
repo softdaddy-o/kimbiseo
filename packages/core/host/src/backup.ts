@@ -1,0 +1,223 @@
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } from 'node:path';
+import { z } from 'zod';
+import { isBackupable, monotonicClock, nullLogger } from '@kimbiseo/contracts';
+import type { Logger } from '@kimbiseo/contracts';
+import { loadRegistry } from '@kimbiseo/registry';
+import { defaultHome, loadConfig } from './config.js';
+import type { LoadedConfig } from './config.js';
+
+export const DEFAULT_STORAGE_ID = 'main-db';
+
+const BACKUP_FORMAT = 'kimbiseo-backup';
+const MAX_CONFIG_BYTES = 32 * 1024 * 1024;
+
+const ManifestSchema = z.object({
+  format: z.literal(BACKUP_FORMAT),
+  version: z.literal(1),
+  createdAt: z.string(),
+  storagePlugin: z.string(),
+  db: z.object({ file: z.string(), sha256: z.string(), bytes: z.number().int() }),
+  config: z.object({ file: z.string(), sha256: z.string(), files: z.number().int() }),
+});
+
+const ConfigBundleSchema = z.object({
+  version: z.literal(1),
+  files: z.array(z.object({ path: z.string(), sha256: z.string(), base64: z.string() })),
+});
+
+const sha256 = (data: Uint8Array | string): string => createHash('sha256').update(data).digest('hex');
+
+export class BackupError extends Error {
+  override name = 'BackupError';
+}
+
+function* walkFiles(dir: string): Generator<string> {
+  for (const name of readdirSync(dir).sort()) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) yield* walkFiles(p);
+    else yield p;
+  }
+}
+
+/** The storage settings a host would use, resolved the way `createHost` resolves them. */
+export function resolveStorage(loaded: LoadedConfig): { id: string; dataDir: string } {
+  return { id: loaded.config.storagePlugin ?? DEFAULT_STORAGE_ID, dataDir: resolve(loaded.config.dataDir ?? join(loaded.home, 'data', 'db')) };
+}
+
+async function openStorage(loaded: LoadedConfig, logger: Logger, extra: Record<string, unknown> = {}) {
+  const { id, dataDir } = resolveStorage(loaded);
+  const registry = await loadRegistry({
+    explicit: loaded.plugins.plugins,
+    pluginDirs: loaded.plugins.pluginDirs,
+    dropInDir: join(loaded.home, 'plugins'),
+    clock: monotonicClock(),
+    logger,
+    optionDefaults: { [id]: { dataDir, strictIndexes: loaded.config.strictIndexes } },
+  });
+  return registry.openStorage(id, extra);
+}
+
+export interface BackupOptions {
+  home?: string;
+  /** Folder to write the backup into; default is `backup.target` of the config, then `<home>/backups`. */
+  to?: string;
+  env?: NodeJS.ProcessEnv;
+  logger?: Logger;
+  now?: () => Date;
+}
+
+export interface BackupResult {
+  dir: string;
+  dbBytes: number;
+  configFiles: number;
+  warnings: string[];
+}
+
+/**
+ * Writes one backup: a database dump (`dumpDataDir`) and the whole configuration folder, with checksums.
+ * The database must not be in use by another process (the dump needs the exclusive lock).
+ */
+export async function backupHome(opts: BackupOptions = {}): Promise<BackupResult> {
+  const loaded = loadConfig({ ...(opts.home ? { home: opts.home } : {}), ...(opts.env ? { env: opts.env } : {}) });
+  const logger = opts.logger ?? nullLogger;
+  const target = resolve(opts.to ?? loaded.config.backup?.target ?? join(loaded.home, 'backups'));
+  const { dataDir } = resolveStorage(loaded);
+  const warnings: string[] = [];
+  if (parse(target).root.toLowerCase() === parse(dataDir).root.toLowerCase() && !loaded.config.backup?.target && !opts.to) {
+    warnings.push(`backup target ${target} is on the same disk as the data; set backup.target to another disk`);
+  } else if (parse(target).root.toLowerCase() === parse(dataDir).root.toLowerCase()) {
+    warnings.push(`backup target ${target} is on the same disk as the data`);
+  }
+
+  const { id, storage } = await openStorage(loaded, logger);
+  try {
+    if (!isBackupable(storage)) throw new BackupError(`storage plugin ${id} cannot dump its data`);
+    const db = await storage.dumpDataDir();
+
+    const files: Array<{ path: string; sha256: string; base64: string }> = [];
+    let total = 0;
+    if (existsSync(loaded.configDir)) {
+      for (const file of walkFiles(loaded.configDir)) {
+        const data = readFileSync(file);
+        total += data.length;
+        if (total > MAX_CONFIG_BYTES) throw new BackupError(`configuration folder is larger than ${MAX_CONFIG_BYTES} bytes; it should hold settings only`);
+        files.push({ path: relative(loaded.configDir, file).split(sep).join('/'), sha256: sha256(data), base64: data.toString('base64') });
+      }
+    }
+    const configJson = JSON.stringify({ version: 1, files });
+
+    const now = (opts.now ?? (() => new Date()))();
+    const stamp = now.toISOString().replace(/[-:]/g, '').replace('.', '');
+    const finalDir = join(target, `kimbiseo-${stamp}`);
+    const partial = `${finalDir}.partial`;
+    if (existsSync(finalDir)) throw new BackupError(`backup folder already exists: ${finalDir}`);
+    mkdirSync(partial, { recursive: true });
+    writeFileSync(join(partial, 'db.tar.gz'), db);
+    writeFileSync(join(partial, 'config.json'), configJson);
+    writeFileSync(
+      join(partial, 'manifest.json'),
+      JSON.stringify(
+        {
+          format: BACKUP_FORMAT,
+          version: 1,
+          createdAt: now.toISOString(),
+          storagePlugin: id,
+          db: { file: 'db.tar.gz', sha256: sha256(db), bytes: db.length },
+          config: { file: 'config.json', sha256: sha256(configJson), files: files.length },
+        },
+        null,
+        2,
+      ),
+    );
+    renameSync(partial, finalDir);
+    logger.info('backup written', { event: 'server.backup.written', dir: finalDir, dbBytes: db.length, configFiles: files.length });
+    return { dir: finalDir, dbBytes: db.length, configFiles: files.length, warnings };
+  } finally {
+    await storage.close();
+  }
+}
+
+export interface RestoreOptions {
+  home?: string;
+  /** A backup folder written by `backupHome`. */
+  from: string;
+  env?: NodeJS.ProcessEnv;
+  logger?: Logger;
+}
+
+export interface RestoreResult {
+  home: string;
+  dataDir: string;
+  configFiles: number;
+}
+
+const isEmptyDir = (dir: string): boolean => !existsSync(dir) || (statSync(dir).isDirectory() && readdirSync(dir).length === 0);
+
+/**
+ * Restores a backup into an empty state folder: the configuration files, then the database.
+ * Refuses, before writing anything, when the configuration folder or the data folder already has content.
+ */
+export async function restoreBackup(opts: RestoreOptions): Promise<RestoreResult> {
+  const from = resolve(opts.from);
+  const readIn = (name: string): Buffer => {
+    const file = join(from, name);
+    if (!existsSync(file)) throw new BackupError(`not a backup folder: ${from} has no ${name}`);
+    return readFileSync(file);
+  };
+  const manifestRaw = readIn('manifest.json');
+  const manifest = ManifestSchema.safeParse(JSON.parse(manifestRaw.toString('utf8')));
+  if (!manifest.success) throw new BackupError(`unsupported backup manifest in ${from}: ${manifest.error.issues.map((i) => i.message).join('; ')}`);
+  const m = manifest.data;
+  const db = readIn(m.db.file);
+  const configJson = readIn(m.config.file);
+  if (sha256(db) !== m.db.sha256) throw new BackupError(`database dump in ${from} does not match its checksum`);
+  if (sha256(configJson) !== m.config.sha256) throw new BackupError(`configuration bundle in ${from} does not match its checksum`);
+  const bundle = ConfigBundleSchema.parse(JSON.parse(configJson.toString('utf8')));
+
+  const env = opts.env ?? process.env;
+  const home = resolve(opts.home ?? defaultHome(env));
+  const configDir = resolve(env.KIMBISEO_CONFIG_DIR ?? join(home, 'config'));
+  if (!isEmptyDir(configDir)) throw new BackupError(`configuration folder is not empty: ${configDir}. Restore into an empty state folder.`);
+
+  const writes: Array<{ file: string; data: Buffer }> = [];
+  for (const f of bundle.files) {
+    const clean = normalize(f.path);
+    if (isAbsolute(clean) || clean.startsWith('..') || f.path.includes('\0')) throw new BackupError(`unsafe path in backup: ${f.path}`);
+    const data = Buffer.from(f.base64, 'base64');
+    if (sha256(data) !== f.sha256) throw new BackupError(`file ${f.path} in the backup does not match its checksum`);
+    writes.push({ file: join(configDir, clean), data });
+  }
+  // Where the restored configuration says the data lives must be empty too, before anything is written.
+  const staged = new Map(writes.map((w) => [relative(configDir, w.file).split(sep).join('/'), w.data]));
+  const dataDirOverride = readDataDir(staged.get('kimbiseo.json'));
+  const dataDir = resolve(dataDirOverride ?? join(home, 'data', 'db'));
+  if (!isEmptyDir(dataDir)) throw new BackupError(`data folder is not empty: ${dataDir}. Restore into an empty state folder.`);
+
+  for (const w of writes) {
+    mkdirSync(dirname(w.file), { recursive: true });
+    writeFileSync(w.file, w.data);
+  }
+  mkdirSync(configDir, { recursive: true });
+
+  const dumpFile = join(from, m.db.file);
+  const loaded = loadConfig({ home, env });
+  const resolved = resolveStorage(loaded);
+  if (resolved.id !== m.storagePlugin) {
+    throw new BackupError(`the backup holds a ${m.storagePlugin} database but the restored configuration uses storage ${resolved.id}`);
+  }
+  const { storage } = await openStorage(loaded, opts.logger ?? nullLogger, { restoreFrom: dumpFile });
+  await storage.close();
+  return { home, dataDir: resolved.dataDir, configFiles: writes.length };
+}
+
+function readDataDir(kimbiseoJson: Buffer | undefined): string | undefined {
+  if (!kimbiseoJson) return undefined;
+  try {
+    const v = (JSON.parse(kimbiseoJson.toString('utf8')) as { dataDir?: unknown }).dataDir;
+    return typeof v === 'string' ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
