@@ -4,7 +4,7 @@ import type { Clock } from './util.js';
 import { iso, redact } from './util.js';
 import { FORMAT_VERSIONS, rowVersionField } from './version.js';
 
-export const TRACE_COMPONENT = /^(ledger|dispatcher|sessions|resources|tokens|tracker|notify|trace|health|hookd|server|plugin:[a-z0-9-]+)$/;
+export const TRACE_COMPONENT = /^(ledger|dispatcher|sessions|resources|tokens|tracker|policy|notify|trace|health|hookd|server|plugin:[a-z0-9-]+)$/;
 
 /** Closed list of trace event names. A name outside this list is rejected. */
 export const TRACE_NAMES = [
@@ -27,6 +27,17 @@ export const TRACE_NAMES = [
   'sessions.run.adopted',
   'tokens.reserve.allowed',
   'tokens.usage.recorded',
+  'tracker.assign.started',
+  'tracker.assign.done',
+  'tracker.assign.cancelled',
+  'tracker.link.unlinked',
+  'tracker.sync.pushed',
+  'tracker.sync.pulled',
+  'tracker.sync.failed',
+  'tracker.sync.conflict',
+  'tracker.sync.recovered',
+  'policy.verdict',
+  'policy.fallback',
 ] as const;
 export type TraceName = (typeof TRACE_NAMES)[number];
 

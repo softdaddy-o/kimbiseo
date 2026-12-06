@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { Logger, Clock } from './util.js';
 import type { Storage } from './storage.js';
+import { TrackerManifestSchema } from './tracker.js';
+import { PolicyManifestSchema } from './policy.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
 
@@ -115,7 +117,7 @@ export const TransportManifestSchema = z.object({
   capabilities: z.object({ crossProcess: z.boolean(), events: z.boolean(), zeroCopy: z.boolean() }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema]);
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {

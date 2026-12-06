@@ -3,9 +3,11 @@ import type { ContractDef, Handlers, Transport } from './contract.js';
 import type { Clock, Logger } from './util.js';
 import type { Storage } from './storage.js';
 import type { PluginContext, ProviderPlugin, StoragePlugin, TransportManifestSchema } from './provider.js';
+import type { TrackerPluginModule } from './tracker.js';
+import type { PolicyPluginModule } from './policy.js';
 
 /** The slots the registry can load today. Slot names belong to core features; kinds inside a slot are open. */
-export const PluginSlot = z.enum(['provider', 'storage', 'transport']);
+export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy']);
 export type PluginSlot = z.infer<typeof PluginSlot>;
 
 /** The `kimbiseo` field every plugin folder's package.json carries; read before the plugin is loaded. */
@@ -52,7 +54,7 @@ export interface TransportPlugin {
   create(ctx: PluginContext): Promise<TransportKit> | TransportKit;
 }
 
-export type AnyPlugin = ProviderPlugin | StoragePlugin | TransportPlugin;
+export type AnyPlugin = ProviderPlugin | StoragePlugin | TransportPlugin | TrackerPluginModule | PolicyPluginModule;
 
 /** What a module package exports (`module`) so the host can load it by name. */
 export interface ModulePlugin<C extends ContractDef = ContractDef> {

@@ -54,6 +54,9 @@
     },
     {
       "path": "./apps/kim-tools"
+    },
+    {
+      "path": "./packages/plugins/tracker/fake"
     }
   ]
 }

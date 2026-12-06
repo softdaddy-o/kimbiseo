@@ -13,8 +13,14 @@ import type {
   Provider,
   ProviderLookup,
   ProviderPlugin,
+  PolicyLookup,
+  PolicyPlugin,
+  PolicyPluginModule,
   Storage,
   StoragePlugin,
+  TrackerLookup,
+  TrackerPlugin,
+  TrackerPluginModule,
   TransportKit,
   TransportPlugin,
 } from '@kimbiseo/contracts';
@@ -111,6 +117,8 @@ export interface PluginRow {
 
 export interface Registry {
   providers: ProviderLookup;
+  trackers: TrackerLookup;
+  policies: PolicyLookup;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
   openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
   /** The transport kit of the plugin with this id. */
@@ -237,6 +245,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const storagePlugins = new Map<string, { plugin: StoragePlugin; options: Record<string, unknown> }>();
   const transportKits = new Map<string, TransportKit>();
   const manifests = new Map<string, Manifest>();
+  const trackers = new Map<string, TrackerPlugin>();
+  const policies = new Map<string, PolicyPlugin>();
   const failOnStorage = opts.failOnStorage ?? true;
 
   const explicit = opts.explicit ?? [];
@@ -356,6 +366,21 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         providers.set(id, { ...provider, id });
       } else if (manifest.slot === 'storage') {
         storagePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as StoragePlugin, options });
+      } else if (manifest.slot === 'tracker') {
+        const plugin = await ({ manifest, create: mod.create } as unknown as TrackerPluginModule).create(ctx);
+        if (typeof plugin.fetch !== 'function' || typeof plugin.mapRemote !== 'function' || typeof plugin.mapState !== 'function' || typeof plugin.pushStatus !== 'function' || typeof plugin.pushComment !== 'function') throw new Error('tracker plugin does not implement the TrackerPlugin interface');
+        if (manifest.capabilities.mark !== (typeof plugin.mark === 'function')) throw new Error('tracker capability "mark" differs from the plugin');
+        if (manifest.capabilities.conditionalMark && !manifest.capabilities.mark) throw new Error('tracker capability "conditionalMark" needs "mark"');
+        trackers.set(id, { ...plugin, id });
+      } else if (manifest.slot === 'policy') {
+        const plugin = await ({ manifest, create: mod.create } as unknown as PolicyPluginModule).create(ctx);
+        if (typeof plugin.check !== 'function') throw new Error('policy plugin does not implement check');
+        if (stableJson([...plugin.actions].sort()) !== stableJson([...manifest.capabilities.actions].sort()) || stableJson([...plugin.irreversible].sort()) !== stableJson([...manifest.capabilities.irreversible].sort())) {
+          throw new Error('policy actions differ from the manifest');
+        }
+        const unknown = plugin.irreversible.filter((a) => !plugin.actions.includes(a));
+        if (unknown.length) throw new Error(`policy irreversible actions not in actions: ${unknown.join(', ')}`);
+        policies.set(id, plugin);
       } else {
         transportKits.set(id, await ({ manifest, create: mod.create } as unknown as TransportPlugin).create(ctx));
       }
@@ -373,6 +398,15 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
     failures,
     list: () => rows.map((r) => ({ ...r, shadowed: [...r.shadowed] })),
     manifestOf: (id) => manifests.get(id),
+    trackers: {
+      get: (id) => trackers.get(id),
+      list: () => [...trackers.keys()].map((id) => ({ id, capabilities: (manifests.get(id) as Extract<Manifest, { slot: 'tracker' }>).capabilities })),
+    },
+    policies: {
+      get: (id) => policies.get(id),
+      list: () => [...policies.keys()].map((id) => ({ id, capabilities: (manifests.get(id) as Extract<Manifest, { slot: 'policy' }>).capabilities })),
+      plugins: () => [...policies.values()],
+    },
     providers: {
       get: (id) => providers.get(id),
       list: () => [...providers.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })),
