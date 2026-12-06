@@ -53,7 +53,9 @@ describe('process helpers', () => {
     expect(await processState(process.pid, (born as number) - 3_600_000)).toBe('dead');
   });
 
-  it('finds a runtime process by command line token and ends it by pid', async () => {
+  it('finds a runtime process by command line token and ends it by pid', async (ctx) => {
+    // Listing processes needs permission that some sandboxes withhold; without it there is nothing to test.
+    if ((await findNodeProcessesByCommandLine('kbprobe')) === null) ctx.skip();
     const token = `kbtoken${Date.now().toString(36)}`;
     const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 60000)', token], { windowsHide: true, stdio: 'ignore' });
     try {

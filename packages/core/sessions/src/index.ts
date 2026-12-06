@@ -26,6 +26,7 @@ import {
   nullLogger,
   pidExists,
   processStartTime,
+  START_TOLERANCE_MS,
   processState,
   sleep,
   systemClock,
@@ -167,27 +168,36 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const validIso = (v: string | null | undefined): string | null => (v && Number.isFinite(Date.parse(v)) ? iso(new Date(Date.parse(v))) : null);
 
   /**
-   * Records the receipt on the run. Start times come from the OS when it answers, otherwise from the
-   * wrapper's own report, otherwise stay null (identity unknown). A start time is never made up.
+   * Checks a claimed start time (from the receipt) against the OS reading of that pid.
+   * 'match' and 'unverified' keep the claim; 'mismatch' means the pid now belongs to another process.
    */
-  async function adoptReceipt(row: RunRow, receipt: Receipt, how: string): Promise<RunRow | null> {
-    const osBorn = await processStartTime(receipt.wrapperPid);
-    const bornAt = osBorn !== null ? iso(new Date(osBorn)) : validIso(receipt.wrapperBornAt);
-    let childBornAt = validIso(receipt.childBornAt);
-    if (receipt.childPid) {
-      const childOs = await processStartTime(receipt.childPid);
-      if (childOs !== null) childBornAt = iso(new Date(childOs));
-    }
+  async function checkIdentity(pid: number, claimed: string | null): Promise<{ result: 'match' | 'mismatch' | 'unverified'; bornAt: string | null }> {
+    const os = await processStartTime(pid);
+    if (claimed === null) return { result: 'unverified', bornAt: os !== null ? iso(new Date(os)) : null };
+    if (os === null) return { result: 'unverified', bornAt: claimed };
+    return Math.abs(os - Date.parse(claimed)) <= START_TOLERANCE_MS ? { result: 'match', bornAt: claimed } : { result: 'mismatch', bornAt: claimed };
+  }
+
+  /**
+   * Records the receipt on the run. The identity in the receipt (pid and the start time the wrapper reported)
+   * is kept and only cross-checked with the OS: a pid that now has a different start time is not adopted, and a
+   * start time is never replaced by whatever the pid looks like now or made up. With no evidence it stays null.
+   * Returns null when the pid belongs to another process.
+   */
+  async function adoptReceipt(row: RunRow, receipt: Receipt, how: string, opts: { force?: boolean } = {}): Promise<RunRow | null> {
+    const wrapper = await checkIdentity(receipt.wrapperPid, validIso(receipt.wrapperBornAt));
+    if (wrapper.result === 'mismatch' && !opts.force) return null;
+    const child = receipt.childPid ? await checkIdentity(receipt.childPid, validIso(receipt.childBornAt)) : { result: 'unverified' as const, bornAt: null };
     const hb = heartbeatAt(row.runDir as string);
     return advance(
       row.id,
       ['launching', 'reserved'],
-      { status: 'running', pid: receipt.wrapperPid, childPid: receipt.childPid, bornAt, childBornAt, heartbeatAt: hb },
+      { status: 'running', pid: receipt.wrapperPid, childPid: receipt.childPid, bornAt: wrapper.bornAt, childBornAt: child.bornAt, heartbeatAt: hb },
       traceFor(row, {
         kind: 'action',
         name: how === 'receipt' ? 'sessions.run.started' : 'sessions.run.adopted',
         reason: how,
-        inputs: { wrapperPid: receipt.wrapperPid, childPid: receipt.childPid, provider: row.provider, model: row.model, bornAtKnown: bornAt !== null },
+        inputs: { wrapperPid: receipt.wrapperPid, childPid: receipt.childPid, provider: row.provider, model: row.model, bornAtKnown: wrapper.bornAt !== null, identity: wrapper.result },
         outcome: 'running',
       }),
     );
@@ -309,7 +319,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         // The run finished before anybody recorded its receipt: record it first, so the run keeps the
         // pid and start times that the ledger's start transition needs.
         const receipt = readReceipt(runDir);
-        if (receipt) cur = (await adoptReceipt(row, receipt, 'receipt')) ?? ((await getRow(row.id)) as RunRow);
+        // The run is over, so the pid is only a record: keep the receipt's identity even if it no longer matches.
+        if (receipt) cur = (await adoptReceipt(row, receipt, 'receipt', { force: true })) ?? ((await getRow(row.id)) as RunRow);
       }
       return (await finalize(cur, exit)) ?? ((await getRow(row.id)) as RunRow);
     }
@@ -317,7 +328,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     // 2. Receipt: the wrapper is up.
     if (row.status === 'launching') {
       const receipt = readReceipt(runDir);
-      if (receipt) return (await adoptReceipt(row, receipt, 'receipt')) ?? ((await getRow(row.id)) as RunRow);
+      if (receipt) {
+        const adopted = await adoptReceipt(row, receipt, 'receipt');
+        if (adopted) return adopted;
+        // The receipt's pid now belongs to another process: the wrapper it names is gone.
+        return (await markLost(row, 'receipt-pid-reused')) ?? ((await getRow(row.id)) as RunRow);
+      }
       const age = clock.now().getTime() - Date.parse(row.startedAt as string);
       if (age < receiptTimeoutMs) return row;
       // Past the receipt deadline: look for our wrapper by its command line before declaring it lost.
@@ -466,6 +482,13 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       }
       if (receipt) {
         const adopted = await adoptReceipt(launching, receipt, 'receipt');
+        if (!adopted) {
+          const cur = await getRow(runId);
+          if (cur && cur.status === 'launching') {
+            const lost = await markLost(cur, 'receipt-pid-reused');
+            return { ok: false, reason: 'receipt-pid-reused', run: toView((lost ?? cur) as Rec) };
+          }
+        }
         const cur = (adopted ?? (await getRow(runId))) as RunRow;
         logger.info('run started', { runId, pid: receipt.wrapperPid });
         return { ok: true, reason: null, run: toView(cur) };

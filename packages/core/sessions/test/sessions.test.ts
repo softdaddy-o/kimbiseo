@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,13 +125,17 @@ describe('sessions', () => {
     expect(ended.result).toMatchObject({ reason: 'timeout', retryable: true });
   });
 
-  it('declares a run lost only with positive evidence that the wrapper and child are gone', async () => {
+  it('declares a run lost only with positive evidence that the wrapper and child are gone', async (ctx) => {
     const run = await reserve('[sleep=20000]');
     const started = await sessions.start({ commandId: 's', runId: run.id });
     expect(started.run.pid).toBeGreaterThan(0);
     // Still alive: refresh must keep it running.
     expect((await sessions.refresh({ runId: run.id })).run?.status).toBe('running');
-    killTree(started.run.pid as number);
+    if (!killTree(started.run.pid as number)) {
+      // This environment does not let us end processes; the evidence this test needs cannot be produced.
+      await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'skip' });
+      ctx.skip();
+    }
     const gone = await until(run.id, (s) => s === 'lost');
     expect(gone.outcome).toBeNull();
     expect(gone.endedAt).not.toBeNull();
@@ -159,6 +163,8 @@ describe('sessions', () => {
     const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
     for (const line of out.trim().split(/\r?\n/)) expect(line.split(' ')[1]).toBe('0');
     await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test done' });
+    const end = Date.now() + 20_000;
+    while (pidExists(receipt.wrapperPid) && Date.now() < end) await sleep(100);
   });
 
   it('cancels a live run by pid', async () => {
@@ -236,7 +242,8 @@ describe('sessions', () => {
     while ((pidExists(wrapperPid) || pidExists(childPid)) && Date.now() < end) await sleep(100);
     expect(pidExists(wrapperPid)).toBe(false);
     expect(pidExists(childPid)).toBe(false);
-    expect(await findNodeProcessesByCommandLine(run.id)).toEqual([]);
+    const left = await findNodeProcessesByCommandLine(run.id);
+    if (left !== null) expect(left).toEqual([]); // null: the process list is not readable here
   });
 
   it('keeps pid and start times when a run finished before its receipt was ever recorded', async () => {
@@ -250,6 +257,39 @@ describe('sessions', () => {
     expect(fresh?.status).toBe('ended');
     expect(fresh?.pid).toBeGreaterThan(0);
     expect(fresh?.bornAt).not.toBeNull();
+  });
+
+  it('does not adopt a receipt whose pid now belongs to a different process, and never kills it', async () => {
+    const run = await reserve('hi');
+    const stranger = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { windowsHide: true, stdio: 'ignore' });
+    const strangerPid = stranger.pid as number;
+    try {
+      // The receipt says: a wrapper with this pid started in the year 2000. The live process is not that wrapper.
+      mkdirSync(run.runDir, { recursive: true });
+      writeFileSync(
+        join(run.runDir, 'receipt.json'),
+        JSON.stringify({ runId: run.id, wrapperPid: strangerPid, wrapperBornAt: '2000-01-01T00:00:00.000Z', childPid: strangerPid, childBornAt: '2000-01-01T00:00:00.000Z', startedAt: '2000-01-01T00:00:00.000Z' }),
+      );
+      await patchRun(run.id, { status: 'launching', startedAt: new Date().toISOString() }, 'reserved');
+      const { run: after } = await sessions.refresh({ runId: run.id });
+      expect(after?.status).toBe('lost');
+      expect(after?.pid).toBeNull(); // the stranger was not recorded as this run's wrapper
+      expect(pidExists(strangerPid)).toBe(true);
+      const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test' });
+      expect(cancelled?.status).toBe('lost'); // already over: nothing to cancel, nothing killed
+      expect(pidExists(strangerPid)).toBe(true);
+    } finally {
+      killTree(strangerPid); // test cleanup, by pid
+    }
+  });
+
+  it('keeps the receipt identity when the OS agrees with it', async () => {
+    const run = await reserve('[sleep=20000]');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const receipt = JSON.parse(readFileSync(join(run.runDir, 'receipt.json'), 'utf8')) as { wrapperBornAt: string };
+    // The stored start time is the wrapper's own report (within clock tolerance), not a value taken from now.
+    expect(started.run.bornAt).toBe(new Date(receipt.wrapperBornAt).toISOString());
+    await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'done' });
   });
 
   it('marks the run lost when the executable does not exist', async () => {

@@ -300,6 +300,43 @@ class PgStorage implements Storage {
 
 // ---- Exclusive data directory lock (open 'wx' plus pid and start time) -------------------------------
 
+/**
+ * Removes a lock whose owner is positively dead. Only one process may do this at a time (a guard file), and it
+ * re-reads the lock under the guard so a lock that a faster process has just taken is never removed.
+ */
+function takeOverStaleLock(lockPath: string, seen: { pid: number; bornAt: number } | null): void {
+  const guard = `${lockPath}.takeover`;
+  try {
+    if (existsSync(guard) && Date.now() - statSync(guard).mtimeMs > 30_000) unlinkSync(guard);
+  } catch {
+    // another process cleaned it up
+  }
+  let fd: number;
+  try {
+    fd = openSync(guard, 'wx');
+  } catch {
+    throw new StorageLockedError('another process is taking over the database lock');
+  }
+  try {
+    let now: { pid: number; bornAt: number } | null = null;
+    try {
+      now = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid: number; bornAt: number };
+    } catch {
+      // gone or unreadable
+    }
+    const same = seen === null ? now === null : now !== null && now.pid === seen.pid && now.bornAt === seen.bornAt;
+    if (!same) throw new StorageLockedError('the database lock changed hands');
+    unlinkSync(lockPath);
+  } finally {
+    closeSync(fd);
+    try {
+      unlinkSync(guard);
+    } catch {
+      // already gone
+    }
+  }
+}
+
 async function acquireLock(lockPath: string): Promise<() => void> {
   const bornAt = await selfBornAt();
   const payload = JSON.stringify({ pid: process.pid, bornAt });
@@ -335,7 +372,7 @@ async function acquireLock(lockPath: string): Promise<() => void> {
           throw new StorageLockedError(`database is in use by process ${owner.pid}${state === 'unknown' ? ' (state unknown)' : ''}`);
         }
       }
-      unlinkSync(lockPath); // the owner is positively dead
+      takeOverStaleLock(lockPath, owner);
     }
   }
   throw new StorageLockedError('could not take the database lock');

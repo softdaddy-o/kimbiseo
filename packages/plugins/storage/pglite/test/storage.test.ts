@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, afterEach } from 'vitest';
@@ -111,5 +111,22 @@ describe('storage-pglite', () => {
     const s2 = await make({ dataDir: dir });
     await s2.define(schema);
     expect(await s2.transaction((tx) => tx.get('things', 'p'))).toMatchObject({ n: 7, data: { ok: true } });
+  });
+
+  it('takes over a lock whose owner is dead, but not while another process is already taking it over', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'kb-store-'));
+    scratch.push(base);
+    const dir = join(base, 'db');
+    const deadOwner = JSON.stringify({ pid: 2 ** 22 - 3, bornAt: Date.now() - 86_400_000 });
+
+    writeFileSync(`${dir}.lock`, deadOwner);
+    writeFileSync(`${dir}.lock.takeover`, ''); // a competitor holds the takeover guard
+    await expect(make({ dataDir: dir })).rejects.toBeInstanceOf(StorageLockedError);
+    expect(existsSync(`${dir}.lock`)).toBe(true); // the stale lock was left alone
+
+    rmSync(`${dir}.lock.takeover`);
+    const s = await make({ dataDir: dir });
+    await s.define(schema);
+    expect(existsSync(`${dir}.lock.takeover`)).toBe(false);
   });
 });

@@ -65,6 +65,18 @@ export interface RegistryOptions {
   resolveFrom?: string;
 }
 
+/** JSON with sorted object keys, so equal values compare equal whatever their property order. */
+function stableJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(stableJson).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v as object)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stableJson((v as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v) ?? 'null';
+}
+
 async function importPlugin(entry: PluginEntry, resolveFrom?: string): Promise<Record<string, unknown>> {
   if (entry.path) return (await import(pathToFileURL(resolve(entry.path)).href)) as Record<string, unknown>;
   const spec = entry.package as string;
@@ -98,7 +110,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       if (manifest.slot === 'provider') {
         const plugin = { manifest, create: mod.create } as ProviderPlugin;
         const provider = await plugin.create(ctxFor(entry));
-        if (JSON.stringify(provider.capabilities) !== JSON.stringify(manifest.capabilities)) {
+        if (stableJson(provider.capabilities) !== stableJson(manifest.capabilities)) {
           throw new Error('provider capabilities differ from its manifest');
         }
         if (providers.has(entry.id) || storagePlugins.has(entry.id)) throw new Error(`duplicate plugin id ${entry.id}`);
