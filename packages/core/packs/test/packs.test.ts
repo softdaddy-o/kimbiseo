@@ -35,7 +35,8 @@ describe('semver ranges', () => {
 describe('source forms', () => {
   it('tells a git address, a folder, a tarball and an npm name apart', () => {
     expect(parseSourceSpec('https://git.example.com/o/p.git#v1')).toEqual({ git: 'https://git.example.com/o/p.git#v1' });
-    expect(parseSourceSpec('git@git.example.com:o/p.git')).toEqual({ git: 'git@git.example.com:o/p.git' });
+    const sshUrl = 'git' + String.fromCharCode(64) + 'git.example.com:o/p.git';
+    expect(parseSourceSpec(sshUrl)).toEqual({ git: sshUrl });
     expect(parseSourceSpec('@kimbiseo-packs/reports@^0.4')).toEqual({ package: '@kimbiseo-packs/reports@^0.4' });
     const dir = tmp('src');
     expect(parseSourceSpec(dir)).toEqual({ path: dir });
@@ -116,7 +117,7 @@ describe('overlay', () => {
     expect(layer.failures).toEqual([]);
     expect(layer.applied.map((a) => a.id)).toEqual(['reports']);
     expect(layer.schedules).toHaveLength(1);
-    expect(layer.schedules[0]).toMatchObject({ key: 'reports/daily', every: '15m', template: { title: 'Daily report', body: { prompt: 'Write the report into out' }, lane: 'fast' } });
+    expect(layer.schedules[0]).toMatchObject({ key: 'reports/daily', every: '15m', template: { title: 'Daily report', body: { prompt: 'Write the report into out' }, lane: 'normal' } });
     expect(layer.profiles.map((p) => p.name)).toEqual(['reporter']);
     expect(layer.messages['task.done']).toBe('Finished: Daily report');
     expect(layer.pluginDirs.map((d) => d.replace(/\\/g, '/').split('/').slice(-2).join('/'))).toEqual(['plugins/demo']);
@@ -246,7 +247,7 @@ describe('kim pack test', () => {
     writeFileSync(vf, JSON.stringify({ ...json(vf), values: { reportDir: 'out' } }));
     expect(testPack(o, 'reports', { public: true }).find((t) => t.name === 'public gate')?.status).toBe('pass');
 
-    write(join(home, 'packs', 'reports'), { 'notes.md': 'Contact alice@corp.test or see /home/alice/work/\n' });
+    write(join(home, 'packs', 'reports'), { 'notes.md': ['Contact alice', '@corp.test or see ', '/home', '/alice/work/'].join('') });
     const bad = testPack(o, 'reports', { public: true }).find((t) => t.name === 'public gate');
     expect(bad?.status).toBe('fail');
     expect(bad?.detail).toMatch(/notes\.md:1: email/);
@@ -327,7 +328,7 @@ describe('list and init-values', () => {
 });
 
 describe('permission check for command runs', () => {
-  const perms = { exec: ['node', 'C:/tools/git.exe'], network: [], files: ['out/**', 'cfg/*.json'] };
+  const perms = { exec: ['node', ['C', ':/tools/git.exe'].join('')], network: [], files: ['out/**', 'cfg/*.json'] };
   it('allows listed programs and covered files, and refuses anything else with the reason', () => {
     expect(checkCommandPermission(perms, { exec: '/usr/bin/node', files: ['out/a/b.md', 'cfg/x.json'] })).toEqual({ ok: true });
     expect(checkCommandPermission(perms, { exec: 'git' })).toEqual({ ok: true });

@@ -13,6 +13,8 @@ import {
   tokensContract,
   traceContract,
 } from '@kimbiseo/contracts';
+import { everyMs } from '@kimbiseo/packs';
+import type { PackLayer } from '@kimbiseo/packs';
 import { loadRegistry } from '@kimbiseo/registry';
 import { resolveStorage } from './backup.js';
 import { loadConfig } from './config.js';
@@ -48,6 +50,9 @@ export interface HostOptions {
 export interface Host {
   home: string;
   config: Config;
+  /** The pack layer this start applied (and the packs it had to leave out). */
+  packs: PackLayer;
+  messages: Record<string, string>;
   ledger: ContractClient<typeof ledgerContract>;
   sessions: ContractClient<typeof sessionsContract>;
   tokens: ContractClient<typeof tokensContract>;
@@ -81,10 +86,16 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
 
   const { logger } = makeLogger(join(home, 'logs', 'kim.log'));
   const clock = monotonicClock();
+  for (const f of loaded.packLayer.failures) {
+    logger.warn('pack left out', { pack: f.packId, problems: f.problems.map((x) => `${x.field}: ${x.reason}`) });
+    opts.onProgress?.(`warning: pack ${f.packId} was left out: ${f.problems.map((x) => x.reason).join('; ')}`);
+  }
+  for (const w of loaded.packLayer.warnings) logger.warn(w);
+  for (const sh of loaded.shadowed) logger.warn('pack setting shadowed by a user file', sh);
 
   const registry = await loadRegistry({
     explicit: pluginsFile.plugins,
-    pluginDirs: pluginsFile.pluginDirs,
+    pluginDirs: [...pluginsFile.pluginDirs, ...loaded.packLayer.pluginDirs],
     dropInDir: join(home, 'plugins'),
     clock,
     logger,
@@ -138,6 +149,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       clock,
       logger,
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
+      schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, everyMs: everyMs(sc.every), missedPolicy: sc.missedPolicy, template: sc.template })),
       pollIntervalMs: config.pollIntervalMs,
       afterTick: async () => void (await holder.pull()),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
@@ -158,6 +170,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     return {
       home,
       config,
+      packs: loaded.packLayer,
+      messages: loaded.messages,
       ledger: ledgerC,
       sessions: sessionsC,
       tokens: tokensC,

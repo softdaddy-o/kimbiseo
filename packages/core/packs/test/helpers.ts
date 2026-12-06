@@ -72,7 +72,7 @@ export const reportsFiles = (version = '0.4.0', extraSchema: Record<string, unkn
     },
     required: ['reportDir', ...extraRequired],
   },
-  'schedules/daily.json': { id: 'daily', every: '${values.every}', template: { title: '${values.title}', body: { prompt: 'Write the report into ${values.reportDir}' }, lane: 'fast' } },
+  'schedules/daily.json': { id: 'daily', every: '${values.every}', template: { title: '${values.title}', body: { prompt: 'Write the report into ${values.reportDir}' }, lane: 'normal' } },
   'profiles/reporter.json': { model: 'report-model', timeoutSec: 120, prefer: ['fake-llm'] },
   'messages/en.json': { 'task.done': 'Finished: ${values.title}' },
   'plugins/demo/README.md': 'A placeholder plugin folder.\n',

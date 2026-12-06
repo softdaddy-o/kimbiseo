@@ -18,12 +18,13 @@
   ],
   "dependencies": {
     "@kimbiseo/contracts": "*",
-    "@kimbiseo/registry": "*",
-    "@kimbiseo/ledger": "*",
-    "@kimbiseo/trace": "*",
-    "@kimbiseo/tokens": "*",
-    "@kimbiseo/sessions": "*",
     "@kimbiseo/dispatcher": "*",
+    "@kimbiseo/ledger": "*",
+    "@kimbiseo/packs": "*",
+    "@kimbiseo/registry": "*",
+    "@kimbiseo/sessions": "*",
+    "@kimbiseo/tokens": "*",
+    "@kimbiseo/trace": "*",
     "pino": "10.4.0",
     "zod": "4.6.7"
   }

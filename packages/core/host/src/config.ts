@@ -4,6 +4,8 @@ import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
 import type { ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
+import { loadPackLayer } from '@kimbiseo/packs';
+import type { PackLayer } from '@kimbiseo/packs';
 import { loadPluginsFile } from '@kimbiseo/registry';
 import type { PluginsFile } from '@kimbiseo/registry';
 
@@ -71,6 +73,12 @@ export interface LoadedConfig {
   plugins: PluginsFile;
   /** Path of the topology file when one exists (loaded by `loadTopologyFile`). */
   topologyFile: string | null;
+  /** What installed packs add (core defaults < pack layer < user files). Packs that failed are listed in `failures`; the start goes on. */
+  packLayer: PackLayer;
+  /** Display wording: the packs' message lists, then the user's `messages/*.json` on top. */
+  messages: Record<string, string>;
+  /** Pack settings that a user file of the same name hides (the user file wins). */
+  shadowed: Array<{ kind: 'profile'; name: string; pack: string }>;
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -154,7 +162,21 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   const config = parseWith(mainFile, rawMain, ConfigSchema, problems);
 
   const profiles: Record<string, ProfileConfig> = { ...defaultProfiles() };
-  for (const file of jsonFilesIn(join(configDir, 'profiles'))) {
+  const packLayer = loadPackLayer({ home, configDir }, { hostId: env.KIMBISEO_HOST_ID ?? 'main' });
+  const userProfileFiles = jsonFilesIn(join(configDir, 'profiles'));
+  const userProfileNames = new Set(userProfileFiles.map((f) => basename(f, '.json')));
+  const shadowed: LoadedConfig['shadowed'] = [];
+  for (const pp of packLayer.profiles) {
+    const parsedPack = ProfileSchema.safeParse(pp.doc);
+    if (!parsedPack.success) {
+      packLayer.failures.push({ packId: pp.packId, problems: zodProblems(pp.file, parsedPack.error) });
+      continue;
+    }
+    if (userProfileNames.has(pp.name)) shadowed.push({ kind: 'profile', name: pp.name, pack: pp.packId });
+    const { schemaVersion: _pv, ...body } = parsedPack.data;
+    profiles[pp.name] = body;
+  }
+  for (const file of userProfileFiles) {
     const p = parseWith(file, readJson(file, problems), ProfileSchema, problems);
     if (p) {
       const { schemaVersion: _v, ...body } = p;
@@ -196,8 +218,14 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
 
   const topologyFile = join(configDir, 'kimbiseo.topology.json');
 
+  const messages: Record<string, string> = { ...packLayer.messages };
+  for (const file of jsonFilesIn(join(configDir, 'messages'))) {
+    const doc = parseWith(file, readJson(file, problems), z.object({ schemaVersion: z.literal(FORMAT_VERSIONS.config) }).catchall(z.string()), problems);
+    if (doc) for (const [k, v] of Object.entries(doc)) if (k !== 'schemaVersion') messages[k] = v as string;
+  }
+
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, warnings, machines, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null };
+  return { home, configDir, config, profiles, resources, warnings, machines, plugins, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, shadowed };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

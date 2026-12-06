@@ -1,13 +1,16 @@
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
-import type { Clock, CollectionSchema, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
+import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 import { classify, due } from './reconcile.js';
+import { planSchedule } from './schedules.js';
+import type { ScheduleSpec } from './schedules.js';
 import type { Inconsistency } from './reconcile.js';
 
 export * from './reconcile.js';
+export * from './schedules.js';
 
 
 export type Profile = ProfileBody;
@@ -31,7 +34,13 @@ export function selectProviders(catalog: ProviderCatalogEntry[], profile: Profil
   return { fit: fit.sort((a, b) => rank(a.id) - rank(b.id) || a.id.localeCompare(b.id)), dropped };
 }
 
-export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema];
+/** The last slot each schedule handled, so a restart does not run a slot twice or forget a missed one. */
+export const scheduleStateSchema: CollectionSchema = { name: 'schedule_state', fields: { lastSlot: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
+
+export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema, scheduleStateSchema];
+
+/** 1 -> 2: adds the `schedule_state` collection. Existing data is unchanged. */
+const ADD_SCHEDULE_STATE: DbMigration = { from: 1, to: 2, name: 'add schedule_state', run: async () => {} };
 
 export interface DispatcherOptions {
   /** Storage handle scoped to this module (only holds its trace outbox). */
@@ -58,6 +67,8 @@ export interface DispatcherOptions {
   maxStartFailures?: number;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
+  /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
+  schedules?: () => ScheduleSpec[];
   /** Grace time `G` of the reconciliation table: an inconsistency is acted on only when it is at least this old. Default 60 seconds (09 4.14). */
   graceMs?: number;
   /** Asked before a new run is started. False stops new starts while running runs are still settled (upgrade drain). */
@@ -86,7 +97,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const tierProfiles = opts.tierProfiles ?? { small: 'worker-small', large: 'worker-large' };
   const say = opts.onProgress ?? (() => {});
   await opts.storage.define(dispatcherSchema);
-  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
+  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED, ADD_SCHEDULE_STATE], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(opts.storage, clock);
   /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
   const startedHere = new Set<string>();
@@ -505,10 +516,49 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     return acted;
   }
 
+  // ---- periodic jobs ------------------------------------------------------------------------------------------------------
+
+  /** Creates the task of every schedule whose slot has come. The commandId names the slot, so a repeat creates nothing. */
+  async function runSchedules(): Promise<number> {
+    const specs = opts.schedules?.() ?? [];
+    let fired = 0;
+    for (const spec of specs) {
+      const nowMs = clock.now().getTime();
+      const row = await opts.storage.transaction((tx) => tx.get('schedule_state', spec.key));
+      const plan = planSchedule(spec, row ? Number(row.lastSlot) : null, nowMs);
+      if (plan.action === 'none') continue;
+      if (plan.action === 'fire') {
+        const created = await ledger.create({
+          commandId: `schedule:${spec.key}:${plan.slot}`,
+          title: spec.template.title,
+          body: { ...spec.template.body, schedule: spec.key, slot: plan.slot },
+          lane: spec.template.lane,
+          actor: 'dispatcher',
+          ack: 'auto',
+          project: spec.template.project,
+          origin: 'local',
+          state: 'ready',
+        });
+        await trace({ kind: 'action', name: 'dispatcher.schedule.fired', ...(created.ok ? { taskId: created.id } : {}), reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot, missed: plan.missed }, outcome: created.ok ? 'created' : `rejected:${created.reason}` });
+        if (!created.ok) continue;
+        fired++;
+      } else {
+        await trace({ kind: 'decision', name: 'dispatcher.schedule.skipped', reason: 'too-late', inputs: { schedule: spec.key, slot: plan.slot, lateSec: Math.round(plan.lateMs / 1000), missed: plan.missed }, outcome: 'skipped' });
+      }
+      const lastSlot = plan.slot;
+      await opts.storage.transaction(async (tx) => {
+        const patch = { lastSlot, updatedAt: iso(clock.now()) };
+        if (!(await tx.update('schedule_state', spec.key, patch))) await tx.insert('schedule_state', { id: spec.key, ...patch });
+      });
+    }
+    return fired;
+  }
+
   async function tick(): Promise<{ applied: number; started: number; stalled: string | null }> {
     let applied = await settle();
     // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
     applied += await reconcile();
+    await runSchedules();
     let started = 0;
     let stalled: string | null = null;
     const active = await sessions.active({});

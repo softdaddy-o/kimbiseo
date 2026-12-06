@@ -28,9 +28,9 @@ export const SCHEMA_VERSIONS: Record<string, number> = {
   sessions: 1,
   tokens: 1,
   trace: 1,
-  dispatcher: 1,
   tracker: 1,
   resources: 1,
+  dispatcher: 2,
 };
 
 export type VersionStatus = 'current' | 'older' | 'newer' | 'missing' | 'invalid';

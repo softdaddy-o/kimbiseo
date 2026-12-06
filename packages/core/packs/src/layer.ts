@@ -31,7 +31,8 @@ export const ScheduleDefSchema = z
       .object({
         title: z.string().min(1),
         body: z.record(z.string(), z.unknown()).default({}),
-        lane: z.enum(['fast', 'normal']).default('normal'),
+        /** Only the normal lane: the fast lane belongs to the user (the ledger refuses it for any other actor). */
+        lane: z.literal('normal').default('normal'),
         project: z.string().nullable().default(null),
       })
       .strict(),
