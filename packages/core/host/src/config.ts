@@ -2,8 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
-import type { ConfigProblem, MachinesFile, ProfileBody } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import type { ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
 import { loadPluginsFile } from '@kimbiseo/registry';
 import type { PluginsFile } from '@kimbiseo/registry';
 
@@ -53,18 +53,9 @@ export type ProfileConfig = ProfileBody;
 /** A profile file: the body plus the file's version. */
 export const ProfileSchema = ProfileBodySchema.extend({ schemaVersion: z.literal(FORMAT_VERSIONS.config) }).strict();
 
-export const ResourceDefSchema = z
-  .object({
-    /** Format version of the file (09 4.18); not part of the resource, so the loader drops it. */
-    schemaVersion: z.literal(FORMAT_VERSIONS.config),
-    id: z.string().min(1),
-    /** Id of the resource plugin that knows this resource (opaque to the core). */
-    plugin: z.string().min(1),
-    enabled: z.boolean().default(true),
-    options: z.record(z.string(), z.unknown()).default({}),
-  })
-  .strict();
-export type ResourceDef = Omit<z.infer<typeof ResourceDefSchema>, 'schemaVersion'>;
+// The resource file format lives in contracts (the `resource` slot); the host only reads the files.
+export { ResourceDefSchema };
+export type { ResourceDef };
 
 export interface LoadedConfig {
   home: string;

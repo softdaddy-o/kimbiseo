@@ -81,6 +81,9 @@
     },
     {
       "path": "./packages/plugins/policy/content"
+    },
+    {
+      "path": "./packages/core/resources"
     }
   ]
 }

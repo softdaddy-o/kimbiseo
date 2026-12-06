@@ -8,7 +8,7 @@ import type { PolicyPluginModule } from './policy.js';
 import type { WorkspacePlugin } from './workspace.js';
 
 /** The slots the registry can load today. Slot names belong to core features; kinds inside a slot are open. */
-export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace']);
+export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace', 'resource']);
 export type PluginSlot = z.infer<typeof PluginSlot>;
 
 /** The `kimbiseo` field every plugin folder's package.json carries; read before the plugin is loaded. */

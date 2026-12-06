@@ -10,6 +10,8 @@ import { transportCases } from './transport.js';
 import { trackerCases } from './tracker.js';
 import { policyCases } from './policy.js';
 import { workspaceCases } from './workspace.js';
+import { probeDef, resourceCases } from './resource.js';
+import type { ResourceDef } from '@kimbiseo/contracts';
 import type { ConformanceResult } from './types.js';
 import { runCases } from './types.js';
 
@@ -23,6 +25,8 @@ export type { TrackerHarness } from './tracker.js';
 export { policyCases } from './policy.js';
 export { providerCases } from './provider.js';
 export { workspaceCases } from './workspace.js';
+export { probeDef, resourceCases } from './resource.js';
+export type { ResourceSubject } from './resource.js';
 
 /** A stand-in owner for read-only storages: every read finds nothing. */
 const emptyReader: Transport = {
@@ -35,7 +39,7 @@ const emptyReader: Transport = {
  * Runs the slot's conformance suite against a loaded plugin. A suite that needs a real external system or a
  * later milestone is reported as skipped, never as passed.
  */
-export async function runConformance(registry: Registry, id: string): Promise<ConformanceResult[]> {
+export async function runConformance(registry: Registry, id: string, extra: { resourceDef?: ResourceDef } = {}): Promise<ConformanceResult[]> {
   const manifest = registry.manifestOf(id);
   if (!manifest) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded plugin with id ${id}` }];
   if (manifest.slot === 'storage') {
@@ -61,6 +65,11 @@ export async function runConformance(registry: Registry, id: string): Promise<Co
     const provider = registry.providers.get(id);
     if (!provider) return [{ suite: 'provider', name: 'plugin is loaded', status: 'fail', message: `provider ${id} is not loaded` }];
     return runCases('provider', providerCases, provider);
+  }
+  if (manifest.slot === 'resource') {
+    const plugin = registry.resources.get(id);
+    if (!plugin) return [{ suite: 'resource', name: 'plugin is loaded', status: 'fail', message: `no resource plugin ${id}` }];
+    return runCases('resource', resourceCases, { plugin, def: extra.resourceDef ?? probeDef(plugin.kind) });
   }
   // The remaining slot is `workspace`. A plugin that needs git gets a throwaway repository and worktree folder.
   const caps = manifest.capabilities;

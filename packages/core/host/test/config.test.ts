@@ -50,7 +50,7 @@ describe('configuration files', () => {
     expect(c.config.retry.maxAttempts).toBe(5);
     expect(c.config.backup?.target).toBe('backups/off-site');
     expect(Object.keys(c.profiles).sort()).toEqual(['judgment', 'review', 'worker-large', 'worker-small']);
-    expect(c.resources).toEqual([{ id: 'editor', plugin: 'process', enabled: true, options: { name: 'editor.exe' } }]);
+    expect(c.resources).toEqual([{ id: 'editor', plugin: 'process', enabled: true, capacity: 1, userProtected: false, exclusiveWith: [], gatedBy: [], options: { name: 'editor.exe' } }]);
   });
 
   it('reports a file that is not JSON with its path and the position', () => {

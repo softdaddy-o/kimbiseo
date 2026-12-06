@@ -1,0 +1,92 @@
+// The `resource` plugin slot (core 4.6, 4.12, 4.15.2, 4.15.3): what a resource plugin is and how a resource is declared.
+import { z } from 'zod';
+import { FORMAT_VERSIONS } from './version.js';
+
+/**
+ * One resource as written in `resources.d/*.json`: one file, one resource. Only `id` and `plugin` are needed;
+ * everything else has a default, so a new process resource is one small file and no code.
+ */
+export const ResourceDefSchema = z
+  .object({
+    /** Format version of the file (core 4.18); not part of the resource, so the loader drops it. */
+    schemaVersion: z.literal(FORMAT_VERSIONS.config),
+    id: z.string().min(1),
+    /** Kind of the resource plugin that knows this resource (opaque to the core), for example `process`. */
+    plugin: z.string().min(1),
+    enabled: z.boolean().default(true),
+    /** What the plugin looks for. Its shape belongs to the plugin (the process plugin reads `name` and `commandLine`). */
+    match: z.record(z.string(), z.unknown()).optional(),
+    /** How many shared leases may be held at once. An exclusive lease takes all of it. */
+    capacity: z.number().int().min(1).default(1),
+    /** True for a resource the system must never bring down (an editor with unsaved work). */
+    userProtected: z.boolean().default(false),
+    /** Machine that owns the resource. When set, this server must hold the lease authority of that machine. */
+    machine: z.string().min(1).optional(),
+    /** Group name for `needs: [{kind}]`. Defaults to the plugin kind. */
+    kind: z.string().min(1).optional(),
+    /** Resources that must not be leased while this one is leased, and the other way round. */
+    exclusiveWith: z.array(z.string().min(1)).default([]),
+    /** Resources whose `available` must be true before this one is leased (for example the presence resource of the PC the editor runs on). */
+    gatedBy: z.array(z.string().min(1)).default([]),
+    options: z.record(z.string(), z.unknown()).default({}),
+  })
+  .strict();
+export type ResourceDef = Omit<z.infer<typeof ResourceDefSchema>, 'schemaVersion'>;
+
+export interface ResourceObservation {
+  /** The resource is up. */
+  present: boolean;
+  /** Can it be used now. Absent means yes. False while the user is using it (core 4.15.3). */
+  available?: boolean;
+  busyReason?: string;
+  pids?: number[];
+  detail?: unknown;
+}
+
+/** The lease a binding is produced for. */
+export interface LeaseRef {
+  leaseId: string;
+  resourceId: string;
+  mode: 'exclusive' | 'shared';
+  holder: string;
+  runId: string | null;
+}
+
+export interface DirectiveRef {
+  directiveId: string;
+  resourceId: string;
+  reason: string;
+}
+
+export interface ResourcePlugin {
+  /** Kind this plugin serves (`process`, `app-editor`, ...). */
+  kind: string;
+  observe(def: ResourceDef): Promise<ResourceObservation>;
+  /** Optional: connection details a run needs (an editor tool port, ...). Carried as `RunSpec.binding`. */
+  bind?(def: ResourceDef, lease: LeaseRef): Promise<{ env: Record<string, string>; contextLines: string[] }>;
+  /** Optional: brings the resource down itself. Never called for a `userProtected` resource. */
+  stop?(def: ResourceDef, d: DirectiveRef): Promise<{ done: boolean; detail?: unknown }>;
+}
+
+export const ResourceManifestSchema = z.object({
+  slot: z.literal('resource'),
+  apiVersion: z.string(),
+  capabilities: z.object({
+    /** The plugin implements `bind`. */
+    bind: z.boolean(),
+    /** The plugin implements `stop`. */
+    stop: z.boolean(),
+    /** `observe` also fills `available` and `busyReason`. */
+    availability: z.boolean(),
+  }),
+});
+
+export interface ResourcePluginObject {
+  manifest: z.infer<typeof ResourceManifestSchema>;
+  create(ctx: { id: string; options: Record<string, unknown> }): Promise<ResourcePlugin> | ResourcePlugin;
+}
+
+/** How a module finds the plugin for a resource. `kind` is the `plugin` field of the resource file. */
+export interface ResourcePluginLookup {
+  get(kind: string): ResourcePlugin | undefined;
+}

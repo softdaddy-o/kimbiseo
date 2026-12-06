@@ -17,6 +17,9 @@ import type {
   PolicyLookup,
   PolicyPlugin,
   PolicyPluginModule,
+  ResourcePlugin,
+  ResourcePluginLookup,
+  ResourcePluginObject,
   Storage,
   StoragePlugin,
   TrackerLookup,
@@ -125,6 +128,8 @@ export interface Registry {
   policies: PolicyLookup;
   /** Opens workspace plugins by id with the options of a `machines.json` entry. */
   workspaces: WorkspaceLookup;
+  /** Resource plugins, found by the `plugin` kind of a resource file (or by plugin id). */
+  resources: ResourcePluginLookup;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
   openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
   /** The transport kit of the plugin with this id. */
@@ -268,6 +273,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const transportKits = new Map<string, TransportKit>();
   const workspacePlugins = new Map<string, { plugin: WorkspacePlugin; options: Record<string, unknown> }>();
   const workspaceInstances = new Map<string, WorkspaceInstance>();
+  const resourcePlugins = new Map<string, ResourcePlugin>();
   const manifests = new Map<string, Manifest>();
   const trackers = new Map<string, TrackerPlugin>();
   const policies = new Map<string, PolicyPlugin>();
@@ -408,6 +414,10 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         policies.set(id, plugin);
       } else if (manifest.slot === 'workspace') {
         workspacePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as WorkspacePlugin, options });
+      } else if (manifest.slot === 'resource') {
+        const plugin = await ({ manifest, create: mod.create } as unknown as ResourcePluginObject).create({ id, options });
+        if (Boolean(plugin.bind) !== manifest.capabilities.bind || Boolean(plugin.stop) !== manifest.capabilities.stop) throw new Error('resource plugin capabilities differ from its manifest');
+        resourcePlugins.set(id, plugin);
       } else {
         transportKits.set(id, await ({ manifest, create: mod.create } as unknown as TransportPlugin).create(ctx));
       }
@@ -451,6 +461,9 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         }
         return inst;
       },
+    },
+    resources: {
+      get: (kind) => [...resourcePlugins.values()].find((p) => p.kind === kind) ?? resourcePlugins.get(kind),
     },
     async openStorage(id, extraOptions) {
       const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.entries()][0]?.[1] : undefined;

@@ -6,6 +6,7 @@ import { PolicyManifestSchema } from './policy.js';
 import { CONTEXT_ITEMS } from './profile.js';
 import { WorkspaceManifestSchema } from './workspace.js';
 import type { ContextItem, Instructions, ProfileContext } from './profile.js';
+import { ResourceManifestSchema } from './resource.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
 
@@ -137,7 +138,7 @@ export const TransportManifestSchema = z.object({
   capabilities: z.object({ crossProcess: z.boolean(), events: z.boolean(), zeroCopy: z.boolean() }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema]);
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {
