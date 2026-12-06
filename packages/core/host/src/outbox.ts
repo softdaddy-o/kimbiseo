@@ -76,7 +76,9 @@ export interface FlushResult {
 /** Sends every readable item in order. `send` returns null when accepted, or the reason of a final refusal; it throws when the server is not reachable (the item stays). */
 export async function flushOutbox(home: string, send: (item: OutboxItem) => Promise<string | null>): Promise<FlushResult> {
   const res: FlushResult = { sent: 0, refused: [], left: 0, warnings: [] };
-  for (const e of listOutbox(home)) {
+  const all = listOutbox(home);
+  const rest = all.length;
+  for (const [i, e] of all.entries()) {
     if (e.status === 'unreadable' || !e.item) {
       res.left++;
       res.warnings.push(`${e.file}: not sent (${e.reason})`);
@@ -86,12 +88,18 @@ export async function flushOutbox(home: string, send: (item: OutboxItem) => Prom
     try {
       refusal = await send(e.item);
     } catch {
-      res.left++;
-      continue;
+      // Stop at the first item that cannot be sent: later items must not overtake it (a resume sent before its hold).
+      res.left += rest - i;
+      break;
     }
     if (refusal) res.refused.push({ commandId: e.item.commandId, reason: refusal });
     else res.sent++;
-    unlinkSync(e.file);
+    try {
+      unlinkSync(e.file);
+    } catch (err) {
+      // Another command-line process flushed the same item at the same time.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
   }
   return res;
 }

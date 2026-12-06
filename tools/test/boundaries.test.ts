@@ -180,4 +180,32 @@ describe('import boundary check', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('flags a shell option and exec from child_process, and allows shell false and execFile', () => {
+    const bad = fakeRepo({
+      'packages/contracts/package.json': pkg('contracts'),
+      'packages/contracts/src/index.ts': src('export const a = 1;'),
+      'packages/core/packs/package.json': pkg('packs', { '@kimbiseo/contracts': '*' }),
+      'packages/core/packs/src/a.ts': src(
+        "import { execFile } from 'node:child_process';",
+        "run('npm', ['pack'], { shell: process.platform === 'win32' });",
+      ),
+      'packages/core/packs/src/b.ts': src("import { exec } from 'node:child_process';", "spawn('x', [], { shell: true });"),
+    });
+    const good = fakeRepo({
+      'packages/contracts/package.json': pkg('contracts'),
+      'packages/contracts/src/index.ts': src("import { execFile, spawnSync } from 'node:child_process';", "execFile('git', [], { shell: false });"),
+    });
+    try {
+      const r = run(bad);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain('packages/core/packs/src/a.ts: no-shell: line 2');
+      expect(r.out).toContain('packages/core/packs/src/b.ts: no-shell: line 1');
+      expect(r.out).toContain('packages/core/packs/src/b.ts: no-shell: line 2');
+      expect(run(good).code).toBe(0);
+    } finally {
+      rmSync(bad, { recursive: true, force: true });
+      rmSync(good, { recursive: true, force: true });
+    }
+  });
 });

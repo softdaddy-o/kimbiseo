@@ -38,6 +38,8 @@ export interface HealthDeps {
   rounds: () => Array<{ atMs: number; ms: number }>;
   backupDisabled: () => boolean;
   backupTarget: () => string;
+  /** How the restriction of server.json went when the server wrote it. */
+  endpointProtection: () => { ok: boolean; reason?: string } | null;
   now?: () => Date;
 }
 
@@ -87,6 +89,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     traceOutbox: outboxes.every((o) => o.rows === null)
       ? null
       : outboxes.filter((o) => o.rows && o.rows.length > 0).map((o) => ({ module: o.module, oldestAt: (o.rows as Array<{ at: string }>)[0]!.at })),
+    endpointProtection: d.endpointProtection(),
     unknownSince,
   };
 }

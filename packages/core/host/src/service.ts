@@ -1,19 +1,13 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { runProgram } from '@kimbiseo/contracts';
 import { defaultHome } from './config.js';
 
 /** Runs a program. Injected so tests never register anything on the real machine. */
 export type Exec = (file: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>;
 
-export const realExec: Exec = (file, args) =>
-  new Promise((done) => {
-    execFile(file, args, { windowsHide: true }, (err, stdout, stderr) => {
-      const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
-      done({ code, stdout: String(stdout), stderr: String(stderr || (err ? err.message : '')) });
-    });
-  });
+export const realExec: Exec = (file, args) => runProgram(file, args);
 
 export class ServiceError extends Error {
   override name = 'ServiceError';

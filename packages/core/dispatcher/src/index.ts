@@ -564,8 +564,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           state: 'ready',
         });
         await trace({ kind: 'action', name: 'dispatcher.schedule.fired', ...(created.ok ? { taskId: created.id } : {}), reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot, missed: plan.missed }, outcome: created.ok ? 'created' : `rejected:${created.reason}` });
-        if (!created.ok) continue;
-        fired++;
+        // A refused create is final for this slot (the same request would be refused again), so the slot is marked handled below.
+        if (created.ok) fired++;
       } else {
         await trace({ kind: 'decision', name: 'dispatcher.schedule.skipped', reason: 'too-late', inputs: { schedule: spec.key, slot: plan.slot, lateSec: Math.round(plan.lateMs / 1000), missed: plan.missed }, outcome: 'skipped' });
       }

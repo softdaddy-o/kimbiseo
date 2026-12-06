@@ -60,11 +60,19 @@ function checkRequires(o: PackOps, pack: LoadedPack, file: string): void {
 
 /** Installs a pack from a source. A pack that is already declared is refused (use `upgrade`). */
 export async function addPack(o: PackOps, spec: string, opts: { valuesFile?: string; preset?: Record<string, unknown>; chain?: string[] } = {}): Promise<AddResult> {
-  const source = parseSourceSpec(spec);
+  // A source that another pack names is text from that pack, not from the user: it is checked strictly (core 4.16, packs.md 1.5).
+  const source = parseSourceSpec(spec, process.cwd(), { dependency: (opts.chain?.length ?? 0) > 0 });
   const fetched = await fetchSource(source);
   try {
     const pack = readPackManifest(fetched.dir);
     const id = pack.manifest.id;
+    for (const [depId, dep] of Object.entries(pack.manifest.requires.packs)) {
+      try {
+        parseSourceSpec(dep.source, process.cwd(), { dependency: true });
+      } catch (e) {
+        fail(`pack ${id}`, `requires.packs.${depId}.source: ${(e as Error).message}`, 'kimbiseo.requires.packs');
+      }
+    }
     const where = `pack ${id}`;
     const chain = opts.chain ?? [];
     if (chain.includes(id)) fail(where, `packs require each other in a circle: ${[...chain, id].join(' -> ')}`);

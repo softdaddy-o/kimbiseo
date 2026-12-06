@@ -12,6 +12,7 @@ import { ContractError } from '@kimbiseo/contracts';
 // closed.
 
 const AUTH_TIMEOUT_MS = 3_000;
+const PRE_AUTH_MAX_BYTES = 4_096;
 
 interface Pending {
   resolve(v: unknown): void;
@@ -43,6 +44,12 @@ export async function listenLocal(o: ListenOptions, local: Transport): Promise<L
       if (!authed) sock.destroy();
     }, AUTH_TIMEOUT_MS);
     sock.once('close', () => clearTimeout(authTimer));
+    // Before the token is accepted a connection may send only a short line; a long one would sit in memory until the timeout.
+    let received = 0;
+    sock.on('data', (chunk) => {
+      received += chunk.length;
+      if (!authed && received > PRE_AUTH_MAX_BYTES) sock.destroy();
+    });
     createInterface({ input: sock }).on('error', () => {}).on('line', (line) => {
       let msg: { auth?: string; id: number; module: string; op: string; req: unknown };
       try {

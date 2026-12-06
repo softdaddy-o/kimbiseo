@@ -138,8 +138,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     schedule(minGap - (Date.now() - lastStart));
   };
 
+  let protection: { ok: boolean; reason?: string } | null = null;
   const health = createHealthService(
-    { host, configDir: host.configDir, rounds: () => roundLog, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups') },
+    { host, configDir: host.configDir, rounds: () => roundLog, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups'), endpointProtection: () => protection },
     loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' })),
   );
   const inproc = await host.openTransport('inproc');
@@ -207,7 +208,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   }
   // We hold the database lock, so a server.json that is still here belongs to a server that is gone.
   const info: ServerInfoFile = { formatVersion: 1, pid: process.pid, endpoint, token, version: appVersion(), startedAt, home };
-  writeServerInfo(home, { pid: info.pid, endpoint, token, version: info.version, startedAt, home });
+  protection = writeServerInfo(home, { pid: info.pid, endpoint, token, version: info.version, startedAt, home });
+  if (!protection.ok) host.logger.warn('server.json could not be restricted to the current user; the token in it is readable by others', { event: 'server.file_protection_failed', reason: protection.reason });
   schedule(minGap);
   const evaluateHealth = async (): Promise<void> => {
     try {

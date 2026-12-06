@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
 import type { ConfigProblem } from '@kimbiseo/contracts';
@@ -12,6 +12,9 @@ import { effectiveValues, render, validateValues } from './values.js';
 /** `dir/*.json` style patterns: one `*` in the last segment, or a plain file or folder path. */
 export function expandGlob(root: string, pattern: string): string[] {
   const full = resolve(root, pattern);
+  // A pattern may not leave the pack folder (a `..` in provides would read the user's own files as if the pack offered them).
+  const rel = relative(resolve(root), full);
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`"${pattern}" points outside the pack folder`);
   if (!pattern.includes('*')) return existsSync(full) ? [full] : [];
   const dir = dirname(full);
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];

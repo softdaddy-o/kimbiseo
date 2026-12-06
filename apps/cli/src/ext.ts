@@ -3,10 +3,10 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Command } from 'commander';
-import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, healthContract, serverContract, sleep } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, healthContract, npmCommand, pidExists, serverContract, sleep, splitCommandLine } from '@kimbiseo/contracts';
 import { addPack, initValues, listPacks, removePack, rollbackPack, testPack, upgradePack } from '@kimbiseo/packs';
 import type { PackOps } from '@kimbiseo/packs';
-import { appVersion, backupHome, installService, loadConfig, migrateConfigFiles, probeServer, serviceStatus, startService, uninstallService, upgradeService } from '@kimbiseo/host';
+import { appVersion, backupHome, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, serviceStatus, startService, uninstallService, upgradeService } from '@kimbiseo/host';
 
 interface Io {
   out: (line: string) => void;
@@ -38,11 +38,22 @@ async function serverClient(): Promise<{ remote: { close(): Promise<void> }; srv
   return { remote: probe.remote, srv: client(serverContract, probe.remote) };
 }
 
-function runShell(command: string): Promise<void> {
+/** Runs the user's install command without a shell; the text is split into a program and arguments (double quotes group words). */
+function runInstallCommand(command: string): Promise<void> {
+  const argv = splitCommandLine(command);
+  if (argv.length === 0) return Promise.reject(new Error('the install command is empty'));
+  let file = argv[0] as string;
+  let args = argv.slice(1);
+  if (file === 'npm') {
+    const npm = npmCommand();
+    if (!npm) return Promise.reject(new Error('npm was not found next to node; give the full path of the program to run'));
+    file = npm.file;
+    args = [...npm.prefix, ...args];
+  }
   return new Promise((done, fail) => {
-    const child = spawn(command, { shell: true, stdio: 'inherit', windowsHide: true });
+    const child = spawn(file, args, { shell: false, stdio: 'inherit', windowsHide: true });
     child.on('error', fail);
-    child.on('exit', (code) => (code === 0 ? done() : fail(new Error(`the install command exited with ${code}`))));
+    child.on('exit', (code) => (code === 0 ? done() : fail(new Error('the install command exited with ' + code))));
   });
 }
 
@@ -355,7 +366,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
     });
   svc
     .command('upgrade')
-    .requiredOption('--install-cmd <command>', 'the command that installs the new version (for example: npm install -g @kimbiseo/cli@latest)')
+    .requiredOption('--install-cmd <command>', 'the command that installs the new version; it runs without a shell, so pipes and && are not interpreted (for example: npm install -g @kimbiseo/cli@latest)')
     .requiredOption('--expect <version>', 'the version the server must report after the upgrade')
     .option('--json', 'print one JSON document')
     .description('drain, stop, back up, install, start, and check the version; on a failure stop and say how to go back')
@@ -385,12 +396,17 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
             runningVersion: version,
             drain: control('drain'),
             stop: async () => {
+              // The listener closes first and the database lock is released at the very end of a stop, so wait for the process itself.
+              const found = readServerInfo(home);
+              const pid = found.status === 'ok' ? found.info.pid : null;
               await control('stop')();
               for (let i = 0; i < 100 && (await version()) !== null; i++) await sleep(200);
               if ((await version()) !== null) throw new Error('the server did not stop in 20 seconds');
+              for (let i = 0; i < 150 && pid !== null && pidExists(pid); i++) await sleep(200);
+              if (pid !== null && pidExists(pid)) throw new Error('the server process ' + pid + ' is still running after 30 seconds, so the database is not free for the backup');
             },
             backup: async () => (await backupHome({ home })).dir,
-            install: () => runShell(o.installCmd),
+            install: () => runInstallCommand(o.installCmd),
             start: async () => {
               await startService({ home });
               for (let i = 0; i < 150 && (await version()) === null; i++) await sleep(200);

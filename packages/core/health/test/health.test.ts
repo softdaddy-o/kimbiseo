@@ -11,7 +11,7 @@ describe('signals (a row per threshold)', () => {
   it('lists every M4 signal of the table, and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
       'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
-      'server.backup_freshness', 'trace.write_failures', 'saga.inconsistency_age',
+      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
     const r = evaluate({ inputs: base() });
@@ -70,6 +70,14 @@ describe('signals (a row per threshold)', () => {
     expect(failed.reasons[0]?.note).toMatch(/failed/);
     expect(level(base({ backup: { lastBackupAt: null, lastRestoreTest: null, disabled: false } }), 'server.backup_freshness').level).toBe('unknown');
     expect(level(base({ backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true } }), 'server.backup_freshness').level).toBe('unknown');
+  });
+
+  it('server.endpoint_protection: a server.json that could not be restricted is yellow, with the reason', () => {
+    expect(level(base({ endpointProtection: { ok: true } }), 'server.endpoint_protection').level).toBe('green');
+    const bad = level(base({ endpointProtection: { ok: false, reason: 'icacls failed' } }), 'server.endpoint_protection');
+    expect(bad.level).toBe('yellow');
+    expect(bad.reasons[0]?.note).toMatch(/icacls failed/);
+    expect(level(base(), 'server.endpoint_protection').level).toBe('unknown');
   });
 
   it('trace.write_failures: age of the oldest outbox row', () => {

@@ -30,6 +30,8 @@ export interface HealthInputs {
   traceOutbox?: Array<{ module: string; oldestAt: string }> | null;
   /** Unresolved cross-module inconsistencies (core 4.14). */
   inconsistencies?: Array<{ taskId: string; runId: string | null; ageSec: number }> | null;
+  /** Whether server.json could be restricted to the current user (the token in it is the only guard of the local entrance on Windows). */
+  endpointProtection?: { ok: boolean; reason?: string } | null;
   /** The signals of the `context.*` family need M2 data (usage, `sessions.run.context`): not measured yet. */
   context?: unknown;
   /** Per signal, when it first became `unknown` (a derived cache of the server; `unknown` for over an hour counts as yellow). */
@@ -200,6 +202,20 @@ export const SIGNALS: SignalDef[] = [
       if (i.traceOutbox.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.traceOutbox].sort((a, b) => Date.parse(a.oldestAt) - Date.parse(b.oldestAt));
       return { value: ageSec(i.now, (sorted[0] as { oldestAt: string }).oldestAt) / 60, reasons: top(sorted).map((o) => ({ note: `module ${o.module}: oldest row ${o.oldestAt}` })) };
+    },
+  },
+  {
+    id: 'server.endpoint_protection',
+    module: 'server',
+    unit: 'problems',
+    window: 'since start',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M4',
+    measure: (i) => {
+      if (!i.endpointProtection) return NOT_MEASURED('the server has not written server.json yet');
+      return i.endpointProtection.ok ? { value: 0, reasons: [] } : { value: 1, reasons: [{ note: 'server.json is not restricted to the current user: ' + (i.endpointProtection.reason ?? 'unknown reason') }] };
     },
   },
   {

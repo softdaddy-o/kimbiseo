@@ -1,10 +1,9 @@
-import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir, userInfo } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
-import { FORMAT_VERSIONS, checkVersion } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, checkVersion, runProgramSync } from '@kimbiseo/contracts';
 
 /** `server.json`: where a running server listens and the token a client must present. Written by the server, 0600. */
 export const ServerInfoFileSchema = z
@@ -39,27 +38,62 @@ export function newServerToken(): string {
   return randomBytes(24).toString('hex');
 }
 
-/** Makes a file readable by the current user only (0600, or a reset ACL on Windows). Best effort on Windows. */
-export function restrictToCurrentUser(file: string): void {
-  if (process.platform !== 'win32') {
-    chmodSync(file, 0o600);
-    return;
-  }
-  try {
-    const user = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\${userInfo().username}` : userInfo().username;
-    execFileSync('icacls', [file, '/inheritance:r', '/grant:r', `${user}:F`], { stdio: 'ignore', windowsHide: true });
-  } catch {
-    // The home folder is already per-user on Windows; the token still protects the entrance.
-  }
+export interface Protection {
+  ok: boolean;
+  /** What went wrong, for a log line and the health signal. */
+  reason?: string;
 }
 
-export function writeServerInfo(home: string, info: Omit<ServerInfoFile, 'formatVersion'>): void {
+/** Windows tools by full path: a `whoami` of another toolset (Git for Windows) may come first on PATH. */
+const sys32 = (name: string): string => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', name);
+
+/** The SID of the current user, from \`whoami /user\` (a name can be written in several forms; the SID is exact). */
+function currentSid(): string | null {
+  const r = runProgramSync(sys32('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
+  const m = /"[^"]*","(S-[0-9-]+)"/.exec(r.stdout);
+  return r.code === 0 && m ? (m[1] as string) : null;
+}
+
+/** The accounts that have an entry in the ACL of a file, from \`icacls <file>\` (everything after the file name, one entry per \`:(\`). */
+export function aclEntries(file: string): string[] | null {
+  const r = runProgramSync(sys32('icacls.exe'), [file]);
+  if (r.code !== 0) return null;
+  const out: string[] = [];
+  for (const line of r.stdout.split(/\r?\n/)) {
+    const m = /(?:^|\s)(\S[^:]*?):\(/.exec(line.replace(file, ''));
+    if (m) out.push((m[1] as string).trim());
+  }
+  return out;
+}
+
+/**
+ * Makes a file readable by the current user only: 0600 on Unix; on Windows the inherited ACL is removed and only the
+ * current user (by SID) is granted. The result is read back, and a failure is returned, never swallowed.
+ */
+export function restrictToCurrentUser(file: string): Protection {
+  if (process.platform !== 'win32') {
+    chmodSync(file, 0o600);
+    return { ok: true };
+  }
+  const sid = currentSid();
+  if (!sid) return { ok: false, reason: 'cannot read the SID of the current user (whoami /user failed)' };
+  const r = runProgramSync(sys32('icacls.exe'), [file, '/inheritance:r', '/grant:r', '*' + sid + ':(F)']);
+  if (r.code !== 0) return { ok: false, reason: 'icacls failed (exit ' + r.code + '): ' + (r.stderr || r.stdout).trim().split(/\r?\n/)[0] };
+  const entries = aclEntries(file);
+  if (!entries) return { ok: false, reason: 'the ACL could not be read back' };
+  if (entries.length !== 1) return { ok: false, reason: 'the ACL still has ' + entries.length + ' entries: ' + entries.join(', ') };
+  return { ok: true };
+}
+
+/** Writes server.json (0600 from the first byte on Unix) and restricts it. Returns how the restriction went. */
+export function writeServerInfo(home: string, info: Omit<ServerInfoFile, 'formatVersion'>): Protection {
   mkdirSync(home, { recursive: true });
   const file = serverFilePath(home);
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSIONS.serverInfo, ...info }, null, 2));
-  restrictToCurrentUser(tmp);
+  const tmp = file + '.' + process.pid + '.tmp';
+  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSIONS.serverInfo, ...info }, null, 2), { mode: 0o600 });
+  const protection = restrictToCurrentUser(tmp);
   renameSync(tmp, file);
+  return protection;
 }
 
 export function removeServerInfo(home: string, onlyPid?: number): void {

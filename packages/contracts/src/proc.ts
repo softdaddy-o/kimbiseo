@@ -1,7 +1,8 @@
 // Small process helpers: liveness with identity (pid + start time), command line search, tree kill.
 // Nothing here ever kills by name. Windows helpers run hidden.
 import { execFile, spawnSync } from 'node:child_process';
-import { basename } from 'node:path';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 const IS_WIN = process.platform === 'win32';
 /**
@@ -133,4 +134,65 @@ let selfBorn: Promise<number> | undefined;
 export function selfBornAt(): Promise<number> {
   selfBorn ??= processStartTime(process.pid).then((t) => t ?? Math.round(Date.now() - process.uptime() * 1000));
   return selfBorn;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Running a program (the one place that does it for fetching, installing and registering). Never through a shell;
+// the arguments go to the program as they are, so text from a pack, a spec or a path cannot become a second command.
+
+export interface RunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export interface RunOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}
+
+/** Runs `file args` with no shell and no console window. Never throws for a non-zero exit; a program that cannot start gives code 127. */
+export function runProgram(file: string, args: string[], o: RunOptions = {}): Promise<RunResult> {
+  return new Promise((done) => {
+    execFile(
+      file,
+      args,
+      { windowsHide: true, shell: false, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...(o.cwd ? { cwd: o.cwd } : {}), ...(o.env ? { env: o.env } : {}), ...(o.timeoutMs ? { timeout: o.timeoutMs } : {}) },
+      (err, stdout, stderr) => {
+        const e = err as (NodeJS.ErrnoException & { code?: number | string }) | null;
+        const code = !e ? 0 : typeof e.code === 'number' ? e.code : 127;
+        done({ code, stdout: String(stdout ?? ''), stderr: String(stderr || (e ? e.message : '')) });
+      },
+    );
+  });
+}
+
+/** Synchronous variant for the few places that cannot wait (file permissions while writing a file). */
+export function runProgramSync(file: string, args: string[]): RunResult {
+  const r = spawnSync(file, args, { windowsHide: true, shell: false, encoding: 'utf8' });
+  return { code: r.status ?? 127, stdout: String(r.stdout ?? ''), stderr: String(r.stderr || r.error?.message || '') };
+}
+
+/**
+ * How to start npm without a shell. On Windows `npm` is `npm.cmd`, which Node refuses to start without a shell, so node runs
+ * npm's own script (`npm-cli.js` next to node, or the one that started this process).
+ */
+export function npmCommand(): { file: string; prefix: string[] } | null {
+  if (process.platform !== 'win32') return { file: 'npm', prefix: [] };
+  const candidates = [process.env.npm_execpath ?? '', join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')];
+  for (const c of candidates) if (c.endsWith('npm-cli.js') && existsSync(c)) return { file: process.execPath, prefix: [c] };
+  return null;
+}
+
+/**
+ * Splits a command line the user typed into a program and its arguments (double quotes group words; no variable or
+ * operator is interpreted). `npm install -g "@x/y@1.2.3"` becomes ['npm','install','-g','@x/y@1.2.3'].
+ */
+export function splitCommandLine(text: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) out.push(m[1] ?? (m[2] as string));
+  return out;
 }

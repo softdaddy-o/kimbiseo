@@ -22,6 +22,8 @@
 //   id-literal     : provider or storage id string literals outside plugins
 //   tsconfig-reference: a package with a tsconfig.json that the root tsconfig.json does not reference (`tsc -b` would not build it,
 //                     and a stale dist could hide that). Checked when the root has a tsconfig.json.
+//   no-shell       : `shell: true` (or a computed shell option) and `exec`/`execSync` from child_process in any source file; programs run through
+//                    `runProgram` / `runProgramSync` of contracts, or `execFile`/`spawn` without a shell, so text from outside never becomes a command
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { basename, join, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -171,6 +173,14 @@ for (const pkg of packages) {
         continue;
       }
       layerCheck(file, pkg, name, 'import');
+    }
+    if (!isTest) {
+      const shellOption = /\bshell\s*:(?!\s*false\b)/;
+      const execImport = /import\s*(?:type\s*)?\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*['"](?:node:)?child_process['"]/;
+      text.split('\n').forEach((line, i) => {
+        if (shellOption.test(line)) fail(file, 'no-shell', `line ${i + 1}: a shell option other than false`);
+        if (execImport.test(line)) fail(file, 'no-shell', `line ${i + 1}: exec/execSync run a shell; use runProgram`);
+      });
     }
     if (pkg.kind !== 'plugin' && !isTest) {
       text.split('\n').forEach((line, i) => {

@@ -1,4 +1,4 @@
-import { StorageLockedError, client, dispatcherContract, ledgerContract, serverContract, sessionsContract, tokensContract, traceContract } from '@kimbiseo/contracts';
+import { StorageLockedError, client, sleep, dispatcherContract, ledgerContract, serverContract, sessionsContract, tokensContract, traceContract } from '@kimbiseo/contracts';
 import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
 import { createHost, flushOutbox, loadConfig, probeServer } from '@kimbiseo/host';
 import type { FlushResult } from '@kimbiseo/host';
@@ -39,6 +39,8 @@ export interface OpenOptions {
   onProgress?: (line: string) => void;
   /** Never start a host in this process (commands that only make sense with a server). */
   serverOnly?: boolean;
+  /** How long to keep looking for a server that holds the database but has not announced itself yet (it is starting). Default 10 s, or KIM_STARTUP_GRACE_MS. */
+  graceMs?: number;
 }
 
 function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTransport | { call: RemoteTransport['call'] }, extra: Pick<Backend, 'drain' | 'close'>): Backend {
@@ -69,6 +71,20 @@ function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTranspor
 
 export async function openBackend(o: OpenOptions = {}): Promise<OpenResult> {
   const env = o.env ?? process.env;
+  const grace = o.graceMs ?? (env.KIM_STARTUP_GRACE_MS ? Number(env.KIM_STARTUP_GRACE_MS) : 10_000);
+  const deadline = Date.now() + grace;
+  for (;;) {
+    const r = await openOnce(o, env);
+    // The server takes the database lock first and writes server.json after its first round, so for a moment the lock is held
+    // and nobody answers. That is not "down": look again for a short while before saying so.
+    if (r.ok || r.kind !== 'down' || !('starting' in r && r.starting) || Date.now() >= deadline) return r.ok ? r : { ok: false, kind: r.kind, reason: r.reason };
+    await sleep(300);
+  }
+}
+
+type OpenAttempt = OpenResult | { ok: false; kind: 'down'; reason: string; starting: boolean };
+
+async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAttempt> {
   const home = loadConfig({ ...(o.home ? { home: o.home } : {}), env }).home;
   const probe = await probeServer({ home, env });
   if (probe.state === 'up') {
@@ -85,7 +101,7 @@ export async function openBackend(o: OpenOptions = {}): Promise<OpenResult> {
     };
   }
   if (probe.state === 'unsupported') return { ok: false, kind: 'unsupported', reason: probe.reason };
-  if (o.serverOnly) return { ok: false, kind: 'down', reason: probe.state === 'unreachable' ? probe.reason : 'no server is running' };
+  if (o.serverOnly) return { ok: false, kind: 'down', reason: probe.state === 'unreachable' ? probe.reason : 'no server is running', starting: false };
   // No server answered. If the database lock is free we are the host; if not, someone else holds it.
   try {
     const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}) });
@@ -99,7 +115,7 @@ export async function openBackend(o: OpenOptions = {}): Promise<OpenResult> {
   } catch (e) {
     if (e instanceof StorageLockedError) {
       const why = probe.state === 'unreachable' ? probe.reason : 'a process holds the database but announces no server';
-      return { ok: false, kind: 'down', reason: `server down: ${why} (${e.message})` };
+      return { ok: false, kind: 'down', reason: `server down: ${why} (${e.message})`, starting: true };
     }
     throw e;
   }

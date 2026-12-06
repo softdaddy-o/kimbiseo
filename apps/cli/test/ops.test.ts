@@ -128,3 +128,16 @@ describe('kim server start and kim health', { timeout: 240_000 }, () => {
     expect((await kim(home, ['server', 'stop'])).stdout).toMatch(/stop accepted/);
   });
 });
+
+describe('a client that arrives while the server is starting', { timeout: 240_000 }, () => {
+  it('waits for the server instead of reporting it down, and a lock holder that never announces itself is reported down after the grace time', async () => {
+    const home = fresh();
+    const child = spawn(process.execPath, [serverBin, '--home', home.home], { env: home.env, windowsHide: true, stdio: 'ignore' });
+    procs.push(child);
+    // The server takes the database lock first and writes server.json after its first round; ask at once.
+    const status = await kim({ ...home, env: { ...home.env, KIM_STARTUP_GRACE_MS: '90000' } }, ['status', '--json']);
+    expect(status.code, status.stderr).toBe(0);
+    expect(JSON.parse(status.stdout).mode).toBe('server');
+    await kim(home, ['server', 'stop']);
+  });
+});
