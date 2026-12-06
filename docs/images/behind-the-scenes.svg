@@ -11,7 +11,7 @@
       <rect x="248" y="12" width="742" height="396" rx="20" fill="none" stroke="#2f5bd3" stroke-width="1.5" stroke-dasharray="6 5"/>
       <text x="268" y="40" fill="#2f5bd3" font-size="13" font-weight="700">PACKS</text>
       <g font-size="12">
-        <rect x="324" y="24" width="102" height="24" rx="12" fill="#e8eefc"/><text x="375" y="40" text-anchor="middle" fill="#1d1d1f">Secretary chat</text>
+        <rect x="324" y="24" width="102" height="24" rx="12" fill="#e8eefc"/><text x="375" y="40" text-anchor="middle" fill="#1d1d1f">Chat</text>
         <rect x="432" y="24" width="82" height="24" rx="12" fill="#e8eefc"/><text x="473" y="40" text-anchor="middle" fill="#1d1d1f">Oversight</text>
         <rect x="520" y="24" width="96" height="24" rx="12" fill="#e8eefc"/><text x="568" y="40" text-anchor="middle" fill="#1d1d1f">Instructions</text>
         <rect x="622" y="24" width="70" height="24" rx="12" fill="#e8eefc"/><text x="657" y="40" text-anchor="middle" fill="#1d1d1f">Reports</text>

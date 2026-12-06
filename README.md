@@ -5,6 +5,8 @@
 The more AI agents you run, the more your attention splinters. Now there is one to talk to.
 Tell KimBiseo. You can forget the rest.
 
+*This is the goal. Today the foundation (M0) and the task ledger (M1) are done; see [What exists today](#what-exists-today).*
+
 ## Today: AI multitasking
 
 <p align="center"><img src="docs/images/multitasking.svg" alt="One person juggling six agent windows: waiting on me, stalled, out of quota, where was I, question buried, forgotten" width="400"></p>
@@ -31,7 +33,7 @@ You see one conversation. Behind it, a core remembers and routes the work, and p
 
 <p align="center"><img src="docs/images/behind-the-scenes.svg" alt="You connect to KimBiseo with one line; the system holds eight core modules, three built-in plugins, and as many packs as you add" width="860"></p>
 
-One conversation between you and KimBiseo. Behind it, eight core modules, built-in plugins, and as many packs as you add work together.
+This is the planned structure: one conversation between you and KimBiseo, and behind it eight core modules, built-in plugins, and as many packs as you add.
 
 ## No gaps, even overnight
 
