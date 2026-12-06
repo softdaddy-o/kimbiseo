@@ -1,0 +1,100 @@
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import type { PluginContext, WorkspaceInstance, WorkspaceOutcome, WorkspacePlugin } from '@kimbiseo/contracts';
+
+const run = promisify(execFile);
+
+export const manifest: WorkspacePlugin['manifest'] = {
+  slot: 'workspace',
+  apiVersion: '1.0.0',
+  capabilities: { isolated: true, needsGit: true },
+};
+
+export interface GitWorktreeOptions {
+  /** The git repository the worktrees belong to. */
+  repo?: string;
+  /** The base branch (or any commit-ish) each detached worktree starts from. Default `HEAD`. */
+  base?: string;
+  /** Folder that holds the worktrees. Default: `<repo>/../<repo name>-worktrees`. */
+  root?: string;
+  /** How a worktree folder is named. `{run}` is replaced by the run id and `{task}` by the task id. */
+  nameTemplate?: string;
+}
+
+/** What is remembered about a worktree's run. It lives beside the worktrees (never inside one, so git status stays clean) and `classify` reads it. */
+interface Meta {
+  formatVersion: 1;
+  runId: string;
+  taskId: string | null;
+  state: 'running' | 'finished' | 'kept';
+  outcome?: WorkspaceOutcome;
+}
+
+const META_DIR = '.kimbiseo';
+
+function readMeta(root: string, name: string): Meta | null {
+  try {
+    const doc = JSON.parse(readFileSync(join(root, META_DIR, `${name}.json`), 'utf8')) as Meta;
+    return doc.formatVersion === 1 ? doc : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeMeta(root: string, name: string, meta: Meta): void {
+  mkdirSync(join(root, META_DIR), { recursive: true });
+  const tmp = join(root, META_DIR, `${name}.json.tmp`);
+  writeFileSync(tmp, JSON.stringify(meta));
+  renameSync(tmp, join(root, META_DIR, `${name}.json`));
+}
+
+const safe = (s: string): string => s.replace(/[^A-Za-z0-9._-]/g, '-');
+
+/**
+ * A detached git worktree of the base branch for every run. `finalize` never deletes anything: a worktree whose run
+ * ended is reported by `classify` as `orphan` (or `idle` when the run asked for a follow-up), and only a person removes it.
+ */
+export function create(ctx: PluginContext): WorkspaceInstance {
+  const options = ctx.options as GitWorktreeOptions;
+  const repoOpt = options.repo;
+  if (!repoOpt) throw new Error('workspace-git-worktree needs the "repo" option (a git repository)');
+  const repo = resolve(repoOpt);
+  const root = resolve(options.root ?? join(repo, '..', `${basename(repo)}-worktrees`));
+  const base = options.base ?? 'HEAD';
+  const template = options.nameTemplate ?? '{run}';
+  const git = (args: string[], cwd = repo) => run('git', args, { cwd, windowsHide: true });
+
+  return {
+    async prepare(task, runRef) {
+      const name = safe(template.replace('{run}', runRef.id).replace('{task}', task.id ?? 'none'));
+      const dir = join(root, name);
+      if (existsSync(dir)) throw new Error(`the worktree folder ${dir} already exists`);
+      mkdirSync(root, { recursive: true });
+      await git(['worktree', 'add', '--detach', dir, base]);
+      writeMeta(root, name, { formatVersion: 1, runId: runRef.id, taskId: task.id, state: 'running' });
+      return { cwd: dir, ref: { dir, name } };
+    },
+    async finalize(ref, outcome) {
+      const { dir, name } = ref as { dir: string; name: string };
+      const meta = readMeta(root, name);
+      if (meta) writeMeta(root, name, { ...meta, state: outcome === 'next' || outcome === 'wait' ? 'kept' : 'finished', outcome });
+      // Kept on purpose: removing a worktree can lose uncommitted work.
+      return { kept: true, detail: { dir } };
+    },
+    async classify() {
+      if (!existsSync(root) || !statSync(root).isDirectory()) return [];
+      const out: Array<{ ref: unknown; state: 'active' | 'idle' | 'orphan' }> = [];
+      for (const name of readdirSync(root).filter((n) => !n.startsWith('.')).sort()) {
+        const dir = join(root, name);
+        if (!statSync(dir).isDirectory()) continue;
+        const meta = readMeta(root, name);
+        // A folder with no record is not ours to judge: it is reported as an orphan, never touched.
+        const state = !meta ? 'orphan' : meta.state === 'running' ? 'active' : meta.state === 'kept' ? 'idle' : 'orphan';
+        out.push({ ref: { dir, runId: meta?.runId ?? null }, state });
+      }
+      return out;
+    },
+  };
+}

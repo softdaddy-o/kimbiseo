@@ -64,9 +64,9 @@ describe('registry: the shipped list', () => {
   it('loads every shipped plugin and each passes its slot conformance suite', async () => {
     const r = await loadRegistry({ clock: systemClock, logger: nullLogger });
     const ids = r.list().map((p) => p.id);
-    expect(ids).toEqual(expect.arrayContaining(['claude', 'main-db', 'memory-db', 'remote-db', 'inproc', 'stdio']));
+    expect(ids).toEqual(expect.arrayContaining(['claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'main-db', 'memory-db', 'remote-db', 'inproc', 'stdio']));
     expect(r.list().every((p) => p.status === 'loaded' && p.origin === 'builtin')).toBe(true);
-    for (const id of ['claude', 'memory-db', 'main-db', 'remote-db', 'inproc', 'stdio']) {
+    for (const id of ['claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'memory-db', 'main-db', 'remote-db', 'inproc', 'stdio']) {
       const results = await runConformance(r, id);
       expect(results.length).toBeGreaterThan(0);
       expect(results.filter((x) => x.status === 'fail'), id).toEqual([]);
@@ -220,6 +220,8 @@ describe('registry: enabled', () => {
       dropInDir: drop,
       explicit: [
         { id: 'claude', enabled: false, options: {} },
+        { id: 'codex', enabled: false, options: {} },
+        { id: 'gemini', enabled: false, options: {} },
         { id: 'dropped', enabled: false, options: {} },
       ],
     });

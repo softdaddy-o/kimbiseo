@@ -32,6 +32,18 @@
       "path": "./packages/plugins/provider/claude"
     },
     {
+      "path": "./packages/plugins/provider/codex"
+    },
+    {
+      "path": "./packages/plugins/provider/gemini"
+    },
+    {
+      "path": "./packages/plugins/workspace/none"
+    },
+    {
+      "path": "./packages/plugins/workspace/git-worktree"
+    },
+    {
       "path": "./packages/core/ledger"
     },
     {

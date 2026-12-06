@@ -22,6 +22,10 @@
     "@kimbiseo/contracts": "*",
     "@kimbiseo/host": "*",
     "@kimbiseo/provider-claude": "*",
+    "@kimbiseo/provider-codex": "*",
+    "@kimbiseo/provider-gemini": "*",
+    "@kimbiseo/workspace-none": "*",
+    "@kimbiseo/workspace-git-worktree": "*",
     "@kimbiseo/storage-pglite": "*",
     "commander": "15.1.0"
   },
