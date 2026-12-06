@@ -17,7 +17,7 @@ const runners: Runner[] = [];
 afterEach(async () => {
   for (const r of runners.splice(0)) await r.stop();
   for (const s of storages.splice(0)) await s.close();
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 40, retryDelay: 500 });
 });
 
 let n = 0;

@@ -12,7 +12,9 @@ import { ResourceDefSchema, redact } from '@kimbiseo/contracts';
 // resource files that the real resource schema accepts once the values are filled in.
 
 const root = fileURLToPath(new URL('../../packs/', import.meta.url));
-const packIds = readdirSync(root).filter((n) => statSync(join(root, n)).isDirectory());
+// Only the packs of this test's own format (other packs have their own tests).
+const M7_PACKS = ['ci-routing', 'desktop-editor', 'desktop-presence', 'machine-health', 'p4'];
+const packIds = readdirSync(root).filter((n) => statSync(join(root, n)).isDirectory() && M7_PACKS.includes(n));
 
 const ManifestSchema = z.object({
   name: z.string().startsWith('@kimbiseo-packs/'),
