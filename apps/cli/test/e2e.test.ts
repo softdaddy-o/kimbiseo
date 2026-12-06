@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -121,19 +122,32 @@ describe('restart recovery', () => {
 
   it('re-attaches to a live wrapper after kim was killed, and applies the result exactly once', async () => {
     const home = fresh();
-    const { bg, id, marker, receipt } = await startSlow(home, 4000);
+    const { bg, id, marker, receipt, runDir } = await startSlow(home, 8000);
     bg.child.kill(); // hard stop of kim only
     await bg.exited;
     expect(pidExists(receipt.wrapperPid)).toBe(true); // the detached wrapper survived
+    expect(existsSync(join(runDir, 'exit.json'))).toBe(false); // the run is still in flight, so only a re-attach can finish it
 
     const r = await kim(home, ['run']);
     expect(r.code).toBe(0);
+    expect(r.stderr).toMatch(/re-attached to run/);
     const state = await inspect(home, id);
+    // The live-wrapper path was taken: the dispatcher traced the re-attach and the run was never adopted from files alone.
+    expect(state.trace.some((e) => e.name === 'dispatcher.run.reattached')).toBe(true);
     expect(state.task?.state).toBe('done');
     expect(readLines(marker)).toHaveLength(1); // the provider ran once
     expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V6']);
     expect(state.usage).toHaveLength(1);
   });
+
+  it.runIf(process.platform === 'win32')('opens no visible window for the wrapper or the provider (real kim run)', async () => {
+    const home = fresh();
+    const { bg, receipt } = await startSlow(home, 6000);
+    const script = `foreach ($id in ${receipt.wrapperPid},${receipt.childPid}) { $p = Get-Process -Id $id -ErrorAction Stop; "$id $($p.MainWindowHandle)" }`;
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
+    for (const line of out.trim().split(String.fromCharCode(10))) expect(line.trim().split(' ')[1]).toBe('0');
+    await bg.exited;
+  }, 60_000);
 
   it('applies the exit file when the run finished while kim was down', async () => {
     const home = fresh();

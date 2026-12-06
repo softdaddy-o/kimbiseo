@@ -3,12 +3,13 @@
 //
 // Files in <run-dir> (all written atomically):
 //   spec.json      (input)  { file, args, env, cwd, stdin?, timeoutSec }
-//   receipt.json   { runId, wrapperPid, childPid, startedAt }
+//   receipt.json   { runId, wrapperPid, wrapperBornAt, childPid, childBornAt, startedAt }
+//   cancel         (input, optional) marker written by the server: stop the child and exit
 //   heartbeat      mtime refreshed every few seconds
 //   stdout.jsonl / stderr.log   the child's streams, connected as files so a dead server never breaks the pipe
 //   exit.json      { code, signal, endedAt, timedOut, error? }  written last
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 interface Spec {
@@ -30,6 +31,8 @@ function arg(name: string): string {
   return v;
 }
 
+// Own start time, estimated from uptime. The server prefers an OS reading and falls back to this one.
+const wrapperBornAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
 const runId = arg('--run-id');
 const dir = arg('--run-dir');
 const spec = JSON.parse(readFileSync(join(dir, 'spec.json'), 'utf8')) as Spec;
@@ -46,6 +49,7 @@ let timedOut = false;
 let finished = false;
 let heartbeat: NodeJS.Timeout | undefined;
 let timer: NodeJS.Timeout | undefined;
+let cancelWatch: NodeJS.Timeout | undefined;
 
 function beat(): void {
   try {
@@ -60,6 +64,7 @@ function finish(info: { code: number | null; signal?: string | null; error?: str
   finished = true;
   if (heartbeat) clearInterval(heartbeat);
   if (timer) clearTimeout(timer);
+  if (cancelWatch) clearInterval(cancelWatch);
   atomicWrite('exit.json', {
     code: info.code,
     signal: info.signal ?? null,
@@ -74,6 +79,13 @@ function finish(info: { code: number | null; signal?: string | null; error?: str
     // ignore
   }
   process.exit(0);
+}
+
+const cancelled = (): boolean => existsSync(join(dir, 'cancel'));
+
+if (cancelled()) {
+  // Cancelled before the provider was started: never start it.
+  finish({ code: -1, error: 'cancelled' });
 }
 
 beat();
@@ -93,8 +105,10 @@ try {
 }
 
 child.once('error', (e) => finish({ code: -1, error: e.message }));
+let childBornAt: string | null = null;
 child.once('spawn', () => {
-  atomicWrite('receipt.json', { runId, wrapperPid: process.pid, childPid: child.pid ?? null, startedAt: new Date().toISOString() });
+  childBornAt = new Date().toISOString();
+  atomicWrite('receipt.json', { runId, wrapperPid: process.pid, wrapperBornAt, childPid: child.pid ?? null, childBornAt, startedAt: childBornAt });
   if (spec.stdin !== undefined && child.stdin) {
     child.stdin.on('error', () => {});
     child.stdin.end(spec.stdin);
@@ -102,10 +116,21 @@ child.once('spawn', () => {
 });
 child.once('exit', (code, signal) => finish({ code, signal }));
 
+function killChild(): void {
+  if (!child.pid) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  else child.kill('SIGKILL');
+}
+
+// The server asks for a stop by writing the `cancel` marker (it may not know our pid yet).
+cancelWatch = setInterval(() => {
+  if (!finished && cancelled()) {
+    killChild();
+    finish({ code: -1, error: 'cancelled' });
+  }
+}, 1000);
+
 timer = setTimeout(() => {
   timedOut = true;
-  if (child.pid) {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    else child.kill('SIGKILL');
-  }
+  killChild();
 }, spec.timeoutSec * 1000);

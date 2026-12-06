@@ -1,0 +1,222 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { RunView, Storage, TaskView } from '@kimbiseo/contracts';
+import { nullLogger, systemClock } from '@kimbiseo/contracts';
+import { createPgliteStorage } from '@kimbiseo/sdk/testing';
+import { createDispatcher } from '@kimbiseo/dispatcher';
+
+// The dispatcher is tested against scripted module clients, so each test can stop the saga at one exact step.
+
+let storage: Storage;
+beforeEach(async () => {
+  storage = await createPgliteStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+});
+afterEach(async () => {
+  await storage.close();
+});
+
+const NOW = '2030-01-01T00:00:00.000Z';
+
+function task(over: Partial<TaskView> = {}): TaskView {
+  return {
+    id: 't1',
+    rev: 1,
+    state: 'ready',
+    title: 'job',
+    body: { prompt: 'job' },
+    lane: 'fast',
+    tier: 'small',
+    priority: 0,
+    runId: null,
+    nextRunAt: null,
+    ack: 'auto',
+    createdAt: NOW,
+    ...over,
+  } as TaskView;
+}
+
+function run(over: Partial<RunView> = {}): RunView {
+  return {
+    id: 'r1',
+    taskId: 't1',
+    taskRev: 1,
+    runKey: 't1:1:0',
+    kind: 'work',
+    status: 'running',
+    provider: 'fake',
+    model: 'm',
+    profile: 'worker-small',
+    account: null,
+    reservationId: 'res1',
+    runDir: '/x',
+    pid: 100,
+    childPid: 101,
+    bornAt: NOW,
+    childBornAt: NOW,
+    attempt: 1,
+    outcome: null,
+    result: null,
+    usage: null,
+    modelsUsed: [],
+    sessionId: null,
+    reservedAt: NOW,
+    startedAt: NOW,
+    heartbeatAt: null,
+    endedAt: null,
+    ...over,
+  } as RunView;
+}
+
+const ended = (over: Partial<RunView> = {}) =>
+  run({
+    status: 'ended',
+    outcome: 'result',
+    result: { summary: 'hello', text: 'hello', artifact: '/x/result.json', ack: 'auto' },
+    usage: { input: 10, cachedInput: 5, output: 3 },
+    ...over,
+  });
+
+interface World {
+  calls: string[];
+  tasks: Map<string, TaskView>;
+  runs: RunView[];
+  failNextTransition: boolean;
+  startResult: { ok: boolean; reason: string | null; run: RunView } | null;
+  reserveRunKeys: string[];
+}
+
+function world(initial: { tasks: TaskView[]; runs: RunView[] }): World {
+  return {
+    calls: [],
+    tasks: new Map(initial.tasks.map((t) => [t.id, t])),
+    runs: initial.runs,
+    failNextTransition: false,
+    startResult: null,
+    reserveRunKeys: [],
+  };
+}
+
+async function build(w: World, startFailures = 3) {
+  const log = (s: string) => w.calls.push(s);
+  const ledger = {
+    get: async ({ id }: { id: string }) => w.tasks.get(id) ?? null,
+    find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
+    transition: async (req: { commandId: string; event: string; taskId: string }) => {
+      log(`transition ${req.event} ${req.commandId}`);
+      if (w.failNextTransition) {
+        w.failNextTransition = false;
+        throw new Error('simulated crash');
+      }
+      const t = w.tasks.get(req.taskId) as TaskView;
+      const next = { ...t, rev: t.rev + 1, state: req.event === 'run-start' ? 'running' : req.event === 'run-end:result' ? 'done' : t.state } as TaskView;
+      if (req.event === 'run-start') (next as { runId: string | null }).runId = w.runs.find((r) => r.taskId === t.id)?.id ?? null;
+      w.tasks.set(t.id, next);
+      return { ok: true, state: next.state, rev: next.rev, rule: 'x', replayed: false };
+    },
+  };
+  const sessions = {
+    active: async () => w.runs.filter((r) => ['reserved', 'launching', 'running'].includes(r.status)),
+    byTask: async ({ taskId }: { taskId: string }) => w.runs.filter((r) => r.taskId === taskId),
+    get: async ({ runId }: { runId: string }) => w.runs.find((r) => r.id === runId) ?? null,
+    refresh: async ({ runId }: { runId: string }) => ({ run: w.runs.find((r) => r.id === runId) ?? null }),
+    start: async (req: { commandId: string; runId: string }) => {
+      log(`start ${req.commandId}`);
+      const res = w.startResult ?? { ok: true, reason: null, run: run({ id: req.runId }) };
+      w.runs = w.runs.map((r) => (r.id === req.runId ? res.run : r));
+      return res;
+    },
+    cancel: async (req: { commandId: string; runId: string }) => {
+      log(`cancel ${req.commandId}`);
+      return { run: null };
+    },
+    reserveRun: async (req: { runKey: string; taskId: string; taskRev: number; attempt: number }) => {
+      log(`reserveRun ${req.runKey}`);
+      w.reserveRunKeys.push(req.runKey);
+      const r = run({ id: `new-${w.reserveRunKeys.length}`, runKey: req.runKey, status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, taskRev: req.taskRev, attempt: req.attempt });
+      w.runs.push(r);
+      return { run: r, created: true };
+    },
+  };
+  const tokens = {
+    record: async (req: { commandId: string }) => {
+      log(`record ${req.commandId}`);
+      return { ok: true, recorded: true };
+    },
+    reserve: async () => ({ allow: true, reservationId: 'res', account: null, reasonCode: 'ok' }),
+    release: async (req: { commandId: string }) => {
+      log(`release ${req.commandId}`);
+      return { ok: true };
+    },
+  };
+  const d = await createDispatcher({
+    storage,
+    ledger: ledger as never,
+    sessions: sessions as never,
+    tokens: tokens as never,
+    providers: () => [{ id: 'fake', capabilities: { structuredOutput: 'none' } }] as never,
+    profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } },
+    workDir: '/work',
+    maxStartFailures: startFailures,
+  });
+  return d;
+}
+
+describe('dispatcher saga recovery', () => {
+  it('S2: records usage before applying, and resends it with the same command id after an interrupted apply', async () => {
+    const w = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [ended()] });
+    const d = await build(w);
+    w.failNextTransition = true;
+    await expect(d.tick()).rejects.toThrow('simulated crash');
+    // The crash happened after the usage was sent, and before the result reached the ledger.
+    expect(w.calls).toEqual(['record usage:r1', 'transition run-end:result apply:r1']);
+
+    w.calls.length = 0;
+    await d.tick();
+    expect(w.calls.slice(0, 2)).toEqual(['record usage:r1', 'transition run-end:result apply:r1']);
+    expect(w.tasks.get('t1')?.state).toBe('done');
+  });
+
+  it('S1+S2: a run that ended before V4 was recorded is repaired, billed and applied in that order', async () => {
+    const w = world({ tasks: [task({ state: 'ready', rev: 1 })], runs: [ended()] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls.slice(0, 3)).toEqual(['record usage:r1', 'transition run-start v4:t1:1:0', 'transition run-end:result apply:r1']);
+    expect(w.tasks.get('t1')?.state).toBe('done');
+  });
+
+  it('S1: carries on with a reserved run instead of cancelling it', async () => {
+    const reserved = run({ status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null });
+    const w = world({ tasks: [task()], runs: [reserved] });
+    w.startResult = { ok: true, reason: null, run: run({ status: 'running' }) };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls).toContain('start start:t1:1:0');
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    // ...and then finishes the interrupted step 5.
+    expect(w.calls).toContain('transition run-start v4:t1:1:0');
+  });
+
+  it('S1: repairs a missing V4 for a run that already has a receipt, and records that it re-attached', async () => {
+    const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls).toEqual(['transition run-start v4:t1:1:0']);
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 });
+    expect(out.map((e) => e.name)).toContain('dispatcher.run.reattached');
+  });
+
+  it('uses a new run key for each start attempt of the same task revision, counted from stored runs', async () => {
+    const lost = (i: number) => run({ id: `old${i}`, runKey: `t1:1:${i}`, status: 'lost', pid: null, childPid: null, bornAt: null, childBornAt: null });
+    const w = world({ tasks: [task()], runs: [lost(0)] });
+    w.startResult = { ok: false, reason: 'no such program', run: run({ status: 'lost', pid: null }) };
+    const d = await build(w, 3);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['t1:1:1']);
+    // Second failure: still not held. Third failure (counted from stored runs): held.
+    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(false);
+    w.runs = [lost(0), lost(1)];
+    w.calls.length = 0;
+    await d.tick();
+    expect(w.reserveRunKeys.at(-1)).toBe('t1:1:2');
+    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(true);
+  });
+});

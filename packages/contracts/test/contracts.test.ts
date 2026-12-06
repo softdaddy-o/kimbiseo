@@ -43,6 +43,8 @@ describe('process helpers', () => {
     expect(pidExists(process.pid)).toBe(true);
     expect(await processState(process.pid, await selfBornAt())).toBe('alive');
     expect(await processState(2 ** 22 - 3, null)).toBe('dead');
+    // Without a recorded start time a live pid is not verified: unknown, never alive and never dead.
+    expect(await processState(process.pid, null)).toBe('unknown');
   });
 
   it('treats a pid with a different start time as a different process', async () => {

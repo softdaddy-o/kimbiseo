@@ -98,6 +98,9 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       if (manifest.slot === 'provider') {
         const plugin = { manifest, create: mod.create } as ProviderPlugin;
         const provider = await plugin.create(ctxFor(entry));
+        if (JSON.stringify(provider.capabilities) !== JSON.stringify(manifest.capabilities)) {
+          throw new Error('provider capabilities differ from its manifest');
+        }
         if (providers.has(entry.id) || storagePlugins.has(entry.id)) throw new Error(`duplicate plugin id ${entry.id}`);
         providers.set(entry.id, { ...provider, id: entry.id });
       } else {

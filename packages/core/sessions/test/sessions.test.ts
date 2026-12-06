@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { killTree, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
+import { findNodeProcessesByCommandLine, killTree, nullLogger, pidExists, sleep, systemClock } from '@kimbiseo/contracts';
 import {
   createFakeProvider,
   client,
@@ -168,6 +168,88 @@ describe('sessions', () => {
     expect(cancelled?.status).toBe('cancelled');
     await sleep(300);
     expect((await sessions.refresh({ runId: run.id })).run?.status).toBe('cancelled');
+  });
+
+  it('records start times from evidence and never makes one up', async () => {
+    const run = await reserve('[sleep=20000]');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const receipt = JSON.parse(readFileSync(join(run.runDir, 'receipt.json'), 'utf8')) as { wrapperBornAt: string; childBornAt: string };
+    expect(Number.isFinite(Date.parse(receipt.wrapperBornAt))).toBe(true);
+    expect(Number.isFinite(Date.parse(receipt.childBornAt))).toBe(true);
+    expect(started.run.bornAt).not.toBeNull();
+    expect(started.run.childBornAt).not.toBeNull();
+    // Both readings describe a process that started a moment ago, not "whenever we looked".
+    expect(Math.abs(Date.parse(started.run.bornAt as string) - Date.parse(receipt.wrapperBornAt))).toBeLessThan(10_000);
+    await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'done' });
+  });
+
+  /** Test helper: change recorded fields of a run, as if an earlier process had stored them. */
+  async function patchRun(runId: string, patch: Record<string, unknown>, status = 'running') {
+    await storage.namespace('sessions').transaction((tx) => tx.update('runs', runId, patch, { status }));
+  }
+
+  it('does not call a live run lost when its start time is unknown, and does not kill on that evidence', async () => {
+    const run = await reserve('[sleep=20000]');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const wrapperPid = started.run.pid as number;
+    await patchRun(run.id, { bornAt: null, childBornAt: null });
+    expect((await sessions.refresh({ runId: run.id })).run?.status).toBe('running');
+    // Cancel cannot verify the pid, so it must not kill it. The cancel marker stops the wrapper by itself.
+    const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test' });
+    expect(cancelled?.status).toBe('cancelled');
+    expect(pidExists(wrapperPid)).toBe(true);
+    const end = Date.now() + 20_000;
+    while (pidExists(wrapperPid) && Date.now() < end) await sleep(100);
+    expect(pidExists(wrapperPid)).toBe(false);
+  });
+
+  it('does not kill a process whose pid now has a different start time', async () => {
+    const run = await reserve('[sleep=20000]');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const realWrapper = started.run.pid as number;
+    // An unrelated process that now carries the pid the row remembers.
+    const stranger = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { windowsHide: true, stdio: 'ignore' });
+    const strangerPid = stranger.pid as number;
+    try {
+      const wrong = new Date(Date.now() - 3_600_000).toISOString();
+      await patchRun(run.id, { pid: strangerPid, childPid: strangerPid, bornAt: wrong, childBornAt: wrong });
+      const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test' });
+      expect(cancelled?.status).toBe('cancelled');
+      await sleep(500);
+      expect(pidExists(strangerPid)).toBe(true);
+    } finally {
+      killTree(strangerPid); // test cleanup, by pid
+      killTree(realWrapper);
+    }
+  });
+
+  it('stops a wrapper that is still starting when its run is cancelled before any receipt was recorded', async () => {
+    const run = await reserve('[sleep=20000]');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    const wrapperPid = started.run.pid as number;
+    const childPid = started.run.childPid as number;
+    // Put the row back into the state of a run whose receipt was never seen.
+    await patchRun(run.id, { status: 'launching', pid: null, childPid: null, bornAt: null, childBornAt: null });
+    const { run: cancelled } = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'no-receipt' });
+    expect(cancelled?.status).toBe('cancelled');
+    const end = Date.now() + 20_000;
+    while ((pidExists(wrapperPid) || pidExists(childPid)) && Date.now() < end) await sleep(100);
+    expect(pidExists(wrapperPid)).toBe(false);
+    expect(pidExists(childPid)).toBe(false);
+    expect(await findNodeProcessesByCommandLine(run.id)).toEqual([]);
+  });
+
+  it('keeps pid and start times when a run finished before its receipt was ever recorded', async () => {
+    const run = await reserve('[sleep=200]');
+    await sessions.start({ commandId: 's', runId: run.id });
+    const exitFile = join(run.runDir, 'exit.json');
+    const end = Date.now() + 20_000;
+    while (!existsSync(exitFile) && Date.now() < end) await sleep(50);
+    await patchRun(run.id, { status: 'launching', pid: null, childPid: null, bornAt: null, childBornAt: null });
+    const { run: fresh } = await sessions.refresh({ runId: run.id });
+    expect(fresh?.status).toBe('ended');
+    expect(fresh?.pid).toBeGreaterThan(0);
+    expect(fresh?.bornAt).not.toBeNull();
   });
 
   it('marks the run lost when the executable does not exist', async () => {

@@ -60,16 +60,36 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const say = opts.onProgress ?? (() => {});
   await opts.storage.define(dispatcherSchema);
   const outbox = createOutbox(opts.storage, clock);
-  const startFailures = new Map<string, number>();
+  /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
+  const startedHere = new Set<string>();
+  const reattached = new Set<string>();
 
   const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
 
   // ---- S2: apply a finished run to the ledger, tokens (idempotent by command id) ----------------------
 
+  /** S2 step 3. Idempotent by command id, so it is safe to send again after any interruption. */
+  async function recordUsage(run: RunView, taskId: string): Promise<void> {
+    if (run.status !== 'ended') return;
+    await tokens.record({
+      commandId: `usage:${run.id}`,
+      runId: run.id,
+      taskId,
+      reservationId: run.reservationId,
+      provider: run.provider,
+      model: run.model,
+      account: run.account ?? 'default',
+      usage: run.usage ? { input: run.usage.input, cachedInput: run.usage.cachedInput, output: run.usage.output, ...(run.usage.costUsd !== undefined ? { costUsd: run.usage.costUsd } : {}) } : null,
+    });
+  }
+
   async function applyRun(run: RunView): Promise<boolean> {
     if (!run.taskId) return false;
     let task = await ledger.get({ id: run.taskId });
     if (!task) return false;
+
+    // Usage first, whatever state the task is in: an interrupted earlier apply never leaves a run unbilled.
+    await recordUsage(run, task.id);
 
     // S1 was interrupted before the V4 transition: the run exists and has a receipt (or even a result).
     if (task.state === 'ready' && task.rev === run.taskRev && run.pid !== null) {
@@ -129,19 +149,6 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       });
     }
 
-    // Usage is recorded for every finished run that reported it (S2 step 3).
-    if (run.status === 'ended') {
-      await tokens.record({
-        commandId: `usage:${run.id}`,
-        runId: run.id,
-        taskId: task.id,
-        reservationId: run.reservationId,
-        provider: run.provider,
-        model: run.model,
-        account: run.account ?? 'default',
-        usage: run.usage ? { input: run.usage.input, cachedInput: run.usage.cachedInput, output: run.usage.output, ...(run.usage.costUsd !== undefined ? { costUsd: run.usage.costUsd } : {}) } : null,
-      });
-    }
     await trace({
       kind: res.ok ? 'action' : 'failure',
       name: 'dispatcher.run.applied',
@@ -158,37 +165,53 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   // ---- settle everything that is in flight ---------------------------------------------------------------
 
+  /** S1 step 5 repair: the run has a receipt but the task never left `ready`. Idempotent by command id. */
+  async function repairV4(run: RunView): Promise<void> {
+    const task = run.taskId ? await ledger.get({ id: run.taskId }) : null;
+    if (task && task.state === 'ready' && task.rev === run.taskRev && run.pid !== null) {
+      await ledger.transition({
+        commandId: `v4:${run.runKey}`,
+        taskId: task.id,
+        event: 'run-start',
+        rev: task.rev,
+        actor: ACTOR,
+        evidence: { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
+      });
+    }
+  }
+
   async function settle(): Promise<number> {
     let applied = 0;
     const active = await sessions.active({});
     for (const run of active) {
-      const { run: fresh } = await sessions.refresh({ runId: run.id });
+      let { run: fresh } = await sessions.refresh({ runId: run.id });
       if (!fresh) continue;
+
       if (fresh.status === 'reserved') {
-        const age = clock.now().getTime() - Date.parse(fresh.reservedAt);
-        if (age > 60_000) {
-          await sessions.cancel({ commandId: `cancel-stale:${fresh.id}`, runId: fresh.id, reason: 'stale-reservation' });
-        }
-        continue;
-      }
-      if (TERMINAL.includes(fresh.status) || fresh.status === 'running') {
-        // `running` with a ready task means V4 was interrupted: repair it. Otherwise nothing to do yet.
-        if (fresh.status === 'running') {
-          const task = fresh.taskId ? await ledger.get({ id: fresh.taskId }) : null;
-          if (task && task.state === 'ready' && task.rev === fresh.taskRev) {
-            await ledger.transition({
-              commandId: `v4:${fresh.runKey}`,
-              taskId: task.id,
-              event: 'run-start',
-              rev: task.rev,
-              actor: ACTOR,
-              evidence: { runId: fresh.id, pid: fresh.pid, bornAt: fresh.bornAt, repaired: true },
-            });
-          }
+        // S1 stopped after the run was reserved: carry on from there instead of cancelling (start is idempotent).
+        await trace({ kind: 'action', name: 'dispatcher.run.resumed', taskId: fresh.taskId, runId: fresh.id, reason: 'reserved-run-found', inputs: {}, outcome: 'resuming' });
+        const started = await sessions.start({ commandId: `start:${fresh.runKey}`, runId: fresh.id });
+        fresh = started.run;
+        startedHere.add(fresh.id);
+        if (!started.ok && fresh.status !== 'ended') {
+          if (fresh.reservationId) await tokens.release({ commandId: `release:${fresh.id}`, reservationId: fresh.reservationId });
+          if (fresh.status === 'launching' || fresh.status === 'running') await sessions.cancel({ commandId: `cancel:${fresh.id}`, runId: fresh.id, reason: 'start-failed' });
           continue;
         }
-        if (await applyRun(fresh)) applied++;
       }
+
+      if (fresh.status === 'running') {
+        // Running with a ready task means V4 was interrupted: repair it. A run this process did not start
+        // is a re-attach to a wrapper that survived a restart.
+        if (!startedHere.has(fresh.id) && !reattached.has(fresh.id)) {
+          reattached.add(fresh.id);
+          await trace({ kind: 'action', name: 'dispatcher.run.reattached', taskId: fresh.taskId, runId: fresh.id, reason: 'live-wrapper', inputs: { pid: fresh.pid }, outcome: 'running' });
+          say(`re-attached to run ${fresh.id}`);
+        }
+        await repairV4(fresh);
+        continue;
+      }
+      if (TERMINAL.includes(fresh.status) && (await applyRun(fresh))) applied++;
     }
     // A task can be `running` while its run is already terminal (apply interrupted), or have no run at all.
     for (const task of await ledger.find({ states: ['running'], limit: 100 })) {
@@ -252,7 +275,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       }
 
       const attempt = runs.length + 1;
-      const runKey = `${task.id}:${task.rev}:0`;
+      // One key per start attempt of this task revision, counted from the stored runs (never from memory).
+      const sameRev = runs.filter((r) => r.taskRev === task.rev);
+      const runKey = `${task.id}:${task.rev}:${sameRev.length}`;
+      const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled')).length;
       let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
       for (const provider of providers) {
         const r = await tokens.reserve({
@@ -311,8 +337,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const sRun = started.run;
 
       if (!started.ok && sRun.status !== 'ended') {
-        const n = (startFailures.get(task.id) ?? 0) + 1;
-        startFailures.set(task.id, n);
+        const n = neverStarted + 1;
         await trace({ kind: 'failure', name: 'dispatcher.run.start_failed', taskId: task.id, runId: run.id, reason: started.reason ?? 'start-failed', inputs: { failures: n }, outcome: 'failed' });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
         if (sRun.status === 'launching' || sRun.status === 'running') await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
@@ -343,7 +368,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         stalled = `task changed while starting (${v4.reason})`;
         continue;
       }
-      startFailures.delete(task.id);
+      startedHere.add(run.id);
       return { started: true, stalled: null, applied };
     }
     return { started: false, stalled, applied };

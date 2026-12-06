@@ -4,8 +4,11 @@ import { execFile, spawnSync } from 'node:child_process';
 import { basename } from 'node:path';
 
 const IS_WIN = process.platform === 'win32';
-/** Two start-time readings of the same process may differ by this much (different clocks/resolution). */
-export const START_TOLERANCE_MS = 3000;
+/**
+ * Two start-time readings of the same process may differ by this much (OS reading versus the process's own
+ * estimate, loaded machine). A recycled pid starts long after the original process did, so this stays safe.
+ */
+export const START_TOLERANCE_MS = 10_000;
 
 function run(file: string, args: string[], timeoutMs = 15000): Promise<{ ok: boolean; stdout: string }> {
   return new Promise((resolve) => {
@@ -49,11 +52,12 @@ export type ProcessState = 'alive' | 'dead' | 'unknown';
 /**
  * Is the process (pid, bornAt) still the same live process?
  * `dead` is positive evidence (no such pid, or the pid now belongs to a different process).
- * `unknown` means the evidence is missing; callers must not treat it as dead.
+ * `unknown` means the evidence is missing (start time not recorded or not readable); callers must not treat
+ * it as dead and must not kill on it.
  */
 export async function processState(pid: number, bornAtMs: number | null): Promise<ProcessState> {
   if (!pidExists(pid)) return 'dead';
-  if (bornAtMs === null) return 'alive';
+  if (bornAtMs === null) return 'unknown';
   const started = await processStartTime(pid);
   if (started === null) return pidExists(pid) ? 'unknown' : 'dead';
   return Math.abs(started - bornAtMs) <= START_TOLERANCE_MS ? 'alive' : 'dead';

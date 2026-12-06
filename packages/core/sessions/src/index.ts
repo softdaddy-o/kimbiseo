@@ -55,6 +55,7 @@ export const sessionsSchema: CollectionSchema[] = [
       pid: { type: 'int', nullable: true },
       childPid: { type: 'int', nullable: true },
       bornAt: { type: 'timestamp', nullable: true },
+      childBornAt: { type: 'timestamp', nullable: true },
       attempt: { type: 'int' },
       outcome: { type: 'string', nullable: true, enum: ['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy'] },
       result: { type: 'json', nullable: true },
@@ -150,22 +151,43 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     ...t,
   });
 
-  function readReceipt(runDir: string): { wrapperPid: number; childPid: number | null; startedAt: string } | null {
+  interface Receipt {
+    wrapperPid: number;
+    childPid: number | null;
+    /** The wrapper's own estimate of its start time. */
+    wrapperBornAt?: string | null;
+    childBornAt?: string | null;
+    startedAt?: string;
+  }
+
+  function readReceipt(runDir: string): Receipt | null {
     return readJson(join(runDir, 'receipt.json'));
   }
 
-  async function adoptReceipt(row: RunRow, receipt: { wrapperPid: number; childPid: number | null }, how: string): Promise<RunRow | null> {
-    const born = await processStartTime(receipt.wrapperPid);
+  const validIso = (v: string | null | undefined): string | null => (v && Number.isFinite(Date.parse(v)) ? iso(new Date(Date.parse(v))) : null);
+
+  /**
+   * Records the receipt on the run. Start times come from the OS when it answers, otherwise from the
+   * wrapper's own report, otherwise stay null (identity unknown). A start time is never made up.
+   */
+  async function adoptReceipt(row: RunRow, receipt: Receipt, how: string): Promise<RunRow | null> {
+    const osBorn = await processStartTime(receipt.wrapperPid);
+    const bornAt = osBorn !== null ? iso(new Date(osBorn)) : validIso(receipt.wrapperBornAt);
+    let childBornAt = validIso(receipt.childBornAt);
+    if (receipt.childPid) {
+      const childOs = await processStartTime(receipt.childPid);
+      if (childOs !== null) childBornAt = iso(new Date(childOs));
+    }
     const hb = heartbeatAt(row.runDir as string);
     return advance(
       row.id,
       ['launching', 'reserved'],
-      { status: 'running', pid: receipt.wrapperPid, childPid: receipt.childPid, bornAt: born !== null ? iso(new Date(born)) : iso(clock.now()), heartbeatAt: hb },
+      { status: 'running', pid: receipt.wrapperPid, childPid: receipt.childPid, bornAt, childBornAt, heartbeatAt: hb },
       traceFor(row, {
         kind: 'action',
         name: how === 'receipt' ? 'sessions.run.started' : 'sessions.run.adopted',
         reason: how,
-        inputs: { wrapperPid: receipt.wrapperPid, childPid: receipt.childPid, provider: row.provider, model: row.model },
+        inputs: { wrapperPid: receipt.wrapperPid, childPid: receipt.childPid, provider: row.provider, model: row.model, bornAtKnown: bornAt !== null },
         outcome: 'running',
       }),
     );
@@ -270,6 +292,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     );
   }
 
+  const verifiedAt = new Map<string, number>();
+  const IDENTITY_RECHECK_MS = 30_000;
+
   async function refreshRow(row: RunRow): Promise<RunRow> {
     if (!ACTIVE_RUN_STATUSES.includes(row.status)) return row;
     const runDir = row.runDir as string;
@@ -278,7 +303,16 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
 
     // 1. A finished run always wins: its exit file is the source of truth.
     const exit = readJson<ExitFile>(join(runDir, 'exit.json'));
-    if (exit) return (await finalize(row, exit)) ?? ((await getRow(row.id)) as RunRow);
+    if (exit) {
+      let cur = row;
+      if (row.status === 'launching') {
+        // The run finished before anybody recorded its receipt: record it first, so the run keeps the
+        // pid and start times that the ledger's start transition needs.
+        const receipt = readReceipt(runDir);
+        if (receipt) cur = (await adoptReceipt(row, receipt, 'receipt')) ?? ((await getRow(row.id)) as RunRow);
+      }
+      return (await finalize(cur, exit)) ?? ((await getRow(row.id)) as RunRow);
+    }
 
     // 2. Receipt: the wrapper is up.
     if (row.status === 'launching') {
@@ -290,15 +324,19 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const found = await findNodeProcessesByCommandLine(row.id as string);
       if (found === null) return row; // no evidence either way
       const mine = found[0];
-      if (mine) return (await adoptReceipt(row, { wrapperPid: mine.pid, childPid: null }, 'command-line')) ?? ((await getRow(row.id)) as RunRow);
+      if (mine) return (await adoptReceipt(row, { wrapperPid: mine.pid, childPid: null, wrapperBornAt: mine.startedAt === null ? null : new Date(mine.startedAt).toISOString() }, 'command-line')) ?? ((await getRow(row.id)) as RunRow);
       return (await markLost(row, 'no-receipt')) ?? ((await getRow(row.id)) as RunRow);
     }
 
     // 3. Running: is the wrapper still the same live process?
     const pid = row.pid as number;
     const born = row.bornAt ? Date.parse(row.bornAt as string) : null;
-    const state = await processState(pid, born);
+    // Reading a start time starts a hidden PowerShell on Windows, so a verified identity is trusted for a while.
+    const nowMs = Date.now();
+    const trusted = born !== null && pidExists(pid) && nowMs - (verifiedAt.get(row.id) ?? 0) < IDENTITY_RECHECK_MS;
+    const state = trusted ? 'alive' : await processState(pid, born);
     if (state === 'alive') {
+      if (!trusted) verifiedAt.set(row.id, nowMs);
       const hb = heartbeatAt(runDir);
       if (hb && hb !== row.heartbeatAt) {
         await storage.transaction((tx) => tx.update('runs', row.id, { heartbeatAt: hb }, { status: 'running' }));
@@ -311,15 +349,18 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const late = readJson<ExitFile>(join(runDir, 'exit.json'));
     if (late) return (await finalize(row, late)) ?? ((await getRow(row.id)) as RunRow);
 
+    // The wrapper is gone. A surviving child of this run is judged by its recorded identity (pid + start time).
     const childPid = row.childPid as number | null;
-    if (childPid && pidExists(childPid)) {
-      const childBorn = await processStartTime(childPid);
-      const wrapperBorn = born ?? 0;
-      const ours = childBorn !== null && childBorn >= wrapperBorn - 3000 && childBorn <= wrapperBorn + 120_000;
-      const ageMs = clock.now().getTime() - Date.parse(row.startedAt as string);
-      const timeoutMs = ((row.spec as { timeoutSec: number }).timeoutSec + 60) * 1000;
-      if (ours && ageMs < timeoutMs) return row; // child still working, wrapper gone: wait, do not guess
-      if (ours) killTree(childPid); // overdue orphan of our own run, ended by pid only
+    if (childPid) {
+      const childBorn = row.childBornAt ? Date.parse(row.childBornAt as string) : null;
+      const childState = await processState(childPid, childBorn);
+      if (childState === 'unknown') return row; // cannot tell whether it is ours: wait, do not guess
+      if (childState === 'alive') {
+        const ageMs = clock.now().getTime() - Date.parse(row.startedAt as string);
+        const timeoutMs = ((row.spec as { timeoutSec: number }).timeoutSec + 60) * 1000;
+        if (ageMs < timeoutMs) return row; // child still working, wrapper gone: wait, do not guess
+        killTree(childPid); // overdue orphan of our own run, identity verified, ended by pid only
+      }
     }
     return (await markLost(row, 'wrapper-gone')) ?? ((await getRow(row.id)) as RunRow);
   }
@@ -353,6 +394,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
             pid: null,
             childPid: null,
             bornAt: null,
+            childBornAt: null,
             attempt: req.attempt,
             outcome: null,
             result: null,
@@ -444,13 +486,29 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const row = await getRow(runId);
       if (!row) return { run: null };
       if (!ACTIVE_RUN_STATUSES.includes(row.status)) return { run: toView(row) };
+      const runDir = row.runDir as string;
+      // The marker makes a wrapper that is still starting (or whose pid we cannot verify) stop on its own.
+      try {
+        if (existsSync(runDir)) writeFileSync(join(runDir, 'cancel'), reason);
+      } catch {
+        // best effort: the pid checks below still apply
+      }
       const pid = row.pid as number | null;
       if (pid) {
+        // Only kill what is positively the recorded process (pid and start time agree).
         const born = row.bornAt ? Date.parse(row.bornAt as string) : null;
-        if ((await processState(pid, born)) === 'alive') killTree(pid);
+        const wrapperState = await processState(pid, born);
+        if (wrapperState === 'alive') killTree(pid);
+        else if (wrapperState === 'dead') {
+          const childPid = row.childPid as number | null;
+          const childBorn = row.childBornAt ? Date.parse(row.childBornAt as string) : null;
+          if (childPid && (await processState(childPid, childBorn)) === 'alive') killTree(childPid);
+        }
+      } else {
+        // No receipt yet: find the wrapper by its run id on the command line and end that tree by pid.
+        const found = await findNodeProcessesByCommandLine(runId);
+        for (const p of found ?? []) killTree(p.pid);
       }
-      const childPid = row.childPid as number | null;
-      if (childPid && pid && !pidExists(pid) && pidExists(childPid)) killTree(childPid);
       const cur = await advance(
         runId,
         ACTIVE_RUN_STATUSES,

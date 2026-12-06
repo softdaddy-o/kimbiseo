@@ -36,7 +36,9 @@ export const RunView = z.object({
   /** Pid of the supervising wrapper. */
   pid: z.number().int().nullable(),
   childPid: z.number().int().nullable(),
+  /** Start time of the wrapper as recorded from evidence; null when it could not be established. */
   bornAt: z.string().nullable(),
+  childBornAt: z.string().nullable(),
   attempt: z.number().int(),
   outcome: RunOutcomeKind.nullable(),
   /** Result object for `result` outcomes, failure object for `fail`/`invalid`/`lost`. */
