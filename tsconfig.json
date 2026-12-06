@@ -48,6 +48,9 @@
     },
     {
       "path": "./apps/cli"
+    },
+    {
+      "path": "./apps/kim-tools"
     }
   ]
 }

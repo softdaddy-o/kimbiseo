@@ -1,0 +1,35 @@
+{
+  "name": "@kimbiseo/kim-tools",
+  "version": "0.0.0",
+  "description": "Stand-alone command line tools: serve a module layout over stdin and stdout, run one module alone, check a layout",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "kim-tools": "./dist/bin.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "@kimbiseo/host": "*",
+    "@kimbiseo/registry": "*",
+    "@kimbiseo/storage-memory": "*",
+    "@kimbiseo/storage-pglite": "*",
+    "@kimbiseo/storage-remote": "*",
+    "@kimbiseo/transport-inproc": "*",
+    "@kimbiseo/transport-stdio": "*",
+    "commander": "15.1.0"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

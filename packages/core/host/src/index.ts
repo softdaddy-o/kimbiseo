@@ -30,6 +30,7 @@ const SAME_PROCESS_TRANSPORT = 'inproc';
 
 export * from './config.js';
 export * from './backup.js';
+export * from './topology.js';
 
 function makeLogger(file: string): { logger: Logger; flush: () => void } {
   mkdirSync(dirname(file), { recursive: true });
