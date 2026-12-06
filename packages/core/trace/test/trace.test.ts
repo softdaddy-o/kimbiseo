@@ -75,4 +75,23 @@ describe('trace', () => {
     expect(row.inputs.apiKey).toBe('[redacted]');
     expect(row.inputs.note).toBe('ok');
   });
+
+  it('prunes what is older than the retention limit and nothing newer, and repeating it is harmless', async () => {
+    const a = await moduleOutbox('alpha');
+    for (let i = 0; i < 5; i++) await a.outbox.recordAlone({ component: 'ledger', kind: 'action', name: 'ledger.transition.applied', actor: 'user', taskId: 'T' + i });
+    const trace = await createTrace({ storage: storage.namespace('trace'), sources: { alpha: a.source } });
+    const t = createInprocTransport({ validateResponses: true });
+    t.mount(traceContract, trace.handlers);
+    const c = client(traceContract, t);
+    await trace.pull();
+    const all = await c.query({});
+    expect(all).toHaveLength(5);
+    // the test clock ticks one second per event
+    const limit = all[3]!.at;
+    expect(await c.prune({ olderThan: limit })).toEqual({ removed: 3 });
+    expect((await c.query({})).map((e) => e.taskId)).toEqual(['T3', 'T4']);
+    expect(await c.prune({ olderThan: limit })).toEqual({ removed: 0 });
+    // a pulled event is not pulled again after it was pruned
+    expect(await trace.pull()).toBe(0);
+  });
 });

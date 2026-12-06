@@ -95,6 +95,19 @@ export async function createTrace(opts: TraceOptions): Promise<{
     async pull() {
       return { pulled: await pull() };
     },
+    async prune({ olderThan }) {
+      // The log is in time order, so what is older than the limit is a leading run of rows.
+      let last = 0;
+      for (let after = 0; ; ) {
+        const rows = await storage.transaction((tx) => tx.read('trace', after, 500));
+        if (rows.length === 0) break;
+        const old = rows.filter((r) => String(r.at) < olderThan);
+        if (old.length) last = Number(old[old.length - 1]!.seq);
+        if (old.length < rows.length) break;
+        after = Number(rows[rows.length - 1]!.seq);
+      }
+      return { removed: last > 0 ? await storage.transaction((tx) => tx.trim('trace', last)) : 0 };
+    },
     async query({ taskId, runId, component, kind, limit }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
