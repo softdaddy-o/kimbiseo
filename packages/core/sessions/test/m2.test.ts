@@ -136,6 +136,16 @@ describe('structured results: one re-request for a validated provider', () => {
     expect(doc.structured).toEqual({ ok: true });
   });
 
+  it('a forbidden model used in the first pass still ends the run as policy, with no second pass', async () => {
+    const run = await reserve('[badjson][model=forbidden-pro] give me json', { provider: 'gm', model: 'fake-model', spec: { schema, guards: { ...emptyGuards, allowModels: ['fake-model'] } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('policy');
+    expect(ended.modelsUsed).toContain('forbidden-pro');
+    expect(await named('sessions.run.revalidated')).toHaveLength(0);
+    expect(await named('sessions.run.policy')).toHaveLength(1);
+  });
+
   it('asks only once: a second bad answer ends the run as invalid, never a third pass', async () => {
     const run = await reserve('[answer=still not json] give me json', { provider: 'cx', model: 'default', spec: { schema } });
     await sessions.start({ commandId: 's', runId: run.id });

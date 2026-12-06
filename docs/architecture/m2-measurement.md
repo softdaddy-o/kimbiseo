@@ -6,7 +6,7 @@ Measured on the development machine (Windows 11) with the real command line tool
 
 | Provider | Result | Notes |
 |---|---|---|
-| Claude (default `worker-small` profile) | done, answer "pong", 21976 input tokens | Stream carried `hook_started` events, the init event listed tools and MCP servers, so the `loaded` field is filled from real output. |
+| Claude (default `worker-small` profile) | done, answer "pong", 21976 input tokens (one run) | Stream carried `hook_started` events, the init event listed tools and MCP servers, so the `loaded` field is filled from real output. |
 | Codex | unmeasured | The service answered 429 on every reconnect until the 150 s run timeout. Only `thread.started`, `turn.started` and an `error` event were seen. The dialect parser is covered by fixtures built from those events plus the documented `turn.completed` shape. |
 | Gemini | unmeasured | The account is not eligible for this client (`IneligibleTierError`). The command that was built (`-o stream-json --skip-trust --approval-mode plan -m flash -e none --allowed-mcp-server-names none`) was accepted up to that point, so the profile reached the real command line. Stderr is now classified as `auth`. |
 
@@ -30,7 +30,9 @@ What the three CLIs offer for guards today, as seen in M2:
 | Provider | Hooks | Tool allow/deny | Model allow list | Start context control |
 |---|---|---|---|---|
 | Claude | yes, from settings; skipped by `--bare` | flags for allowed and disallowed tools | checked by us before and after the run | tools, MCP, skills, system append, settings sources, bare |
-| Codex | no per-run hook flag found | sandbox mode only (read-only or workspace write) | checked after the run only | home folder and sandbox mode; the lean home is an option, off by default |
-| Gemini | no hooks | approval mode only (`plan`, `auto_edit`) | checked after the run only | extensions, MCP server names, skills |
+| Codex | no per-run hook flag found | sandbox mode only (read-only or workspace write) | not enforced: the plugin refuses an allow list and reports no models | home folder and sandbox mode; the lean home is an option, off by default |
+| Gemini | command hooks exist in the CLI, not controlled per run by this plugin | approval mode only (`plan`, `auto_edit`) | checked before the run and after it | extensions, MCP server names, skills |
 
-Consequence for M5: only a provider whose manifest declares an `enforces` flag may be chosen for a profile that needs that guard; the registry contract tests refuse a plugin that builds a command without enforcing a guard it declared.
+Consequence for M5: only a provider whose manifest declares an `enforces` flag may be chosen for a profile that needs that guard; the registry contract tests check that a guard a plugin does not declare is refused. They do not yet check that a declared guard reaches the command.
+
+Limits: the "unmapped workspace reported once" record is kept in memory, so it is recorded again after a restart. Resume arguments for Codex and Gemini re-requests are checked only against fixtures, not the real CLIs.

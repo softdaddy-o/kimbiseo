@@ -102,6 +102,7 @@ export function buildCommand(spec: RunSpec, options: CodexOptions): { args: stri
   const sub = spec.resumeSessionId ? ['exec', 'resume', spec.resumeSessionId] : ['exec'];
   const args = [...sub, '--json', '--skip-git-repo-check', '--sandbox', readOnly ? 'read-only' : 'workspace-write'];
   if (spec.model && spec.model !== 'default') args.push('--model', spec.model);
+  if (spec.effort && !/^[A-Za-z0-9_-]+$/.test(spec.effort)) throw new Error(`effort ${spec.effort} is not a plain word`);
   if (spec.effort) args.push('-c', `model_reasoning_effort="${spec.effort}"`);
   if (spec.instructions === 'none') args.push('-c', 'project_doc_max_bytes=0');
   args.push('-');

@@ -183,8 +183,10 @@ export function policyViolation(spec: RunSpec, parsed: ParsedRun): string | null
   const g = spec.guards;
   const bad = parsed.modelsUsed.filter((m) => !modelAllowed(m, g.allowModels));
   if (g.allowModels.length && bad.length) return `a model outside the allowed list ran: ${bad.join(', ')}`;
-  if (g.hooks.length && parsed.loaded) {
-    const missing = g.hooks.filter((h) => !parsed.loaded!.hooks.some((l) => l === h || l.includes(h)));
+  if (g.hooks.length) {
+    // No report of what was loaded counts as a violation: the guard cannot be shown to have held.
+    const loaded = parsed.loaded?.hooks ?? [];
+    const missing = g.hooks.filter((h) => !loaded.some((l) => l === h || l.includes(h)));
     if (missing.length) return `guard hooks did not run: ${missing.join(', ')}`;
   }
   return null;
@@ -359,9 +361,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       structured = parsed.structured ?? (parsed.text ? extractJson(parsed.text) : undefined);
       schemaProblems = structured === undefined ? ['no JSON object found in the answer'] : validateAgainstSchema(structured, spec.schema);
       if (schemaProblems.length === 0) schemaProblems = null;
-      else if (!existsSync(revalidatedFile)) return rerequest(row, provider, spec, parsed, schemaProblems);
+      // A guard violation in the first pass ends the run as policy: a second pass must not hide it.
+      else if (!existsSync(revalidatedFile) && !policyViolation(spec, parsed)) return rerequest(row, provider, spec, parsed, schemaProblems);
     }
-    const firstPass = readJson<{ usage?: { input: number; cachedInput: number; output: number; costUsd?: number } }>(revalidatedFile);
+    const firstPass = readJson<{ usage?: { input: number; cachedInput: number; output: number; costUsd?: number }; modelsUsed?: string[] }>(revalidatedFile);
+    // The models of both passes count, so the stored list and the guard check cover the whole run.
+    if (parsed && firstPass?.modelsUsed?.length) parsed.modelsUsed = [...new Set([...firstPass.modelsUsed, ...parsed.modelsUsed])];
     const violation = parsed && !parseError ? policyViolation(spec, parsed) : null;
 
     let outcome: RunView['outcome'];
@@ -458,7 +463,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } catch {
       return markLost(row, 'rerequest-command-failed');
     }
-    writeFileSync(join(runDir, 'revalidated'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, problems, ...(first.usage ? { usage: first.usage } : {}) }));
+    writeFileSync(join(runDir, 'revalidated'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, problems, modelsUsed: first.modelsUsed, ...(first.usage ? { usage: first.usage } : {}) }));
     for (const [from, to] of [['stdout.jsonl', 'stdout.1.jsonl'], ['stderr.log', 'stderr.1.log'], ['exit.json', 'exit.1.json'], ['receipt.json', 'receipt.1.json']] as const) {
       try {
         renameSync(join(runDir, from), join(runDir, to));
