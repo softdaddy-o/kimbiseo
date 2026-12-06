@@ -301,8 +301,15 @@ export async function createTokens(opts: TokensOptions): Promise<{ handlers: Han
           return result;
         };
         const hold = async (account: string, ttlSec: number) => {
+          const body = { taskId: req.taskId, account, state: 'held', at, expiresAt: iso(new Date(now.getTime() + ttlSec * 1000)), ...base };
+          // The run key is unique: a command decided again after its reservation ended reuses that row instead of adding a second one.
+          const [old] = await tx.find('reservations', { where: { runKey: req.runKey }, limit: 1 });
+          if (old) {
+            await tx.update('reservations', old.id as string, body);
+            return old.id as string;
+          }
           const reservationId = ids();
-          await tx.insert('reservations', { id: reservationId, taskId: req.taskId, account, state: 'held', at, expiresAt: iso(new Date(now.getTime() + ttlSec * 1000)), ...base });
+          await tx.insert('reservations', { id: reservationId, ...body });
           return reservationId;
         };
 
