@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
@@ -96,6 +96,8 @@ export interface SessionsOptions {
   wrapperPath?: string;
   /** Opens workspace plugins for runs that name one. Without it a run that names a workspace cannot start. */
   workspaces?: WorkspaceLookup;
+  /** A running run with no new output for this long gets one `sessions.run.idle` event for that stretch. Default 10 minutes. */
+  idleAfterMs?: number;
 }
 
 interface RunRow extends Rec {
@@ -208,6 +210,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const ids = opts.ids ?? newId;
   const logger = opts.logger ?? nullLogger;
   const receiptTimeoutMs = opts.receiptTimeoutMs ?? 30_000;
+  const idleAfterMs = opts.idleAfterMs ?? 600_000;
   const wrapperPath = opts.wrapperPath ?? fileURLToPath(new URL('./wrapper.js', import.meta.url));
   await storage.define(sessionsSchema);
   await ensureSchema({ storage: storage, namespace: 'sessions', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.sessions!, appVersion: sessionsContractDef.version, now: () => clock.now() });
@@ -306,7 +309,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         kind: 'action',
         name: how === 'receipt' ? 'sessions.run.started' : 'sessions.run.adopted',
         reason: how,
-        inputs: { wrapperPid: receipt.wrapperPid, childPid: receipt.childPid, provider: row.provider, model: row.model, bornAtKnown: wrapper.bornAt !== null, identity: wrapper.result },
+        inputs: { wrapperPid: receipt.wrapperPid, childPid: receipt.childPid, provider: row.provider, model: row.model, profile: row.profile, reservedToStartMs: Math.max(0, clock.now().getTime() - Date.parse(row.reservedAt as string)), bornAtKnown: wrapper.bornAt !== null, identity: wrapper.result },
         outcome: 'running',
       }),
     );
@@ -447,6 +450,11 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         inputs: {
           exitCode: exit.code,
           timedOut: exit.timedOut,
+          // Time from the start to the end, the share of it without output, how the run ended, and the tokens it used.
+          wallMs: row.startedAt ? Math.max(0, Date.parse(exit.endedAt) - Date.parse(row.startedAt as string)) : null,
+          idleMs: idleTotal(row.id, Date.parse(exit.endedAt)),
+          exit: exit.timedOut ? 'timeout' : outcome === 'policy' ? 'policy' : outcome === 'result' ? 'result' : 'error',
+          tokens: usage ? usage.input + usage.output : null,
           usage,
           models: parsed?.modelsUsed ?? [],
           // The size of the start context is derived from the input of the run (the first turn for a single-call run); over budget never blocks.
@@ -498,12 +506,77 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     return relaunch;
   }
 
+  /** The class of a lost run, from the reason code: a process that disappeared, or a start that never got going. */
+  function lostClass(reason: string): string {
+    return reason === 'wrapper-gone' || reason === 'no-receipt' || reason === 'receipt-pid-reused' ? 'vanished' : 'start-failed';
+  }
+
+  // ---- idle stretches: no new output for a while (an in-memory watch; a restart starts a new stretch) --------------------------
+  const idleWatch = new Map<string, { outputAt: number; flagged: boolean; idleMs: number }>();
+
+  /** Sum of the idle stretches of a run up to `endMs`, including the one still open. */
+  function idleTotal(runId: string, endMs: number): number {
+    const w = idleWatch.get(runId);
+    idleWatch.delete(runId);
+    if (!w) return 0;
+    return w.idleMs + (w.flagged ? Math.max(0, endMs - w.outputAt) : 0);
+  }
+
+  function lastEventOf(file: string): string {
+    try {
+      const fd = openSync(file, 'r');
+      try {
+        const size = statSync(file).size;
+        const len = Math.min(size, 4096);
+        const buf = Buffer.alloc(len);
+        readSync(fd, buf, 0, len, size - len);
+        const lines = buf.toString('utf8').split(String.fromCharCode(10)).filter((l) => l.trim());
+        const last = lines[lines.length - 1];
+        const type = last ? (JSON.parse(last) as { type?: unknown }).type : null;
+        return typeof type === 'string' ? type : 'output';
+      } finally {
+        closeSync(fd);
+      }
+    } catch {
+      return 'output';
+    }
+  }
+
+  async function watchIdle(row: RunRow, runDir: string): Promise<void> {
+    const file = join(runDir, 'stdout.jsonl');
+    let at: number;
+    try {
+      at = statSync(file).mtimeMs;
+    } catch {
+      at = Date.parse((row.startedAt ?? row.reservedAt) as string);
+    }
+    const nowMs = clock.now().getTime();
+    const w = idleWatch.get(row.id) ?? { outputAt: at, flagged: false, idleMs: 0 };
+    idleWatch.set(row.id, w);
+    if (at > w.outputAt) {
+      if (w.flagged) w.idleMs += at - w.outputAt;
+      w.flagged = false;
+      w.outputAt = at;
+    }
+    if (!w.flagged && nowMs - w.outputAt >= idleAfterMs) {
+      w.flagged = true;
+      await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'decision', name: 'sessions.run.idle', reason: 'no-output', inputs: { sinceOutputMs: nowMs - w.outputAt, lastEvent: lastEventOf(file), idleAfterMs }, outcome: 'idle' })));
+    }
+  }
+
   async function markLost(row: RunRow, reason: string): Promise<RunRow | null> {
     const lost = await advance(
       row.id,
       ['reserved', 'launching', 'running'],
       { status: 'lost', outcome: null, endedAt: iso(clock.now()) },
-      traceFor(row, { kind: 'failure', name: 'sessions.run.lost', reason, inputs: { pid: row.pid ?? null, childPid: row.childPid ?? null }, outcome: 'lost' }),
+      traceFor(row, {
+        kind: 'failure',
+        name: 'sessions.run.lost',
+        reason,
+        inputs: { pid: row.pid ?? null, childPid: row.childPid ?? null, lastHeartbeatMs: row.heartbeatAt ? Math.max(0, clock.now().getTime() - Date.parse(row.heartbeatAt as string)) : null },
+        outcome: 'lost',
+        error: { class: lostClass(reason), message: reason },
+      }),
     );
     if (lost) await closeWorkspace(row, 'fail');
     return lost;
@@ -564,13 +637,18 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const state = trusted ? 'alive' : await processState(pid, born);
     if (state === 'alive') {
       if (!trusted) verifiedAt.set(row.id, nowMs);
+      await watchIdle(row, runDir);
       const hb = heartbeatAt(runDir);
       if (hb && hb !== row.heartbeatAt) {
         await storage.transaction((tx) => tx.update('runs', row.id, { heartbeatAt: hb }, { status: 'running' }));
       }
       return row;
     }
-    if (state === 'unknown') return row;
+    if (state === 'unknown') {
+      // The process cannot be judged, but it has not been shown gone: a silent run is still reported.
+      await watchIdle(row, runDir);
+      return row;
+    }
 
     // The wrapper is gone. The exit file may have been written an instant ago.
     const late = readJson<ExitFile>(join(runDir, 'exit.json'));

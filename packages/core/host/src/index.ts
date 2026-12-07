@@ -27,6 +27,8 @@ import { createTokens, defaultPrices, overlayPrices } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
 import { createTrace } from '@kimbiseo/trace';
 import { createTracker } from '@kimbiseo/tracker';
+import { createOutbox, traceOutboxSchema } from '@kimbiseo/contracts';
+import type { TraceInput } from '@kimbiseo/contracts';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
 import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
@@ -42,6 +44,7 @@ export * from './plugins.js';
 export { makeLogger } from './logger.js';
 export * from './topology.js';
 export * from './server-file.js';
+export * from './server-events.js';
 export { appVersion } from './app-version.js';
 
 export interface HostOptions {
@@ -83,6 +86,8 @@ export interface Host {
   flushTrace(): Promise<void>;
   /** Writes the open window of round measurements, then pulls the trace outboxes (a clean stop calls this). */
   flushRounds(): Promise<void>;
+  /** Writes an event of the `server` component (it reaches the trace log at the next pull). Never throws. */
+  recordServerEvent(event: Pick<TraceInput, 'kind' | 'name' | 'reason' | 'inputs' | 'outcome' | 'durationMs'>): Promise<void>;
   /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
   backup(opts?: BackupOptions): Promise<BackupResult>;
   close(): Promise<void>;
@@ -180,7 +185,15 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     transport.mount(dispatcherContract, dispatcher.handlers);
     const dispatcherC = client(dispatcherContract, transport);
 
+    // The server's own events: it is not a contract module, so its outbox is read directly.
+    await scoped('server').define([traceOutboxSchema]);
+    const serverOutbox = createOutbox(scoped('server'), clock);
+    const serverSource: OutboxSource = {
+      traceOutbox: async (req) => (await serverOutbox.read(req.afterSeq, req.limit)) as Array<Record<string, unknown> & { outboxSeq: number }>,
+      traceAck: async (req) => serverOutbox.ack(req.uptoSeq),
+    };
     const sources: Record<string, OutboxSource> = {
+      server: serverSource,
       ledger: ledgerC as unknown as OutboxSource,
       tokens: tokensC as unknown as OutboxSource,
       sessions: sessionsC as unknown as OutboxSource,
@@ -213,6 +226,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         await dispatcher.flushRoundWindow();
         await trace.pull();
       },
+      recordServerEvent: (e) => serverOutbox.recordAlone({ component: 'server', actor: 'server', ...e }),
       backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),
       close: () => storage.close(),
     };
