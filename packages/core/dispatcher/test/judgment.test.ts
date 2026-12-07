@@ -357,6 +357,25 @@ describe('J1 reads the recent conversation of the author', () => {
     expect(asked).toHaveLength(before);
   });
 
+  it('over the start budget, the oldest exchanges leave first until the prompt fits; nothing else is cut, and a prompt that cannot fit still goes', async () => {
+    const recent = Array.from({ length: 12 }, (_, i) => ex(i, { text: `sentence ${i} ${'w'.repeat(400)}` }));
+    const run = async (startBudget: number) => {
+      const p = provider([{ summary: 's', actions: [] }]);
+      await runJudgment({ ...deps(await engine(), p), profile: { ...profile, startBudget } }, withRecent('do that', recent), ofFacts());
+      return p.specs[0]!.prompt;
+    };
+    const full = await run(100_000);
+    expect(full).toContain('sentence 0 ');
+    const tokens = estimateTokens(full);
+    const tight = await run(tokens - 300);
+    expect(estimateTokens(tight)).toBeLessThanOrEqual(tokens - 300);
+    expect(tight).not.toContain('sentence 0 ');
+    expect(tight).toContain('sentence 11 ');
+    const none = await run(10);
+    expect(none).not.toContain('sentence 11 ');
+    expect(none).toContain('do that');
+  });
+
   it('a conversation in a script with one token per character (Hangul syllables, written by code point) with 30 projects, 60 open tasks, 5 entries and a full window is within the 16K start budget', async () => {
     // Text of the length of ordinary Korean sentences, made of Hangul syllables from their code points, so the source holds no such text.
     const ko = (n: number, seed: number): string => Array.from({ length: n }, (_, i) => (i % 6 === 5 ? ' ' : String.fromCodePoint(0xac00 + ((i * 37 + seed * 101) % 11000)))).join('');

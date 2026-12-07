@@ -221,7 +221,15 @@ export async function runJudgment(deps: RunJudgmentDeps, input: JudgmentInput, f
   let lastProblem = '';
   for (let tries = 1; tries <= maxTries; tries++) {
     const asked: JudgmentInput = tries === 1 ? input : { ...input, bundle: { ...input.bundle, context: { ...input.bundle.context, previousReplyProblems: lastProblem } } };
-    const c = await consultJudgment(deps.engine, asked, { timeoutMs: deps.prepareTimeoutMs ?? 30_000 });
+    let c = await consultJudgment(deps.engine, asked, { timeoutMs: deps.prepareTimeoutMs ?? 30_000 });
+    // The one size rule: when the prompt is over the start budget, the oldest exchanges of `recent` go first until it fits.
+    // Nothing else is cut; with no exchange left the prompt goes as it is.
+    const budget = deps.profile.startBudget;
+    let recent = Array.isArray(asked.bundle.context.recent) ? (asked.bundle.context.recent as unknown[]) : [];
+    while (budget !== undefined && c.ok && c.prepared.kind === 'run' && estimateTokens(c.prepared.runSpec.prompt) > budget && recent.length > 0) {
+      recent = recent.slice(1);
+      c = await consultJudgment(deps.engine, { ...asked, bundle: { ...asked.bundle, context: { ...asked.bundle.context, recent } } }, { timeoutMs: deps.prepareTimeoutMs ?? 30_000 });
+    }
     if (!c.ok) return { ok: false, reason: c.reason, detail: c.detail, tries };
     let candidate: unknown;
     if (c.prepared.kind === 'run') {
