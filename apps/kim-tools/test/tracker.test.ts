@@ -34,6 +34,8 @@ interface H {
   world: World;
   clock: ReturnType<typeof fixedClock>;
   sync(): Promise<ReturnType<ContractClient<typeof trackerContract>['sync']> extends Promise<infer R> ? R : never>;
+  /** What the coordinator's S5 row does: sends `assign` again for every unfinished intent row, with the row's own command id. */
+  recover(): Promise<void>;
   statusWrites(): number;
   cid(): string;
   trace(): Promise<string[]>;
@@ -84,6 +86,9 @@ async function boot(o: { database?: boolean; lookup?: (base: TrackerLookup) => T
     world,
     clock,
     sync: () => tc.sync({}),
+    recover: async () => {
+      for (const a of await tc.assignments({ state: 'assigning' })) await tc.assign({ commandId: a.commandId, tracker: a.tracker, externalId: a.externalId, via: a.via });
+    },
     statusWrites: () => world.writes.filter((w) => w.op === 'status').length,
     cid: () => `cmd-${++n}`,
     trace: async () => (await tc.traceOutbox({ afterSeq: 0, limit: 1000 })).map((r) => `${r.name}:${r.reason ?? ''}`),
@@ -224,9 +229,33 @@ describe('chat assignment (S5)', () => {
     expect(await h.ledger.find({ limit: 10 })).toEqual([]);
   });
 
+  it('lists the loaded tracker plugins with their declared capabilities', async () => {
+    const h = await boot();
+    expect(await h.tracker.plugins({})).toEqual([expect.objectContaining({ id: 'fake', capabilities: expect.objectContaining({ mark: true }) })]);
+  });
+
+  it('a synchronization round does not continue an interrupted assignment: only the same assign sent again does (one recovery path)', async () => {
+    let armed = true;
+    const h = await boot({
+      tracker: {
+        unsafeTestAfterAssignStep: (s) => {
+          if (armed && s === 'mark') throw new Error('process stopped');
+        },
+      },
+    });
+    const issue = h.world.addIssue();
+    await expect(h.tracker.assign({ commandId: h.cid(), tracker: 'fake', externalId: issue.id, via: 'e' })).rejects.toThrow(/stopped/);
+    armed = false;
+    await h.sync();
+    expect(await h.tracker.assignments({})).toEqual([expect.objectContaining({ state: 'assigning' })]);
+    expect(await h.ledger.find({ limit: 10 })).toEqual([]);
+    await h.recover();
+    expect(await h.tracker.assignments({})).toEqual([expect.objectContaining({ state: 'done' })]);
+  });
+
   describe('fault injection: the process stops between the steps', () => {
     for (const step of ['intent', 'mark', 'create'] as const) {
-      it(`stopped after ${step}: the next round finishes it with one task, one link and no orphan mark`, async () => {
+      it(`stopped after ${step}: the coordinator's next round finishes it with one task, one link and no orphan mark`, async () => {
         let armed = true;
         const h = await boot({
           tracker: {
@@ -240,7 +269,7 @@ describe('chat assignment (S5)', () => {
         await expect(h.tracker.assign({ commandId: cmd, tracker: 'fake', externalId: issue.id, via: 'e' })).rejects.toThrow(/stopped/);
         expect(await h.tracker.assignments({})).toEqual([expect.objectContaining({ commandId: cmd, state: 'assigning' })]);
         armed = false;
-        await h.sync();
+        await h.recover();
         expect(await h.tracker.assignments({})).toEqual([expect.objectContaining({ state: 'done' })]);
         expect(await h.ledger.find({ limit: 10 })).toHaveLength(1);
         expect(await links(h)).toHaveLength(1);
@@ -271,7 +300,7 @@ describe('chat assignment (S5)', () => {
         await expect(h.tracker.assign({ commandId: cmd, tracker: 'fake', externalId: issue.id, via: 'e' })).rejects.toThrow(/stopped/);
         armed = false;
         change(h.world, issue.id);
-        await h.sync();
+        await h.recover();
         const tasks = await h.ledger.find({ limit: 10 });
         expect(tasks).toHaveLength(1);
         expect(await h.tracker.assignments({})).toEqual([expect.objectContaining({ state: 'done', taskId: tasks[0]?.id })]);
@@ -294,7 +323,7 @@ describe('chat assignment (S5)', () => {
       expect(h.world.issues.get(issue.id)?.linkMark).not.toBeNull();
       armed = false;
       h.world.close(issue.id);
-      await h.sync();
+      await h.recover();
       expect(h.world.issues.get(issue.id)?.linkMark).toBeNull();
       expect(await h.tracker.assignments({})).toEqual([expect.objectContaining({ state: 'cancelled' })]);
       expect(await h.ledger.find({ limit: 10 })).toEqual([]);

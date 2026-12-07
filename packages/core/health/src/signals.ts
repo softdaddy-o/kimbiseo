@@ -29,7 +29,7 @@ export interface HealthInputs {
   /** Rows waiting in module trace outboxes: when the oldest was written. */
   traceOutbox?: Array<{ module: string; oldestAt: string }> | null;
   /** Unresolved cross-module inconsistencies (core 4.14). */
-  inconsistencies?: Array<{ taskId: string; runId: string | null; ageSec: number }> | null;
+  inconsistencies?: Array<{ taskId: string | null; runId: string | null; ageSec: number; assignmentId?: string | null }> | null;
   /** Whether server.json could be restricted to the current user (the token in it is the only guard of the local entrance on Windows). */
   endpointProtection?: { ok: boolean; reason?: string } | null;
   /** The signals of the `context.*` family need M2 data (usage, `sessions.run.context`): not measured yet. */
@@ -238,7 +238,7 @@ export const SIGNALS: SignalDef[] = [
       if (!i.inconsistencies) return NOT_MEASURED('inconsistencies were not read');
       if (i.inconsistencies.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.inconsistencies].sort((a, b) => b.ageSec - a.ageSec);
-      return { value: (sorted[0] as { ageSec: number }).ageSec / 60, reasons: top(sorted).map((c) => ({ taskId: c.taskId, ...(c.runId ? { runId: c.runId } : {}) })) };
+      return { value: (sorted[0] as { ageSec: number }).ageSec / 60, reasons: top(sorted).map((c) => ({ ...(c.taskId ? { taskId: c.taskId } : {}), ...(c.runId ? { runId: c.runId } : {}), ...(c.assignmentId ? { note: `unfinished assignment ${c.assignmentId}` } : {}) })) };
     },
   },
   ...[

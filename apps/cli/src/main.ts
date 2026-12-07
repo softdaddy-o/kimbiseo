@@ -280,7 +280,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
             } else io.out('server: not running (commands run in this process)');
             io.out(`tasks: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}`);
             if (queued > 0) io.out(`queued commands: ${queued}`);
-            for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: task ${i.taskId} run ${i.runId ?? '-'} for ${i.ageSec}s`);
+            for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: ${i.taskId ? `task ${i.taskId}` : `assignment ${i.assignmentId ?? '-'}`} run ${i.runId ?? '-'} for ${i.ageSec}s`);
           });
         },
         { quiet: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
