@@ -13,6 +13,8 @@ export interface PersonaSettings {
   tone?: string;
   /** The text of the appended instruction files, in order. */
   appended?: string[];
+  /** How many recent exchanges of the author J1 reads (0 to 50; default 12). */
+  recentCount?: number;
 }
 
 const DEFAULT_NAME = 'KimBiseo';

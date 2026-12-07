@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { JudgmentRunResult } from '@kimbiseo/contracts';
-import { boundRecent, resolvePersona, runJudgment, validateSiteActions } from '@kimbiseo/dispatcher';
+import { resolvePersona, runJudgment, validateSiteActions } from '@kimbiseo/dispatcher';
 import { createTestRegistry } from '@kimbiseo/sdk/testing';
 
 const args = new Map();
@@ -152,7 +152,7 @@ for (const c of cases) {
   const input = {
     site: 'inbox',
     persona: resolvePersona('inbox'),
-    bundle: { entries: [entry], context: { projects, openTasks: c.openTasks, recent: boundRecent(c.recent) } },
+    bundle: { entries: [entry], context: { projects, openTasks: c.openTasks, recent: c.recent } },
     resultSchema: { type: 'object' },
   };
   const facts = { projects, openTaskIds: c.openTasks.map((t) => t.id), entryIds: [entry.id] };

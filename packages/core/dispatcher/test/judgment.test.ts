@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { judgmentSiteOps } from '@kimbiseo/contracts';
 import type { JudgmentInput, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
-import { boundRecent, estimateTokens, finalizeRunSpec, resolvePersona, runJudgment, validateSiteActions } from '../src/index.js';
+import { DEFAULT_RECENT_COUNT, estimateTokens, finalizeRunSpec, recentCountOf, recentFor, resolvePersona, runJudgment, validateSiteActions } from '../src/index.js';
 import type { JudgmentProfile, RunJudgmentDeps, SiteFacts } from '../src/index.js';
 
 // The judgment engine `judgment-llm` loaded through the registry, a scripted execute in place of a provider, and the checks of the core.
@@ -304,7 +304,7 @@ describe('J1 reads the recent conversation of the author', () => {
     persona: resolvePersona('inbox'),
     bundle: {
       entries: [{ id: 'p1', by: 'user', text, at: '2030-01-01T01:00:00.000Z', taskId: null }],
-      context: { projects: ['alpha', 'beta'], openTasks, recent: boundRecent(recent) },
+      context: { projects: ['alpha', 'beta'], openTasks, recent },
     },
     resultSchema: {},
   });
@@ -340,20 +340,21 @@ describe('J1 reads the recent conversation of the author', () => {
     if (out.ok) expect(out.result.actions.map((a) => a.op)).toEqual(['clarify']);
   });
 
-  it('the window is bounded by count and tokens, keeps the newest, oldest first, and cuts long texts', () => {
-    const many = Array.from({ length: 40 }, (_, i) => ex(i, { assistant: 'a'.repeat(100) }));
-    const kept = boundRecent(many);
-    expect(kept).toHaveLength(12);
-    expect(kept.map((e) => e.entryId)).toEqual(many.slice(-12).map((e) => e.entryId));
-    const long = boundRecent([ex(1, { text: 'x'.repeat(5000), assistant: 'y'.repeat(5000) })]);
-    expect(long[0]!.text.length).toBeLessThanOrEqual(400);
-    expect(long[0]!.assistant!.length).toBeLessThanOrEqual(400);
-    const tight = boundRecent(many, { maxTokens: 150 });
-    expect(tight.length).toBeGreaterThanOrEqual(1);
-    expect(tight.length).toBeLessThan(12);
-    expect(estimateTokens(JSON.stringify(tight))).toBeLessThanOrEqual(150 + estimateTokens(JSON.stringify(tight[0])));
-    expect(boundRecent([])).toEqual([]);
-    expect(tight.at(-1)!.entryId).toBe('old39');
+  it('the window is the newest `count` exchanges from the ledger, oldest first; the count comes from the settings, 0 reads nothing, and a ledger that fails gives an empty window', async () => {
+    const many = Array.from({ length: 40 }, (_, i) => ex(i));
+    const asked: unknown[] = [];
+    const ledger = { recentExchanges: async (r: { limit: number }) => (asked.push(r), many.slice(-r.limit)) } as never;
+    expect(recentCountOf()).toBe(DEFAULT_RECENT_COUNT);
+    expect(recentCountOf({ recentCount: 5 })).toBe(5);
+    expect(recentCountOf({ recentCount: 500 })).toBe(50);
+    expect(recentCountOf({ recentCount: -3 })).toBe(0);
+    expect(recentCountOf({ recentCount: 2.5 })).toBe(DEFAULT_RECENT_COUNT);
+    expect((await recentFor(ledger, 'user', 'cli')).map((e) => e.entryId)).toEqual(many.slice(-12).map((e) => e.entryId));
+    expect((await recentFor(ledger, 'user', 'cli', 3)).map((e) => e.entryId)).toEqual(['old37', 'old38', 'old39']);
+    expect(asked.at(-1)).toMatchObject({ by: 'user', channel: 'cli', limit: 3 });
+    const before = asked.length;
+    expect(await recentFor(ledger, 'user', 'cli', 0)).toEqual([]);
+    expect(asked).toHaveLength(before);
   });
 
   it('a conversation in a script with one token per character (Hangul syllables, written by code point) with 30 projects, 60 open tasks, 5 entries and a full window is within the 16K start budget', async () => {
@@ -363,7 +364,7 @@ describe('J1 reads the recent conversation of the author', () => {
     const openTasks = Array.from({ length: 60 }, (_, i) => ({ id: `task-${i}`, title: ko(32, i), project: projects[i % 30], state: 'ready' }));
     const entries = Array.from({ length: 5 }, (_, i) => ({ id: `p${i}`, by: 'user', text: ko(45, i), at: '2030-01-01T01:00:00.000Z', taskId: null }));
     const recent = Array.from({ length: 30 }, (_, i) => ex(i, { text: ko(60, i), assistant: ko(70, i + 1) }));
-    const input: JudgmentInput = { site: 'inbox', persona: resolvePersona('inbox'), bundle: { entries, context: { projects, openTasks, recent: boundRecent(recent) } }, resultSchema: {} };
+    const input: JudgmentInput = { site: 'inbox', persona: resolvePersona('inbox'), bundle: { entries, context: { projects, openTasks, recent: recent.slice(-DEFAULT_RECENT_COUNT) } }, resultSchema: {} };
     const p = provider([{ summary: 's', actions: [] }]);
     await runJudgment(deps(await engine(), p), input, { projects, openTaskIds: openTasks.map((t) => t.id), entryIds: entries.map((e) => e.id) });
     const tokens = estimateTokens(p.specs[0]!.prompt);

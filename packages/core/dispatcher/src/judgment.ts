@@ -165,45 +165,24 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
   return problems;
 }
 
-export interface RecentBounds {
-  /** The most exchanges to keep (the newest). Default 12. */
-  maxItems?: number;
-  /** The most tokens (estimated) the window may take. Default 2000. */
-  maxTokens?: number;
-  /** A long text is cut to this many characters. Default 400. */
-  maxChars?: number;
+/** How many recent exchanges J1 reads when the settings say nothing. */
+export const DEFAULT_RECENT_COUNT = 12;
+
+/** The number of recent exchanges from the settings (`persona.json`, `recentCount`): a whole number from 0 (none) to 50, the default when it is not set. */
+export function recentCountOf(settings: { recentCount?: number } = {}): number {
+  const n = settings.recentCount;
+  return typeof n === 'number' && Number.isInteger(n) ? Math.min(50, Math.max(0, n)) : DEFAULT_RECENT_COUNT;
 }
 
 /**
- * The recent conversation window of an author, bounded by count and by tokens, oldest first. The newest exchanges are kept; a long
- * text is cut with an ellipsis. Pure: the exchanges are read from the ledger records by the caller and nothing is stored here.
+ * The recent conversation window of an author for J1: the newest `count` answered entries of the author on the channel, oldest first,
+ * read from the ledger (`recentExchanges`, nothing is copied) and passed on as they are. The only size guard is the start budget of the
+ * whole prompt. Fail-open: when the ledger cannot answer the window is empty and the judgment goes on without it.
  */
-export function boundRecent(exchanges: RecentExchange[], bounds: RecentBounds = {}): RecentExchange[] {
-  const maxItems = bounds.maxItems ?? 12;
-  const maxTokens = bounds.maxTokens ?? 2000;
-  const maxChars = bounds.maxChars ?? 400;
-  const cut = (t: string | null): string | null => (t !== null && t.length > maxChars ? `${t.slice(0, maxChars - 1)}…` : t);
-  const kept: RecentExchange[] = [];
-  let tokens = 0;
-  const ordered = [...exchanges].sort((x, y) => x.at.localeCompare(y.at));
-  for (const e of ordered.slice(-maxItems).reverse()) {
-    const trimmed: RecentExchange = { ...e, text: cut(e.text) as string, assistant: cut(e.assistant) };
-    const cost = estimateTokens(JSON.stringify(trimmed));
-    if (kept.length > 0 && tokens + cost > maxTokens) break;
-    tokens += cost;
-    kept.push(trimmed);
-  }
-  return kept.reverse();
-}
-
-/**
- * The recent conversation window of an author for J1: the answered entries of the author on the channel, read from the ledger
- * (`recentExchanges`, nothing is copied) and bounded by `boundRecent`. Fail-open: when the ledger cannot answer the window is empty and
- * the judgment goes on without it.
- */
-export async function recentFor(ledger: Pick<ContractClient<typeof ledgerContract>, 'recentExchanges'>, by: string, channel: string, bounds: RecentBounds = {}): Promise<RecentExchange[]> {
+export async function recentFor(ledger: Pick<ContractClient<typeof ledgerContract>, 'recentExchanges'>, by: string, channel: string, count: number = DEFAULT_RECENT_COUNT): Promise<RecentExchange[]> {
+  if (count <= 0) return [];
   try {
-    return boundRecent(await ledger.recentExchanges({ by, channel, limit: Math.min(50, bounds.maxItems ?? 12) }), bounds);
+    return await ledger.recentExchanges({ by, channel, limit: Math.min(50, count) });
   } catch {
     return [];
   }
