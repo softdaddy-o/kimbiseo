@@ -84,7 +84,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     rounds: rounds.length ? rounds : null,
     readyTasks: ready ? ready.map((t) => ({ taskId: t.id, since: t.updatedAt })) : null,
     openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
-    inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec })) : null,
+    inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec, assignmentId: c.assignmentId })) : null,
     backup: { lastBackupAt: last ? last.toISOString() : null, lastRestoreTest: test ? { at: test.at, ok: test.ok, backup: test.backup } : null, disabled: d.backupDisabled() },
     traceOutbox: outboxes.every((o) => o.rows === null)
       ? null

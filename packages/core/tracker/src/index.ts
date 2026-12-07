@@ -501,11 +501,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
 
   async function sync(): Promise<SyncReportT> {
     const report: SyncReportT = { pulled: 0, pushed: 0, applied: 0, failures: 0, conflicts: 0, recovered: 0 };
-    try {
-      await recoverAssignments();
-    } catch (e) {
-      logger.warn('assignment recovery failed', { error: errText(e) });
-    }
+    // An interrupted chat assignment is not continued here: the coordinator's S5 row sends the same `assign` again (core 4.14), so one path recovers it.
     const trackers = new Set((await allLinks()).map((l) => l.tracker));
     for (const tracker of trackers) {
       try {
@@ -692,11 +688,6 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     return { ok: true, taskId: created.id, linkId: id };
   }
 
-  async function recoverAssignments(): Promise<void> {
-    const rows = (await storage.transaction((tx) => tx.find('assignments', { where: { state: 'assigning' } }))).map(asAssign);
-    for (const a of rows) await continueAssign(a);
-  }
-
   async function assign(req: { commandId: string; tracker: string; externalId: string; via: string }): Promise<AssignResult> {
     const prev = await getAssign(req.commandId);
     if (prev) {
@@ -788,6 +779,9 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     release: (req) => release(req),
     relink: (req) => relink(req),
     sync: () => sync(),
+    async plugins() {
+      return opts.plugins.list();
+    },
     policyAnswer: (req) => policyAnswer(req),
     async traceAck({ uptoSeq }) {
       return { removed: await outbox.ack(uptoSeq) };
