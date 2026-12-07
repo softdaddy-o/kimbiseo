@@ -12,6 +12,7 @@ import {
   sessionsContract,
   tokensContract,
   traceContract,
+  trackerContract,
 } from '@kimbiseo/contracts';
 import { everyMs } from '@kimbiseo/packs';
 import type { PackLayer } from '@kimbiseo/packs';
@@ -25,6 +26,7 @@ import { createLedger } from '@kimbiseo/ledger';
 import { createTokens } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
 import { createTrace } from '@kimbiseo/trace';
+import { createTracker } from '@kimbiseo/tracker';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
 import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
@@ -62,6 +64,8 @@ export interface Host {
   sessions: ContractClient<typeof sessionsContract>;
   tokens: ContractClient<typeof tokensContract>;
   trace: ContractClient<typeof traceContract>;
+  /** The tracker module: chat assignment (`kim take`), release, links and the input of `tracker.sync_lag`. */
+  tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
   /** Reaches every module of this host (what the server serves on its local socket). */
   transport: Transport;
@@ -140,6 +144,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     transport.mount(sessionsContract, sessions.handlers);
 
     const ledgerC = client(ledgerContract, transport);
+    // The tracker module reads and writes the ledger only through its contract (core 4.10). Plugins are looked up at every round, so one that is turned off stops synchronizing and its links lag.
+    const tracker = await createTracker({ storage: scoped('tracker'), ledger: ledgerC, plugins: registry.trackers, clock, logger });
+    transport.mount(trackerContract, tracker.handlers);
+    const trackerC = client(trackerContract, transport);
     const tokensC = client(tokensContract, transport);
     const sessionsC = client(sessionsContract, transport);
 
@@ -149,6 +157,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ledger: ledgerC,
       sessions: sessionsC,
       tokens: tokensC,
+      tracker: trackerC,
       providers: () => registry.providers.list(),
       profiles: loaded.profiles as Record<string, Profile>,
       workDir,
@@ -169,6 +178,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       tokens: tokensC as unknown as OutboxSource,
       sessions: sessionsC as unknown as OutboxSource,
       dispatcher: dispatcherC as unknown as OutboxSource,
+      tracker: trackerC as unknown as OutboxSource,
     };
     const trace = await createTrace({ storage: scoped('trace'), sources, clock });
     holder.pull = trace.pull;
@@ -184,6 +194,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       sessions: sessionsC,
       tokens: tokensC,
       trace: client(traceContract, transport),
+      tracker: trackerC,
       dispatcher: dispatcherC,
       transport,
       openTransport: async (id) => (await registry.openTransport(id)).kit,
