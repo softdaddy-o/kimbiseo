@@ -40,6 +40,8 @@ export interface RunningServer {
 
 const DURATIONS_KEPT = 200;
 const WRITE_OPS = new Set(Object.keys(ledgerContract.commands));
+/** Tracker commands that change what a round has to do (a hand-over makes a ready task). `sync` and the trace acknowledgement do not. */
+const TRACKER_WAKE_OPS = new Set(['assign', 'release', 'relink', 'policyAnswer']);
 
 export function percentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
@@ -204,7 +206,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     async call(module, op, req) {
       if (module === 'server' || module === 'health') return own.call(module, op, req);
       const res = await host.transport.call(module, op, req);
-      if (module === 'ledger' && WRITE_OPS.has(op)) wake();
+      if ((module === 'ledger' && WRITE_OPS.has(op)) || (module === 'tracker' && TRACKER_WAKE_OPS.has(op))) wake();
       return res;
     },
   };
