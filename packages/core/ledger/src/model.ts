@@ -127,8 +127,9 @@ export const ledgerSchema: CollectionSchema[] = [
       taskId: { type: 'string', nullable: true },
       runId: { type: 'string', nullable: true },
       reply: { type: 'string', nullable: true },
+      reason: { type: 'string', nullable: true },
     },
-    indexes: [['status']],
+    indexes: [['status'], ['by']],
   },
   {
     name: 'thread',
@@ -430,7 +431,7 @@ export const JUDGMENT_OPS = ['create', 'promote', 'demote', 'answer', 'hold', 'c
 
 export const JudgmentOps = {
   // `title` and `project` default to empty text, and the fields of `body` are read by the code, so a missing one is refused as `create-incomplete` with the field names, not as an invalid action.
-  create: z.object({ op: z.literal('create'), via: z.string().min(1), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]) }),
+  create: z.object({ op: z.literal('create'), via: z.string().min(1), reply: z.string().default(''), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]) }),
   clarify: z.object({ op: z.literal('clarify'), via: z.string().min(1), reply: z.string().default('') }),
   promote: z.object({ op: z.literal('promote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
   demote: z.object({ op: z.literal('demote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
@@ -439,7 +440,7 @@ export const JudgmentOps = {
   close: z.object({ op: z.literal('close'), taskId: z.string().min(1), rev: z.number().int(), evidence: z.string().min(1) }),
   'resolve-judgment': z.object({ op: z.literal('resolve-judgment'), waitId: z.string().min(1), verdict: z.enum(['met', 'extend', 'escalate']), until: iso.nullable().default(null) }),
   note: z.object({ op: z.literal('note'), taskId: z.string().min(1), text: z.string().min(1) }),
-  route: z.object({ op: z.literal('route'), inboxId: z.string().min(1), taskId: z.string().min(1) }),
-  drop: z.object({ op: z.literal('drop'), inboxId: z.string().min(1), reason: z.string().min(1) }),
+  route: z.object({ op: z.literal('route'), inboxId: z.string().min(1), taskId: z.string().min(1), reply: z.string().default('') }),
+  drop: z.object({ op: z.literal('drop'), inboxId: z.string().min(1), reason: z.string().min(1), reply: z.string().default('') }),
   assign: z.object({ op: z.literal('assign'), via: z.string().min(1), tracker: z.string().min(1), externalId: z.string().min(1) }),
 } as const;

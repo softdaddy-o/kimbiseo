@@ -152,6 +152,20 @@ describe('J1: the inbox site', () => {
     expect(validateSiteActions('inbox', [{ op: 'clarify', via: 'p1', reply: 'two\nlines' }], base)[0]).toContain('one short line');
     expect(validateSiteActions('inbox', [], base)).toEqual([]);
   });
+
+  it('the optional reply of create, route and drop is one short line; a long or multi-line one is an invalid reply', () => {
+    const base = { projects: ['alpha'], openTaskIds: ['t1'], entryIds: ['p1', 'p2', 'p3'] };
+    const mk = (reply: unknown) => [
+      { ...complete, via: 'p1', reply },
+      { op: 'route', inboxId: 'p2', taskId: 't1', reply },
+      { op: 'drop', inboxId: 'p3', reason: 'a report', reply },
+    ];
+    expect(validateSiteActions('inbox', mk('Shall I add a retry?'), base)).toEqual([]);
+    expect(validateSiteActions('inbox', mk(''), base)).toEqual([]);
+    expect(validateSiteActions('inbox', mk('two\nlines'), base).filter((p) => p.includes('one short line'))).toHaveLength(3);
+    expect(validateSiteActions('inbox', mk('x'.repeat(301)), base).filter((p) => p.includes('one short line'))).toHaveLength(3);
+    expect(validateSiteActions('inbox', mk(42), base).filter((p) => p.includes('one short line'))).toHaveLength(3);
+  });
 });
 
 describe('J2: the thread site', () => {

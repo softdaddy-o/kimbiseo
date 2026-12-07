@@ -50,22 +50,6 @@ export const JudgmentEntry = z.object({
 });
 export type JudgmentEntry = z.output<typeof JudgmentEntry>;
 
-/**
- * One earlier exchange of the same author, read from the ledger (the entry, what became of it, and what the assistant said back), so that
- * a sentence like "do that" can be read against what was said just before. Never stored as a copy: the ledger records are the source.
- */
-export const RecentExchange = z.object({
-  at: z.string(),
-  entryId: z.string().min(1),
-  /** The user's words, as written. */
-  text: z.string(),
-  /** What became of the entry: `created`, `routed`, `dropped`, `clarifying` or `answered`, with the task it ended in and the reason of a drop. */
-  outcome: z.object({ status: z.string(), taskId: z.string().nullable().default(null), reason: z.string().nullable().default(null) }),
-  /** The sentence the assistant answered with (a reply, a question or a suggestion), or null. */
-  assistant: z.string().nullable().default(null),
-});
-export type RecentExchange = z.output<typeof RecentExchange>;
-
 /** What the core hands the engine: the entries and the context around them (built by code from the ledger). */
 export const JudgmentBundle = z.object({
   entries: z.array(JudgmentEntry),

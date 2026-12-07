@@ -100,10 +100,29 @@ export const InboxView = z.object({
   status: z.enum(['new', 'clarifying', 'routed', 'created', 'dropped']),
   taskId: z.string().nullable(),
   runId: z.string().nullable(),
-  /** The one-line question of a `clarify` action, which the entrance shows; null otherwise. */
+  /** The one sentence the assistant answered with (the question of a `clarify`, or the reply of a `create`, `route` or `drop`), which the entrance shows; null when none. */
   reply: z.string().nullable().default(null),
+  /** Why the entry was dropped (`drop` only), otherwise null. */
+  reason: z.string().nullable().default(null),
 });
 export type InboxView = z.infer<typeof InboxView>;
+
+/**
+ * One earlier exchange of the same author, read from the ledger (the entry, what became of it, and what the assistant said back), so that
+ * a sentence like "do that" can be read against what was said just before. Never stored as a copy: the ledger records are the source.
+ */
+export const RecentExchange = z.object({
+  at: z.string(),
+  entryId: z.string().min(1),
+  /** The user's words, as written. */
+  text: z.string(),
+  /** What became of the entry: `created`, `routed` or `dropped`, with the task it ended in and the reason of a drop. */
+  outcome: z.object({ status: z.enum(['created', 'routed', 'dropped']), taskId: z.string().nullable().default(null), reason: z.string().nullable().default(null) }),
+  /** The sentence the assistant answered with (a reply, a question or a suggestion), or null. */
+  assistant: z.string().nullable().default(null),
+});
+export type RecentExchange = z.output<typeof RecentExchange>;
+
 
 export const ThreadView = z.object({
   seq: z.number().int(),
@@ -459,6 +478,8 @@ export const ledgerContract = defineContract({
     },
     /** `statuses` reads several statuses at once, oldest first: a judgment reads `['new', 'clarifying']`, so a follow-up entry arrives with the entry it answers. */
     inbox: { req: z.object({ status: InboxView.shape.status.optional(), statuses: z.array(InboxView.shape.status).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(InboxView) },
+    /** The entries of one author on one channel that were answered (`created`, `routed`, `dropped`), newest `limit`, oldest first, with what became of each and what the assistant said back. Read from the entries themselves, nothing is copied. */
+    recentExchanges: { req: z.object({ by: z.string().min(1), channel: z.string().default('cli'), limit: z.number().int().min(1).max(50).default(12) }), res: z.array(RecentExchange) },
     thread: { req: z.object({ taskId: z.string(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
     /** `artifacts.list` of 09 4.15.11. */
     artifactsList: {

@@ -11,4 +11,6 @@ For each new entry choose exactly one:
 
 A sentence that points back ("do that", "the thing I said before", "that one") is read against `recent`: find what it points at there, a task you were asked for, a suggestion you made, or a task that was just created. If it points at a suggestion of yours, `create` the work you suggested. If it points at a task that already exists, `route` to it. If more than one thing fits, or nothing does, `clarify` and name the candidates in one line. Never guess between candidates.
 
+Every `create`, `route` and `drop` may carry `reply`: one short sentence for the user (what you did, or a suggestion or question for them). It is recorded with the entry, and you read it back in `recent` the next time, so a suggestion you make there can be taken up with "do that". When the sentence is a report or a question and not a request, `drop` it with `reason` and put your suggestion in `reply`.
+
 When an earlier `clarifying` entry and this entry together make a complete request, create the task from both and name both entries (`via` is this entry; the earlier one is closed by the same task).

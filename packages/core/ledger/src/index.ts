@@ -277,6 +277,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   // -------------------------------------------------------------------------------------------
   // Judgment actions (09 4.3)
 
+  /** The sentence the assistant says back: one short line, or nothing. Returns null for none and undefined for a sentence that is not valid. */
+  const sentenceOf = (v: unknown): string | null | undefined => {
+    const t = typeof v === 'string' ? v.trim() : '';
+    if (!t) return null;
+    return /[\r\n]/.test(t) || t.length > 300 ? undefined : t;
+  };
+
   const normalizeTitle = (t: string): string => t.trim().replace(/\s+/g, ' ').toLowerCase();
 
   type JResult = { index: number; op: string; ok: boolean; reason?: string; taskId?: string };
@@ -378,14 +385,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const row = await tx.get('inbox', stripPrefix(a.inboxId as string, 'inbox:'));
           if (!row) return { reason: 'no-such-post' };
           if (row.status !== 'new') return { reason: 'post-not-new' };
+          const said = sentenceOf(a.reply);
+          if (said === undefined) return { reason: 'reply-invalid' };
           const at = stamp(env);
           if (op === 'route') {
             if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
-            await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId });
+            await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId, reply: said });
             await tx.append('events', { v: ROW_V, type: 'inbox.routed', taskId: a.taskId, actor: 'judgment', payload: { inboxId: row.id }, at });
             return { taskId: a.taskId as string };
           }
-          await tx.update('inbox', row.id as string, { status: 'dropped', runId });
+          await tx.update('inbox', row.id as string, { status: 'dropped', runId, reply: said, reason: a.reason });
           await tx.append('events', { v: ROW_V, type: 'inbox.dropped', taskId: 'judgment', actor: 'judgment', payload: { inboxId: row.id, reason: a.reason }, at });
           return {};
         });
@@ -400,6 +409,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const post = await tx.get('inbox', stripPrefix(a.via as string, 'inbox:'));
           if (!post) return { reason: 'no-such-post' };
           if (post.status !== 'new') return { reason: 'post-not-new' };
+          const said = sentenceOf(a.reply);
+          if (said === undefined) return { reason: 'reply-invalid' };
           // The task must be complete: the code refuses a missing field, an unknown project and a repeat of an open task (4.3).
           const title = (a.title as string).trim();
           const project = (a.project as string).trim();
@@ -434,7 +445,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             via: `inbox:${post.id as string}`,
           });
           if (!made.ok) return { reason: made.reason };
-          await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId });
+          await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId, reply: said });
           for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'created', taskId: made.id, runId });
           await remember(tx, subId, made, stamp(env));
           return { id: made.id };
@@ -783,6 +794,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return rows.filter((r) => (statuses as string[]).includes(r.status as string)).slice(0, limit) as never;
       }
       return (await storage.transaction((tx) => tx.find('inbox', { where: status ? { status } : undefined, orderBy: [{ field: 'at' }], limit }))) as never;
+    },
+
+    async recentExchanges({ by, channel, limit }) {
+      const rows = await storage.transaction((tx) => tx.find('inbox', { where: { by }, orderBy: [{ field: 'at' }] }));
+      return rows
+        .filter((r) => r.channel === channel && (r.status === 'created' || r.status === 'routed' || r.status === 'dropped'))
+        .slice(-limit)
+        .map((r) => ({ at: r.at as string, entryId: r.id as string, text: r.text as string, outcome: { status: r.status as 'created' | 'routed' | 'dropped', taskId: (r.taskId as string | null) ?? null, reason: (r.reason as string | null) ?? null }, assistant: (r.reply as string | null) ?? null })) as never;
     },
 
     async thread({ taskId, limit }) {

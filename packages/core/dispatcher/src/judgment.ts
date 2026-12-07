@@ -1,5 +1,6 @@
 import { JudgmentRunResult, consultJudgment, judgmentSiteOps } from '@kimbiseo/contracts';
-import type { Guards, JudgmentEngine, JudgmentInput, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
+import type { ledgerContract } from '@kimbiseo/contracts';
+import type { ContractClient, Guards, JudgmentEngine, JudgmentInput, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { estimateTokens } from './persona.js';
 
 // ---- Asking a judgment engine at a site and checking what comes back (core-extensions 4.17.3) -----------------------
@@ -84,6 +85,10 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
     const at = `action ${i} (${a.op})`;
     const bad = (why: string): void => void problems.push(`${at}: ${why}`);
     if (!allowed.includes(a.op)) return bad(`op not allowed at site ${site}`);
+    const sentence = (): void => {
+      if (a.reply === undefined || a.reply === '') return;
+      if (!text(a.reply) || /[\r\n]/.test(a.reply) || a.reply.length > 300) bad('reply must be one short line');
+    };
     const entry = (key: string): void => {
       const v = a[key];
       if (!text(v) || !facts.entryIds.includes(v)) return bad(`${key} must be one of the entry ids`);
@@ -109,6 +114,7 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         if (typeof a.body !== 'object' || a.body === null || Array.isArray(a.body)) bad('body must be an object with purpose, successDefinition and detail');
         else for (const k of ['purpose', 'successDefinition', 'detail']) if (!text((a.body as Record<string, unknown>)[k])) bad(`body.${k} is required`);
         if (!text(a.project) || !facts.projects.includes(a.project)) bad('project must be one of the project names');
+        sentence();
         if (a.tier !== undefined && a.tier !== 'small' && a.tier !== 'large') bad('tier must be small or large');
         break;
       case 'clarify':
@@ -118,10 +124,12 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
       case 'route':
         entry('inboxId');
         task('taskId');
+        sentence();
         break;
       case 'drop':
         entry('inboxId');
         need('reason');
+        sentence();
         break;
       case 'assign':
         entry('via');
@@ -186,6 +194,19 @@ export function boundRecent(exchanges: RecentExchange[], bounds: RecentBounds = 
     kept.push(trimmed);
   }
   return kept.reverse();
+}
+
+/**
+ * The recent conversation window of an author for J1: the answered entries of the author on the channel, read from the ledger
+ * (`recentExchanges`, nothing is copied) and bounded by `boundRecent`. Fail-open: when the ledger cannot answer the window is empty and
+ * the judgment goes on without it.
+ */
+export async function recentFor(ledger: Pick<ContractClient<typeof ledgerContract>, 'recentExchanges'>, by: string, channel: string, bounds: RecentBounds = {}): Promise<RecentExchange[]> {
+  try {
+    return boundRecent(await ledger.recentExchanges({ by, channel, limit: Math.min(50, bounds.maxItems ?? 12) }), bounds);
+  } catch {
+    return [];
+  }
 }
 
 export interface RunJudgmentDeps {
