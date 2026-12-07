@@ -11,7 +11,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { runProgram } from '@kimbiseo/contracts';
+import { spawn } from 'node:child_process';
 import { boundRecent, resolvePersona, runJudgment } from '@kimbiseo/dispatcher';
 import { createTestRegistry } from '@kimbiseo/sdk/testing';
 
@@ -98,12 +98,34 @@ const cases = [
   },
 ];
 
+// The provider hands the prompt over on stdin, so this runs the command itself (the shared runner has no stdin).
+let calls = 0;
+let outChars = 0;
+let inChars = 0;
+function runCommand(cmd, spec) {
+  return new Promise((done) => {
+    const child = spawn(cmd.file, cmd.args, { cwd: spec.cwd, env: { ...process.env, ...cmd.env }, windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => child.kill(), spec.timeoutSec * 1000);
+    child.stdout.on('data', (d) => (stdout += d));
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('error', (e) => (clearTimeout(timer), done({ code: 127, stdout, stderr: String(e.message) })));
+    child.on('close', (code) => (clearTimeout(timer), done({ code: code ?? 1, stdout, stderr })));
+    child.stdin.on('error', () => {});
+    child.stdin.end(cmd.stdin ?? '');
+  });
+}
+
 async function execute(spec) {
   const cmd = provider.command(spec);
-  const ran = await runProgram(cmd.file, cmd.args, { cwd: spec.cwd, env: { ...process.env, ...cmd.env }, timeoutMs: spec.timeoutSec * 1000 });
+  calls++;
+  inChars += (cmd.stdin ?? '').length;
+  const ran = await runCommand(cmd, spec);
+  outChars += ran.stdout.length;
   const parsed = provider.parse(ran.stdout, ran.stderr, ran.code);
   if (ran.code !== 0 && !parsed.text && parsed.structured === undefined) return { ok: false, reason: `exit ${ran.code}: ${ran.stderr.slice(0, 300)}` };
-  return { ok: true, output: parsed.structured ?? parsed.text };
+  return { ok: true, output: parsed.structured ?? parsed.text, usage: parsed.usage };
 }
 
 const results = [];
@@ -128,6 +150,6 @@ for (const c of cases) {
 }
 
 mkdirSync(dirname(out), { recursive: true });
-writeFileSync(out, JSON.stringify({ at: new Date().toISOString(), providerPackage, model, effort: effort ?? null, passed: results.filter((r) => r.pass).length, total: results.length, results }, null, 2) + '\n');
+writeFileSync(out, JSON.stringify({ at: new Date().toISOString(), providerPackage, model, effort: effort ?? null, passed: results.filter((r) => r.pass).length, total: results.length, modelCalls: calls, approxTokens: { in: Math.round(inChars / 4), out: Math.round(outChars / 4) }, results }, null, 2) + '\n');
 console.log(`results: ${out}`);
 process.exit(results.every((r) => r.pass) ? 0 : 1);
