@@ -67,6 +67,24 @@ describe('consultJudgment', () => {
     expect(out).toMatchObject({ ok: false, reason: 'timeout' });
   });
 
+  it('ignores a result or a rejection that arrives after the time limit, and the next ask is not disturbed', async () => {
+    const unhandled: unknown[] = [];
+    const on = (e: unknown): void => void unhandled.push(e);
+    process.on('unhandledRejection', on);
+    try {
+      const lateResult = { capabilities: { llm: false }, prepare: () => new Promise((r) => setTimeout(() => r({ kind: 'result', result: { summary: 'late', actions: [] } }), 60)) } as never;
+      const lateFailure = { capabilities: { llm: false }, prepare: () => new Promise((_r, rej) => setTimeout(() => rej(new Error('late')), 60)) } as never;
+      expect(await consultJudgment(lateResult, input, { timeoutMs: 10 })).toMatchObject({ ok: false, reason: 'timeout' });
+      expect(await consultJudgment(lateFailure, input, { timeoutMs: 10 })).toMatchObject({ ok: false, reason: 'timeout' });
+      await new Promise((r) => setTimeout(r, 150));
+      const good = (await loaded({ script: [{ result: { actions: [] } }] })).judgment.get('fake')!;
+      expect(await consultJudgment(good, input, { timeoutMs: 1000 })).toMatchObject({ ok: true });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', on);
+    }
+  });
+
   it('refuses an answer in the wrong shape and a run from an engine without llm', async () => {
     const bad = { capabilities: { llm: false }, prepare: async () => ({ kind: 'result', result: { summary: 1 } }) } as never;
     expect(await consultJudgment(bad, input, { timeoutMs: 1000 })).toMatchObject({ ok: false, reason: 'invalid-output' });
