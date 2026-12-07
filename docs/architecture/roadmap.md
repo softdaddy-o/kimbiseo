@@ -17,6 +17,8 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
 | D0a, U1a, U1b Observation events (auditor design) | planned, on the critical path before cutover |
 | CH1a to CH3 (with CH2b-1, CH2b-2 and CH3a) Minimal chat entrance (the minimum of M6 6.1 and 6.4, CLI and phone-usable web page) | planned, on the critical path before cutover |
+| SP1, SP1b, SP1c, SP1d Task specification tiers (schema, tier function, gate; elicitation; import drafts; gate at run start) | planned, on the critical path before cutover (chat lane; SP1c needs MG1) |
+| SP2 to SP5 (with SP4a and SP4b) Specification at run time, exception table, check runner, result judgment, measurement | planned, after cutover (baseline collection starts before) |
 | AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b on the path) |
 | M5D Dashboards | planned, after cutover |
 | RG1a to RG1e Grant migration (M7 minimum and the RS decisions that grants need) | planned, on the critical path before cutover |
@@ -28,7 +30,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and ten side milestone groups: MG (the migration critical path), D0a and U1a to U1e (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). The chat entrance CH1a to CH3a is a further, separate group on the critical path. MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and eleven side milestone groups: MG (the migration critical path), SP (task specifications), D0a and U1a to U1e (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). The chat entrance CH1a to CH3a is a further, separate group on the critical path. MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -82,6 +84,7 @@ MG4. Bulk import and verification
 - Goal: every legacy task and report is imported and the result is checked.
 - Deliverables: resumable batch state for `kim import dir` (`--resume`; the command itself belongs to MG2b), `kim import verify <folder>` comparing counts, per-task thread length, report hashes and states against the files, and a spot-check list (a random sample with the file and task ids).
 - Success definition: on a fixture of 200 tasks, `verify` reports zero differences after the import and names the differing task when one thread entry is removed; a second import changes nothing; an interrupted import resumes without duplicates.
+- Run for real after SP1c (the import drafts of the task specification), so that imported tasks carry a drafted specification; the unit itself does not depend on SP1c.
 
 D0a. Event contract design
 - Goal: the events that U1a to U1c add are written down in the core documents before they are coded.
@@ -131,6 +134,7 @@ CH2b-2. Judgment batch for J1 and J2
 - Goal: a user entry is interpreted by the judgment run and the result is applied by code.
 - Deliverables: in the dispatcher, the judgment batch for the sites J1 and J2 only: wake on a `new` inbox entry or a user thread entry, minimum interval and daily cap, call of the `judgment` slot, application of the returned actions through `ledger.applyJudgment`, and the health signal `ledger.inbox_age`.
 - Success definition: with a scripted plugin, "do X" typed as `kim chat "do X"` creates one complete task and "yes, go ahead" on a task with an open question answers it (V14); the cap stops a flood and leaves the entries `new`; a plugin failure leaves the entries unchanged and `ledger.inbox_age` turns yellow, then red.
+- After CH2b-1. It builds on the `create` validation that is merged when it starts; SP1 (the specification tiers) follows CH2b-1 and SP1b re-runs this unit's tests with the tier rules.
 
 CH3a. The `http` transport
 - Goal: the server can serve module contracts over HTTP, which no plugin does yet (only `inproc`, `socket` and `stdio` exist).
@@ -142,6 +146,68 @@ CH3. Minimal web chat page
 - Deliverables: one page served by the server through CH3a; the page posts a sentence into the same `inbox` or `thread` path as CH2a (the same contract call as `kim chat`, no web-only function), shows the replies and the results of applied actions, lists open questions with answer buttons that send V14 answers, and shows a task list by state. It works at phone width without horizontal scroll, with no external script or font.
 - Success definition: a sentence typed on the page and the same sentence typed with `kim "<text>"` create the same entry; an answer button writes one V14 answer and a second press writes nothing; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
 - After CH2a (it uses the same entrance) and CH3a (the `http` transport); the full web front end of M8 later reuses this page as its chat screen.
+
+SP. Task specifications (SP1, SP1b, SP1c and SP1d before cutover; SP2 to SP5 after)
+
+Why: a worker should get one complete brief and no conversation, but a brief that is as heavy for "read this for me" as for a milestone would make the ledger unusable for small requests. So the full specification belongs to the milestone, a task inherits it by reference and adds a goal and one check, and a request that only needs an answer gets a template. The tables, the tier function, the gate and the transitions SV1 to SV21 are in core-schema 5.3b; the evidence is in [one-shot-task-specs.md](../research/one-shot-task-specs.md). Decision 27 of core.md is the summary.
+
+Why SP1, SP1b, SP1c and SP1d are on the path: the chat entrance (CH2b-1, CH2b-2) creates tasks from the first day, and a task created without the tier rules would have to be converted later. The four units are small and sit beside the chat lane. The decisions in 5.3b marked "decided by the coordinator" were taken while the owner was away and are to be revisited with the owner. Before SP4a exists no check is executed by code, so completion (V5, V6) behaves exactly as before and the cutover does not depend on SP4a. SP1c needs MG1 (the import command), so SP1c is the one unit that joins the chat and migration lanes; it must merge before MG4 is run for real.
+
+SP1. Specification schema, tier function and gate
+- Goal: every new task gets the weight of specification its work needs, decided by code.
+- Deliverables: in `contracts`, the `Spec` zod schema, `specTierOf`, `effectiveSpec` and `specGate` as pure functions, the schema of `spec-templates.json` with the shipped keys `quick`, `work` and `default`, and the project settings keys `specDefaults` and `specGate`; in `ledger`, the fields of core-schema 5.3b (`tasks.kind`, `milestone`, `spec`, `specRev`, `specState`; `milestones.spec`, `specRev`, `specState`; `asks.kind='spec_gap'` with `ownerKind` and `ownerId`), `ledger.setSpec` (refused for the session that runs the task) and `ledger.setMilestone`, the 5.3a rows for SV9 and the `spec_gap` questions, invariants I10 and I11 (with the narrowed definition of an open question) and the cancel-on-close rule, the `create` validation by tier (it replaces the `purpose`, `successDefinition` and `detail` rule of CH2b-1 with the 5.3b rule and keeps the project, `userWords` and duplicate checks; the CH2b-1 tests are updated in this unit), SV1 and SV9, the refusal reason `spec-missing:<path>`, and the version-table bump (this changes shared contracts, so it merges first among the SP units).
+- Success definition: case tables as tests. For the tier function: a task with a milestone is `light`; a task with no milestone and a declared or observed `change` is `full`; the rest is `micro`. For the gate: each missing path of a `full` specification is named in the refusal (no `required` criterion, a `none` check, no `other` exception row, an `ask` row that is reversible, a `TBD`). A `micro` task is created from the request text alone with zero further fields; a `light` task with no check gets the template check and one `decision` event; `specGate=warn` lets a failing task through with one `decision` event; I1 to I11 hold after SV1 and SV9; `portable-task` (MG2a) is unchanged and the gate does not run on imports.
+- Depends on CH2b-1. CH2b-2 and SP1b follow it (CH2b-2 builds on the `create` validation that is merged when it starts, and SP1b re-runs its tests).
+
+SP1b. Elicitation by a judgment run
+- Goal: filling in a milestone specification is mostly done by KimBiseo, and a person answers at most one batched question per round.
+- Deliverables: a built-in judgment site `spec` in `JUDGMENT_SITE_OPS` (ops `draft` and `propose-split`) with its prompt and a row J4 in core-extensions; the J1 prompt change so that it gives `kind`, `milestone`, `output` (declared up front) and the light specification; SV2 to SV7, SV20 (the escalation of a stale `spec_gap` question) and SV3's `spec_gap` question (items, options, a `recommend` per item, an `approve` item, and the answer `accept-recommended`), the limit of 2 questions per owner, and approval.
+- Success definition: with a scripted plugin, a milestone draft with two missing paths and one risky inferred path produces exactly one question, "as recommended" fills and approves it in one answer, and a third question is never asked (`propose-split` is requested instead); "read X" typed as `kim chat "read X"` creates a `micro` task with zero questions; a request that starts a change is created with a declared `change` output and a draft that is asked once; the `startBudget` of the `judgment` profile (16K, core 4.2) still holds with the larger J1 prompt (measured).
+- Depends on SP1 and CH2b-2. The same advice as G1 applies to a milestone that does not converge: split it.
+
+SP1c. Import drafts
+- Goal: imports and tracker tasks are never blocked by the specification.
+- Deliverables: `draftFromLegacy` (a pure function in `contracts`) and its call by `ledger.importTask` (SV8: an imported task keeps its mapped state and a `full` task gets `specState=draft`; the tracker assignment path of M5 part B calls the same function when it is built, and is not part of this unit); the `spec.source_changed` decision event for a tracker text change.
+- Success definition: the import of one task of each tier creates no question; a `ready` `full` import stays `ready` with `specState=draft` and the import is never refused; a repeated import adds no second draft; the golden import of MG1 still passes.
+- Depends on SP1 and MG1. It merges before the bulk import of MG4 is run for real.
+
+SP1d. Gate at run start
+- Goal: anything that reached `ready` without passing the gate is checked when it is about to run, so no import, edit or late change is blocked early and none runs unchecked.
+- Deliverables: in the dispatcher, SV21 in candidate selection (5.6 step 6): a `full` task whose `specState` is not `approved` is gated; a pass and nothing risky approves it (SV4) and it runs; otherwise one `spec_gap` question is opened by SV3 and the task is not a candidate while it is open; `specGate=warn` lets it through with a `decision` event; the `spec_gap.stale` escalation (SV20) in the summary report.
+- Success definition: a `ready` `full` task with a complete draft runs on the next round with one `decision` event; one with a gap opens exactly one question and is skipped until it is answered; a stale question appears once in the report and stays open; with `specGate=warn` it runs; a round that selects no `full` task costs no gate call.
+- Depends on SP1 and SP1b. Needed before the bulk import is run for real, because imported tasks reach `ready` with a draft.
+
+SP2. Specification at run time (after cutover)
+- Goal: a changed brief reaches a running worker as a version, not as a message.
+- Deliverables: `runs.specSeen`, `kim spec show <task> --since <specSeen>` as a read-only command available to a worker, the checkpoint reads in the worker start prompt (the run context of MG3), the version pin of the defaults and template (`defaultsRev`, `templateRev`), SV10, SV11 and SV12.
+- Success definition: with a fake provider, a compatible change is seen at the next checkpoint with the run uncancelled; a breaking change cancels the run and raises `rev` once, and a late result fails the existing `rev` check; a new revision of the project `specDefaults` does not reach a running task or an existing owner until its next breaking change; no message is sent to a worker in any case.
+- Depends on SP1 and MG3. Parallel with M5 part B.
+
+SP3. Exception table in execution
+- Goal: a worker meets a foreseeable exception without stopping or asking.
+- Deliverables: SV13 and SV14 (a question that a table row covers is refused with the row id), the exception records as `system` thread entries, and the call of the table before J3 (the `judgment` wait of M6 6.2 is asked only when no row applies).
+- Success definition: a run that hits `tool-fail` with a `retry` row retries within `params.max` and asks nothing; a question covered by a row is refused as `invalid` once and the run continues by the row; an uncovered irreversible matter opens one V9 question.
+- Depends on SP2 and M6 6.2.
+
+SP4a. Check runner
+- Goal: a check of a specification can be run by code and leaves a record.
+- Deliverables: a runner for `command`, `file` and `artifact-field` checks; a `command` check runs only under the guards, the allowed commands and the folder of the run profile, never with the permissions of the server, and any `command` check not written by a user and not on the profile allow-list is `risk` in every tier (SV3); `criteriaResults` written as `evidence` artifacts.
+- Success definition: each check kind passes and fails on a fixture and writes one record; a `command` outside the profile guards is refused and written as `fail`; the runner never starts a command from an imported or model-written check unless it is on the profile allow-list or a person approved it.
+- Depends on SP1 and the sessions profile guards (M2).
+
+SP4b. Result judgment
+- Goal: success is decided from the recorded results of the specification's checks, not from the worker's report.
+- Deliverables: SV15 to SV19, the milestone completion SV17, the implicit `review` criterion that stands for the project setting `requireReview`, and the 5.3a rows of SV15, SV16, SV18 and SV19 (SV20, the stale `spec_gap` escalation, is in SP1d).
+- Success definition: a task whose required criteria all pass ends `done` with no worker statement used; a criterion of kind `none` leaves V5 and V6 as today; a failing criterion returns the task to `ready` with the criterion ids in `nextStep`, at most 3 times, and then asks one question; a `change` artifact on a `micro` task is refused as `change-without-spec`; a milestone becomes `done` only when its tasks are `done` and its required criteria pass.
+- Depends on SP4a and M5 part B (the review stage, V5 to V7); both change the same transitions, so they are reviewed in one order.
+
+SP5. Measurement
+- Goal: the effect of the specification tiers is measured, not assumed.
+- Deliverables: the derived metrics tokens per task, questions asked during a run, batched specification questions, rework rate (a second `work` run caused by a breaking change or a failed check), first-pass rate, time to done, time a person spent being asked, and the cost of writing the specification (judgment run tokens), read from `usage`, `asks`, `runs`, `transitions` and `evidence`; a baseline collected from the legacy ledger before cutover and from KimBiseo with `specGate` at `off`, then `warn`, then `strict`; and a report.
+- Success definition: the table is produced from the ledger alone for a fixed set of 20 tasks of each tier; the comparison is by tokens per task, never by the run alone; the decision to move `specGate` to `strict` is recorded with the numbers.
+- Depends on SP1 to SP4b and M3. The baseline collection starts before cutover.
+
+Open points (decided by review, not by this text): whether a tracker text change should reopen an approved specification; the mapping from a tracker epic to a milestone; the checkpoints a worker reads at.
 
 RG1. Grant migration (before MG5): units RG1a to RG1e
 - Goal: the machine and editor leases that the legacy system grants today are granted by the resource manager, so the legacy system can be stopped. User direction: they are neither kept on the legacy system nor handled by hand.
@@ -172,14 +238,14 @@ RG1e. Legacy grant import and mapping
 - Deliverables: an import of the active and queued grants and the lock state read through the private adapter and written as leases and queued requests, and a reader for requests sent in the legacy REQ form, using the RG1a mapping; the mapping and the import step are recorded in the MG5 checklist.
 - Success definition: on a copy, an import at the freeze leaves each active grant held and each queued request queued in the same order by the resource manager; a request sent in the legacy REQ form is answered with a GRANT; none is left on the legacy system; running the import twice changes nothing.
 
-MG5. Cutover (after U1b, CH2b-2, CH3, RG1e)
+MG5. Cutover (after U1b, CH2b-2, SP1b, SP1c, SP1d, CH3, RG1e)
 - Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
 - Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes, `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
-- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b-2) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped. A second gate: machine and editor grants are given by the resource manager (RG1a to RG1e); without it the legacy system is not stopped either.
+- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b-2, with the specification tiers of SP1, SP1b, SP1c and SP1d, so that a sentence such as "read X" creates a task with no question and a sentence that starts a change is drafted and asked once) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped. A second gate: machine and editor grants are given by the resource manager (RG1a to RG1e); without it the legacy system is not stopped either.
 - Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the entrance gate above passes in a walk with a scripted plugin and once with the real provider; the grant gate passes on the copy (the RG1e import, then one request granted and released by the resource manager); every step of the checklist is recorded.
 - Decided, to be carried out by the checklist (no open question remains): (1) Decided: the legacy system's machine and editor lease grants stop at cutover and move to the resource manager; the M7 minimum and the RS decisions that grants need are a cutover prerequisite (units RG1a to RG1e, a gate of MG5); they are not kept on the legacy system and not handled by hand. (2) Decided: there is no per-session message box in KimBiseo and none is kept on the legacy system; what it carried (push to resident sessions, read and acknowledge with evidence) is replaced by thread entries, questions, waits and the run context of MG3. The checklist step is to list the legacy message-box users and point each to that replacement.
 
-After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and seventeen more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5) for the full cutover: twenty-one in all. They run in four lanes that do not depend on each other until MG5: migration (MG1 to MG4), observation (D0a, U1a, U1b), chat (CH1a to CH3) and resource grants (RG1a to RG1e). U1c (sessions and server events) is not needed for the cutover and comes after it.
+After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and twenty-one more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, SP1, SP1b, SP1c, SP1d, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5) for the full cutover: twenty-five in all. They run in four lanes that do not depend on each other until MG5 (the one exception is SP1c, which needs MG1): migration (MG1 to MG4), observation (D0a, U1a, U1b), chat (CH1a to CH3, with SP1 and SP1b after CH2b-1 and CH2b-2, SP1c after MG1 and SP1d after SP1) and resource grants (RG1a to RG1e). U1c (sessions and server events) is not needed for the cutover and comes after it.
 
 U1c. Session and server events (after cutover)
 - Goal: run idleness and server load are recorded.
@@ -210,7 +276,7 @@ Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
-| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
+| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, SP1, SP1b, SP1c, SP1d, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
 | CW1 (`kim wait`), TS1 (schema tests) | moves after cutover | follow-ups; scripts can poll `kim show --json` meanwhile |
 | U1d (trace input check signal) | moves after cutover | a run-time check of what U1a defined; the record path stays fail-open |
