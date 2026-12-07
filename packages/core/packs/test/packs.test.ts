@@ -128,6 +128,19 @@ describe('overlay', () => {
     expect(layer.pluginDirs.map((d) => d.replace(/\\/g, '/').split('/').slice(-2).join('/'))).toEqual(['plugins/demo']);
   });
 
+  it('a schedule that carries a command step is not started (no provider run for a command nobody runs) and a warning says so', async () => {
+    const files = { ...reportsFiles(), 'schedules/cmd.json': { id: 'cmd', every: '5m', template: { title: 'Collect', body: { command: { file: 'node', args: ['x.mjs'] }, emits: 'tasks' }, lane: 'normal' } } };
+    const repo = packRepo(files, 'v1');
+    const t = ops();
+    await addPack(t.o, repo.url);
+    const f = join(t.configDir, 'packs.values', 'reports.json');
+    const doc = json(f);
+    writeFileSync(f, JSON.stringify({ ...doc, values: { ...doc.values, reportDir: 'out' } }));
+    const layer = loadPackLayer(t.o.paths);
+    expect(layer.schedules.map((s) => s.key)).toEqual(['reports/daily']);
+    expect(layer.warnings.join(" ")).toMatch(/schedule cmd carries a command step/);
+  });
+
   it('leaves a pack out when a required value is empty, and says which; other packs and the start are not affected (fail-open)', async () => {
     const { o } = await setup({ reportDir: '' });
     const layer = loadPackLayer(o.paths);

@@ -164,7 +164,14 @@ export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLa
         for (const { file: f, doc } of read(p)) {
           const parsed = ScheduleDefSchema.safeParse(stripVersion(doc));
           if (!parsed.success) throw new Error(`${f}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
-          if (parsed.data.enabled) mine.push({ ...parsed.data, key: `${id}/${parsed.data.id}`, packId: id });
+          if (!parsed.data.enabled) continue;
+          // A schedule makes a task that a provider (LLM) run works on. This build has no executor for a `command` step, so a schedule that
+          // carries one is left out and said so; otherwise it would start a provider run on every slot that never runs the command.
+          if (parsed.data.template.body.command !== undefined) {
+            layer.warnings.push(`pack ${id}: schedule ${parsed.data.id} carries a command step, which this build cannot run; the schedule is not started`);
+            continue;
+          }
+          mine.push({ ...parsed.data, key: `${id}/${parsed.data.id}`, packId: id });
         }
       }
       const profiles: LayerProfile[] = [];
