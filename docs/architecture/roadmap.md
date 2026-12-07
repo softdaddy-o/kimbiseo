@@ -18,7 +18,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are ten milestones, M0 to M9, plus the hardening milestone M10.
+- There are ten milestones, M0 to M9, plus the hardening milestone M10 and the side milestone M5C (an HTTP API provider).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -88,7 +88,7 @@ flowchart LR
 | A | M0 | alone |
 | B | M1, M2, M3 | they do not import each other (they share only `contracts`) |
 | C | M4 | alone (the join point of B) |
-| D | M5→{M6, M9}, M7, M8 | the M7 packages can start right after M1, and only the dispatcher connection waits for M4. M8 is an optional front end and uses only module contracts (`http` transport). M9 adds a Jira plugin on top of the `tracker` of M5 |
+| D | M5→{M6, M9}, M5C, M7, M8 | the M7 packages can start right after M1, and only the dispatcher connection waits for M4. M8 is an optional front end and uses only module contracts (`http` transport). M9 adds a Jira plugin on top of the `tracker` of M5 |
 | E | M10 | items can start separately, once the minimal-version milestone of each item is finished |
 
 ### M0. Foundation
@@ -275,18 +275,68 @@ Success definition:
 - The tests for the filter on the other ledger's side (it excludes linked issues from its assignment paths) pass.
 - A merge command without a review `approve` is blocked by the policy plugin and a `policy` event is left. An `ask` decision during a run ends that run as one V9 question, and after the answer the next run passes the same command. If the policy plugin is turned off or raises an error, only built-in irreversible patterns are blocked.
 
-Review and integration units of part B (each is reviewed and merged on its own, in this order; the success items above are split among them, and the operation items are checked after B4):
+Review and integration units of part B. Each unit is about half a day of work, is reviewed and merged on its own, in this order, and is deployed (merged to `main` with green CI) before the next one starts. The success items above are split among them; the operation items are checked after B4b.
 
-| Unit | Deliverables | Success items it proves |
-|---|---|---|
-| B1. Assignment entrance | `kim take` / `kim release`, the S5 row, `tracker.sync_lag` | zero double executions in fault injection; `sync_lag` turns yellow or red with the plugin off |
-| B2. Minimal hook daemon | `hookd`, `hook-client`, the `hooks` provider plugin, `observe` and `guard`, `guards.cache.json`, `hookd.fallback` | hook p95, no process per hook; with the server off, `observe` passes and `guard` decides from the cache or the built-in patterns |
-| B3. Policy call sites and review gate | `policy` call sites in `hookd` and `sessions`, `requireReview`, `artifacts.kind=change`, the `git-workflow` pack | merge without `approve` blocked; `ask` as one V9 question; plugin off or failing falls back to built-in patterns; a run found in violation after the server returns ends as `policy`, and zero runs are left stopped |
-| B4. Fast track and first packs | the fast-track flow, the minimal `secretary` pack, personal values, the adapter `guards` file and version-control signals, the filter on the other ledger's side | request → run start p50; a usage row per run; zero judgment turns; the external integration scenarios; the filter tests |
+B1. Assignment entrance
+- Goal: a user can hand a linked issue to KimBiseo and hand it back by command, and the hand-over survives an interruption.
+- Deliverables: `kim take` and `kim release`, the S5 row of the coordinator on top of the intent record, the health signal `tracker.sync_lag`, the tracker module mounted in the server.
+- Success definition: zero double executions in fault injection (stop after the intent record, after the mark, after task creation); `tracker.sync_lag` turns yellow or red with the plugin off and green after recovery.
 
-B3 changes shared schemas after B2 because its policy call sites need the hook daemon of B2; the `policy` contract itself already merged in part A. After B4, and outside any unit's merge: zero double executions in real operation, the 3-day run of 10 fast-track tasks and 10 handed-over issues, and the public-switch question.
+B2a. Hook daemon core
+- Goal: provider hook calls reach one receiver that records them and decides locally.
+- Deliverables: `@kimbiseo/hookd` (receiving inside the server, connection point `/hook`), the `observe` and `guard` kinds, `guards.cache.json`, the health signal `hookd.fallback`.
+- Success definition: hook call p95 ≤ 50 ms; with the server off, `observe` passes and `guard` decides from the cache, or from the built-in irreversible patterns when there is no cache.
+
+B2b. Hook client and provider hooks
+- Goal: a running provider session sends its hooks to the daemon through a thin client, with no new Node process per hook.
+- Deliverables: `@kimbiseo/hook-client`, the `hooks` capability of one provider plugin (default `provider-claude`) and the settings it writes, injection of `guards` at command assembly.
+- Success definition: no new Node process starts per hook (measured); a run found in violation after the server returns ends as `policy` and goes to V11; zero runs are left stopped.
+
+B3a. Policy call sites
+- Goal: the policy engine decides at the two places where an agent acts.
+- Deliverables: `policy` call sites in `hookd` and in `sessions` (the `command` action), the `ask` path as one V9 question, the fallback to built-in patterns when the policy plugin is off or fails.
+- Success definition: an `ask` decision during a run ends that run as one V9 question and, after the answer, the next run passes the same command; a failing plugin blocks only built-in irreversible patterns.
+
+B3b. Review gate
+- Goal: a merge needs a review `approve`.
+- Deliverables: the project `requireReview` and its policy link, git commit registration as `artifacts.kind=change`, the public pack `git-workflow` (general merge-gate policy; check commands are values).
+- Success definition: a merge command without a review `approve` is blocked and a `policy` event is left; with `approve` the same command passes.
+
+B4a. Fast-track flow
+- Goal: a task handed over by chat runs from request to result with no judgment run.
+- Deliverables: the fast-track flow (core 10.2) over `kim take`, the usage row per run, version-control external signals.
+- Success definition: request → run start p50 ≤ 30 seconds; every run has a usage row; zero judgment-run turns on this flow; the external integration scenarios pass.
+
+B4b. First packs and filter
+- Goal: the first assistant functions arrive as packs, and the other ledger stops competing for linked issues.
+- Deliverables: the minimal `secretary` pack (task description template, profile presets), the personal-values example, the adapter `guards` policy file, the filter on the other ledger's side.
+- Success definition: the filter tests pass (it excludes linked issues from its assignment paths); `kim pack add secretary` with a values file works from an empty settings folder.
+
+B3a changes shared schemas after B2; the `policy` contract itself already merged in part A. After B4b, and outside any unit's merge: zero double executions in real operation, the 3-day run of 10 fast-track tasks and 10 handed-over issues, and the public-switch question.
 
 Depends on: M4, and part A. Parallel: M7, M8. Followed by: M6, M9.
+
+### M5C. HTTP API provider
+
+Goal:
+- A provider plugin can reach a model over an HTTP API (the Anthropic Messages API, or a proxy that exposes it) in addition to CLI backends, with the same contract and the same detached-run lifetime.
+
+Design note:
+- The `provider` contract builds a command and parses its output, so an HTTP provider keeps that shape: `command` names a small bundled runner that sends one request (from stdin) to the configured base URL, writes the result as JSON lines, and exits. The sessions module needs no change: receipt, timeout, `exit.json` and reattachment work as for a CLI. The API key is read from an environment variable named in the account settings, never from a file value.
+
+Review and integration units (each about half a day, reviewed and merged in this order):
+
+C1. Messages API provider
+- Goal: one run through `provider-anthropic-api` returns a structured result and usage.
+- Deliverables: the plugin and its manifest (`structuredOutput`, `sessionId=false`, `resume=false`, `hooks=none`, `enforces.allowModels`), the bundled one-request runner, mapping of the response to `ParsedRun` and of HTTP status to `ErrorClass` (`429` → `rate`, `401` and `403` → `auth`, `5xx` → `api`), contract test bundle with a fake HTTP server in the test kit. On by default only as `available` (core 4.12).
+- Success definition: the provider contract bundle passes with the fake server; the runner opens no console window on Windows; a missing key refuses at command assembly with a message that names the variable.
+
+C2. Base URL and proxy
+- Goal: the same plugin works through an API proxy.
+- Deliverables: per-account `baseUrl` and key reference in `accounts/*.json` (versioned), optional extra headers by reference, usage mapping when the proxy reports cached input, an allowed-model check against the model the response reports, a measurement note in the docs.
+- Success definition: with a fake proxy that changes the model name, the run is `invalid` and an alert is raised; usage rows are recorded for proxy runs; no secret appears in a trace event or a run file (test).
+
+Depends on: M2, M3. Parallel: M5 part B, M7, M8.
 
 ### M6. Wait engine, judgment, notification and chat
 
