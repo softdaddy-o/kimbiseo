@@ -401,7 +401,7 @@ Goal: for every judgment, action and failure, record "what was seen and why it w
 | Field | Value | Description |
 |---|---|---|
 | `seq`, `at` | int, UTC | monotonic sequence number, time |
-| `component` | a 4.13 module id (`ledger`, `dispatcher`, `sessions`, `resources`, `tokens`, `tracker`, `notify`, `trace`, `health`, `hookd`), the module host `server`, or `plugin:<id>` for plugins and adapters. Anything else is rejected | the component that recorded it. The module that applied an action requested by a judgment run records it with `actor=judgment` |
+| `component` | a 4.13 module id (`ledger`, `dispatcher`, `sessions`, `resources`, `tokens`, `tracker`, `notify`, `trace`, `health`, `hookd`, and `auditor`, reserved for the analysis module that reads these events), the module host `server`, or `plugin:<id>` for plugins and adapters. Anything else is rejected | the component that recorded it. The module that applied an action requested by a judgment run records it with `actor=judgment` |
 | `kind` | `decision`, `action`, `failure` | judgment (candidate exclusion, permit, refusal, extension), action (transition request, run start, directive issue, notification sent), failure (exception, timeout, validation failure) |
 | `name` | an enumeration `<component>.<operation>` (for example `dispatcher.candidate.skipped`, `tokens.reserve.denied`, `ledger.transition.rejected`, `ledger.judgment_action.rejected`, `resources.directive.expired`) | each package declares its enumeration in `contracts`. A name outside it is rejected |
 | `actor` | role id or component | who did it (`user`, `judgment`, `dispatcher` and so on) |
@@ -413,6 +413,32 @@ Goal: for every judgment, action and failure, record "what was seen and why it w
 | `outcome` | string | result (permitted, refused, applied, skipped and so on) |
 | `durationMs` | int or null | time the action took |
 | `error` | json or null | `{class, message, stackHash}`. Stored after secrets are masked with `contracts` `redact` |
+
+- Measurement events (M5, units D0a and U1a to U1c: the contract names, schemas and query filters are U1a; the dispatcher events and the health signal are U1b; the session and server events are U1c). They are additive: no transition, no decision and no stored state change. The shape of `inputs` of each name is fixed by a zod schema in `contracts` (`TRACE_INPUT_SCHEMAS`), so a reader can rely on it. The query `trace.query` can filter by `name` and `since`.
+
+| Event | Component, kind | `inputs` |
+|---|---|---|
+| `dispatcher.rounds.window` | `dispatcher`, action | one per window (`roundWindowMs`, default 5 minutes), written by the round that ends the window, and when the server stops cleanly: `windowStart`, `windowMs`, `n`, `p50Ms`, `p95Ms`, `maxMs`, `maxGapMs` (largest gap between two round starts), `stages` (p95 and max of each timed step: `settle`, `tracker`, `reconcile`, `schedules`, `start`, `afterTick`), `skipped` (candidate skips by reason), `started`, `discarded`. It is the primary record of round time; the in-memory list of the server is a cache that is read back from these windows at start |
+| `dispatcher.round.slow` | `dispatcher`, decision | one per round longer than `slowRoundMs` (default 5 s): `durationMs`, `slowRoundMs`, `stages` (ms of each step of that round), `started`, `candidates` |
+| `dispatcher.round.discarded` | `dispatcher`, failure | a round that threw: `stage` (the step it stopped in), `limitMs` (null: no time limit exists yet), `elapsedMs`. The round still throws to its caller |
+| `dispatcher.candidate.skipped` | existing, adds | `waitedMs` (time since the last change of the task, which is `ready`), `limit: 'budget'` for a refused token reservation |
+| `dispatcher.candidate.selected` | existing, adds | `readyMs` |
+| `sessions.run.started` | existing, adds | `reservedToStartMs`, `profile` |
+| `sessions.run.idle` | `sessions`, decision | once per stretch with no new output for `idleAfterMs` (default 10 minutes): `sinceOutputMs`, `lastEvent`, `idleAfterMs`. The watch is in memory, so a restart may report the same stretch once more |
+| `sessions.run.ended` | existing, adds | `wallMs`, `idleMs`, `exit` (`result`, `error`, `timeout`, `policy`), `tokens` |
+| `sessions.run.lost` | existing, adds | `error.class` (`vanished`: the wrapper or its process was gone; `start-failed`: the start never got going), `lastHeartbeatMs` |
+| `server.load.window` | `server`, action | one per `loadWindowMs` (default 5 minutes): `samples`, `cpuPct` (machine), `procCpuPct`, `rssMb`, `loopLagMs` (p95, max of event loop delay), `diskQueue` (null: not read yet), `headlessRuns`, `tokenRatePct` (null: not read yet) |
+| `server.started` | `server`, action | `previousExit` (`killed-hung`, `clean`, `crash`, `unknown`; decided by code, first match wins, from the supervisor's events, the clean-stop marker `server.exit` and a `server.json` of a process that is gone), `downMs`, `pid` |
+| `server.watchdog.killed`, `server.watchdog.cap_reached` | `server`, failure | events of the service supervisor. It runs outside the server, so it appends them as JSON lines to `server.events.jsonl` in the state folder; the next server moves them into `trace` (with `observedAt`) and removes the file |
+
+- Where this differs from the observation design that proposed these events (the design is a proposal; this section is the contract):
+  1. The timed steps are the ones this dispatcher has: `settle`, `tracker`, `reconcile`, `schedules`, `start`, `afterTick`. The design's list (`events`, `time`, `sweep`, `monitor`, `judgment`, `select`, `concurrency`) names steps that do not exist yet; a step added later is added to the list and to the schema.
+  2. `dispatcher.round.discarded` means that the round threw. No time limit on a round exists in the code, so `limitMs` is null and the event has no limit semantics yet. A limit, when one is added, fills `limitMs`.
+  3. `sessions.run.started` has no `machine`: the session manager does not know the machine of a run. `server.load.window` carries `diskQueue` and `tokenRatePct` as null until a source for them exists.
+  4. The service supervisor that kills a hung server is not built. Only its intake is: the file `server.events.jsonl` and the schemas of `server.watchdog.killed` and `server.watchdog.cap_reached`. Until a supervisor writes that file, these two events never appear.
+  Also: the `auditor` component id is reserved here and no event of it exists yet; the finding, proposal and detector parts of the design are not part of this contract.
+- The server is not a contract module, so its events go through a `server` outbox that the host reads like the others. The server writes its own events through the host (`recordServerEvent`).
+- Volume on a quiet day: one `dispatcher.rounds.window` and one `server.load.window` per 5 minutes, 576 rows a day, and nothing else unless a round is slow or discarded.
 
 - Write rules:
   - Each module writes events to its own namespace `<module>.trace_outbox` (one transaction = one namespace, 4.14). A judgment that changes state writes to the outbox in the same transaction as that state change. If the state rolls back, that event is not left either. The rejection itself is written as a `failure` event in a separate transaction.
