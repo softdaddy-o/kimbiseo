@@ -28,7 +28,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and ten side milestone groups: MG (the migration critical path), D0a and U1a to U1d (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). The chat entrance CH1a to CH3a is a further, separate group on the critical path. MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and ten side milestone groups: MG (the migration critical path), D0a and U1a to U1e (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). The chat entrance CH1a to CH3a is a further, separate group on the critical path. MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -191,6 +191,11 @@ U1d. Trace input check signal (follow-up of D0a and U1a, after cutover)
 - Deliverables: on the record path, each event's `inputs` are checked with `parseTraceInputs` without rejecting the event; the failures are counted in the outbox and raised as a health signal. The record path stays fail-open.
 - Success definition: an event whose `inputs` break the schema is still recorded, the failure count rises by one and the health signal shows it; a valid event changes nothing.
 
+U1e. Server event file take hardening (follow-up of the server events, after cutover, priority P3)
+- Goal: a rare file-system fault neither loses nor doubles pending server events.
+- Deliverables: in `host` (`takePendingServerEvents`): on POSIX the take no longer renames over a leftover `.taking` file that exists but cannot be read (the leftover is taken first, and nothing is renamed over it while it exists); and the insert is idempotent by event id (or the file is moved aside before it is read), so a failed final `unlink` of the taken file does not insert the same lines again at the next start.
+- Success definition: a test with an unreadable leftover `.taking` file keeps its lines; a test where the final unlink fails inserts each event once across two starts.
+
 CW1. `kim wait <id>` (follow-up of the `kim do` removal)
 - Goal: a script or the user can block until a task settles, as `kim do --wait` did.
 - Deliverables: `kim wait <id> [--timeout <s>] [--json]` in `apps/cli`: blocks until the task is `done`, `held` or has an open question, prints the result, exits 0 only when `done`. It only reads; it creates and changes nothing.
@@ -209,6 +214,7 @@ Which units stay on the path and which move:
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
 | CW1 (`kim wait`), TS1 (schema tests) | moves after cutover | follow-ups; scripts can poll `kim show --json` meanwhile |
 | U1d (trace input check signal) | moves after cutover | a run-time check of what U1a defined; the record path stays fail-open |
+| U1e (server event file take hardening) | moves after cutover | needs a rare file-system fault (an unreadable file or a failed unlink); P3 |
 | M4G G1 (size check) | moves after cutover (parked) | built on a branch; it does not help the migration run |
 | M4G G2 (follow-through) | moves after cutover | the migration is run by hand and watched |
 | M5 part B (B2a to B4b) | moves after cutover | hooks, policy gates and fast track are not needed to run an imported task (B1, the assignment entrance, is already merged) |
