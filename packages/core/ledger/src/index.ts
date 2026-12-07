@@ -5,7 +5,7 @@ import type { TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, assertTask, externalFieldViolations } from './invariants.js';
-import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, SITE_OPS, actorClass, ledgerSchema } from './model.js';
+import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, ledgerSchema } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
@@ -19,7 +19,6 @@ export {
   EVENT_ACTORS,
   EVIDENCE,
   JUDGMENT_OPS,
-  SITE_OPS,
   TRANSITION_TABLE,
   WAIT_ON,
   actorClass,
@@ -315,13 +314,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     });
   }
 
-  async function judgmentAction(site: 'inbox' | 'thread' | 'wait', runId: string | null, commandId: string, index: number, raw: { op: string } & Rec): Promise<JResult> {
+  async function judgmentAction(runId: string | null, commandId: string, index: number, raw: { op: string } & Rec): Promise<JResult> {
     const subId = `${commandId}:${index}`;
     const op = raw.op;
     const done = await storage.transaction((tx) => replayed(tx, `j:${subId}`));
     if (done) return done as JResult;
-    if (!(JUDGMENT_OPS as readonly string[]).includes(op)) return rejectJudgment(subId, index, op, 'op-not-requestable', typeof raw.taskId === 'string' ? raw.taskId : null);
-    if (!SITE_OPS[site].includes(op)) return rejectJudgment(subId, index, op, 'op-not-allowed', typeof raw.taskId === 'string' ? raw.taskId : null);
+    if (!JUDGMENT_OPS.includes(op)) return rejectJudgment(subId, index, op, 'op-not-requestable', typeof raw.taskId === 'string' ? raw.taskId : null);
     const schema = JudgmentOps[op as keyof typeof JudgmentOps];
     const parsed = schema.safeParse(raw);
     if (!parsed.success) return rejectJudgment(subId, index, op, 'action-invalid', typeof raw.taskId === 'string' ? raw.taskId : null);
@@ -509,7 +507,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async applyJudgment(req) {
       const results: JResult[] = [];
-      for (const [i, raw] of req.actions.entries()) results.push(await judgmentAction(req.site, req.runId, req.commandId, i, raw as { op: string } & Rec));
+      for (const [i, raw] of req.actions.entries()) results.push(await judgmentAction(req.runId, req.commandId, i, raw as { op: string } & Rec));
       return { results } as never;
     },
 
@@ -789,18 +787,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async inbox({ status, statuses, limit }) {
-      if (statuses) {
-        const rows = await storage.transaction((tx) => tx.find('inbox', { orderBy: [{ field: 'at' }] }));
-        return rows.filter((r) => (statuses as string[]).includes(r.status as string)).slice(0, limit) as never;
-      }
-      return (await storage.transaction((tx) => tx.find('inbox', { where: status ? { status } : undefined, orderBy: [{ field: 'at' }], limit }))) as never;
+      const where = statuses ? { status: { in: statuses } } : status ? { status } : undefined;
+      return (await storage.transaction((tx) => tx.find('inbox', { where, orderBy: [{ field: 'at' }], limit }))) as never;
     },
 
     async recentExchanges({ by, channel, limit }) {
-      const rows = await storage.transaction((tx) => tx.find('inbox', { where: { by }, orderBy: [{ field: 'at' }] }));
+      // The newest `limit` answered entries of the author on the channel, read newest first and turned oldest first.
+      const rows = await storage.transaction((tx) => tx.find('inbox', { where: { by, channel, status: { in: ['created', 'routed', 'dropped'] } }, orderBy: [{ field: 'at', dir: 'desc' }], limit }));
       return rows
-        .filter((r) => r.channel === channel && (r.status === 'created' || r.status === 'routed' || r.status === 'dropped'))
-        .slice(-limit)
+        .reverse()
         .map((r) => ({ at: r.at as string, entryId: r.id as string, text: r.text as string, outcome: { status: r.status as 'created' | 'routed' | 'dropped', taskId: (r.taskId as string | null) ?? null, reason: (r.reason as string | null) ?? null }, assistant: (r.reply as string | null) ?? null })) as never;
     },
 

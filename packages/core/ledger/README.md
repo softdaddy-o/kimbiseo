@@ -34,7 +34,7 @@ The same handlers run behind `inproc`, `stdio` and `socket` transports; the resu
 ## Who may do what
 
 `EVENT_ACTORS` lists, per event, which kinds of actor may send it: `user`, `dispatcher`, `judgment` (a judgment run), or `tracker:<id>`.
-A judgment run does not change state itself. It sends actions through `applyJudgment`, and only the ops the site allows (`SITE_OPS`) are applied. Each action is its own transaction. A refused action is recorded and the others still run.
+A judgment run does not change state itself. It sends actions through `applyJudgment`, and only ops the ledger has a schema for are applied (which ops a site may request is the dispatcher's policy, not the ledger's). Each action is its own transaction. A refused action is recorded and the others still run.
 
 ## Settings
 

@@ -2,7 +2,6 @@
 // The code that decides and applies transitions (decide.ts, index.ts) reads these tables; it does not
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
-import { JUDGMENT_SITE_OPS } from '@kimbiseo/contracts';
 import type { CollectionSchema } from '@kimbiseo/contracts';
 import { OnExpire, WaitKind, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
@@ -423,12 +422,6 @@ export const ESCALATION_OPTIONS = ['keep-waiting', 'hold', 'close', 'proceed'] a
 // ---------------------------------------------------------------------------------------------
 // Judgment actions (09 4.3)
 
-/** Per site, the ops a judgment run may send: the list of `contracts` (4.17.3), which the dispatcher also reads. */
-export const SITE_OPS: Record<'inbox' | 'thread' | 'wait', readonly string[]> = JUDGMENT_SITE_OPS;
-
-/** Every op the judgment result schema knows. Anything else (V4~V11, V18, V22 ...) is not requestable. */
-export const JUDGMENT_OPS = ['create', 'promote', 'demote', 'answer', 'hold', 'close', 'resolve-judgment', 'note', 'route', 'drop', 'assign', 'clarify'] as const;
-
 export const JudgmentOps = {
   // `title` and `project` default to empty text, and the fields of `body` are read by the code, so a missing one is refused as `create-incomplete` with the field names, not as an invalid action.
   create: z.object({ op: z.literal('create'), via: z.string().min(1), reply: z.string().default(''), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]) }),
@@ -444,3 +437,6 @@ export const JudgmentOps = {
   drop: z.object({ op: z.literal('drop'), inboxId: z.string().min(1), reason: z.string().min(1), reply: z.string().default('') }),
   assign: z.object({ op: z.literal('assign'), via: z.string().min(1), tracker: z.string().min(1), externalId: z.string().min(1) }),
 } as const;
+
+/** Every op the ledger knows how to apply, which is its own op schemas. Which ops a site may request is a policy of the dispatcher, not of the ledger. Anything else (V4~V11, V18, V22 ...) is not requestable. */
+export const JUDGMENT_OPS: readonly string[] = Object.keys(JudgmentOps);

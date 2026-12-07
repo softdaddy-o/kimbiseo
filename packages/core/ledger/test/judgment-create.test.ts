@@ -120,13 +120,6 @@ describe('clarify', () => {
     expect((await judge(h, [{ op: 'clarify', via: d.id, reply: 'which?' }])).results[0]).toMatchObject({ ok: true });
   });
 
-  it('is allowed at the inbox site only', async () => {
-    const h = await world();
-    const p = await post(h, 'add a retry');
-    const r = await h.c.applyJudgment({ commandId: h.cid(), site: 'thread', actions: [{ op: 'clarify', via: p.id, reply: 'which?' }] });
-    expect(r.results[0]).toMatchObject({ ok: false, reason: 'op-not-allowed' });
-  });
-
   it('is applied once for one command id', async () => {
     const h = await world();
     const p = await post(h, 'add a retry');

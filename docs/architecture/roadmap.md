@@ -113,7 +113,7 @@ Choice between two ways (compared once):
 CH1a. Judgment slot
 - Goal: the core can ask a judgment run for actions through one slot.
 - Deliverables: the `judgment` slot and its manifest zod, the contract (input: site, entries, context bundle; output: the actions of core 4.3), the contract test bundle, and a scripted fake plugin.
-- Success definition: the bundle passes for the fake; an action outside the allowed set of the site is refused by the existing `applyJudgment` checks and writes nothing; a failing or timing-out plugin returns a failure and changes no state.
+- Success definition: the bundle passes for the fake; an action outside the allowed set of the site is refused by the dispatcher's site check and never reaches the ledger; a failing or timing-out plugin returns a failure and changes no state.
 
 CH1b. Persona and the sites J1 and J2
 - Goal: a model-backed plugin answers J1 (inbox entry) and J2 (task-thread entry) in the built-in persona.

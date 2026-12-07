@@ -352,7 +352,7 @@ export const ledgerContract = defineContract({
     transition: { req: TransitionReq, res: TransitionRes },
     setBlockedBy: { req: SetBlockedByReq, res: TransitionRes },
     syncUpdate: { req: SyncUpdateReq, res: TransitionRes },
-    /** Applies the actions of one judgment run, each in its own transaction (09 4.3). */
+    /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */
     applyJudgment: {
       req: z.object({ commandId: z.string(), site: JudgmentSite, runId: z.string().nullable().default(null), actions: z.array(JudgmentAction) }),
       res: z.object({ results: z.array(JudgmentResult) }),

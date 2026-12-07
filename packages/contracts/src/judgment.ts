@@ -127,7 +127,7 @@ export type ConsultOutcome = { ok: true; prepared: JudgmentPrepared } | { ok: fa
 /**
  * Asks the engine and checks what it answers. It never throws and never writes: a failing, hanging or malformed engine
  * gives a failure for the caller to turn into the code default of the site, and no state changes here.
- * The actions of a `result` are not checked against the site here; `ledger.applyJudgment` does that, action by action.
+ * The actions of a `result` are not checked against the site here; the dispatcher's `validateSiteActions` and `applySiteActions` do that; the ledger checks only the data.
  */
 export async function consultJudgment(engine: JudgmentEngine, input: JudgmentInput, opts: { timeoutMs: number }): Promise<ConsultOutcome> {
   let timer: ReturnType<typeof setTimeout> | undefined;

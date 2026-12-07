@@ -20,7 +20,7 @@ const inputFor = (postId: string): JudgmentInput => ({
 });
 
 describe('the judgment slot with the ledger', () => {
-  it('an action outside the allowed set of the site is refused and writes nothing; the allowed one next to it is applied', async () => {
+  it('an action the ledger refuses on its data writes nothing; the one next to it is applied', async () => {
     const h = await boot();
     await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
     const post = await ok(h.c.addInbox({ commandId: h.cid(), by: 'user', text: 'please do x' }));
@@ -29,7 +29,7 @@ describe('the judgment slot with the ledger', () => {
     expect(out.ok).toBe(true);
     if (!out.ok || out.prepared.kind !== 'result') throw new Error('expected a result');
     const { results } = await h.c.applyJudgment({ commandId: h.cid(), site: 'inbox', actions: out.prepared.result.actions });
-    expect(results[0]).toMatchObject({ op: 'close', ok: false, reason: 'op-not-allowed' });
+    expect(results[0]).toMatchObject({ op: 'close', ok: false, reason: 'no-such-task' });
     expect(results[1]).toMatchObject({ op: 'create', ok: true });
     expect((await h.c.inbox({ status: 'created' })).map((p) => p.id)).toEqual([post.id]);
   });
@@ -41,7 +41,7 @@ describe('the judgment slot with the ledger', () => {
     const out = await consultJudgment(engine, inputFor(post.id), { timeoutMs: 1000 });
     if (!out.ok || out.prepared.kind !== 'result') throw new Error('expected a result');
     const { results } = await h.c.applyJudgment({ commandId: h.cid(), site: 'inbox', actions: out.prepared.result.actions });
-    expect(results.map((r) => ({ ok: r.ok, reason: r.reason }))).toEqual([{ ok: false, reason: 'op-not-allowed' }]);
+    expect(results.map((r) => ({ ok: r.ok, reason: r.reason }))).toEqual([{ ok: false, reason: 'no-such-task' }]);
     expect((await h.c.inbox({ status: 'new' })).map((p) => p.id)).toEqual([post.id]);
     expect(await h.c.inbox({ status: 'created' })).toEqual([]);
   });

@@ -95,9 +95,6 @@ describe('judgment actions (09 4.3)', () => {
     const res = await judge(h, 'thread', bad.map((op) => ({ op, taskId: t.id, rev: 1 })));
     expect(res.results.every((x) => !x.ok && x.reason === 'op-not-requestable')).toBe(true);
     expect((await get(h, t.id)).state).toBe('ready');
-    // an op that exists but is not allowed at this site
-    expect((await judge(h, 'inbox', [{ op: 'hold', taskId: t.id, rev: 1, reason: 'x' }])).results[0]).toMatchObject({ ok: false, reason: 'op-not-allowed' });
-    expect((await judge(h, 'wait', [{ op: 'note', taskId: w.id, text: 'x' }])).results[0]).toMatchObject({ ok: false, reason: 'op-not-allowed' });
     expect((await judge(h, 'thread', [{ op: 'hold', taskId: t.id }])).results[0]).toMatchObject({ ok: false, reason: 'action-invalid' });
     expect((await judge(h, 'inbox', [{ op: 'assign', via: 'p', tracker: 't', externalId: 'e' }])).results[0]).toMatchObject({ ok: false, reason: 'assign-needs-tracker' });
     const rows = await h.c.transitions({ taskId: t.id });

@@ -260,3 +260,38 @@ export async function runJudgment(deps: RunJudgmentDeps, input: JudgmentInput, f
   }
   return { ok: false, reason: 'invalid-reply', detail: lastProblem, tries: maxTries };
 }
+
+export interface ApplySiteRequest {
+  commandId: string;
+  site: 'inbox' | 'thread' | 'wait';
+  runId?: string | null;
+  actions: Array<Record<string, unknown> & { op: string }>;
+}
+
+export interface SiteActionResult {
+  index: number;
+  op: string;
+  ok: boolean;
+  reason?: string;
+  taskId?: string;
+  [key: string]: unknown;
+}
+
+/**
+ * The one place where a judgment answer reaches the ledger. The site policy is checked here and only here: an action whose op is not in
+ * the set of the site is not sent and is reported as `op-not-allowed`; the others go to `ledger.applyJudgment`, which checks the data
+ * (fields, ids, the state transition, repeats). The results come back in the order of the actions.
+ */
+export async function applySiteActions(ledger: Pick<ContractClient<typeof ledgerContract>, 'applyJudgment'>, req: ApplySiteRequest): Promise<SiteActionResult[]> {
+  const allowed = judgmentSiteOps(req.site);
+  const sent = req.actions.map((a, index) => ({ a, index })).filter((x) => allowed.includes(x.a.op));
+  const results: SiteActionResult[] = req.actions.map((a, index) => ({ index, op: a.op, ok: false, reason: 'op-not-allowed' }));
+  if (sent.length > 0) {
+    const res = await ledger.applyJudgment({ commandId: req.commandId, site: req.site, runId: req.runId ?? null, actions: sent.map((x) => x.a) as never });
+    res.results.forEach((r, k) => {
+      const index = sent[k]!.index;
+      results[index] = { ...(r as SiteActionResult), index };
+    });
+  }
+  return results;
+}
