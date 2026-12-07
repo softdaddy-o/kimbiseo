@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { ResourceDefSchema, nullLogger, sleep } from '@kimbiseo/contracts';
 import type { ResourceDef } from '@kimbiseo/contracts';
-import { createProcessPlugin, listProcesses, manifest, matches } from '@kimbiseo/resource-process';
+import { createProcessPlugin, listProcesses, manifest, matches, programName } from '@kimbiseo/resource-process';
 import type { ProcessInfo } from '@kimbiseo/resource-process';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
 
@@ -48,6 +48,15 @@ describe('resource-process', () => {
     await expect(createProcessPlugin(async () => procs).observe(def(undefined))).rejects.toThrow(/expected object/);
     await expect(createProcessPlugin(async () => procs).observe(def({}))).rejects.toThrow(/match needs name or commandLine/);
     await expect(createProcessPlugin(async () => procs).observe(def({ name: 'x', extra: 1 }))).rejects.toThrow();
+  });
+
+  it.each([
+    ['C:\\Tools\\Editor.exe', 'Editor.exe'],
+    ['/usr/bin/editor', 'editor'],
+    ['Editor.exe', 'Editor.exe'],
+    ['dir/mixed\\path/Editor.exe', 'Editor.exe'],
+  ])('programName(%s) is the same on every platform', (path, want) => {
+    expect(programName(path)).toBe(want);
   });
 
   it('matches() is the same rule the plugin uses', () => {

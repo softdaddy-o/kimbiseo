@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { basename } from 'node:path';
 import { z } from 'zod';
 import type { ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
 
@@ -62,8 +61,13 @@ export async function listProcesses(): Promise<ProcessInfo[]> {
   return rows;
 }
 
+/** The file name of a program path, whatever the platform: both `/` and `\` separate folders, so a Windows path reads the same on Linux. */
+export function programName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
 export function matches(p: ProcessInfo, m: ProcessMatch): boolean {
-  if (m.name !== undefined && basename(p.name).toLowerCase() !== basename(m.name).toLowerCase()) return false;
+  if (m.name !== undefined && programName(p.name).toLowerCase() !== programName(m.name).toLowerCase()) return false;
   if (m.commandLine !== undefined && !p.commandLine.includes(m.commandLine)) return false;
   return true;
 }
