@@ -103,7 +103,9 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
     switch (a.op) {
       case 'create':
         entry('via');
-        need('title', 'purpose', 'successDefinition', 'detail');
+        need('title');
+        if (typeof a.body !== 'object' || a.body === null || Array.isArray(a.body)) bad('body must be an object with purpose, successDefinition and detail');
+        else for (const k of ['purpose', 'successDefinition', 'detail']) if (!text((a.body as Record<string, unknown>)[k])) bad(`body.${k} is required`);
         if (!text(a.project) || !facts.projects.includes(a.project)) bad('project must be one of the project names');
         if (a.tier !== undefined && a.tier !== 'small' && a.tier !== 'large') bad('tier must be small or large');
         break;

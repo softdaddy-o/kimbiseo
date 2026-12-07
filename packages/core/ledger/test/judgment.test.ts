@@ -7,15 +7,16 @@ const judge = (h: H, site: 'inbox' | 'thread' | 'wait', actions: Array<Record<st
 describe('judgment actions (09 4.3)', () => {
   it('create turns a new inbox post into a normal task and closes the post', async () => {
     const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
     const post = await ok(h.c.addInbox({ commandId: h.cid(), by: 'user', text: 'please do x' }));
-    const { results } = await judge(h, 'inbox', [{ op: 'create', via: post.id, title: 'do x' }]);
+    const { results } = await judge(h, 'inbox', [{ op: 'create', via: post.id, title: 'do x', project: 'alpha', body: { purpose: 'p', successDefinition: 's', detail: 'd' } }]);
     expect(results[0]).toMatchObject({ ok: true });
     const t = await get(h, results[0]!.taskId!);
     expect(t).toMatchObject({ lane: 'normal', state: 'backlog' });
     expect((await h.c.transitions({ taskId: t.id }))[0]).toMatchObject({ rule: 'V1', actor: 'judgment', evidence: { via: `inbox:${post.id}` } });
     expect(await h.c.inbox({ status: 'created' })).toMatchObject([{ id: post.id, taskId: t.id }]);
     // the same post cannot be used twice
-    expect((await judge(h, 'inbox', [{ op: 'create', via: post.id, title: 'again' }])).results[0]).toMatchObject({ ok: false, reason: 'post-not-new' });
+    expect((await judge(h, 'inbox', [{ op: 'create', via: post.id, title: 'again', project: 'alpha', body: { purpose: 'p', successDefinition: 's', detail: 'd' } }])).results[0]).toMatchObject({ ok: false, reason: 'post-not-new' });
   });
 
   it('route and drop only touch new posts', async () => {

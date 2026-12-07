@@ -122,9 +122,10 @@ export const ledgerSchema: CollectionSchema[] = [
       by: { type: 'string' },
       text: { type: 'string' },
       channel: { type: 'string' },
-      status: { type: 'string', enum: ['new', 'routed', 'created', 'dropped'] },
+      status: { type: 'string', enum: ['new', 'clarifying', 'routed', 'created', 'dropped'] },
       taskId: { type: 'string', nullable: true },
       runId: { type: 'string', nullable: true },
+      reply: { type: 'string', nullable: true },
     },
     indexes: [['status']],
   },
@@ -422,16 +423,18 @@ export const ESCALATION_OPTIONS = ['keep-waiting', 'hold', 'close', 'proceed'] a
 
 /** Per site, the ops a judgment run may send (4.17.3 `sites.json`). */
 export const SITE_OPS: Record<'inbox' | 'thread' | 'wait', readonly string[]> = {
-  inbox: ['create', 'route', 'drop', 'assign'],
+  inbox: ['create', 'route', 'drop', 'assign', 'clarify'],
   thread: ['answer', 'promote', 'demote', 'hold', 'close', 'note'],
   wait: ['resolve-judgment'],
 };
 
 /** Every op the judgment result schema knows. Anything else (V4~V11, V18, V22 ...) is not requestable. */
-export const JUDGMENT_OPS = ['create', 'promote', 'demote', 'answer', 'hold', 'close', 'resolve-judgment', 'note', 'route', 'drop', 'assign'] as const;
+export const JUDGMENT_OPS = ['create', 'promote', 'demote', 'answer', 'hold', 'close', 'resolve-judgment', 'note', 'route', 'drop', 'assign', 'clarify'] as const;
 
 export const JudgmentOps = {
-  create: z.object({ op: z.literal('create'), via: z.string().min(1), title: z.string().min(1), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]) }),
+  // `title` and `project` default to empty text, and the fields of `body` are read by the code, so a missing one is refused as `create-incomplete` with the field names, not as an invalid action.
+  create: z.object({ op: z.literal('create'), via: z.string().min(1), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]) }),
+  clarify: z.object({ op: z.literal('clarify'), via: z.string().min(1), reply: z.string().default('') }),
   promote: z.object({ op: z.literal('promote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
   demote: z.object({ op: z.literal('demote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
   answer: z.object({ op: z.literal('answer'), taskId: z.string().min(1), rev: z.number().int(), askId: z.string().min(1), answer: z.record(z.string(), z.unknown()), via: z.string().min(1) }),
