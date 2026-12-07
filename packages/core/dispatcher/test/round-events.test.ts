@@ -186,6 +186,29 @@ describe('dispatcher.round.discarded', () => {
   });
 });
 
+describe('discarded rounds and the step times', () => {
+  it('the steps a discarded round never reached are not recorded as zero times', async () => {
+    let boom = false;
+    const h = await boot({
+      windowMs: 10_000_000, // one window holds all the rounds
+      schedules: (() => {
+        if (boom) throw new Error('schedule file unreadable');
+        return [];
+      }) as never,
+    });
+    await h.round(700); // one whole round: its last step took 700 ms
+    boom = true;
+    for (let i = 0; i < 20; i++) await expect(h.round(700)).rejects.toThrow();
+    await h.d.flushRoundWindow();
+    const w = (await h.events()).find((e) => e.name === 'dispatcher.rounds.window')!;
+    // With a zero for every unreached step the p95 of the last step would be 0; only the one round that reached it counts.
+    const stages = (w.inputs as { stages: Record<string, { p95Ms: number; maxMs: number }> }).stages;
+    expect(stages.afterTick).toEqual({ p95Ms: 700, maxMs: 700 });
+    expect(stages.start).toEqual({ p95Ms: 0, maxMs: 0 });
+    expect(w.inputs).toEqual(expect.objectContaining({ n: 21, discarded: 20 }));
+  });
+});
+
 describe('event volume', () => {
   it('a quiet day of rounds every 30 seconds writes one window event per 5 minutes and nothing else', async () => {
     const h = await boot();

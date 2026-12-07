@@ -560,7 +560,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     }
     if (!w.flagged && nowMs - w.outputAt >= idleAfterMs) {
       w.flagged = true;
-      await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'decision', name: 'sessions.run.idle', reason: 'no-output', inputs: { sinceOutputMs: nowMs - w.outputAt, lastEvent: lastEventOf(file), idleAfterMs }, outcome: 'idle' })));
+      // Alone and non-throwing: a recording failure never stops the refresh of the run.
+      await outbox.recordAlone(traceFor(row, { kind: 'decision', name: 'sessions.run.idle', reason: 'no-output', inputs: { sinceOutputMs: nowMs - w.outputAt, lastEvent: lastEventOf(file), idleAfterMs }, outcome: 'idle' }));
     }
   }
 
@@ -578,6 +579,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         error: { class: lostClass(reason), message: reason },
       }),
     );
+    idleWatch.delete(row.id);
     if (lost) await closeWorkspace(row, 'fail');
     return lost;
   }
