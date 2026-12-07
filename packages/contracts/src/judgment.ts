@@ -1,0 +1,118 @@
+import { z } from 'zod';
+import type { PluginContext, RunSpec } from './provider.js';
+import { JudgmentAction, JudgmentSite } from './modules/ledger.js';
+
+// ---- The `judgment` slot: the one way the core asks for actions from a judgment run (core-extensions 4.17.3) ----
+
+/** The site a judgment is asked for: one of the three sites, or a pack role (`role:<id>`). */
+export const JudgmentSiteName = z.union([JudgmentSite, z.string().regex(/^role:[a-z0-9][a-z0-9-]*$/)]);
+export type JudgmentSiteName = z.infer<typeof JudgmentSiteName>;
+
+/** The persona after the layers are applied. The engine decides whether to use it. */
+export const ResolvedPersona = z.object({
+  name: z.string().min(1),
+  tone: z.string(),
+  identity: z.string(),
+  rules: z.string(),
+  /** Appended instructions (settings and packs), in order. */
+  appended: z.array(z.string()),
+  /** The prompt of the site that is asked. */
+  sitePrompt: z.string(),
+});
+export type ResolvedPersona = z.infer<typeof ResolvedPersona>;
+
+/** One entry the judgment is about (an inbox post, a thread entry, a wait). */
+export const JudgmentEntry = z.object({
+  id: z.string().min(1),
+  by: z.string(),
+  text: z.string(),
+  at: z.string(),
+  taskId: z.string().nullable().default(null),
+});
+export type JudgmentEntry = z.output<typeof JudgmentEntry>;
+
+/** What the core hands the engine: the entries and the context around them (built by code from the ledger). */
+export const JudgmentBundle = z.object({
+  entries: z.array(JudgmentEntry),
+  context: z.record(z.string(), z.unknown()),
+});
+export type JudgmentBundle = z.output<typeof JudgmentBundle>;
+
+export interface JudgmentInput {
+  site: JudgmentSiteName;
+  persona: ResolvedPersona;
+  bundle: JudgmentBundle;
+  /** The result schema of the site (a JSON Schema subset). */
+  resultSchema: Record<string, unknown>;
+}
+
+/** The result of a judgment run: a one-line summary and the actions of core 4.3. The ledger decides which of them apply. */
+export const JudgmentRunResult = z.object({
+  summary: z.string(),
+  actions: z.array(JudgmentAction),
+});
+export type JudgmentRunResult = z.output<typeof JudgmentRunResult>;
+
+/** A run the core must launch (`sessions` executes it), or a result the engine already has (rule based and so on). */
+export type JudgmentPrepared = { kind: 'run'; runSpec: RunSpec } | { kind: 'result'; result: JudgmentRunResult };
+
+export const JudgmentPreparedSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('run'), runSpec: z.object({ prompt: z.string().min(1) }).passthrough() }),
+  z.object({ kind: z.literal('result'), result: JudgmentRunResult }),
+]);
+
+export interface JudgmentEngine {
+  capabilities: { llm: boolean };
+  prepare(input: JudgmentInput): Promise<JudgmentPrepared>;
+}
+
+export const JudgmentManifestSchema = z.object({
+  slot: z.literal('judgment'),
+  apiVersion: z.string(),
+  capabilities: z.object({
+    /** The engine returns runs (a model does the judging). Without it every answer is a `result`. */
+    llm: z.boolean(),
+  }),
+});
+
+export interface JudgmentPlugin {
+  manifest: z.infer<typeof JudgmentManifestSchema>;
+  create(ctx: PluginContext): Promise<JudgmentEngine> | JudgmentEngine;
+}
+
+export interface JudgmentCatalogEntry {
+  id: string;
+  llm: boolean;
+}
+
+/** Looks up a loaded judgment engine by its plugin id. */
+export interface JudgmentLookup {
+  get(id: string): JudgmentEngine | undefined;
+  list(): JudgmentCatalogEntry[];
+}
+
+export type ConsultOutcome = { ok: true; prepared: JudgmentPrepared } | { ok: false; reason: 'engine-failed' | 'timeout' | 'invalid-output'; detail: string };
+
+/**
+ * Asks the engine and checks what it answers. It never throws and never writes: a failing, hanging or malformed engine
+ * gives a failure for the caller to turn into the code default of the site, and no state changes here.
+ * The actions of a `result` are not checked against the site here; `ledger.applyJudgment` does that, action by action.
+ */
+export async function consultJudgment(engine: JudgmentEngine, input: JudgmentInput, opts: { timeoutMs: number }): Promise<ConsultOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<'timeout'>((resolve) => {
+    timer = setTimeout(() => resolve('timeout'), opts.timeoutMs);
+  });
+  try {
+    const answer = await Promise.race([Promise.resolve().then(() => engine.prepare(input)), timeout]);
+    if (answer === 'timeout') return { ok: false, reason: 'timeout', detail: `no answer within ${opts.timeoutMs} ms` };
+    const parsed = JudgmentPreparedSchema.safeParse(answer);
+    if (!parsed.success) return { ok: false, reason: 'invalid-output', detail: parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ') };
+    if (parsed.data.kind === 'run' && !engine.capabilities.llm) return { ok: false, reason: 'invalid-output', detail: 'a run from an engine that declares llm: false' };
+    return { ok: true, prepared: answer as JudgmentPrepared };
+  } catch (e) {
+    return { ok: false, reason: 'engine-failed', detail: (e as Error).message };
+  } finally {
+    clearTimeout(timer);
+  }
+}

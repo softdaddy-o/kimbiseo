@@ -266,7 +266,7 @@ interface Channel {
 | result schema and allowed actions | no layer can change them |
 
 - Size budget (part of the `judgment` profile `startBudget`, 4.2): identity + common rules ≤ 2K tokens, a site prompt ≤ 1K, pack and settings additions in total ≤ 4K. The default `startBudget` of the `judgment` profile is 16K (a judgment run must be small, so it is set lower than the default of half the compaction limit). Exceeding it does not block the run (fail-open) and is surfaced through the per-source sizes of `context.base_tokens` (4.9) and `sessions.run.context` (4.4).
-- The `judgment` slot interface (minimal):
+- The `judgment` slot interface (minimal; the types are in `contracts`, `judgment.ts`. `prepare` takes `{ site, persona, bundle: { entries, context }, resultSchema }` and the manifest declares `capabilities.llm`; `consultJudgment` asks the engine with a time limit and turns a failing, silent or malformed engine into a failure that writes nothing, and `ledger.applyJudgment` checks every returned action against the site):
 
 ```ts
 interface JudgmentEngine {

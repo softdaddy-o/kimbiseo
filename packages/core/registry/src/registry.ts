@@ -31,6 +31,9 @@ import type {
   WorkspaceLookup,
   WorkspacePlugin,
   UsageLookup,
+  JudgmentLookup,
+  JudgmentPlugin,
+  JudgmentEngine,
   UsagePlugin,
   UsageReader,
 } from '@kimbiseo/contracts';
@@ -138,6 +141,8 @@ export interface Registry {
   resources: ResourcePluginLookup;
   /** Loaded usage readers (core 4.15.16). */
   usage: UsageLookup;
+  /** Loaded judgment engines (core-extensions 4.17.3). */
+  judgment: JudgmentLookup;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
   openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
   /** The transport kit of the plugin with this id. */
@@ -280,6 +285,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const failures: Registry['failures'] = [];
   const providers = new Map<string, Provider>();
   const usageReaders = new Map<string, UsageReader>();
+  const judgmentEngines = new Map<string, JudgmentEngine>();
   const usageCatalog = new Map<string, { providers: string[]; windows: string[] }>();
   const storagePlugins = new Map<string, { plugin: StoragePlugin; options: Record<string, unknown> }>();
   const transportKits = new Map<string, TransportKit>();
@@ -439,6 +445,11 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         const reader = await ({ manifest, create: mod.create } as unknown as UsagePlugin).create(ctx);
         usageReaders.set(id, { ...reader, id });
         usageCatalog.set(id, { providers: manifest.capabilities.providers, windows: manifest.capabilities.windows });
+      } else if (manifest.slot === 'judgment') {
+        const engine = await ({ manifest, create: mod.create } as unknown as JudgmentPlugin).create(ctx);
+        if (typeof engine.prepare !== 'function') throw new Error('judgment plugin does not implement prepare');
+        if (Boolean(engine.capabilities?.llm) !== manifest.capabilities.llm) throw new Error('judgment capability "llm" differs from its manifest');
+        judgmentEngines.set(id, engine);
       } else if (manifest.slot === 'storage') {
         storagePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as StoragePlugin, options });
       } else if (manifest.slot === 'tracker') {
@@ -512,6 +523,10 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
     usage: {
       get: (id) => usageReaders.get(id),
       list: () => [...usageCatalog.entries()].map(([id, c]) => ({ id, providers: [...c.providers], windows: [...c.windows] })),
+    },
+    judgment: {
+      get: (id) => judgmentEngines.get(id),
+      list: () => [...judgmentEngines.entries()].map(([id, e]) => ({ id, llm: e.capabilities.llm })),
     },
     async openStorage(id, extraOptions) {
       const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.entries()][0]?.[1] : undefined;

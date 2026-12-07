@@ -47,6 +47,9 @@
       "path": "./packages/plugins/usage/claude"
     },
     {
+      "path": "./packages/plugins/judgment/fake"
+    },
+    {
       "path": "./packages/core/ledger"
     },
     {
