@@ -15,6 +15,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 - There are ten milestones, M0 to M9, plus the hardening milestone M10.
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel.
+- Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
 - Packs ([packs.md](packs.md)): the pack format and `kim pack` come in M4. Assistant-style functions move as packs in the milestone in which the function arrives (M5 to M9).
 - The ledger is never migrated. Work enters through tracker links (core NOD 10). There is no move tool, freeze, tombstone, reverse mapping, delegated number issuing or merged screen.
 - The first slice, built right after the repository exists, is the thinnest end-to-end path: CLI input → a task → one short run through one provider plugin → result recording, completion and tracing. It brings forward parts of M0 to M4, and the rest is stubbed.
@@ -264,6 +265,17 @@ Success definition:
 - The tests for the filter on the other ledger's side (it excludes linked issues from its assignment paths) pass.
 - A merge command without a review `approve` is blocked by the policy plugin and a `policy` event is left. An `ask` decision during a run ends that run as one V9 question, and after the answer the next run passes the same command. If the policy plugin is turned off or raises an error, only built-in irreversible patterns are blocked.
 
+Review and integration units of part B (each is reviewed and merged on its own, in this order; the success items above are split among them, and the operation items are checked after B4):
+
+| Unit | Deliverables | Success items it proves |
+|---|---|---|
+| B1. Assignment entrance | `kim take` / `kim release`, the S5 row, `tracker.sync_lag` | zero double executions in fault injection; `sync_lag` turns yellow or red with the plugin off |
+| B2. Minimal hook daemon | `hookd`, `hook-client`, the `hooks` provider plugin, `observe` and `guard`, `guards.cache.json`, `hookd.fallback` | hook p95, no process per hook, server-off behavior, zero runs left stopped |
+| B3. Policy call sites and review gate | `policy` call sites in `hookd` and `sessions`, `requireReview`, `artifacts.kind=change`, the `git-workflow` pack | merge without `approve` blocked; `ask` as one V9 question; plugin off or failing falls back to built-in patterns |
+| B4. Fast track and first packs | the fast-track flow, the minimal `secretary` pack, the adapter `guards` file and version-control signals, the filter on the other ledger's side | request → run start p50; a usage row per run; zero judgment turns; the external integration scenarios; the filter tests |
+
+The 3-day operation item and the public-switch question come after B4 and are not part of any unit's merge.
+
 Depends on: M4, and part A. Parallel: M7, M8. Followed by: M6, M9.
 
 ### M6. Wait engine, judgment, notification and chat
@@ -291,6 +303,16 @@ Success definition:
 - A Telegram reply enters the thread of the corresponding task, and a button enters as a V14 answer. Entries from senders that are not allowed are discarded. A follow-up task is created exactly once per completion.
 - From an empty settings folder, `kim pack add secretary-kit` and a values file alone make morning reports, supervisor checks and Telegram notifications work.
 - Without packs, J1 to J3 run with the built-in persona. The name and tone in `persona.json` appear in the judgment run prompt, and if two packs override the same site prompt the later pack wins and `server.config.shadowed` is left. The start context of a judgment run is at or below the `judgment` `startBudget` (16K) (measured).
+
+Review and integration units of M6 (each is reviewed and merged on its own, in this order; the 7-day items are checked after the last unit):
+
+| Unit | Deliverables | Success items it proves |
+|---|---|---|
+| 6.1 Wait engine | the full wait engine, judgment batches, the daily cap | waits released by code ≥ 90% in tests; escalation measurement hook in place |
+| 6.2 Channels and notification | the `Channel` interface, `notify`, the `channel` slot, `channel-webhook`, `channel-telegram`, `kim do --notify`, the `secrets` slot with `secrets-env` | notification scenarios; disallowed senders discarded |
+| 6.3 Chat entrance and follow-ups | `kim chat`, channel entries as events, V14 button answers, `onDone` / `onResult`, `ledger.inbox_age` | replies enter the task thread; one follow-up task per completion; human question and answer scenarios |
+| 6.4 Persona and judgment slot | the built-in persona, `persona.json`, pack site-prompt overrides, the `judgment` slot and `judgment-llm`, pack roles, the supervisor judgment run | J1 to J3 without packs; later pack wins with `server.config.shadowed`; start context ≤ `startBudget` |
+| 6.5 Packs | the full `secretary`, `supervisor`, `reports`, `roadmap`, `instruction-care`, `knowledge-harvest`, `usage-collectors`, `secretary-kit` | empty settings folder + `kim pack add secretary-kit` + values file works |
 
 Depends on: M5. Parallel: M9.
 
