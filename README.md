@@ -94,6 +94,17 @@ links outside issues to tasks. Storage, transports, providers, trackers and poli
 On the roadmap, first: a one-way import of a retiring task ledger with its history, then waits, chat and notification, resource ownership, dashboards and a web front end.
 The design is in [docs/architecture](docs/architecture/README.md).
 
+## Commands
+
+One entry for the user, a few commands around it. Rows marked *planned* are on the roadmap; the others exist today.
+
+| Command | What it does |
+|---|---|
+| `kim "<text>" [--task <id>]` (*planned*, alias `kim chat`) | the one user entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
+| `kim --direct "<text>"` (today `kim do`; `kim do` stays as a hint-printing alias) | creates a task at once, with no judgment |
+| `kim import task\|dir\|issue` (*planned*; `issue` replaces `kim take`) | imports a task file or a folder of them with their history, or hands over an outside tracker issue |
+| `kim show`, `kim trace`, `kim status`, `kim events`, `kim run`, `kim release` | read state, follow events, finish ready tasks, give an issue back |
+
 ## Quick start
 
 ```sh

@@ -212,7 +212,7 @@ interface Channel {
 
 | Site | Wake trigger | Input | Output (allowed actions, 4.3) | Frequency (default) | Code default on failure |
 |---|---|---|---|---|---|
-| J1 inbox interpretation | `inbox` (a user entry without a task that is not a structured command) | `new` entries, summary of open tasks and questions | `create`, `route`, `drop`, `assign` | per user entry (subject to the minimum interval and daily cap) | the entry stays `new`. `ledger.inbox_age` (4.9) turns yellow or red and `notify` tells the user |
+| J1 inbox interpretation | `inbox` (a user entry without a task that is not a structured command) | `new` entries, summary of open tasks and questions | `create`, `route`, `drop`, `assign` (import issue) | per user entry (subject to the minimum interval and daily cap) | the entry stays `new`. `ledger.inbox_age` (4.9) turns yellow or red and `notify` tells the user |
 | J2 task-thread interpretation | a user entry on a task `thread` that needs interpretation (section 9) | the task context bundle (4.3), that entry | `answer`, `promote`, `demote`, `hold`, `close`, `note` | per user entry | no state change. The entry stays in the thread and the open questions stay open |
 | J3 judgment-wait decision | a `judgment` wait (V11 failure cap or forbidden model, V8 `keep-waiting`, V13r) | the wait `on.question`, the task context bundle, recent `trace` | `resolve-judgment` (`met`, `extend`, `escalate`) | per batch with `judgmentMinGapMin` (10 minutes) spacing and `judgmentDailyMax` | `until` advances up to `escalateAfter`, then the V13e user question (5.2) |
 

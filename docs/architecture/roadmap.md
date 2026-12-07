@@ -65,9 +65,9 @@ MG2a. Portable task file schema
 - Success definition: the golden samples validate; an unknown schema version, a missing field or a time that is not a time is refused with the field named; a sample converts to an `importTask` request without loss (test).
 
 MG2b. `kim import`
-- Goal: a task file imports with one command, and a folder of files with one command.
-- Deliverables: `kim import task <file> [--dry-run]` and `kim import dir <folder> [--dry-run]` (the only owner of these two commands); copying report files into `<home>/reports/<task>/` with hashes; a dry run that prints counts and unmapped fields and writes nothing. The legacy side is a private adapter outside this repository that writes the files; only the schema and the importer are public.
-- Success definition: a sample file imports into a temporary home and `kim show` lists the thread and the report artifacts; a path outside the file's folder is refused with the file and field named; the dry run writes nothing.
+- Goal: a task file imports with one command, a folder of files with one command, and an outside issue is handed over with one command.
+- Deliverables: `kim import task <file> [--dry-run]`, `kim import dir <folder> [--dry-run]` and `kim import issue <tracker>:<id>` (the only owner of these three commands; `issue` is the chat-assignment entrance and replaces `kim take`, which stays as a hidden alias with a hint; `kim release` stays); copying report files into `<home>/reports/<task>/` with hashes; a dry run that prints counts and unmapped fields and writes nothing. The legacy side is a private adapter outside this repository that writes the files; only the schema and the importer are public.
+- Success definition: a sample file imports into a temporary home and `kim show` lists the thread and the report artifacts; a path outside the file's folder is refused with the file and field named; the dry run writes nothing; `kim import issue` with the fake tracker plugin does what `kim take` does (the same intent row and link), and `kim take` prints the hint and gives the same result.
 
 MG3. Run context for a migrated task
 - Goal: a worker that continues an imported task sees what was said and which reports exist.
@@ -104,7 +104,7 @@ Why it is on the path: the user talks to the assistant only in natural language.
 
 Choice between two ways (compared once):
 - Bridge: the legacy front desk keeps the chat and forwards to `kim` commands until KimBiseo has an entrance. It needs no KimBiseo code, but the legacy system must stay alive and healthy at cutover, which is the thing being retired; the language understanding stays in the old system and `kim` would see only structured commands.
-- Minimal entrance in KimBiseo (chosen): one `kim chat` channel on the CLI and one minimal web chat page (CH3), the built-in persona with the sites J1 and J2, and the judgment run applied by code. It is five small units; only CH3 needs the optional `http` transport and no unit needs a channel plugin, and it removes the dependency on the legacy front desk. The bridge remains an allowed stop-gap for the period before the units merge (for the first migrated tasks), but it is not a unit and is not counted.
+- Minimal entrance in KimBiseo (chosen): one entry command `kim "<text>"` on the CLI and one minimal web chat page (CH3), the built-in persona with the sites J1 and J2, and the judgment run applied by code. It is five small units; only CH3 needs the optional `http` transport and no unit needs a channel plugin, and it removes the dependency on the legacy front desk. The bridge remains an allowed stop-gap for the period before the units merge (for the first migrated tasks), but it is not a unit and is not counted.
 
 CH1a. Judgment slot
 - Goal: the core can ask a judgment run for actions through one slot.
@@ -116,20 +116,20 @@ CH1b. Persona and the sites J1 and J2
 - Deliverables: `judgment-llm` (a run through a provider with the `judgment` profile and a read-only role), the built-in `kimbiseo` persona data (identity, common rules, prompts for J1 and J2), the validation of the returned actions, and the code default on failure (the entry stays `new` or in the thread).
 - Success definition: with the fake provider, a J1 reply that asks to create a task becomes a `create` action and a J2 reply becomes `answer` or `note`; an invalid reply falls back to the code default after two tries; the start context stays within the `judgment` `startBudget` (measured).
 
-CH2a. `kim chat`
-- Goal: the user types a sentence and it enters the ledger as an event.
-- Deliverables: `kim chat` (a one-shot `kim chat "<text>" [--task <id>]` and an interactive loop): an entry without a task becomes an `inbox` row, an entry with `--task` (or a reply to the last shown task) becomes a `thread` entry by `user`; replies and the results of applied actions are printed; `--json`.
-- Success definition: both entry kinds are written once (a repeated command id writes nothing); the entry appears in `kim show` and `kim trace`; with no judgment plugin installed the entry stays `new` and the command says so.
+CH2a. One user entry: `kim "<text>"`
+- Goal: the user types a sentence and it enters the ledger as an event, through one command.
+- Deliverables: the bare `kim "<text>" [--task <id>]` (a one-shot and an interactive loop; `kim chat` is an alias) and `kim --direct "<text>"`, which creates a task at once with no judgment (the behavior of today's `kim do`); `kim do` stays only as a hidden alias of `kim --direct` that prints a one-line hint. The code lands in this unit, not in a separate one. For the bare form: an entry without a task becomes an `inbox` row, an entry with `--task` (or a reply to the last shown task) becomes a `thread` entry by `user`; replies and the results of applied actions are printed; `--json`.
+- Success definition: both entry kinds are written once (a repeated command id writes nothing); the entry appears in `kim show` and `kim trace`; with no judgment plugin installed the entry stays `new` and the command says so; `kim --direct` creates the same task as `kim do` did, and `kim do` prints the hint and does the same.
 
 CH2b. Judgment batch for J1 and J2
 - Goal: a user entry is interpreted by the judgment run and the result is applied by code.
 - Deliverables: in the dispatcher, the judgment batch for the sites J1 and J2 only: wake on a `new` inbox entry or a user thread entry, minimum interval and daily cap, call of the `judgment` slot, application of the returned actions through `ledger.applyJudgment`, and the health signal `ledger.inbox_age`.
-- Success definition: with a scripted plugin, "do X" in `kim chat` creates one task and "yes, go ahead" on a task with an open question answers it (V14); the cap stops a flood and leaves the entries `new`; a plugin failure leaves the entries unchanged and `ledger.inbox_age` turns yellow, then red.
+- Success definition: with a scripted plugin, "do X" typed as `kim "do X"` creates one task and "yes, go ahead" on a task with an open question answers it (V14); the cap stops a flood and leaves the entries `new`; a plugin failure leaves the entries unchanged and `ledger.inbox_age` turns yellow, then red.
 
 CH3. Minimal web chat page
 - Goal: the user can chat with KimBiseo from a phone browser, not only from the command line.
 - Deliverables: one page served by the server over the optional `http` transport and bound only to `127.0.0.1` or to the one private-network address set in the settings (a wildcard address such as `0.0.0.0` is refused at start); access by a bearer token read by reference from the environment (never a value in a file); the page posts a sentence into the same `inbox` or `thread` path as CH2a (the same contract call as `kim chat`, no web-only function), shows the replies and the results of applied actions, lists open questions with answer buttons that send V14 answers, and shows a task list by state. It works at phone width without horizontal scroll, with no external script or font.
-- Success definition: a sentence typed on the page and the same sentence typed with `kim chat` create the same entry; an answer button writes one V14 answer and a second press writes nothing; a request without the token or from an address that is not bound is refused; a start with a wildcard bind address is refused; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
+- Success definition: a sentence typed on the page and the same sentence typed with `kim "<text>"` create the same entry; an answer button writes one V14 answer and a second press writes nothing; a request without the token or from an address that is not bound is refused; a start with a wildcard bind address is refused; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
 - After CH2a (it uses the same entrance) and the `http` transport of M0; the full web front end of M8 later reuses this page as its chat screen.
 
 MG5. Cutover (after U1b, CH2b, CH3)
