@@ -241,7 +241,7 @@ interface Tx {
 - `storage-remote`: a **read-only** HTTP implementation for other processes. Only `get`, `find` and `read` ask the server. `insert`, `update` and `append` inside a `transaction` are rejected with `ReadOnlyError`. Use: query tools outside the server (report generation, backup verification, diagnostics). Every caller that needs to write uses module contracts (`socket`, optional `http`). Write skew, the `append` seq problem and a second write path (NOD 2) cannot occur by construction.
 - Inter-process communication (CLI first, NOD 25): `apps/server` (the module host) opens one local socket by default (`socket` transport: a Windows named pipe, otherwise a Unix socket, JSON lines). `kim` and other hosts on the same machine call module contracts through this socket (the only write entrance). HTTP (`transport-http`, `hono`: `/api/<module>/v<major>/<op>` and read-only `/storage/*`) is optional and is turned on only when a web front end or a runner on another machine needs it. When on, it binds to the configured address (default 127.0.0.1) and uses token authentication.
 - CLI async contract (M4, with the resident server). The CLI is a thin client of module contracts, and a web front end uses exactly the same contracts (create, query, event stream, answer a question). No function exists only in the web UI (NOD 25).
-  - One user entry. `kim "<text>" [--task <id>]` is the chat path (roadmap CH2a): text without a task becomes an `inbox` entry, text with `--task` a `thread` entry; the judgment run interprets it and code applies the result (4.17). `kim chat` is an alias. `kim --direct "<text>"` creates a task at once, with no judgment (V1). `kim do` stays as a hidden alias of `kim --direct` that prints a one-line hint, so older scripts keep working. In the rest of this list, `kim do` means `kim --direct`.
+  - One user entry. `kim "<text>" [--task <id>]` is the chat path (roadmap CH2a): text without a task becomes an `inbox` entry, text with `--task` a `thread` entry; the judgment run interprets it and code applies the result (4.17). `kim chat` is an alias. There is no user shortcut that creates a task without judgment: a task made from a sentence needs a purpose, a success definition, the user's words and a project that only the judgment run and its code checks provide (the `create` action, 4.3). Scripts, tests and automation create tasks through the SDK or the ledger API (`ledger.create` with the full field set). `kim do` remains only as a development and test command, hidden from help; it is not part of the user interface, and in the rest of this list `kim do` names that command.
   - `kim do "<task>"` is asynchronous by default: it creates the task and prints its id immediately (exit 0 when created).
   - `kim do "<task>" --wait` blocks until the task reaches `done`, `held` or an open question, then prints the result and the trace. It exits non-zero unless the task is `done`.
   - `kim show <id>` and `kim status` query state.
@@ -358,7 +358,7 @@ A judgment run (`runs.kind='judgment'`) looks at several tasks and inbox entries
 {
   "summary": "one line",
   "actions": [
-    { "op": "create",  "via": "<inbox id>", "title": "", "body": {}, "lane": "normal", "tier": "small|large", "blockedBy": [] },
+    { "op": "create",  "via": "<inbox id>", "title": "", "project": "<project id>", "body": { "purpose": "", "successDefinition": "", "detail": "" }, "lane": "normal", "tier": "small|large", "blockedBy": [] },
     { "op": "promote|demote", "taskId": "", "rev": 0, "reason": "" },
     { "op": "answer",  "taskId": "", "rev": 0, "askId": "", "answer": {}, "via": "<source entry id>" },
     { "op": "hold",    "taskId": "", "rev": 0, "reason": "", "until": "ISO|null" },
@@ -374,7 +374,7 @@ A judgment run (`runs.kind='judgment'`) looks at several tasks and inbox entries
 
 | op | Corresponding transition | Condition (decided by code) |
 |---|---|---|
-| `create` | V1 (`lane=normal` only) | The inbox entry in `via` is in `new` state. Only the user creates a fast-track task |
+| `create` | V1 (`lane=normal` only) | The inbox entry in `via` is in `new` state. Only the user creates a fast-track task. The task must be complete, and code checks it before anything is written: `title`, `project` (an id that exists in `projects`; a project is never guessed), `body.purpose`, `body.successDefinition` and `body.detail` must be present and not empty; `body.userWords` is filled by code with the text of the `via` entry, verbatim (a different value is overwritten). A missing field is refused with `create-incomplete` and the field names, an unknown project with `create-project-unknown`, and an open task of the same project with the same title (case and spacing ignored) with `create-duplicate:<taskId>`. When J1 cannot find a matching project it asks one question in the thread instead of creating a task; when an open task already has the same goal it routes the entry to that task (`route`) instead of creating a second one |
 | `promote`, `demote` | V2, V3 | `rev` matches |
 | `answer` | V14 | `via` is a user entry that was written after the target question was created. Recorded with `actor=user` |
 | `hold` | V15 | A reason is required |

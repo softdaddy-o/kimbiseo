@@ -86,7 +86,7 @@ agent CLI sessions and records what happened. It is a monorepo of small modules 
 only talk through validated JSON contracts, with plugins for providers and storage.
 
 Status: M0 to M4 and M5 part A are done (see the status table in [the roadmap](docs/architecture/roadmap.md)); every stored format carries a version.
-The ledger enforces a data-defined transition table and invariants. `kim do "<task>"` creates a task, runs it through a provider
+The ledger enforces a data-defined transition table and invariants. A task is created, run through a provider
 plugin, records the result and token usage, and `kim trace --task <id>` shows the
 chain of decisions and actions. Token budgets are decided per account window, a resident server runs the rounds and
 scheduled jobs, packs add settings from a git address, and a tracker module with a fake and a Jira plugin
@@ -96,12 +96,11 @@ The design is in [docs/architecture](docs/architecture/README.md).
 
 ## Commands
 
-One entry for the user, a few commands around it. Rows marked *planned* are on the roadmap; the others exist today.
+One entry for the user, a few commands around it. There is no shortcut that creates a task without judgment: a task needs a purpose, a success definition and a project, which the judgment run fills in. Rows marked *planned* are on the roadmap; the others exist today.
 
 | Command | What it does |
 |---|---|
 | `kim "<text>" [--task <id>]` (*planned*, alias `kim chat`) | the one user entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
-| `kim --direct "<text>"` (today `kim do`; `kim do` stays as a hint-printing alias) | creates a task at once, with no judgment |
 | `kim import task\|dir\|issue` (*planned*; `issue` replaces `kim take`) | imports a task file or a folder of them with their history, or hands over an outside tracker issue |
 | `kim show`, `kim trace`, `kim status`, `kim events`, `kim run`, `kim release` | read state, follow events, finish ready tasks, give an issue back |
 
@@ -110,6 +109,7 @@ One entry for the user, a few commands around it. Rows marked *planned* are on t
 ```sh
 npm ci
 npm run build
+# development command (hidden from help); the user entry `kim "<text>"` arrives with the chat entrance
 node apps/cli/dist/bin.js do "say hello in one word"
 node apps/cli/dist/bin.js trace --task <id>
 ```
