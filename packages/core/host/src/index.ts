@@ -50,6 +50,9 @@ export interface HostOptions {
   env?: NodeJS.ProcessEnv;
   /** Asked before a new run is started; false while the server drains for an upgrade. */
   acceptNew?: () => boolean;
+  /** Length of a window of round measurements, and the length over which a round counts as slow (core 4.4). Test hooks; the defaults are 5 minutes and 5 seconds. */
+  roundWindowMs?: number;
+  slowRoundMs?: number;
 }
 
 export interface Host {
@@ -78,6 +81,8 @@ export interface Host {
   drain(): Promise<DrainResult>;
   /** Pulls every module's trace outbox into the trace log. */
   flushTrace(): Promise<void>;
+  /** Writes the open window of round measurements, then pulls the trace outboxes (a clean stop calls this). */
+  flushRounds(): Promise<void>;
   /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
   backup(opts?: BackupOptions): Promise<BackupResult>;
   close(): Promise<void>;
@@ -168,6 +173,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
       pollIntervalMs: config.pollIntervalMs,
       afterTick: async () => void (await holder.pull()),
+      ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
+      ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
     });
     transport.mount(dispatcherContract, dispatcher.handlers);
@@ -202,6 +209,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       logger,
       drain: () => dispatcher.drain(),
       flushTrace: async () => void (await trace.pull()),
+      flushRounds: async () => {
+        await dispatcher.flushRoundWindow();
+        await trace.pull();
+      },
       backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),
       close: () => storage.close(),
     };

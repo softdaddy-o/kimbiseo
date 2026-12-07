@@ -1,6 +1,7 @@
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
-import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
@@ -81,6 +82,12 @@ export interface DispatcherOptions {
   acceptNew?: () => boolean;
   /** Human-readable progress lines. */
   onProgress?: (line: string) => void;
+  /** Length of one window of round measurements written to the trace log. Default 5 minutes. */
+  roundWindowMs?: number;
+  /** A round longer than this also writes its own `dispatcher.round.slow` event with the time of each step. Default 5 seconds. */
+  slowRoundMs?: number;
+  /** Milliseconds from a monotonic source, for the length of a round and its steps. Default `performance.now`. */
+  timer?: () => number;
 }
 
 export interface DrainResult {
@@ -94,6 +101,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   handlers: Handlers<typeof dispatcherContract>;
   tick(): Promise<{ applied: number; started: number; stalled: string | null }>;
   drain(): Promise<DrainResult>;
+  /** Writes the measurements of the open window now (the server calls it when it stops, so a clean stop loses nothing). */
+  flushRoundWindow(): Promise<void>;
 }> {
   const { ledger, sessions, tokens } = opts;
   const clock = opts.clock ?? systemClock;
@@ -112,7 +121,55 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const machinesStamp = opts.placement ? JSON.stringify(opts.placement.machines) : '';
   const reattached = new Set<string>();
 
-  const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
+  // ---- round measurements: one window event per `roundWindowMs`, one event per slow round --------------------------------
+  const windowMs = opts.roundWindowMs ?? 300_000;
+  const slowRoundMs = opts.slowRoundMs ?? 5000;
+  const timer = opts.timer ?? (() => performance.now());
+  interface RoundWindow {
+    startedAt: number;
+    durations: number[];
+    stages: Record<RoundStage, number[]>;
+    skipped: Record<string, number>;
+    started: number;
+    discarded: number;
+    maxGapMs: number;
+  }
+  const emptyStages = (): Record<RoundStage, number[]> => ({ settle: [], tracker: [], reconcile: [], schedules: [], start: [], afterTick: [] });
+  let roundWindow: RoundWindow | null = null;
+  let lastRoundStartMs: number | null = null;
+  let roundCandidates: number | null = null;
+
+  const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => {
+    if (t.name === 'dispatcher.candidate.skipped' && roundWindow) roundWindow.skipped[t.reason ?? 'unknown'] = (roundWindow.skipped[t.reason ?? 'unknown'] ?? 0) + 1;
+    return outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
+  };
+
+  async function flushRoundWindow(): Promise<void> {
+    const w = roundWindow;
+    if (!w || w.durations.length === 0) return;
+    roundWindow = null;
+    const stat = (xs: number[]) => ({ p95Ms: Math.round(percentileOf(xs, 95) ?? 0), maxMs: Math.round(xs.length ? Math.max(...xs) : 0) });
+    await trace({
+      kind: 'action',
+      name: 'dispatcher.rounds.window',
+      reason: 'window',
+      inputs: {
+        windowStart: iso(new Date(w.startedAt)),
+        windowMs,
+        n: w.durations.length,
+        p50Ms: Math.round(percentileOf(w.durations, 50) ?? 0),
+        p95Ms: Math.round(percentileOf(w.durations, 95) ?? 0),
+        maxMs: Math.round(Math.max(...w.durations)),
+        maxGapMs: Math.round(w.maxGapMs),
+        stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, stat(w.stages[k])])),
+        skipped: w.skipped,
+        started: w.started,
+        discarded: w.discarded,
+      },
+      outcome: 'recorded',
+      durationMs: Math.round(Math.max(...w.durations)),
+    });
+  }
 
   // ---- S2: apply a finished run to the ledger, tokens (idempotent by command id) ----------------------
 
@@ -291,8 +348,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   const pickProvider = (profile: Profile) => selectProviders(opts.providers(), profile);
 
+  /** How long a task has been `ready`, from the time of its last ledger change. */
+  const readyMs = (task: TaskView): number => Math.max(0, clock.now().getTime() - Date.parse(task.updatedAt));
+
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
     const due = [...(await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 }))];
+    roundCandidates = due.length;
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
     due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
     let stalled: string | null = null;
@@ -310,13 +371,13 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const profileName = tierProfiles[task.tier] ?? 'worker-small';
       const profile = opts.profiles[profileName];
       if (!profile) {
-        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-profile', inputs: { profile: profileName }, outcome: 'skipped' });
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-profile', inputs: { profile: profileName, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = `no profile ${profileName}`;
         continue;
       }
       const { fit: providers, dropped } = pickProvider(profile);
       if (providers.length === 0) {
-        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName, dropped }, outcome: 'skipped' });
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName, dropped, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = 'no provider declares the capabilities this profile requires';
         continue;
       }
@@ -329,7 +390,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           const key = `${task.id}|${res.project}|${machinesStamp}`;
           if (!reportedUnmapped.has(key)) {
             reportedUnmapped.add(key);
-            await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'workspace-unmapped', inputs: { project: res.project, machineId: res.machineId }, outcome: 'skipped' });
+            await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'workspace-unmapped', inputs: { project: res.project, machineId: res.machineId, waitedMs: readyMs(task) }, outcome: 'skipped' });
           }
           stalled = `no workspace for project ${res.project} on machine ${res.machineId}`;
           continue;
@@ -356,7 +417,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           reservation = { provider, reservationId: r.reservationId, account: r.account };
           break;
         }
-        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: r.reasonCode, inputs: { provider: provider.id }, outcome: 'denied' });
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: r.reasonCode, inputs: { provider: provider.id, waitedMs: readyMs(task), limit: 'budget' }, outcome: 'denied' });
       }
       if (!reservation) {
         stalled = 'no provider could reserve budget';
@@ -368,7 +429,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         name: 'dispatcher.candidate.selected',
         taskId: task.id,
         reason: 'ready-and-due',
-        inputs: { lane: task.lane, priority: task.priority, due: due.length, provider: reservation.provider.id, profile: profileName, attempt, rev: task.rev },
+        inputs: { lane: task.lane, priority: task.priority, due: due.length, provider: reservation.provider.id, profile: profileName, attempt, rev: task.rev, readyMs: readyMs(task) },
         outcome: 'selected',
       });
 
@@ -635,28 +696,82 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   }
 
   async function tick(): Promise<{ applied: number; started: number; stalled: string | null }> {
-    let applied = await settle();
-    await trackerRound();
-    // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
-    applied += await reconcile();
-    await runSchedules();
-    let started = 0;
-    let stalled: string | null = null;
-    const active = await sessions.active({});
-    if (active.length === 0 && (opts.acceptNew?.() ?? true)) {
-      const r = await startOne();
-      applied += r.applied;
-      if (r.started) started = 1;
-      stalled = r.stalled;
-    }
-    if (opts.afterTick) {
+    const t0 = timer();
+    const wallStart = clock.now().getTime();
+    if (!roundWindow) roundWindow = { startedAt: wallStart, durations: [], stages: emptyStages(), skipped: {}, started: 0, discarded: 0, maxGapMs: 0 };
+    const w = roundWindow;
+    if (lastRoundStartMs !== null) w.maxGapMs = Math.max(w.maxGapMs, wallStart - lastRoundStartMs);
+    lastRoundStartMs = wallStart;
+    roundCandidates = null;
+    const stageMs: Record<RoundStage, number> = { settle: 0, tracker: 0, reconcile: 0, schedules: 0, start: 0, afterTick: 0 };
+    let stage: RoundStage = 'settle';
+    const step = async <T>(name: RoundStage, fn: () => Promise<T>): Promise<T> => {
+      stage = name;
+      const s0 = timer();
       try {
-        await opts.afterTick();
-      } catch (e) {
-        logger.warn('afterTick failed', { error: (e as Error).message });
+        return await fn();
+      } finally {
+        stageMs[name] = timer() - s0;
       }
+    };
+    let started = 0;
+    try {
+      let applied = await step('settle', () => settle());
+      await step('tracker', () => trackerRound());
+      // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
+      applied += await step('reconcile', () => reconcile());
+      await step('schedules', () => runSchedules());
+      let stalled: string | null = null;
+      await step('start', async () => {
+        const active = await sessions.active({});
+        if (active.length === 0 && (opts.acceptNew?.() ?? true)) {
+          const r = await startOne();
+          applied += r.applied;
+          if (r.started) started = 1;
+          stalled = r.stalled;
+        }
+      });
+      if (opts.afterTick) {
+        await step('afterTick', async () => {
+          try {
+            await (opts.afterTick as () => Promise<void>)();
+          } catch (e) {
+            logger.warn('afterTick failed', { error: (e as Error).message });
+          }
+        });
+      }
+      await closeRound(w, t0, stageMs, started, false, stage);
+      return { applied, started, stalled };
+    } catch (e) {
+      await closeRound(w, t0, stageMs, started, true, stage);
+      throw e;
     }
-    return { applied, started, stalled };
+  }
+
+  /** Puts one round into the open window, writes the slow-round event when due, and writes the window when its time is over. Never throws. */
+  async function closeRound(w: RoundWindow, t0: number, stageMs: Record<RoundStage, number>, started: number, discarded: boolean, stage: RoundStage): Promise<void> {
+    try {
+      const durationMs = timer() - t0;
+      w.durations.push(durationMs);
+      for (const k of ROUND_STAGES) w.stages[k].push(stageMs[k]);
+      w.started += started;
+      if (discarded) {
+        w.discarded += 1;
+        await trace({ kind: 'failure', name: 'dispatcher.round.discarded', reason: 'round-threw', inputs: { stage, limitMs: null, elapsedMs: Math.round(durationMs) }, outcome: 'discarded', durationMs: Math.round(durationMs) });
+      } else if (durationMs > slowRoundMs) {
+        await trace({
+          kind: 'decision',
+          name: 'dispatcher.round.slow',
+          reason: 'over-slow-round-ms',
+          inputs: { durationMs: Math.round(durationMs), slowRoundMs, stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, Math.round(stageMs[k])])), started, candidates: roundCandidates },
+          outcome: 'slow',
+          durationMs: Math.round(durationMs),
+        });
+      }
+      if (clock.now().getTime() - w.startedAt >= windowMs) await flushRoundWindow();
+    } catch (e) {
+      logger.warn('recording the round measurements failed', { error: (e as Error).message });
+    }
   }
 
   /** Runs rounds until no task is `ready` or `running` (or nothing can make progress). */
@@ -712,5 +827,5 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     },
   };
 
-  return { handlers, tick, drain };
+  return { handlers, tick, drain, flushRoundWindow };
 }

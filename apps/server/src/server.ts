@@ -25,6 +25,9 @@ export interface ServerOptions {
   /** Time between health evaluations. Default 1 minute (core 4.9). */
   healthIntervalMs?: number;
   backup?: { firstDelayMs?: number; everyMs?: number; restoreTestEveryMs?: number };
+  /** Window of round measurements and the length over which a round counts as slow (passed to the dispatcher). Test hooks. */
+  roundWindowMs?: number;
+  slowRoundMs?: number;
 }
 
 export interface RunningServer {
@@ -36,6 +39,8 @@ export interface RunningServer {
   evaluateHealth(): Promise<void>;
   /** Runs one round now (waits for a round in progress first). */
   roundNow(): Promise<void>;
+  /** The round times of the last hour that the health signal reads: this process's rounds, and the windows read back from the trace log at start. */
+  recentRounds(): Array<{ atMs: number; ms: number }>;
   stop(): Promise<void>;
   whenStopped: Promise<void>;
 }
@@ -86,6 +91,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           ...(opts.env ? { env: opts.env } : {}),
           ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
           acceptNew: () => accepting,
+          ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
+          ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
         });
         break;
       } catch (e) {
@@ -116,6 +123,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const durations: number[] = [];
   const roundLog: Array<{ atMs: number; ms: number }> = [];
   const stats = { rounds: 0, roundErrors: 0, lastRoundAt: null as string | null, lastRoundMs: null as number | null, lastRoundError: null as string | null };
+  // The round times of the last hour come back from the trace log, so a restart does not erase what the health signal measures.
+  // A window is stored as its count, its p95 and its time, so each of its rounds is read back as one round of the window's p95 (an upper bound).
+  try {
+    const rows = await host.trace.query({ name: 'dispatcher.rounds.window', since: new Date(Date.now() - 3_600_000).toISOString(), limit: 200 });
+    for (const r of rows) {
+      const w = r.inputs as { n?: unknown; p95Ms?: unknown };
+      if (typeof w.n !== 'number' || typeof w.p95Ms !== 'number') continue;
+      for (let i = 0; i < Math.min(w.n, 200); i++) roundLog.push({ atMs: Date.parse(r.at), ms: w.p95Ms });
+    }
+  } catch (e) {
+    host.logger.warn('reading the round windows of the last hour failed', { error: (e as Error).message });
+  }
+
   let stopping = false;
   let timer: NodeJS.Timeout | undefined;
   let inRound: Promise<void> | null = null;
@@ -285,6 +305,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       await inRound;
       await backupJob.idle();
       await listener?.close();
+      // A clean stop keeps the open window of round measurements.
+      try {
+        await host.flushRounds();
+      } catch (e) {
+        host.logger.warn('writing the open windows at stop failed', { error: (e as Error).message });
+      }
     } finally {
       removeServerInfo(home, process.pid);
       await host.close();
@@ -298,6 +324,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     backupJob,
     evaluateHealth,
     roundNow: () => runRound(),
+    recentRounds: () => roundLog.map((r) => ({ ...r })),
     stop,
     whenStopped,
   };
