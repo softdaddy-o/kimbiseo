@@ -29,7 +29,7 @@ describe('health in the server', { timeout: 120_000 }, () => {
       const h = client(healthContract, c.remote);
       const r = await h.report({});
       const ids = Object.values(r.modules).flatMap((m) => m.signals.map((x) => x.id));
-      expect(ids).toHaveLength(14);
+      expect(ids).toHaveLength(15);
       expect(r.modules.dispatcher?.signals.find((x) => x.id === 'saga.inconsistency_age')?.level).toBe('green');
       expect(r.modules.server?.signals.find((x) => x.id === 'server.backup_freshness')?.level).toBe('unknown'); // backups are off in this test
       expect(r.modules.server?.signals.find((x) => x.id === 'server.endpoint_protection')?.level).toBe('green');
