@@ -37,6 +37,17 @@ describe('the starting marker of a server that waits for the database lock', () 
     expect(readStarting(h)).toBeNull();
   });
 
+  it('a marker from the future (a clock that went back) is stale, and a write that cannot be done throws (the server catches it)', () => {
+    const h = home();
+    writeStarting(h, process.pid, Date.now() + 10 * STARTING_MAX_AGE_MS);
+    expect(readStarting(h)).toBeNull();
+    writeStarting(h, process.pid, Date.now() + 1000);
+    expect(readStarting(h)).not.toBeNull(); // a little ahead is only clock jitter
+    const blocker = join(h, 'file');
+    writeFileSync(blocker, 'x');
+    expect(() => writeStarting(join(blocker, 'sub'), process.pid)).toThrow();
+  });
+
   it('renewing moves the time forward, and only the owner removes the marker', () => {
     const h = home();
     writeStarting(h, process.pid, 1_000);

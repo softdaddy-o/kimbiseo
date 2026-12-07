@@ -152,16 +152,28 @@ export function readServerInfo(home: string): ServerInfoRead {
 // or a dead pid is ignored, so a crashed server never blocks anyone (fail-open).
 
 export const STARTING_FILE = 'server.starting';
-/** The server renews the marker about every 250 ms; older than this it is stale. */
-export const STARTING_MAX_AGE_MS = 3000;
+/**
+ * The server renews the marker every 250 ms from its own timer. A marker older than this is stale; the limit is far above the renewal
+ * period, because a lock attempt can take seconds on a loaded machine (a process check starts a program). A dead pid is ignored at once.
+ */
+export const STARTING_MAX_AGE_MS = 10_000;
 export const startingFilePath = (home: string): string => join(home, STARTING_FILE);
 
 export function writeStarting(home: string, pid: number, nowMs: number = Date.now()): void {
   mkdirSync(home, { recursive: true });
   const file = startingFilePath(home);
   const tmp = file + '.' + pid + '.tmp';
-  writeFileSync(tmp, JSON.stringify({ pid, at: nowMs }));
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, JSON.stringify({ pid, at: nowMs }));
+    renameSync(tmp, file);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // No temporary file was left.
+    }
+    throw e;
+  }
 }
 
 export function removeStarting(home: string, onlyPid?: number): void {
@@ -180,7 +192,10 @@ export function readStarting(home: string, o: { nowMs?: number; maxAgeMs?: numbe
   try {
     const raw = JSON.parse(readFileSync(startingFilePath(home), 'utf8')) as { pid?: unknown; at?: unknown };
     if (typeof raw.pid !== 'number' || typeof raw.at !== 'number') return null;
-    if ((o.nowMs ?? Date.now()) - raw.at > (o.maxAgeMs ?? STARTING_MAX_AGE_MS)) return null;
+    const age = (o.nowMs ?? Date.now()) - raw.at;
+    const limit = o.maxAgeMs ?? STARTING_MAX_AGE_MS;
+    // Too old, or from the future (a clock that went back): either way nobody is known to be waiting.
+    if (age > limit || age < -limit) return null;
     if ((o.aliveOnly ?? true) && !pidExists(raw.pid)) return null;
     return { pid: raw.pid, at: raw.at };
   } catch {

@@ -54,7 +54,7 @@ describe('a client and a server that waits for the database lock', { timeout: 18
     expect(JSON.parse((await kim(quick(home), ['status', '--json'])).stdout).mode).toBe('local');
   });
 
-  it('a real server waits behind a holder and leaves the marker; the holder ends, the client waits for the server, and the marker is gone once it serves', async () => {
+  it('integration, not the race itself (that is the first test): a real server leaves the marker while it waits behind a holder, the client waits for it, and the marker is gone once it serves', async () => {
     const home = fresh();
     const env = { ...home.env, KIM_SERVER_LOCK_WAIT_MS: '120000' };
     // A holder that keeps the database until the test ends it.

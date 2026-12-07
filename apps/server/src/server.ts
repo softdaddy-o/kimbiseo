@@ -20,6 +20,8 @@ export interface ServerOptions {
   /** Test hooks for the backup duty (core 4.20). */
   /** How long the start waits for the database lock when a `kim` command holds it. Default 60 seconds. */
   lockWaitMs?: number;
+  /** Test hook: awaited before every attempt to take the database lock (a slow attempt on a loaded machine). */
+  beforeLockAttempt?: () => Promise<void>;
   /** Time between health evaluations. Default 1 minute (core 4.9). */
   healthIntervalMs?: number;
   backup?: { firstDelayMs?: number; everyMs?: number; restoreTestEveryMs?: number };
@@ -62,9 +64,23 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const lockDeadline = Date.now() + (opts.lockWaitMs ?? 60_000);
   let host: Host;
   const stateHome = opts.home ?? defaultHome(opts.env ?? process.env);
+  // The marker is renewed by a timer of its own, so a slow lock attempt does not let it grow old. A write that fails is only a missed renewal:
+  // the marker is a hint to clients, and the start never fails because of it.
+  let waiting = false;
+  const renew = (): void => {
+    if (!waiting) return;
+    try {
+      writeStarting(stateHome, process.pid);
+    } catch (e) {
+      opts.onProgress?.(`could not renew the starting marker: ${(e as Error).message}`);
+    }
+  };
+  const renewTimer = setInterval(renew, 250);
+  renewTimer.unref();
   try {
     for (;;) {
       try {
+        await opts.beforeLockAttempt?.();
         host = await createHost({
           ...(opts.home ? { home: opts.home } : {}),
           ...(opts.env ? { env: opts.env } : {}),
@@ -81,13 +97,17 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         if (Date.now() >= lockDeadline) {
           throw new Error(`the database lock was still held after ${Math.round((opts.lockWaitMs ?? 60_000) / 1000)} seconds: ${e.message}`);
         }
-        // Tell clients that a server is waiting, so none of them takes the lock when it is freed (renewed at every step).
-        writeStarting(stateHome, process.pid);
+        // Tell clients that a server is waiting, so none of them takes the lock when it is freed (renewed by the timer above).
+        if (!waiting) {
+          waiting = true;
+          renew();
+        }
         await new Promise((r) => setTimeout(r, 250));
       }
     }
   } finally {
     // Whatever the outcome (started, refused, timed out), the marker is not left behind.
+    clearInterval(renewTimer);
     removeStarting(stateHome, process.pid);
   }
   const home = host.home;
