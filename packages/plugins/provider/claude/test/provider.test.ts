@@ -78,6 +78,18 @@ describe('provider-claude', () => {
     expect(parseStream(success, '', 0).loaded).toBeUndefined();
   });
 
+  it('takes the final assistant text when the result field holds a tool-call fragment', () => {
+    const stream = [
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: 's-2' }),
+      JSON.stringify({ type: 'assistant', message: { model: 'm', content: [{ type: 'tool_use', name: 'Bash', input: {} }] } }),
+      JSON.stringify({ type: 'assistant', message: { model: 'm', content: [{ type: 'text', text: 'Hello there.' }] } }),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '<invoke:Bash>', session_id: 's-2' }),
+    ].join('\n');
+    expect(parseStream(stream, '', 0).text).toBe('Hello there.');
+    const plain = stream.replace('<invoke:Bash>', 'Real answer.');
+    expect(parseStream(plain, '', 0).text).toBe('Real answer.');
+  });
+
   it('parses text, session id, models and usage from the stream', () => {
     expect(parseStream(success, '', 0)).toEqual({
       text: 'Hello.',

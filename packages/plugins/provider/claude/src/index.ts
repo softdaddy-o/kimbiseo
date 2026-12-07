@@ -35,13 +35,29 @@ interface StreamLine {
   hook_name?: string;
   tools?: string[];
   mcp_servers?: Array<{ name?: string }>;
-  message?: { model?: string };
+  message?: { model?: string; content?: Array<{ type?: string; text?: string }> | string };
   result?: string;
   is_error?: boolean;
   api_error_status?: number | null;
   total_cost_usd?: number;
   usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
   modelUsage?: Record<string, unknown>;
+}
+
+/** True when the text is a leftover tool-call markup fragment (for example "<invoke:Bash>") and not an answer. */
+export function isToolCallFragment(text: string): boolean {
+  const t = text.trim();
+  if (t === '') return true;
+  return /^<\/?(?:antml:)?(?:function_calls|invoke|parameter)[^>]*>?$/i.test(t) || /^<(?:antml:)?invoke[:\s]/i.test(t);
+}
+
+/** The text blocks of an assistant message that made no tool call; undefined when it made one or has no text. */
+function finalAssistantText(obj: StreamLine): string | undefined {
+  const c = obj.message?.content;
+  if (typeof c === 'string') return c.trim() === '' ? undefined : c;
+  if (!Array.isArray(c) || c.some((b) => b.type === 'tool_use')) return undefined;
+  const text = c.filter((b) => b.type === 'text' && typeof b.text === 'string').map((b) => b.text as string).join('');
+  return text.trim() === '' ? undefined : text;
 }
 
 export function parseStream(stdout: string, stderr: string, exitCode: number): ParsedRun {
@@ -51,6 +67,7 @@ export function parseStream(stdout: string, stderr: string, exitCode: number): P
   let tools: string[] | undefined;
   let mcp: string[] | undefined;
   let result: StreamLine | undefined;
+  let lastAnswer: string | undefined;
   for (const raw of stdout.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line.startsWith('{')) continue;
@@ -68,6 +85,7 @@ export function parseStream(stdout: string, stderr: string, exitCode: number): P
     }
     if (obj.type === 'system' && obj.subtype === 'hook_started' && obj.hook_name) hooks.add(obj.hook_name);
     if (obj.type === 'assistant' && obj.message?.model) models.add(obj.message.model);
+    if (obj.type === 'assistant') lastAnswer = finalAssistantText(obj) ?? lastAnswer;
     if (obj.type === 'result') result = obj;
   }
   if (result?.modelUsage) for (const m of Object.keys(result.modelUsage)) models.add(m);
@@ -76,6 +94,8 @@ export function parseStream(stdout: string, stderr: string, exitCode: number): P
   if (tools || mcp) out.loaded = { hooks: [...hooks], tools: tools ?? [], mcp: mcp ?? [] };
   if (result) {
     out.text = typeof result.result === 'string' ? result.result : '';
+    // The result field can carry a tool-call fragment instead of the answer; the last assistant message without a tool call is the answer.
+    if (isToolCallFragment(out.text) && lastAnswer && !result.is_error) out.text = lastAnswer;
     const u = result.usage;
     if (u) {
       out.usage = {

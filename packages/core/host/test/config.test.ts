@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ConfigError } from '@kimbiseo/contracts';
-import { createHost, findPlainSecrets, loadConfig } from '@kimbiseo/host';
+import { createHost, findPlainSecrets, loadConfig, readDefaultProfiles } from '@kimbiseo/host';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -107,5 +107,16 @@ describe('configuration files', () => {
     await expect(createHost({ home: h })).rejects.toBeInstanceOf(ConfigError);
     expect(existsSync(join(h, 'data'))).toBe(false);
     expect(existsSync(join(h, 'runs'))).toBe(false);
+  });
+});
+
+describe('built-in default profiles', () => {
+  it('reports a rejected defaults file with its path and field, as a ConfigError', () => {
+    const h = home({ 'bad.json': { schemaVersion: 1, profiles: { x: { model: 5 } } } });
+    const file = join(h, 'config', 'bad.json');
+    const problems = problemsOf(() => readDefaultProfiles(file));
+    expect(problems.length).toBeGreaterThan(0);
+    expect(problems[0]?.file).toBe(file);
+    expect(problems[0]?.field).toContain('profiles');
   });
 });

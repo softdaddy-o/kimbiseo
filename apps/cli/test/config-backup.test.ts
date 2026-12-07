@@ -202,3 +202,17 @@ describe('kim backup and kim restore', () => {
     }
   });
 });
+
+describe('kim --version', () => {
+  it('prints the package version', async () => {
+    const home = makeHome();
+    try {
+      const r = await kim(home, ['--version']);
+      const pkg = JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as { version: string };
+      expect(r.code).toBe(0);
+      expect(r.stdout.trim()).toBe(pkg.version);
+    } finally {
+      await home.cleanup();
+    }
+  });
+});
