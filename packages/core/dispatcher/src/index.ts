@@ -127,6 +127,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const timer = opts.timer ?? (() => performance.now());
   interface RoundWindow {
     startedAt: number;
+    startedMono: number;
     durations: number[];
     stages: Record<RoundStage, number[]>;
     skipped: Record<string, number>;
@@ -136,11 +137,15 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   }
   const emptyStages = (): Record<RoundStage, number[]> => ({ settle: [], tracker: [], reconcile: [], schedules: [], start: [], afterTick: [] });
   let roundWindow: RoundWindow | null = null;
-  let lastRoundStartMs: number | null = null;
+  let lastRoundStartMono: number | null = null;
   let roundCandidates: number | null = null;
 
+  /** Counts one skipped candidate in the open window. Every skip is counted, also the ones whose trace event is written once per key. */
+  const countSkip = (reason: string): void => {
+    if (roundWindow) roundWindow.skipped[reason] = (roundWindow.skipped[reason] ?? 0) + 1;
+  };
+
   const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => {
-    if (t.name === 'dispatcher.candidate.skipped' && roundWindow) roundWindow.skipped[t.reason ?? 'unknown'] = (roundWindow.skipped[t.reason ?? 'unknown'] ?? 0) + 1;
     return outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
   };
 
@@ -155,7 +160,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       reason: 'window',
       inputs: {
         windowStart: iso(new Date(w.startedAt)),
-        windowMs,
+        windowMs: Math.round(timer() - w.startedMono),
         n: w.durations.length,
         p50Ms: Math.round(percentileOf(w.durations, 50) ?? 0),
         p95Ms: Math.round(percentileOf(w.durations, 95) ?? 0),
@@ -371,12 +376,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const profileName = tierProfiles[task.tier] ?? 'worker-small';
       const profile = opts.profiles[profileName];
       if (!profile) {
+        countSkip('no-profile');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-profile', inputs: { profile: profileName, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = `no profile ${profileName}`;
         continue;
       }
       const { fit: providers, dropped } = pickProvider(profile);
       if (providers.length === 0) {
+        countSkip('no-provider-with-required-capabilities');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName, dropped, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = 'no provider declares the capabilities this profile requires';
         continue;
@@ -387,6 +394,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       if (opts.placement) {
         const res = resolveWorkspace(opts.placement.machines, opts.placement.machineId, task.project ?? null);
         if (res.kind === 'unmapped') {
+          countSkip('workspace-unmapped');
           const key = `${task.id}|${res.project}|${machinesStamp}`;
           if (!reportedUnmapped.has(key)) {
             reportedUnmapped.add(key);
@@ -417,6 +425,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           reservation = { provider, reservationId: r.reservationId, account: r.account };
           break;
         }
+        countSkip(r.reasonCode ?? 'unknown');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: r.reasonCode, inputs: { provider: provider.id, waitedMs: readyMs(task), limit: 'budget' }, outcome: 'denied' });
       }
       if (!reservation) {
@@ -698,12 +707,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   async function tick(): Promise<{ applied: number; started: number; stalled: string | null }> {
     const t0 = timer();
     const wallStart = clock.now().getTime();
-    if (!roundWindow) roundWindow = { startedAt: wallStart, durations: [], stages: emptyStages(), skipped: {}, started: 0, discarded: 0, maxGapMs: 0 };
+    if (!roundWindow) roundWindow = { startedAt: wallStart, startedMono: t0, durations: [], stages: emptyStages(), skipped: {}, started: 0, discarded: 0, maxGapMs: 0 };
     const w = roundWindow;
-    if (lastRoundStartMs !== null) w.maxGapMs = Math.max(w.maxGapMs, wallStart - lastRoundStartMs);
-    lastRoundStartMs = wallStart;
+    // The gap between two rounds and the window length are measured on the monotonic timer, so a change of the wall clock does not distort them.
+    if (lastRoundStartMono !== null) w.maxGapMs = Math.max(w.maxGapMs, t0 - lastRoundStartMono);
+    lastRoundStartMono = t0;
     roundCandidates = null;
-    const stageMs: Record<RoundStage, number> = { settle: 0, tracker: 0, reconcile: 0, schedules: 0, start: 0, afterTick: 0 };
+    // Only the steps that ran are in here: a discarded round does not add zeros for the steps it never reached.
+    const stageMs: Partial<Record<RoundStage, number>> = {};
     let stage: RoundStage = 'settle';
     const step = async <T>(name: RoundStage, fn: () => Promise<T>): Promise<T> => {
       stage = name;
@@ -749,11 +760,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   }
 
   /** Puts one round into the open window, writes the slow-round event when due, and writes the window when its time is over. Never throws. */
-  async function closeRound(w: RoundWindow, t0: number, stageMs: Record<RoundStage, number>, started: number, discarded: boolean, stage: RoundStage): Promise<void> {
+  async function closeRound(w: RoundWindow, t0: number, stageMs: Partial<Record<RoundStage, number>>, started: number, discarded: boolean, stage: RoundStage): Promise<void> {
     try {
       const durationMs = timer() - t0;
       w.durations.push(durationMs);
-      for (const k of ROUND_STAGES) w.stages[k].push(stageMs[k]);
+      for (const k of ROUND_STAGES) {
+        const ms = stageMs[k];
+        if (ms !== undefined) w.stages[k].push(ms);
+      }
       w.started += started;
       if (discarded) {
         w.discarded += 1;
@@ -763,12 +777,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           kind: 'decision',
           name: 'dispatcher.round.slow',
           reason: 'over-slow-round-ms',
-          inputs: { durationMs: Math.round(durationMs), slowRoundMs, stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, Math.round(stageMs[k])])), started, candidates: roundCandidates },
+          inputs: { durationMs: Math.round(durationMs), slowRoundMs, stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, Math.round(stageMs[k] ?? 0)])), started, candidates: roundCandidates },
           outcome: 'slow',
           durationMs: Math.round(durationMs),
         });
       }
-      if (clock.now().getTime() - w.startedAt >= windowMs) await flushRoundWindow();
+      if (timer() - w.startedMono >= windowMs) await flushRoundWindow();
     } catch (e) {
       logger.warn('recording the round measurements failed', { error: (e as Error).message });
     }

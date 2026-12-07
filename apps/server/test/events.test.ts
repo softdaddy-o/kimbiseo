@@ -1,11 +1,14 @@
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { healthContract, client } from '@kimbiseo/contracts';
+import { healthContract, parseTraceInputs, client } from '@kimbiseo/contracts';
+import { EXIT_FILE, PENDING_EVENTS_FILE, appendPendingServerEvent, writeServerInfo } from '@kimbiseo/host';
 import { startServer } from '@kimbiseo/server';
 import type { RunningServer } from '@kimbiseo/server';
-import { connect, makeHome } from './helpers.js';
+import { connect, makeHome, waitFor } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
-// The round times are written to the trace log (core 4.4), so they survive a restart.
+// The server's measurements and its own start and stop are written to the trace log (core 4.4), so they survive a restart.
 
 const homes: TestHome[] = [];
 const servers: RunningServer[] = [];
@@ -54,5 +57,76 @@ describe('round timings survive a restart', () => {
     } finally {
       await c.remote.close();
     }
+  });
+});
+
+describe('server.started', () => {
+  it('says unknown at the first start, clean after a clean stop, crash after a server.json whose process is gone, and killed-hung after a supervisor kill', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const a = await boot(home);
+    const [first] = await events(a, 'server.started');
+    expect(first!.inputs).toEqual(expect.objectContaining({ previousExit: 'unknown', downMs: null, pid: process.pid }));
+    expect(parseTraceInputs('server.started', first!.inputs)).toEqual({ ok: true });
+    await a.stop();
+    servers.splice(servers.indexOf(a), 1);
+
+    const b = await boot(home);
+    const started = await events(b, 'server.started');
+    const clean = started.find((e) => (e.inputs as { previousExit: string }).previousExit === 'clean');
+    expect(clean).toBeDefined();
+    expect((clean!.inputs as { downMs: number }).downMs).toBeGreaterThanOrEqual(0);
+    await b.stop();
+    servers.splice(servers.indexOf(b), 1);
+
+    // a crash: the server file of a process that is gone, and no clean-stop marker (the one the stop above wrote is removed)
+    unlinkSync(join(home.home, EXIT_FILE));
+    writeServerInfo(home.home, { pid: 2_147_483_000, endpoint: 'x', token: 'x'.repeat(32), version: '0', startedAt: new Date().toISOString(), home: home.home });
+    const c = await boot(home);
+    const crashed = (await events(c, 'server.started')).filter((e) => (e.inputs as { previousExit: string }).previousExit === 'crash');
+    expect(crashed).toHaveLength(1);
+    await c.stop();
+    servers.splice(servers.indexOf(c), 1);
+
+    // a kill by the supervisor: its event line waits in the file; one bad line is dropped and the rest is kept
+    const killedAt = new Date(Date.now() - 5000).toISOString();
+    expect(appendPendingServerEvent(home.home, { name: 'server.watchdog.killed', at: killedAt, inputs: { reason: 'no-heartbeat', silentMs: 120_000, restartCount: 1 } })).toBe(true);
+    writeFileSync(join(home.home, PENDING_EVENTS_FILE), `${JSON.stringify({ name: 'server.watchdog.cap_reached', at: killedAt, inputs: { restartCount: 3, windowMs: 3_600_000 } })}\nnot json\n`, { flag: 'a' });
+    const d = await boot(home);
+    const killed = (await events(d, 'server.started')).filter((e) => (e.inputs as { previousExit: string }).previousExit === 'killed-hung');
+    expect(killed).toHaveLength(1);
+    expect((killed[0]!.inputs as { downMs: number }).downMs).toBeGreaterThanOrEqual(5000);
+    const kill = await events(d, 'server.watchdog.killed');
+    expect(kill).toHaveLength(1);
+    expect(kill[0]).toEqual(expect.objectContaining({ kind: 'failure', component: 'server', reason: 'supervisor' }));
+    expect(kill[0]!.inputs).toEqual(expect.objectContaining({ reason: 'no-heartbeat', silentMs: 120_000, restartCount: 1, observedAt: killedAt }));
+    expect(parseTraceInputs('server.watchdog.killed', kill[0]!.inputs)).toEqual({ ok: true });
+    const cap = await events(d, 'server.watchdog.cap_reached');
+    expect(cap).toHaveLength(1);
+    expect(parseTraceInputs('server.watchdog.cap_reached', cap[0]!.inputs)).toEqual({ ok: true });
+    // the file was taken: a later start does not write the same events again
+    await d.stop();
+    servers.splice(servers.indexOf(d), 1);
+    const e = await boot(home);
+    expect(await events(e, 'server.watchdog.killed')).toHaveLength(1);
+  });
+});
+
+describe('server.load.window', () => {
+  it('is written once per window with the loop lag, the memory and the live runs, and matches its schema', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const s = await boot(home, { loadSampleMs: 20, loadWindowMs: 100 });
+    const w = await waitFor('a load window', async () => {
+      const rows = await events(s, 'server.load.window');
+      return rows[0] ?? null;
+    });
+    expect(w).toEqual(expect.objectContaining({ component: 'server', kind: 'action', outcome: 'recorded' }));
+    expect(parseTraceInputs('server.load.window', w.inputs)).toEqual({ ok: true });
+    const inp = w.inputs as { samples: number; rssMb: number; loopLagMs: { p95: number; max: number }; headlessRuns: number | null };
+    expect(inp.samples).toBeGreaterThan(0);
+    expect(inp.rssMb).toBeGreaterThan(0);
+    expect(inp.loopLagMs.max).toBeGreaterThanOrEqual(inp.loopLagMs.p95);
+    expect(inp.headlessRuns).toBe(0);
   });
 });

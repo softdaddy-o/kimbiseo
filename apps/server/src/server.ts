@@ -1,7 +1,8 @@
-import { ContractError, StorageLockedError, pidExists, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import { ContractError, StorageLockedError, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
-import { appVersion, createHost, defaultHome, newServerToken, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, writeServerInfo, writeStarting } from '@kimbiseo/host';
+import { appVersion, createHost, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
+import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
 import { createHealthService, loadHealthRules } from './health.js';
@@ -28,6 +29,9 @@ export interface ServerOptions {
   /** Window of round measurements and the length over which a round counts as slow (passed to the dispatcher). Test hooks. */
   roundWindowMs?: number;
   slowRoundMs?: number;
+  /** Length of the window of `server.load.window` (default 5 minutes) and the time between load samples (default 5 seconds). */
+  loadWindowMs?: number;
+  loadSampleMs?: number;
 }
 
 export interface RunningServer {
@@ -126,6 +130,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // The round times of the last hour come back from the trace log, so a restart does not erase what the health signal measures.
   // A window is stored as its count, its p95 and its time, so each of its rounds is read back as one round of the window's p95 (an upper bound).
   try {
+    // A crashed process may have left its last window in the outbox: pull it into the log before reading.
+    await host.flushTrace();
     const rows = await host.trace.query({ name: 'dispatcher.rounds.window', since: new Date(Date.now() - 3_600_000).toISOString(), limit: 200 });
     for (const r of rows) {
       const w = r.inputs as { n?: unknown; p95Ms?: unknown };
@@ -135,6 +141,80 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   } catch (e) {
     host.logger.warn('reading the round windows of the last hour failed', { error: (e as Error).message });
   }
+
+  // How the previous server ended, and what the service supervisor left while no server was running.
+  {
+    const pending = takePendingServerEvents(home);
+    const exit = previousExitOf({ pending: pending.events, exitMarker: takeExitMarker(home), staleServerFile: readServerInfo(home).status === 'ok', nowMs: Date.now() });
+    await host.recordServerEvent({ kind: 'action', name: 'server.started', reason: exit.previousExit, inputs: { previousExit: exit.previousExit, downMs: exit.downMs, pid: process.pid }, outcome: 'started' });
+    for (const e of pending.events) await host.recordServerEvent({ kind: 'failure', name: e.name, reason: 'supervisor', inputs: { ...e.inputs, observedAt: e.at }, outcome: 'recorded' });
+    if (pending.dropped > 0) host.logger.warn('lines of the supervisor event file were not valid and were dropped', { dropped: pending.dropped });
+  }
+
+  // ---- load window: what this machine and this process were doing, one event per window ---------------------------------------
+  const loadWindowMs = opts.loadWindowMs ?? 300_000;
+  const loadSampleMs = opts.loadSampleMs ?? 5_000;
+  const cpuTotals = (): { idle: number; total: number } => {
+    let idle = 0;
+    let total = 0;
+    for (const c of cpus()) {
+      idle += c.times.idle;
+      total += c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq;
+    }
+    return { idle, total };
+  };
+  let load = { start: Date.now(), cpu: [] as number[], lag: [] as number[], proc: [] as number[] };
+  let prevTotals = cpuTotals();
+  let prevProc = process.cpuUsage();
+  let prevAt = performance.now();
+  let expectedAt = prevAt + loadSampleMs;
+  const sampleLoad = (): void => {
+    const at = performance.now();
+    load.lag.push(Math.max(0, at - expectedAt));
+    const totals = cpuTotals();
+    const dTotal = totals.total - prevTotals.total;
+    if (dTotal > 0) load.cpu.push(Math.max(0, Math.min(100, (1 - (totals.idle - prevTotals.idle) / dTotal) * 100)));
+    const proc = process.cpuUsage();
+    const elapsedMs = at - prevAt;
+    if (elapsedMs > 0) load.proc.push(Math.max(0, (((proc.user - prevProc.user) + (proc.system - prevProc.system)) / 1000 / elapsedMs / Math.max(1, cpus().length)) * 100));
+    prevTotals = totals;
+    prevProc = proc;
+    prevAt = at;
+    expectedAt = at + loadSampleMs;
+    if (Date.now() - load.start >= loadWindowMs) void flushLoadWindow();
+  };
+  async function flushLoadWindow(): Promise<void> {
+    const w = load;
+    load = { start: Date.now(), cpu: [], lag: [], proc: [] };
+    if (w.lag.length === 0) return;
+    let headless: number | null = null;
+    try {
+      headless = (await host.dispatcher.status({})).activeRuns;
+    } catch {
+      headless = null;
+    }
+    const round = (n: number): number => Math.round(n * 10) / 10;
+    await host.recordServerEvent({
+      kind: 'action',
+      name: 'server.load.window',
+      reason: 'window',
+      inputs: {
+        windowStart: new Date(w.start).toISOString(),
+        windowMs: Date.now() - w.start,
+        samples: w.lag.length,
+        cpuPct: w.cpu.length ? { p95: round(percentileOf(w.cpu, 95) as number), max: round(Math.max(...w.cpu)) } : null,
+        procCpuPct: w.proc.length ? round(w.proc.reduce((a, b) => a + b, 0) / w.proc.length) : null,
+        rssMb: Math.round(process.memoryUsage().rss / 1_048_576),
+        loopLagMs: { p95: round(percentileOf(w.lag, 95) as number), max: round(Math.max(...w.lag)) },
+        diskQueue: null,
+        headlessRuns: headless,
+        tokenRatePct: null,
+      },
+      outcome: 'recorded',
+    });
+  }
+  const loadTimer = setInterval(sampleLoad, loadSampleMs);
+  loadTimer.unref();
 
   let stopping = false;
   let timer: NodeJS.Timeout | undefined;
@@ -154,8 +234,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
     inRound = (async () => {
       lastStart = Date.now();
+      let tickMs = 0;
       try {
-        await host.tick();
+        // The round time of the health signal is the time of the host round only (the same as the windows read back at start), not the backup job.
+        const t0 = performance.now();
+        try {
+          await host.tick();
+        } finally {
+          tickMs = performance.now() - t0;
+        }
         stats.lastRoundError = null;
         await backupJob.tick();
       } catch (e) {
@@ -165,7 +252,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       } finally {
         const ms = Date.now() - lastStart;
         durations.push(ms);
-        roundLog.push({ atMs: Date.now(), ms });
+        roundLog.push({ atMs: Date.now(), ms: Math.round(tickMs) });
         while (roundLog.length > 0 && Date.now() - (roundLog[0] as { atMs: number }).atMs > 3_600_000) roundLog.shift();
         if (durations.length > DURATIONS_KEPT) durations.shift();
         stats.rounds++;
@@ -301,16 +388,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     stopping = true;
     clearTimeout(timer);
     clearInterval(healthTimer);
+    clearInterval(loadTimer);
     try {
       await inRound;
       await backupJob.idle();
       await listener?.close();
-      // A clean stop keeps the open window of round measurements.
+      // A clean stop keeps what the open windows hold.
       try {
+        await flushLoadWindow();
         await host.flushRounds();
       } catch (e) {
         host.logger.warn('writing the open windows at stop failed', { error: (e as Error).message });
       }
+      writeExitMarker(home, process.pid, Date.now());
     } finally {
       removeServerInfo(home, process.pid);
       await host.close();

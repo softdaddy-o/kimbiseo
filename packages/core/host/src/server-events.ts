@@ -1,0 +1,103 @@
+import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { TRACE_INPUT_SCHEMAS } from '@kimbiseo/contracts';
+
+/**
+ * Facts about the server that exist while the server is not running (core 4.4, server events):
+ * - `server.exit` is written by a server that stops cleanly, so the next start can tell a clean stop from a crash.
+ * - `server.events.jsonl` is where the service supervisor (outside the server) leaves its events, one JSON line each; the next server
+ *   moves them into the trace log. The supervisor cannot write the log itself while the server is down.
+ */
+export const EXIT_FILE = 'server.exit';
+export const PENDING_EVENTS_FILE = 'server.events.jsonl';
+
+export const PENDING_EVENT_NAMES = ['server.watchdog.killed', 'server.watchdog.cap_reached'] as const;
+export type PendingEventName = (typeof PENDING_EVENT_NAMES)[number];
+
+export interface PendingServerEvent {
+  name: PendingEventName;
+  /** When the supervisor saw it (ISO time). */
+  at: string;
+  inputs: Record<string, unknown>;
+}
+
+const PendingLine = z.object({ name: z.enum(PENDING_EVENT_NAMES), at: z.string(), inputs: z.record(z.string(), z.unknown()) });
+
+/** Appends one event for the next server. Never throws: a supervisor that cannot write loses one event, not its restart. */
+export function appendPendingServerEvent(home: string, event: PendingServerEvent): boolean {
+  try {
+    appendFileSync(join(home, PENDING_EVENTS_FILE), `${JSON.stringify(event)}\n`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Reads and removes the pending events. A line that is not valid for its name is dropped (and counted), never trusted. */
+export function takePendingServerEvents(home: string): { events: PendingServerEvent[]; dropped: number } {
+  const file = join(home, PENDING_EVENTS_FILE);
+  if (!existsSync(file)) return { events: [], dropped: 0 };
+  // Renamed first, so a supervisor that appends meanwhile starts a new file instead of losing a line.
+  const taking = `${file}.taking`;
+  try {
+    renameSync(file, taking);
+  } catch {
+    return { events: [], dropped: 0 };
+  }
+  const events: PendingServerEvent[] = [];
+  let dropped = 0;
+  for (const line of readFileSync(taking, 'utf8').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = PendingLine.parse(JSON.parse(line));
+      const ok = (TRACE_INPUT_SCHEMAS[parsed.name] as z.ZodType).safeParse(parsed.inputs).success;
+      if (ok) events.push(parsed);
+      else dropped += 1;
+    } catch {
+      dropped += 1;
+    }
+  }
+  try {
+    unlinkSync(taking);
+  } catch {
+    // Already gone.
+  }
+  return { events, dropped };
+}
+
+export function writeExitMarker(home: string, pid: number, nowMs: number): void {
+  try {
+    writeFileSync(join(home, EXIT_FILE), JSON.stringify({ pid, at: new Date(nowMs).toISOString(), clean: true }));
+  } catch {
+    // The next start reads "unknown" or "crash": a missing marker is not worse than no marker.
+  }
+}
+
+/** Reads and removes the marker of a clean stop. */
+export function takeExitMarker(home: string): { pid: number; atMs: number } | null {
+  const file = join(home, EXIT_FILE);
+  if (!existsSync(file)) return null;
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8')) as { pid?: unknown; at?: unknown; clean?: unknown };
+    unlinkSync(file);
+    if (raw.clean !== true || typeof raw.at !== 'string' || typeof raw.pid !== 'number') return null;
+    const atMs = Date.parse(raw.at);
+    return Number.isFinite(atMs) ? { pid: raw.pid, atMs } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How the previous server ended, decided by code from three facts, first match wins:
+ * 1. the supervisor left a watchdog kill: `killed-hung`; 2. a clean-stop marker: `clean`; 3. a server.json of a process that is gone: `crash`; 4. nothing: `unknown`.
+ * `downMs` is the time since the last fact that carries a time (null when none does).
+ */
+export function previousExitOf(f: { pending: PendingServerEvent[]; exitMarker: { atMs: number } | null; staleServerFile: boolean; nowMs: number }): { previousExit: 'clean' | 'crash' | 'killed-hung' | 'unknown'; downMs: number | null } {
+  const killed = f.pending.filter((e) => e.name === 'server.watchdog.killed').map((e) => Date.parse(e.at)).filter(Number.isFinite);
+  if (killed.length > 0) return { previousExit: 'killed-hung', downMs: Math.max(0, f.nowMs - Math.max(...killed)) };
+  if (f.exitMarker) return { previousExit: 'clean', downMs: Math.max(0, f.nowMs - f.exitMarker.atMs) };
+  if (f.staleServerFile) return { previousExit: 'crash', downMs: null };
+  return { previousExit: 'unknown', downMs: null };
+}
