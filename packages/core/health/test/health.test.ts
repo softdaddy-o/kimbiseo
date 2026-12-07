@@ -8,10 +8,10 @@ const base = (over: Partial<HealthInputs> = {}): HealthInputs => ({ now: NOW, ..
 const level = (inputs: HealthInputs, id: string, rules = {}) => signalsOf(evaluate({ inputs, rules })).find((s) => s.id === id)!;
 
 describe('signals (a row per threshold)', () => {
-  it('lists every M4 signal of the table, and all are unknown without inputs', () => {
+  it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
       'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
-      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age',
+      'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
     const r = evaluate({ inputs: base() });
