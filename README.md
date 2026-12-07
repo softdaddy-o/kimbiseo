@@ -179,6 +179,8 @@ serve, run alone and validate them. The built-in modules run in one process by d
 real model; they use a fake provider CLI. Install the commit hook once with
 `git config core.hooksPath .githooks`.
 
+Workflow: the gate for a change is local: build, tests and the public gate must pass on the developer's machine. After a push, development goes on without waiting for the hosted CI; failures of the hosted CI are collected and fixed in batches. Work is cut into units that one review can judge, and each unit is merged on its own.
+
 ## License
 
 Apache-2.0

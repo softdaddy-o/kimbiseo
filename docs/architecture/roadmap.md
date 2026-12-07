@@ -12,13 +12,16 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M3 Tokens | done |
 | M4 Dispatcher, server, CLI and packs | done |
 | M5 part A (build) | done |
-| M5 part B (switchover and observation) | in progress, by unit |
+| M4G Follow-through gates | planned |
+| M5 part B (switchover and observation) | by unit: B1 is on a branch awaiting review; B2a to B4b planned |
 | M5C HTTP API provider | planned |
+| M5R Report storage interface | planned |
+| M5X Import and export | planned |
 | M6 to M10 | planned |
 
 ## Overview
 
-- There are ten milestones, M0 to M9, plus the hardening milestone M10 and the side milestone M5C (an HTTP API provider).
+- There are ten milestones, M0 to M9, plus the hardening milestone M10 and four side milestones: M4G (follow-through gates), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -88,7 +91,7 @@ flowchart LR
 | A | M0 | alone |
 | B | M1, M2, M3 | they do not import each other (they share only `contracts`) |
 | C | M4 | alone (the join point of B) |
-| D | M5→{M6, M9}, M5C, M7, M8 | the M7 packages can start right after M1, and only the dispatcher connection waits for M4. M8 is an optional front end and uses only module contracts (`http` transport). M9 adds a Jira plugin on top of the `tracker` of M5 |
+| D | M4→M4G, M5→{M6, M9}, M5C, M5R→M5X, M7, M8 | the M7 packages can start right after M1, and only the dispatcher connection waits for M4. M8 is an optional front end and uses only module contracts (`http` transport). M9 adds a Jira plugin on top of the `tracker` of M5 |
 | E | M10 | items can start separately, once the minimal-version milestone of each item is finished |
 
 ### M0. Foundation
@@ -229,6 +232,25 @@ Success definition:
 
 Depends on: M1, M2, M3.
 
+### M4G. Follow-through gates
+
+Goal:
+- Prevention gates that keep roadmap work flowing: no oversized milestone enters the ledger, and no finished piece of work leaves the roadmap idle without a recorded reason.
+
+Review and integration units (each is small and is reviewed and merged on its own):
+
+G1. Milestone size check
+- Goal: a milestone that cannot be judged by one review is refused or flagged when it is written.
+- Deliverables: a check in the ledger `milestones` writes and in the roadmap commands of `kim`: more than one deliverable or more than one boundary (a boundary is one module, one contract or one plugin slot) gives a `warning` event and, when the project setting `milestoneSize` is `strict`, a refusal. The deliverable and boundary lists are fields, not parsed text.
+- Success definition: tests with one, two and three deliverables; a flag leaves one `decision` event with the milestone id; `strict` refuses and the default setting flags only.
+
+G2. Worker-done follow-through
+- Goal: when a task or worker ends, the next unit starts or a wait reason is on record.
+- Deliverables: in the dispatcher, a step after run end (the V6, V10 and V15 paths) that either creates the next ready unit of the roadmap or writes a `wait` with a reason; a periodic job `roadmap.idle_check` that reports any project with nothing running, nothing ready and no recorded reason; the health signal `roadmap.idle_age`.
+- Success definition: fault-injection tests (a run ends, the process stops before the follow-up is written, the next round writes it once); a roadmap with no running unit and no reason turns the signal yellow, then red after the configured age; recording a reason returns it to green.
+
+Depends on: M4. Parallel: M5 part B.
+
 ### M5. Tracker integration and fast track
 
 M5 has two parts. Part A (build) needs only the ledger contract (M1) and the registry (M0), so it runs in parallel with M4. Part B (switchover and observation) needs the M4 server, dispatcher and CLI.
@@ -337,6 +359,54 @@ C2. Base URL and proxy
 - Success definition: with a fake proxy that changes the model name, the run is `invalid` and an alert is raised; usage rows are recorded for proxy runs; no secret appears in a trace event or a run file (test).
 
 Depends on: M2, M3. Parallel: M5 part B, M7, M8.
+
+### M5R. Report storage interface
+
+Goal:
+- Reports and results are kept behind one storage contract, so a local Markdown folder, an Obsidian vault or another store can hold them. Tasks refer to a stored report by URI and do not embed it.
+
+Review and integration units:
+
+R1. Contract and local Markdown plugin
+- Goal: write, read and link a report through a plugin chosen in the registry.
+- Deliverables: the `reportstore` slot and its manifest zod, the contract (write, read, list, link, delete by tombstone; versioned metadata: task id, created, tags, content hash), the URI form `report:<store>/<id>`, the contract test bundle, `reportstore-markdown` (a folder of Markdown files with a front-matter block; atomic writes), `kim report write|show|list|link`, and the task field `reports` that holds URIs only.
+- Success definition: the contract bundle passes for the Markdown plugin and a memory fake; writing the same report twice with the same key creates one version; a task shows its report URIs and `kim report show` resolves them; no report body is stored in the ledger (test).
+
+R2. Obsidian plugin
+- Goal: the same contract over an Obsidian vault.
+- Deliverables: `reportstore-obsidian` with two modes, a plain vault folder (files and links) and the local REST API of the app (address and key by reference); notes carry the same metadata as front matter; links are wiki links.
+- Success definition: the same contract bundle passes in both modes (the REST mode against a fake server); the key never appears in an event or a file; if the app is not running, the folder mode still works.
+
+Depends on: M0 (registry) and M1 (the task field). Parallel: M5 part B.
+
+### M5X. Import and export
+
+Goal:
+- Moving work between systems is one generic interface with plugins on both ends: a plugin can read tasks and reports from a source and write them into KimBiseo (import), or write KimBiseo data out (export). Retiring an older assistant system is one use of it. Private mapping settings stay outside the repository.
+
+Review and integration units:
+
+X1. Contracts, dry run and a reference plugin
+- Goal: an import or export can be planned, previewed and repeated safely.
+- Deliverables: the `importer` and `exporter` slots and contracts (list, read, map, write, dry-run report, idempotent re-run, id mapping table `idmap` keyed by source and source id), the dry-run report (counts per kind, unmapped fields, conflicts), `kim import|export --plugin <id> [--dry-run]`, and `portable-json`, a reference plugin that exports tasks and events to JSON and Markdown and imports them back.
+- Success definition: a round trip (export, then import into an empty ledger) gives the same tasks, states and links; importing twice writes nothing the second time; the dry run writes nothing and lists every unmapped field.
+
+X2. Task importer for an older ledger
+- Goal: tasks, states, history and links of an older SQLite task ledger enter KimBiseo.
+- Deliverables: `importer-ledger-sqlite` (read-only access to the source; mapping of states, history and links through a mapping file given by the user, not in the repository; a sample mapping with generic names) and the id mapping table.
+- Success definition: on a fixture ledger, counts match the dry-run report; every task has one `import` event with its source id; state and history are preserved; a re-run adds only new source rows.
+
+X3. Report importer
+- Goal: report files and evidence folders enter the report store and are linked to their tasks.
+- Deliverables: `importer-report-folder` (Markdown results and evidence folders; the task link is read from the file or from the id mapping table), writing through the `reportstore` contract.
+- Success definition: every report is stored once and linked by URI to the task its source row names; reports without a task are listed in the dry run; a re-run creates no second copy.
+
+X4. Cutover
+- Goal: switch from the older system to KimBiseo with a record and a read-only freeze of the old one.
+- Deliverables: a cutover checklist document (final dry run, final import, count comparison, freeze, rollback), a `kim import verify` command that compares counts and hashes against the id mapping table, and a freeze step that asks the source plugin to switch the source to read-only.
+- Success definition: on fixtures, `verify` reports zero differences after the final import; after the freeze, a write to the source is refused; the checklist is walked once on a copy and every step is recorded.
+
+Depends on: X1 after M1 and M0; X2 after X1; X3 after X1 and R1; X4 after X2 and X3. Parallel: M5 part B.
 
 ### M6. Wait engine, judgment, notification and chat
 
