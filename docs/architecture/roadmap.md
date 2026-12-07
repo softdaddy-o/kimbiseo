@@ -17,6 +17,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
 | U1 Observation emission (auditor design) | planned, on the critical path before cutover |
 | AU Auditor (U2 to U9) | planned, after cutover |
+| M5D Dashboards | planned, after cutover |
 | RS Resource spec gaps | planned (design only), after cutover |
 | M5C HTTP API provider | planned, after cutover |
 | M5R Report storage interface | planned, after cutover |
@@ -25,7 +26,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and seven side milestones: MG (the migration critical path), U1 (observation emission), AU (the auditor), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), U1 (observation emission), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -98,6 +99,7 @@ Which units stay on the path and which move:
 | M4G G1 (size check) | moves after cutover (parked) | built on a branch; it does not help the migration run |
 | M4G G2 (follow-through) | moves after cutover | the migration is run by hand and watched |
 | M5 part B (B2a to B4b) | moves after cutover | hooks, policy gates and fast track are not needed to run an imported task (B1, the assignment entrance, is already merged) |
+| M5D (dashboards) | moves after cutover | the first migrated task needs no dashboard; reports already work as `artifacts` files |
 | AU (auditor units U2 to U9) | moves after cutover | detectors, findings and proposals help after the cutover has run; only the emission unit U1 is needed to observe it |
 | RS (resource spec gaps) | moves after cutover | design only; no gap blocks running the first migrated task (migrated tasks use no resources); the lease question above is the one open point |
 | M5C (HTTP API provider) | moves after cutover | a CLI provider already runs tasks |
@@ -534,6 +536,33 @@ Open questions for the user (from the design): whether an accepted proposal of k
 
 Depends on: U1 (emission), M4 (dispatcher), M6 for U7 and U9. U3 to U6 can run in parallel with M6 and M7 after cutover.
 
+### M5D. Dashboards
+
+Goal:
+- The core has dashboards the way it has reports: a stored, listed, quickly navigable page of current state. What a dashboard shows, and how its content is gathered, is defined outside the core (a pack or the settings files). The core only stores the result, keeps it by a retention mode and runs the producer on a schedule. After cutover; the first migrated task does not need it.
+
+Design note:
+- A dashboard is an `artifacts` row of kind `dashboard` (a new value of `ArtifactKind`) whose `path` is a stored file or, once M5R is merged, a report-store URI. There is no second store. The retention mode decides the row key, not a new collection: `latest` overwrites one row, `daily` and `monthly` keep one row per day or month (the key carries the period).
+
+Review and integration units (each one deliverable and one boundary, in this order):
+
+DB1. Dashboard contract and storage
+- Goal: a dashboard can be written, listed and opened by name, and kept by its retention mode.
+- Deliverables: the `dashboard` artifact kind and its `meta` schema (name, title, retention `latest|daily|monthly`, period key, producer id, updated time); the ledger write that keeps one row per (name, period key) and applies the retention (`latest` replaces, `daily` and `monthly` add and never touch an older period); `kim dashboard list|show|open <name> [--period <key>]` with `--json`. The web list and the fast navigation view are added to M8 as one deliverable that reads the same contract.
+- Success definition: golden tests for the three retention modes (writing the same period twice leaves one row; a new day or month adds a row; `latest` leaves one row); `kim dashboard list` shows name, retention and last update; no dashboard body is stored in the ledger (the row holds the path); the `dashboard` kind passes the `artifacts` contract tests.
+
+DB2. Scheduled producer
+- Goal: a dashboard is refreshed on a schedule by code or by an instruction that is defined outside the core.
+- Deliverables: a dashboard definition file (name, schedule, producer, retention) in the settings folder or in a pack (the pack manifest gains a `dashboards` list); the producer is either a `command` run (a program that prints the content; the pack permission check of M4 applies) or an instruction for a worker run with a profile; the definition creates a periodic job in the existing `schedules` path of the dispatcher; the result is written through DB1; a failed producer keeps the previous content and records a failure event.
+- Success definition: with a fake command producer and a fake provider, a definition makes the dashboard appear at the next scheduled time and refresh at each run; a failing producer leaves the last good content and one failure event; removing the pack stops the schedule and leaves the stored rows; the definition with an unknown producer kind is refused at load with the file and field named.
+
+DB3. Example dashboard pack
+- Goal: one real dashboard proves the path from event stream to page.
+- Deliverables: the public example pack `ops-dashboard`: a command producer that reads `trace` and `health` (the window events of U1) and writes the round time, queue age, run failure rate and the open findings of the auditor when AU exists; retention `daily` with a `latest` pointer.
+- Success definition: from an empty settings folder, `kim pack add ops-dashboard` shows the dashboard at the next schedule; the content is derived from `trace` only (test: no separate store); with AU absent the findings part is omitted without an error.
+
+Depends on: M4 (schedules, packs), M1 (`artifacts`); DB3 on U1; the report-store URI form of M5R is used when it exists (DB1 works with files first). Parallel: M5R, AU, M8.
+
 ### RS. Resource spec gaps (design only)
 
 Goal:
@@ -651,6 +680,7 @@ Deliverables:
 - `apps/web`: lists, task detail, answering questions, run state, token status, report list, roadmap view
 - Web chat: the default `channel-web` (`conversation`, core 4.15.7). Entries go to `inbox` and `thread`, and replies go to the thread on the same screen
 - Health tiles at the top of the first screen (overall and per-module level, moving from a signal's reason to an event query)
+- Dashboards: a list and fast navigation over the `dashboard` artifacts of M5D (DB1), by name and period
 - Connection to the adapter display settings
 - The screen part of the migration of linked tasks (showing external links on linked tasks)
 
