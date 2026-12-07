@@ -1,4 +1,4 @@
-import { JudgmentPreparedSchema } from '@kimbiseo/contracts';
+import { JudgmentPreparedSchema, consultJudgment } from '@kimbiseo/contracts';
 import type { JudgmentEngine, JudgmentInput, JudgmentPrepared, JudgmentSiteName } from '@kimbiseo/contracts';
 import type { ConformanceCase } from './types.js';
 
@@ -77,11 +77,28 @@ export const judgmentCases: ConformanceCase<JudgmentKit>[] = [
     },
   },
   {
-    name: 'every action names its op as a string (the core checks the op against the site)',
+    name: 'an answer or a rejection that comes after the time limit is ignored (no unhandled rejection, the caller got the timeout)',
     async run(kit) {
-      for (const { site, prepared } of await answers(kit)) {
-        if (prepared?.kind !== 'result') continue;
-        for (const a of prepared.result.actions) if (typeof a.op !== 'string' || a.op === '') throw new Error(`site ${site}: an action without an op`);
+      const unhandled: unknown[] = [];
+      const onUnhandled = (e: unknown): void => void unhandled.push(e);
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const late = (fail: boolean): JudgmentEngine => ({
+          capabilities: kit.engine.capabilities,
+          prepare: async (input) => {
+            await new Promise((r) => setTimeout(r, 80));
+            if (fail) throw new Error('late failure');
+            return kit.engine.prepare(input);
+          },
+        });
+        for (const fail of [false, true]) {
+          const out = await consultJudgment(late(fail), sample('inbox'), { timeoutMs: 10 });
+          if (out.ok || out.reason !== 'timeout') throw new Error('the caller did not get a timeout');
+        }
+        await new Promise((r) => setTimeout(r, 200));
+        if (unhandled.length > 0) throw new Error('a late answer or rejection was not handled');
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
       }
     },
   },
