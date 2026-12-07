@@ -163,7 +163,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
     return { idle, total };
   };
-  let load = { start: Date.now(), cpu: [] as number[], lag: [] as number[], proc: [] as number[] };
+  let load = { start: Date.now(), startMono: performance.now(), cpu: [] as number[], lag: [] as number[], proc: [] as number[] };
   let prevTotals = cpuTotals();
   let prevProc = process.cpuUsage();
   let prevAt = performance.now();
@@ -181,11 +181,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     prevProc = proc;
     prevAt = at;
     expectedAt = at + loadSampleMs;
-    if (Date.now() - load.start >= loadWindowMs) void flushLoadWindow();
+    if (at - load.startMono >= loadWindowMs) void flushLoadWindow();
   };
   async function flushLoadWindow(): Promise<void> {
     const w = load;
-    load = { start: Date.now(), cpu: [], lag: [], proc: [] };
+    load = { start: Date.now(), startMono: performance.now(), cpu: [], lag: [], proc: [] };
     if (w.lag.length === 0) return;
     let headless: number | null = null;
     try {
@@ -200,7 +200,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       reason: 'window',
       inputs: {
         windowStart: new Date(w.start).toISOString(),
-        windowMs: Date.now() - w.start,
+        windowMs: Math.round(performance.now() - w.startMono),
         samples: w.lag.length,
         cpuPct: w.cpu.length ? { p95: round(percentileOf(w.cpu, 95) as number), max: round(Math.max(...w.cpu)) } : null,
         procCpuPct: w.proc.length ? round(w.proc.reduce((a, b) => a + b, 0) / w.proc.length) : null,

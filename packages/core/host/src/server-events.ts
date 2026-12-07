@@ -37,17 +37,32 @@ export function appendPendingServerEvent(home: string, event: PendingServerEvent
 /** Reads and removes the pending events. A line that is not valid for its name is dropped (and counted), never trusted. */
 export function takePendingServerEvents(home: string): { events: PendingServerEvent[]; dropped: number } {
   const file = join(home, PENDING_EVENTS_FILE);
-  if (!existsSync(file)) return { events: [], dropped: 0 };
-  // Renamed first, so a supervisor that appends meanwhile starts a new file instead of losing a line.
   const taking = `${file}.taking`;
+  const events: PendingServerEvent[] = [];
+  let dropped = 0;
+  // A `.taking` file left by a start that stopped between the rename and the delete is read first, so its lines are not lost.
+  if (existsSync(taking)) dropped += takeFile(taking, events);
+  if (!existsSync(file)) return { events, dropped };
+  // Renamed first, so a supervisor that appends meanwhile starts a new file instead of losing a line.
   try {
     renameSync(file, taking);
   } catch {
-    return { events: [], dropped: 0 };
+    return { events, dropped };
   }
-  const events: PendingServerEvent[] = [];
+  dropped += takeFile(taking, events);
+  return { events, dropped };
+}
+
+/** Reads one taken file into `events`, drops invalid lines (returns their count), and removes the file. A file that cannot be read is left for the next start. */
+function takeFile(taking: string, events: PendingServerEvent[]): number {
+  let text: string;
+  try {
+    text = readFileSync(taking, 'utf8');
+  } catch {
+    return 0;
+  }
   let dropped = 0;
-  for (const line of readFileSync(taking, 'utf8').split(/\r?\n/)) {
+  for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
       const parsed = PendingLine.parse(JSON.parse(line));
@@ -63,7 +78,7 @@ export function takePendingServerEvents(home: string): { events: PendingServerEv
   } catch {
     // Already gone.
   }
-  return { events, dropped };
+  return dropped;
 }
 
 export function writeExitMarker(home: string, pid: number, nowMs: number): void {

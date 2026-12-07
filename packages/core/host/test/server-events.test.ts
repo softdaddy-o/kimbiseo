@@ -20,6 +20,17 @@ describe('events left for the next server', () => {
     expect(takePendingServerEvents(home).events).toEqual([]);
   });
 
+  it('a .taking file left by a start that stopped half way is read at the next start, with the new lines after it', () => {
+    const home = dir();
+    writeFileSync(join(home, `${PENDING_EVENTS_FILE}.taking`), `${JSON.stringify(killed('2030-01-01T00:00:00.000Z'))}
+`);
+    expect(appendPendingServerEvent(home, killed('2030-01-02T00:00:00.000Z'))).toBe(true);
+    const r = takePendingServerEvents(home);
+    expect(r.events).toEqual([killed('2030-01-01T00:00:00.000Z'), killed('2030-01-02T00:00:00.000Z')]);
+    expect(existsSync(join(home, `${PENDING_EVENTS_FILE}.taking`))).toBe(false);
+    expect(takePendingServerEvents(home)).toEqual({ events: [], dropped: 0 });
+  });
+
   it('an exit marker is read once and then gone; a marker that is not a clean stop is not trusted', () => {
     const home = dir();
     writeExitMarker(home, 42, 1_000_000);
