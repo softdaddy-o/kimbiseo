@@ -5,7 +5,7 @@ import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
 
 const input: JudgmentInput = {
   site: 'inbox',
-  persona: { name: 'KimBiseo', tone: 'short', identity: 'x', rules: 'y', appended: [], sitePrompt: 'z' },
+  persona: { name: 'KimBiseo', tone: 'short', identity: 'x', rules: 'y', appended: [], sitePrompt: 'z', allowedOps: [] },
   bundle: { entries: [{ id: 'p1', by: 'user', text: 'do x', at: '2030-01-01T00:00:00.000Z', taskId: null }], context: {} },
   resultSchema: {},
 };

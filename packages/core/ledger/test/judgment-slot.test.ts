@@ -14,7 +14,7 @@ async function engineWith(script: unknown[]) {
 
 const inputFor = (postId: string): JudgmentInput => ({
   site: 'inbox',
-  persona: { name: 'KimBiseo', tone: 'short', identity: 'x', rules: 'y', appended: [], sitePrompt: 'z' },
+  persona: { name: 'KimBiseo', tone: 'short', identity: 'x', rules: 'y', appended: [], sitePrompt: 'z', allowedOps: [] },
   bundle: { entries: [{ id: postId, by: 'user', text: 'please do x', at: '2030-01-01T00:00:00.000Z', taskId: null }], context: {} },
   resultSchema: {},
 });

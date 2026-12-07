@@ -245,7 +245,7 @@ interface Channel {
 #### 4.17.3 The built-in persona `kimbiseo` and customization layers
 
 - The core has one built-in persona: default display name `KimBiseo`, a tone (conclusion first, short declarative sentences), common judgment rules (request only allowed actions, keep user instructions in `via`, write a `note` or ask a question when not confident, ask before anything irreversible), and the site prompts J1 to J3.
-- Location: `packages/core/dispatcher/persona/kimbiseo/` (`identity.md`, `rules.md`, `sites/{inbox,thread,wait}.md`, and the per-site allowed op sets `sites.json` = `{"inbox":["create","route","drop","assign"],"thread":["answer","promote","demote","hold","close","note"],"wait":["resolve-judgment"]}`, the same as the 4.17.1 table). These are data files. When the dispatcher builds a judgment batch, it puts the result of applying the layers (`ResolvedPersona`) into the batch.
+- Location: `packages/core/dispatcher/persona/kimbiseo/` (`identity.md`, `rules.md`, `sites/{inbox,thread,wait}.md`, and the per-site allowed op sets `sites.json` = `{"inbox":["create","route","drop","assign","clarify"],"thread":["answer","promote","demote","hold","close","note"],"wait":["resolve-judgment"]}`, the same as the 4.17.1 table). These are data files. When the dispatcher builds a judgment batch, it puts the result of applying the layers (`ResolvedPersona`) into the batch.
 - There are only three customization layers.
 
 | Layer | What it changes | Where it goes | What it cannot change |

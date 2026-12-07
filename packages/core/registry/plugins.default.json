@@ -3,6 +3,7 @@
   "plugins": [
     { "id": "claude", "package": "@kimbiseo/provider-claude" },
     { "id": "usage-claude", "package": "@kimbiseo/usage-claude" },
+    { "id": "judgment-llm", "package": "@kimbiseo/judgment-llm" },
     { "id": "codex", "package": "@kimbiseo/provider-codex" },
     { "id": "gemini", "package": "@kimbiseo/provider-gemini" },
     { "id": "workspace-none", "package": "@kimbiseo/workspace-none" },

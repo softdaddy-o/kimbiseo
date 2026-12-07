@@ -1,0 +1,30 @@
+{
+  "name": "@kimbiseo/judgment-llm",
+  "version": "0.0.0",
+  "description": "The default judgment engine: builds the prompt of a read-only judgment run from the persona and the entries",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "judgment",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js",
+    "id": "judgment-llm"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}
