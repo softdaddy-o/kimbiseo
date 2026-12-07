@@ -584,7 +584,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           state = task.state as TaskView['state'];
           importedRev = known.importedRev as number;
           // The state follows the source only while nothing has changed here and the source is newer.
-          if (rev === importedRev && state !== req.state && Date.parse(req.updatedAt) > Date.parse(task.updatedAt as string)) {
+          // A done task never moves back through an import: reopening is V18 (a user entry or a tracker actor).
+          if (state !== 'done' && rev === importedRev && state !== req.state && Date.parse(req.updatedAt) > Date.parse(task.updatedAt as string)) {
             const to = req.state;
             rev += 1;
             await tx.update('tasks', id, {

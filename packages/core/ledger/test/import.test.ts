@@ -103,6 +103,17 @@ describe('ledger.importTask', () => {
     expect(await get(h, second.id)).toMatchObject({ state: 'held' });
   });
 
+  it('a re-run never reopens a done task, however new the source time is; the new thread entries still arrive', async () => {
+    const h = await boot();
+    const first = (await h.c.importTask(base(h, { state: 'done', updatedAt: '2029-06-02T00:00:00.000Z' }))) as { id: string };
+    const r = await h.c.importTask(base(h, { state: 'ready', updatedAt: '2029-07-01T00:00:00.000Z', thread: [...entries(12), ...entries(1, 30)] }));
+    expect(r).toMatchObject({ ok: true, created: false, state: 'done', stateApplied: false, threadAdded: 1 });
+    const t = await get(h, first.id);
+    expect(t).toMatchObject({ state: 'done', updatedAt: '2029-06-02T00:00:00.000Z' });
+    const rows = await ns(h, 'transitions');
+    expect(rows.filter((x) => (x as { event?: string }).event === 'import-sync')).toHaveLength(0);
+  });
+
   it('imports a held task so that resume works', async () => {
     const h = await boot();
     const r = (await h.c.importTask(base(h, { state: 'held', heldFrom: 'ready', heldAt: '2029-06-02T10:00:00.000Z', thread: [], artifacts: [] }))) as { id: string };
