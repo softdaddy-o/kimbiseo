@@ -12,7 +12,8 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { boundRecent, resolvePersona, runJudgment } from '@kimbiseo/dispatcher';
+import { JudgmentRunResult } from '@kimbiseo/contracts';
+import { boundRecent, resolvePersona, runJudgment, validateSiteActions } from '@kimbiseo/dispatcher';
 import { createTestRegistry } from '@kimbiseo/sdk/testing';
 
 const args = new Map();
@@ -70,6 +71,22 @@ const cases = [
   {
     name: 'just-created task: "make it urgent" right after a task was created',
     entry: { id: 'e2', text: 'make it urgent' },
+    openTasks: [
+      { id: 't-login', title: 'Fix the login page', project: 'beta', state: 'backlog' },
+      { id: 't-old', title: 'Update the release notes', project: 'alpha', state: 'ready' },
+    ],
+    recent: [{ at: at(0), entryId: 'e1', text: 'the login page is broken on phones', outcome: { status: 'created', taskId: 't-login', reason: null }, assistant: 'Created "Fix the login page".' }],
+    check: (acts) => {
+      const a = acts[0];
+      if (acts.length !== 1) return `expected one action, got ${acts.map((x) => x.op).join(',')}`;
+      if (a.op === 'route') return a.taskId === 't-login' ? null : `expected route to t-login, got ${a.taskId}`;
+      if (a.op === 'clarify') return /login/i.test(a.reply ?? '') || /t-login/.test(a.reply ?? '') ? null : 'clarify does not name the login task';
+      return `expected route or clarify, got ${a.op}`;
+    },
+  },
+  {
+    name: 'just-created task, a note: "also add that the phone layout is broken"',
+    entry: { id: 'e2', text: 'also add that the phone layout is broken' },
     openTasks: [
       { id: 't-login', title: 'Fix the login page', project: 'beta', state: 'backlog' },
       { id: 't-old', title: 'Update the release notes', project: 'alpha', state: 'ready' },
@@ -140,13 +157,33 @@ for (const c of cases) {
   };
   const facts = { projects, openTaskIds: c.openTasks.map((t) => t.id), entryIds: [entry.id] };
   const started = Date.now();
-  const outcome = await runJudgment({ engine, profile, newRunId: () => `eval-${++runNo}`, sandboxDir, execute: async (s) => (specs.push(s), execute(s)) }, input, facts);
+  const attempts = [];
+  const watched = async (s) => {
+    specs.push(s);
+    const r = await execute(s);
+    // What the first and later tries got wrong, found the same way runJudgment finds it.
+    let problem = null;
+    if (!r.ok) problem = `run failed: ${r.reason}`;
+    else {
+      let cand = r.output;
+      try {
+        if (typeof cand === 'string') cand = JSON.parse(cand.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+        const parsed = JudgmentRunResult.safeParse(cand);
+        problem = parsed.success ? validateSiteActions('inbox', parsed.data.actions, facts).join('; ') || null : parsed.error.issues.map((i) => `${i.path.join('.')} ${i.message}`).join('; ');
+      } catch {
+        problem = 'the reply is not JSON';
+      }
+    }
+    attempts.push({ try: attempts.length + 1, problem, output: typeof r.output === 'string' ? r.output.slice(0, 4000) : r.output });
+    return r;
+  };
+  const outcome = await runJudgment({ engine, profile, newRunId: () => `eval-${++runNo}`, sandboxDir, execute: watched }, input, facts);
   let verdict;
   if (!outcome.ok) verdict = `no usable answer: ${outcome.reason} ${outcome.detail}`;
   else verdict = c.check(outcome.result.actions) ?? 'pass';
-  const row = { case: c.name, pass: verdict === 'pass', verdict, tries: outcome.tries, ms: Date.now() - started, prompt: specs[0]?.prompt, outcome };
+  const row = { case: c.name, pass: verdict === 'pass', verdict, tries: outcome.tries, attempts, ms: Date.now() - started, prompt: specs[0]?.prompt, outcome };
   results.push(row);
-  console.log(`${row.pass ? 'PASS' : 'FAIL'}  ${c.name}${row.pass ? '' : `  (${verdict})`}`);
+  console.log(`${row.pass ? 'PASS' : 'FAIL'}  ${c.name}${row.pass ? '' : `  (${verdict})`}  tries=${outcome.tries}${attempts[0]?.problem ? `  first-try problem: ${attempts[0].problem}` : ''}`);
 }
 
 mkdirSync(dirname(out), { recursive: true });
