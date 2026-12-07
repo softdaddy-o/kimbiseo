@@ -627,14 +627,19 @@ interface TrackerPlugin {
 | A5 | `assigning` | continue | no task, and the conditions broke, the mark is refused, or the ledger refused | `cancelled` with `reason` | our mark is removed first; if the removal fails the row stays `assigning` and the next round retries |
 | A6 | `assigning` | continue | the plugin is not loaded or does not answer | `assigning` | nothing; the age of the row grows (S5 row of 4.14) |
 | A7 | `done`, `cancelled` | `take` again with the same `commandId` | — | unchanged | nothing; the first result is returned |
+| A8 | `assigning` | `take` or the coordinator's resend with the same `commandId` while another call of it is still running | — | unchanged | nothing; the answer is "in progress" |
 
 | # | Link before | Event | Condition | Link after | Task |
 |---|---|---|---|---|---|
-| R1 | `ok`, `lagging`, `conflict` | `release` | the mark is removed, or the plugin has no mark | `unlinked` | V15 `held` (reason `unlinked`) unless `done` or `held` |
+| R1 | `ok`, `lagging`, `conflict` | `release` | the plugin is loaded, and the mark is removed or the plugin has no mark | `unlinked`, `mark` cleared, retry state (`attempts`, `failingSince`, `nextAttemptAt`) cleared | V15 `held` (reason `unlinked`) unless `done` or `held` |
 | R2 | `unlinked` | `release` | — | unchanged | unchanged |
 | R3 | none | `release` | — | none | refused: no such link |
 | R4 | any active | `release` | removing the mark failed | unchanged | refused with the reason; nothing was changed |
+| R5 | `ok`, `lagging`, `conflict` | `release` | the plugin is not loaded | `unlinked`, `mark` kept as the pending removal, retry state cleared | V15 `held` as in R1 |
+| R6 | `unlinked` with `mark` set | `tracker.sync` | the plugin is loaded | `unlinked`, `mark` cleared | none; the mark is removed from the external issue only when it is still ours; a failure backs off and is tried again, and it is never lag |
 
+  - A link that is `unlinked` is not synchronized: `tracker.status` counts it under `unlinked` only, and it adds neither lag nor reasons, so `tracker.sync_lag` does not stay red for a link the user let go. An `unlinked` link that still has `mark` is a mark whose removal is pending (R5, R6); a new assignment of the issue is refused while the mark is on it.
+  - One commandId has one writer at a time: the tracker module keeps the set of commandIds being worked on in this process (the host that holds the database is one process), and the state writes of the intent row are compare-and-set on `assigning`, so no transition outside this table can happen, even when the `take` call is still inside a slow plugin call when the grace time `G` passes.
   - Continue (A3 to A6) is one idempotent function of the intent row. It is called by the `take` command that wrote the row, and again, with the same `commandId`, by the coordinator when the row is still `assigning` after the grace time `G` (4.14, S5 row). `tracker.sync` does not continue assignments: one path recovers an interrupted assignment, so the age of an unfinished one is always counted (`saga.inconsistency_age`).
   - Zero double execution: for a tracker whose backend you control, the conditional mark makes the check and the mark one transaction on the external side, so a session of the other system and a KimBiseo task for the same issue cannot both exist. For a general tracker, ① is read again after ② and the mark is removed when the condition broke. `release` removes the mark before it holds the task.
 - Per-field source of truth (the same fact has one source of truth; the opposite side's value is a projection):

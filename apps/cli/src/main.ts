@@ -407,7 +407,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
       await withBackend(
         io,
         async (b) => {
-          // A named tracker is used as given: a plugin that was turned off can still be released (the link is dropped; the mark stays until it is back).
+          // A named tracker is used as given: a plugin that was turned off can still be released (the link is dropped at once; the mark is removed when the plugin is back, core 4.10 R5, R6).
           const tracker = o.tracker ? { id: o.tracker } : await chooseTracker(b, undefined);
           if ('error' in tracker) {
             emit(io, o.json, { ok: false, reason: tracker.error }, () => io.err(`error: ${tracker.error}`));
