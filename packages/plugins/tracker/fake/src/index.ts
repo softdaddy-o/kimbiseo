@@ -137,6 +137,8 @@ const STATE_VALUES: Record<MappedTaskState, string> = {
 
 export function create(ctx: PluginContext): FakeTracker {
   const world = ctx.options.world instanceof FakeWorld ? ctx.options.world : new FakeWorld();
+  // `options.issues` (a list of partial issues, for example from plugins.json) seeds the world, so a command line test has something to take.
+  if (Array.isArray(ctx.options.issues)) for (const seed of ctx.options.issues) world.addIssue(seed as Partial<FakeIssue>);
   const touch = (i: FakeIssue): string => {
     i.version += 1;
     return String(i.version);
