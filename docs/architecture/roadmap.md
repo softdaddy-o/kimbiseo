@@ -19,11 +19,12 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | CH1a to CH3 (with CH2b-1, CH2b-2 and CH3a) Minimal chat entrance (the minimum of M6 6.1 and 6.4, CLI and phone-usable web page) | planned, on the critical path before cutover |
 | AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b on the path) |
 | M5D Dashboards | planned, after cutover |
-| RS Resource spec gaps | planned (design only), after cutover |
+| RG1a to RG1e Grant migration (M7 minimum and the RS decisions that grants need) | planned, on the critical path before cutover |
+| RS Resource spec gaps | planned (design only); the decisions that grants need are in RG1a on the path, the rest after cutover |
 | M5C HTTP API provider | planned, after cutover |
 | M5R Report storage interface | planned, after cutover |
 | M5X Import and export plugins | planned, after cutover |
-| M6 to M10 | planned |
+| M6 to M10 | planned; the part of M7 that RG1a to RG1e deliver is on the path before cutover, the rest after |
 
 ## Overview
 
@@ -142,20 +143,43 @@ CH3. Minimal web chat page
 - Success definition: a sentence typed on the page and the same sentence typed with `kim "<text>"` create the same entry; an answer button writes one V14 answer and a second press writes nothing; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
 - After CH2a (it uses the same entrance) and CH3a (the `http` transport); the full web front end of M8 later reuses this page as its chat screen.
 
-RG1. Grant migration (before MG5)
+RG1. Grant migration (before MG5): units RG1a to RG1e
 - Goal: the machine and editor leases that the legacy system grants today are granted by the resource manager, so the legacy system can be stopped. User direction: they are neither kept on the legacy system nor handled by hand.
-- Deliverables: the minimum of M7 that grants need (the `resources` module with request, queue, grant, release and the lease transitions, a machine plugin and an editor-application plugin) and the RS decisions that this minimum depends on, taken from RS1 (request life cycle and queue), RS2 (admission and capacity: concurrent access, several instances of one application) and RS4 (holders, reclaim and release), written into the core documents before the code; the entrance a session uses to ask for, hold and give back a grant (a `kim` command and the contract call); and the grant import: the active and queued grants and the lock state of the legacy system are read through the private adapter and written as leases and queued requests of the resource manager, with the legacy orchestrator's messages mapped (REQ to request, GRANT to grant, DONE to release, HOLD and YIELD to the hold and release rules of RS4); the mapping is recorded in the MG5 checklist. The work is split into review-sized units when it is scheduled (design decisions, resources module, plugins, entrance, mapping), each with one boundary.
-- Success definition: with fake machine and editor plugins, a request is granted when free, queued in order when held, and released on `release` or on holder death; a second request for a one-at-a-time resource waits and an instance-limited resource grants up to its limit; on a copy, an import of the active and queued grants and the lock state at the freeze leaves each active grant held and each queued request queued in the same order by the resource manager, a request sent in the legacy REQ form is answered with a GRANT, and none is left on the legacy system.
-- On the path because: the legacy system cannot be stopped while it is the only grantor of these resources.
+- On the path because: the legacy system cannot be stopped while it is the only grantor of these resources. The `resources` module (`request`, `release`, `heartbeat`, `sweep`, directives and the grant decision with queue order in `grant.ts`) and the `resource-process` plugin already exist; RG1 extends them and fills the real gaps. Five review units, one boundary each; RG1a merges first and RG1e last.
 
-MG5. Cutover (after U1b, CH2b-2, CH3, RG1)
+RG1a. Grant decisions in the core documents
+- Goal: the design questions that grants depend on are decided and written before any code.
+- Deliverables: docs only, taken from the RS work: RS1 (request life cycle and queue), RS2 (admission and capacity: concurrent access, several instances of one application), RS3 Q12 (preemption: allowed or not, and if allowed the transition rows), RS4 (holders, reclaim and release); the schema and transition-table changes they need; the mapping of the legacy orchestrator messages: REQ to request, GRANT to grant, DONE to release, HOLD to the hold rule of RS4, YIELD to the Q12 decision (a release request when preemption is allowed, otherwise a refusal with a reason).
+- Success definition: review finds no contradiction with core 4.6 and core-schema 5.5; every legacy message has exactly one mapped meaning; each decided question has a test case written as a table of input and expected result for RG1b.
+
+RG1b. Resources extension
+- Goal: the existing resources module follows the RG1a decisions.
+- Deliverables: in `resources` only: the changes to the request queue, admission limits (one at a time, instance limit) and holder and release rules that RG1a decided, with their transitions and traces.
+- Success definition: with fake plugins, a request is granted when free and queued in order when held; a one-at-a-time resource makes a second request wait; an instance-limited resource grants up to its limit; a lease is released on `release` or on holder death; the RG1a case tables pass.
+
+RG1c. Machine and editor-application plugins
+- Goal: the two resource kinds the legacy system grants exist as plugins.
+- Deliverables: a machine plugin (beyond the existence check of `resource-process`: state, availability) and an editor-application plugin, behind the `resource` slot, with the contract test bundle; no code in `resources`.
+- Success definition: both pass the bundle; an editor-application lease reports whether the application is running without killing it; a resource that is not available is not granted.
+
+RG1d. Session grant entrance
+- Goal: a session asks for, holds and gives back a grant.
+- Deliverables: one `kim` command group and the contract call for request, status and release of a grant, read-only for everything but the caller's own lease.
+- Success definition: with fake plugins, a session requests a grant, sees its place in the queue, receives it, and releases it; releasing a lease the caller does not hold is refused and changes nothing.
+
+RG1e. Legacy grant import and mapping
+- Goal: the grants and the lock state of the legacy system move to the resource manager at the freeze.
+- Deliverables: an import of the active and queued grants and the lock state read through the private adapter and written as leases and queued requests, and a reader for requests sent in the legacy REQ form, using the RG1a mapping; the mapping and the import step are recorded in the MG5 checklist.
+- Success definition: on a copy, an import at the freeze leaves each active grant held and each queued request queued in the same order by the resource manager; a request sent in the legacy REQ form is answered with a GRANT; none is left on the legacy system; running the import twice changes nothing.
+
+MG5. Cutover (after U1b, CH2b-2, CH3, RG1e)
 - Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
 - Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes, `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
-- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b-2) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped. A second gate: machine and editor grants are given by the resource manager (RG1); without it the legacy system is not stopped either.
-- Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the gate above passes in a walk with a scripted plugin and once with the real provider; every step of the checklist is recorded.
-- Decided, to be carried out by the checklist (no open question remains): (1) Decided: the legacy system's machine and editor lease grants stop at cutover and move to the resource manager; the M7 minimum and the RS decisions that grants need are a cutover prerequisite (unit RG1, a gate of MG5); they are not kept on the legacy system and not handled by hand. (2) Decided: there is no per-session message box in KimBiseo and none is kept on the legacy system; what it carried (push to resident sessions, read and acknowledge with evidence) is replaced by thread entries, questions, waits and the run context of MG3. The checklist step is to list the legacy message-box users and point each to that replacement.
+- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b-2) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped. A second gate: machine and editor grants are given by the resource manager (RG1a to RG1e); without it the legacy system is not stopped either.
+- Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the entrance gate above passes in a walk with a scripted plugin and once with the real provider; the grant gate passes on the copy (the RG1e import, then one request granted and released by the resource manager); every step of the checklist is recorded.
+- Decided, to be carried out by the checklist (no open question remains): (1) Decided: the legacy system's machine and editor lease grants stop at cutover and move to the resource manager; the M7 minimum and the RS decisions that grants need are a cutover prerequisite (units RG1a to RG1e, a gate of MG5); they are not kept on the legacy system and not handled by hand. (2) Decided: there is no per-session message box in KimBiseo and none is kept on the legacy system; what it carried (push to resident sessions, read and acknowledge with evidence) is replaced by thread entries, questions, waits and the run context of MG3. The checklist step is to list the legacy message-box users and point each to that replacement.
 
-After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and thirteen more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, RG1, MG5) for the full cutover: seventeen in all (RG1 is split into review-sized units when scheduled, so the count grows). They run in four lanes that do not depend on each other until MG5: migration (MG1 to MG4), observation (D0a, U1a, U1b), chat (CH1a to CH3) and resource grants (RG1). U1c (sessions and server events) is not needed for the cutover and comes after it.
+After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and seventeen more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5) for the full cutover: twenty-one in all. They run in four lanes that do not depend on each other until MG5: migration (MG1 to MG4), observation (D0a, U1a, U1b), chat (CH1a to CH3) and resource grants (RG1a to RG1e). U1c (sessions and server events) is not needed for the cutover and comes after it.
 
 U1c. Session and server events (after cutover)
 - Goal: run idleness and server load are recorded.
@@ -181,7 +205,7 @@ Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
-| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, RG1, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
+| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
 | CW1 (`kim wait`), TS1 (schema tests) | moves after cutover | follow-ups; scripts can poll `kim show --json` meanwhile |
 | U1d (trace input check signal) | moves after cutover | a run-time check of what U1a defined; the record path stays fail-open |
@@ -190,11 +214,11 @@ Which units stay on the path and which move:
 | M5 part B (B2a to B4b) | moves after cutover | hooks, policy gates and fast track are not needed to run an imported task (B1, the assignment entrance, is already merged) |
 | M5D (dashboards) | moves after cutover | the first migrated task needs no dashboard; reports already work as `artifacts` files |
 | AU (D0b, U1c, U2 to U9) | moves after cutover | detectors, findings and proposals help after the cutover has run; only D0a, U1a and U1b are needed to observe it |
-| RS (resource spec gaps) | RS1, RS2 and RS4 decisions that grants need move into RG1 (on the path); the rest of RS moves after cutover | design only; no gap blocks running the first migrated task (migrated tasks use no resources), but the legacy grants cannot stop without RG1 |
+| RS (resource spec gaps) | RS1, RS2, RS3 Q12 and RS4 decisions that grants need move into RG1a (on the path); the rest of RS moves after cutover | design only; no gap blocks running the first migrated task (migrated tasks use no resources), but the legacy grants cannot stop without RG1a to RG1e |
 | M5C (HTTP API provider) | moves after cutover | a CLI provider already runs tasks |
 | M5R (report storage) | moves after cutover | migrated reports are files with `artifacts` rows (kind `report`); the storage interface later wraps the same rows |
 | M5X (import and export plugins) | moves after cutover | the generic plugin contracts come after the one-way importer has been proven; the legacy reader stays a private adapter |
-| M6 (the rest: 6.2 wait engine, 6.3 channels, the remainder of 6.1 and 6.4, 6.5 packs) to M10 | after cutover, in the order of their dependencies, except the part of M7 that RG1 delivers (machine and editor grants), which is on the path | CH1a to CH3 deliver the minimum of 6.1 and 6.4 first; Telegram and the other channels, the wait engine and the packs are not needed to talk to KimBiseo from the command line |
+| M6 (the rest: 6.2 wait engine, 6.3 channels, the remainder of 6.1 and 6.4, 6.5 packs) to M10 | after cutover, in the order of their dependencies, except the part of M7 that RG1a to RG1e deliver (machine and editor grants), which is on the path | CH1a to CH3 deliver the minimum of 6.1 and 6.4 first; Telegram and the other channels, the wait engine and the packs are not needed to talk to KimBiseo from the command line |
 
 ## 0. First slice
 
@@ -668,7 +692,7 @@ Depends on: M4 (schedules, packs), M1 (`artifacts`); DB2 on M8 (the web app); DB
 ### RS. Resource spec gaps (design only)
 
 Goal:
-- Close the gaps between the resource design (core 4.6, core-schema 5.5, `resource.ts`, `grant.ts`) and what a busy day of field use needed. The cases and requirements are in [resource-cases.md](resource-cases.md) (17 cases, requirements R1 to R25, and a gap table). The deliverable of each unit is a design document, plus the changes to schemas and the transition table that the design needs. No code. After cutover; no gap blocks running the first migrated task.
+- Close the gaps between the resource design (core 4.6, core-schema 5.5, `resource.ts`, `grant.ts`) and what a busy day of field use needed. The cases and requirements are in [resource-cases.md](resource-cases.md) (17 cases, requirements R1 to R25, and a gap table). The deliverable of each unit is a design document, plus the changes to schemas and the transition table that the design needs. No code. After cutover, except the decisions that grants need (RS1, RS2, RS3 Q12, RS4), which are taken in RG1a before cutover; no gap blocks running the first migrated task.
 
 Each unit answers the design questions below. A question is closed when the document states the decision, the schema or table change and a test case that would prove it.
 
@@ -748,7 +772,7 @@ Depends on: M5. Parallel: M9.
 ### M7. Resources
 
 Goal:
-- Move lease authority for machines and editors to KimBiseo, machine by machine. An existing system requests the leases of such a machine from KimBiseo.
+- Move lease authority for machines and editors to KimBiseo, machine by machine. For the migration the part that grants need is done first (RG1a to RG1e) and the legacy system's grants are imported and stopped; the machine-by-machine path with an existing system that keeps requesting leases is the generic option for other adopters, not the path of this project.
 
 Deliverables:
 - `resources` (core 5.5)
@@ -757,7 +781,7 @@ Deliverables:
 - The resource plugin contract and `resource-process` (one-line registration in `resources.d/*.json`, existence only). The adapter registers machines and editors only by registration (core 4.6)
 - The minimal release directive: from `requested`, `done` when `observe` sees it gone, and if nobody handles it, `expired → escalated` (a user question) after `ackBy`. The system does not kill processes. The `acked` and `failed` report APIs are M10
 - Attribution of remote runs, and the health signal `resources.lease_overrun`
-- An adapter connection that passes grant requests from an existing system to KimBiseo lease requests
+- An adapter connection that passes grant requests from an existing system to KimBiseo lease requests (generic option; for this project RG1e imports the grants and stops the legacy system instead)
 - Core extensions (core 4.15): `observe.available` and `busyReason`, machine placement and lease binding `bind`, `workspace-p4` of the pack `p4` and its general submission-scope policy (path classification values are private), version-control change-list state `external` signals, and `health.signal` with machine memory and disk metrics
 - Packs (packs.md): `desktop-editor`, `p4`, `desktop-presence`, `machine-health`, and the public pack `ci-routing` (CI and test results → tasks; address and job names are values)
 
