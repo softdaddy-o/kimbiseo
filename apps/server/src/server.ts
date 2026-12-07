@@ -126,6 +126,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // The round times of the last hour come back from the trace log, so a restart does not erase what the health signal measures.
   // A window is stored as its count, its p95 and its time, so each of its rounds is read back as one round of the window's p95 (an upper bound).
   try {
+    // A crashed process may have left its last window in the outbox: pull it into the log before reading.
+    await host.flushTrace();
     const rows = await host.trace.query({ name: 'dispatcher.rounds.window', since: new Date(Date.now() - 3_600_000).toISOString(), limit: 200 });
     for (const r of rows) {
       const w = r.inputs as { n?: unknown; p95Ms?: unknown };
@@ -154,8 +156,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     }
     inRound = (async () => {
       lastStart = Date.now();
+      let tickMs = 0;
       try {
-        await host.tick();
+        // The round time of the health signal is the time of the host round only (the same as the windows read back at start), not the backup job.
+        const t0 = performance.now();
+        try {
+          await host.tick();
+        } finally {
+          tickMs = performance.now() - t0;
+        }
         stats.lastRoundError = null;
         await backupJob.tick();
       } catch (e) {
@@ -165,7 +174,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       } finally {
         const ms = Date.now() - lastStart;
         durations.push(ms);
-        roundLog.push({ atMs: Date.now(), ms });
+        roundLog.push({ atMs: Date.now(), ms: Math.round(tickMs) });
         while (roundLog.length > 0 && Date.now() - (roundLog[0] as { atMs: number }).atMs > 3_600_000) roundLog.shift();
         if (durations.length > DURATIONS_KEPT) durations.shift();
         stats.rounds++;

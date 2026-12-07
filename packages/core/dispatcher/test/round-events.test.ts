@@ -24,6 +24,7 @@ function ready(over: Partial<TaskView> = {}): TaskView {
 async function boot(o: { tasks?: TaskView[]; schedules?: () => never[]; profiles?: Record<string, unknown>; windowMs?: number; slowMs?: number } = {}) {
   let wall = T0;
   let mono = 0;
+  let lastMs = 0;
   const ledger = {
     registerArtifact: async () => ({ ok: true, id: 'a' }),
     transitions: async () => [],
@@ -62,11 +63,16 @@ async function boot(o: { tasks?: TaskView[]; schedules?: () => never[]; profiles
     /** Runs one round that lasts `ms` in the afterTick step, starting `afterMs` after the previous round. */
     round: async (ms: number, afterMs = 30_000) => {
       wall += afterMs;
+      mono += Math.max(0, afterMs - lastMs); // rounds start `afterMs` apart on the monotonic timer too
+      lastMs = ms;
       spend.afterTick = ms;
       return d.tick();
     },
     advanceMono: (ms: number) => {
       mono += ms;
+    },
+    jumpWall: (ms: number) => {
+      wall += ms;
     },
   };
 }
@@ -85,7 +91,7 @@ describe('dispatcher.rounds.window', () => {
     expect(w!.inputs).toEqual(
       expect.objectContaining({
         windowStart: new Date(T0 + 30_000).toISOString(),
-        windowMs: 300_000,
+        windowMs: 301_000, // measured: from the first round start to the end of the round that closed it
         n: 5,
         p50Ms: 300,
         p95Ms: 1000,
@@ -99,6 +105,25 @@ describe('dispatcher.rounds.window', () => {
     const stages = (w!.inputs as { stages: Record<string, { p95Ms: number; maxMs: number }> }).stages;
     expect(stages.afterTick).toEqual({ p95Ms: 1000, maxMs: 1000 });
     expect(stages.settle).toEqual({ p95Ms: 0, maxMs: 0 });
+  });
+
+  it('a change of the wall clock does not distort the largest gap or the window length', async () => {
+    const h = await boot();
+    await h.round(10, 30_000);
+    h.jumpWall(86_400_000); // the system clock is set forward by a day
+    await h.round(10, 30_000);
+    await h.d.flushRoundWindow();
+    const w = (await h.events()).find((e) => e.name === 'dispatcher.rounds.window')!;
+    expect(w.inputs).toEqual(expect.objectContaining({ n: 2, maxGapMs: 30_000, windowMs: 30_010 }));
+  });
+
+  it('the skipped count is every skipped candidate, also when the event of the skip is written once per key', async () => {
+    const h = await boot({ tasks: [ready()], profiles: {} });
+    await h.round(10);
+    await h.round(10);
+    await h.d.flushRoundWindow();
+    const w = (await h.events()).find((e) => e.name === 'dispatcher.rounds.window')!;
+    expect(w.inputs).toEqual(expect.objectContaining({ skipped: { 'no-profile': 2 } }));
   });
 
   it('flushRoundWindow writes the open window at once (a clean stop), and a window with no rounds writes nothing', async () => {
