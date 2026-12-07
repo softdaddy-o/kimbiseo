@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, normalize, parse, relative, resolve, sep } f
 import { z } from 'zod';
 import { FORMAT_VERSIONS, SCHEMA_VERSIONS, checkVersion, isBackupable, monotonicClock, nullLogger, readSchemaVersion } from '@kimbiseo/contracts';
 import { ConfigError } from '@kimbiseo/contracts';
-import type { Logger } from '@kimbiseo/contracts';
+import type { Logger, Storage } from '@kimbiseo/contracts';
 import { loadRegistry } from '@kimbiseo/registry';
 import { appVersion } from './app-version.js';
 import { defaultHome, loadConfig } from './config.js';
@@ -122,6 +122,16 @@ export interface BackupResult {
  */
 export async function backupHome(opts: BackupOptions = {}): Promise<BackupResult> {
   const loaded = loadConfig({ ...(opts.home ? { home: opts.home } : {}), ...(opts.env ? { env: opts.env } : {}) });
+  const { id, storage } = await openStorage(loaded, opts.logger ?? nullLogger);
+  try {
+    return await backupFromStorage(loaded, id, storage, opts);
+  } finally {
+    await storage.close();
+  }
+}
+
+/** The same backup, through a storage that is already open (the resident server holds the only handle on its database). */
+export async function backupFromStorage(loaded: LoadedConfig, id: string, storage: Storage, opts: BackupOptions = {}): Promise<BackupResult> {
   const logger = opts.logger ?? nullLogger;
   const target = resolve(opts.to ?? loaded.config.backup?.target ?? join(loaded.home, 'backups'));
   const { dataDir } = resolveStorage(loaded);
@@ -132,8 +142,7 @@ export async function backupHome(opts: BackupOptions = {}): Promise<BackupResult
     warnings.push(`backup target ${target} is on the same disk as the data`);
   }
 
-  const { id, storage } = await openStorage(loaded, logger);
-  try {
+  {
     if (!isBackupable(storage)) throw new BackupError(`storage plugin ${id} cannot dump its data`);
     const engine = await storage.engineInfo();
     const schemas: Record<string, number> = {};
@@ -184,8 +193,6 @@ export async function backupHome(opts: BackupOptions = {}): Promise<BackupResult
     renameSync(partial, finalDir);
     logger.info('backup written', { event: 'server.backup.written', dir: finalDir, dbBytes: db.length, configFiles: files.length });
     return { dir: finalDir, dbBytes: db.length, configFiles: files.length, warnings };
-  } finally {
-    await storage.close();
   }
 }
 

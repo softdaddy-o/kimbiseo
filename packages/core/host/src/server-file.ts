@@ -1,0 +1,136 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { z } from 'zod';
+import { FORMAT_VERSIONS, checkVersion, runProgramSync } from '@kimbiseo/contracts';
+
+/** `server.json`: where a running server listens and the token a client must present. Written by the server, 0600. */
+export const ServerInfoFileSchema = z
+  .object({
+    formatVersion: z.number().int(),
+    pid: z.number().int(),
+    endpoint: z.string().min(1),
+    token: z.string().min(16),
+    version: z.string(),
+    startedAt: z.string(),
+    home: z.string(),
+  })
+  .strict();
+export type ServerInfoFile = z.infer<typeof ServerInfoFileSchema>;
+
+export const SERVER_FILE = 'server.json';
+export const serverFilePath = (home: string): string => join(home, SERVER_FILE);
+
+/**
+ * The local entrance of the server for one state folder: a named pipe on Windows, a socket file elsewhere.
+ * The name is derived from the folder, so two state folders never share an entrance.
+ */
+export function serverEndpoint(home: string, platform: NodeJS.Platform = process.platform): string {
+  const h = createHash('sha256').update(resolve(home).toLowerCase()).digest('hex').slice(0, 12);
+  if (platform === 'win32') return '\\\\.\\pipe\\kimbiseo-' + h;
+  const inHome = join(resolve(home), 'kimbiseo.sock');
+  // A Unix socket path is limited to about 100 bytes.
+  return inHome.length <= 90 ? inHome : join(tmpdir(), `kimbiseo-${h}.sock`);
+}
+
+export function newServerToken(): string {
+  return randomBytes(24).toString('hex');
+}
+
+export interface Protection {
+  ok: boolean;
+  /** What went wrong, for a log line and the health signal. */
+  reason?: string;
+}
+
+/** Windows tools by full path: a `whoami` of another toolset (Git for Windows) may come first on PATH. */
+const sys32 = (name: string): string => join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', name);
+
+/** The SID of the current user, from \`whoami /user\` (a name can be written in several forms; the SID is exact). */
+function currentSid(): string | null {
+  const r = runProgramSync(sys32('whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
+  const m = /"[^"]*","(S-[0-9-]+)"/.exec(r.stdout);
+  return r.code === 0 && m ? (m[1] as string) : null;
+}
+
+/** The accounts that have an entry in the ACL of a file, from \`icacls <file>\` (everything after the file name, one entry per \`:(\`). */
+export function aclEntries(file: string): string[] | null {
+  const r = runProgramSync(sys32('icacls.exe'), [file]);
+  if (r.code !== 0) return null;
+  const out: string[] = [];
+  for (const line of r.stdout.split(/\r?\n/)) {
+    const m = /(?:^|\s)(\S[^:]*?):\(/.exec(line.replace(file, ''));
+    if (m) out.push((m[1] as string).trim());
+  }
+  return out;
+}
+
+/**
+ * Makes a file readable by the current user only: 0600 on Unix; on Windows the inherited ACL is removed and only the
+ * current user (by SID) is granted. The result is read back, and a failure is returned, never swallowed.
+ */
+export function restrictToCurrentUser(file: string): Protection {
+  if (process.platform !== 'win32') {
+    chmodSync(file, 0o600);
+    return { ok: true };
+  }
+  const sid = currentSid();
+  if (!sid) return { ok: false, reason: 'cannot read the SID of the current user (whoami /user failed)' };
+  const r = runProgramSync(sys32('icacls.exe'), [file, '/inheritance:r', '/grant:r', '*' + sid + ':(F)']);
+  if (r.code !== 0) return { ok: false, reason: 'icacls failed (exit ' + r.code + '): ' + (r.stderr || r.stdout).trim().split(/\r?\n/)[0] };
+  const entries = aclEntries(file);
+  if (!entries) return { ok: false, reason: 'the ACL could not be read back' };
+  if (entries.length !== 1) return { ok: false, reason: 'the ACL still has ' + entries.length + ' entries: ' + entries.join(', ') };
+  return { ok: true };
+}
+
+/** Writes server.json (0600 from the first byte on Unix) and restricts it. Returns how the restriction went. */
+export function writeServerInfo(home: string, info: Omit<ServerInfoFile, 'formatVersion'>): Protection {
+  mkdirSync(home, { recursive: true });
+  const file = serverFilePath(home);
+  const tmp = file + '.' + process.pid + '.tmp';
+  // The token goes in only after the file is restricted, so it is never in a file that others can read (not even for a moment on Windows).
+  writeFileSync(tmp, '', { mode: 0o600 });
+  const protection = restrictToCurrentUser(tmp);
+  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSIONS.serverInfo, ...info }, null, 2));
+  renameSync(tmp, file);
+  return protection;
+}
+
+export function removeServerInfo(home: string, onlyPid?: number): void {
+  const file = serverFilePath(home);
+  if (!existsSync(file)) return;
+  if (onlyPid !== undefined) {
+    const r = readServerInfo(home);
+    if (r.status !== 'ok' || r.info.pid !== onlyPid) return;
+  }
+  try {
+    unlinkSync(file);
+  } catch {
+    // Already gone.
+  }
+}
+
+export type ServerInfoRead =
+  | { status: 'none' }
+  | { status: 'ok'; info: ServerInfoFile }
+  /** Written by a newer program: not ours to take over or delete. */
+  | { status: 'newer'; found: number }
+  | { status: 'invalid'; reason: string };
+
+export function readServerInfo(home: string): ServerInfoRead {
+  const file = serverFilePath(home);
+  if (!existsSync(file)) return { status: 'none' };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (e) {
+    return { status: 'invalid', reason: (e as Error).message };
+  }
+  const v = checkVersion((raw as { formatVersion?: unknown } | null)?.formatVersion, FORMAT_VERSIONS.serverInfo);
+  if (v.status === 'newer') return { status: 'newer', found: v.found as number };
+  const parsed = ServerInfoFileSchema.safeParse(raw);
+  if (!parsed.success) return { status: 'invalid', reason: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') };
+  return { status: 'ok', info: parsed.data };
+}

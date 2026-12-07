@@ -2,7 +2,7 @@ import { dirname, join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { ContractClient, Logger, Storage } from '@kimbiseo/contracts';
+import type { ContractClient, Logger, Storage, Transport, TransportKit } from '@kimbiseo/contracts';
 import {
   client,
   dispatcherContract,
@@ -13,8 +13,11 @@ import {
   tokensContract,
   traceContract,
 } from '@kimbiseo/contracts';
+import { everyMs } from '@kimbiseo/packs';
+import type { PackLayer } from '@kimbiseo/packs';
 import { loadRegistry } from '@kimbiseo/registry';
-import { resolveStorage } from './backup.js';
+import { backupFromStorage, resolveStorage } from './backup.js';
+import type { BackupOptions, BackupResult } from './backup.js';
 import { loadConfig } from './config.js';
 import { makeLogger } from './logger.js';
 import type { Config } from './config.js';
@@ -31,28 +34,48 @@ const SAME_PROCESS_TRANSPORT = 'inproc';
 
 export * from './config.js';
 export * from './backup.js';
+export * from './backup-retention.js';
+export * from './config-backup.js';
 export * from './plugins.js';
 export { makeLogger } from './logger.js';
 export * from './topology.js';
+export * from './server-file.js';
+export { appVersion } from './app-version.js';
 
 export interface HostOptions {
   home?: string;
   onProgress?: (line: string) => void;
   env?: NodeJS.ProcessEnv;
+  /** Asked before a new run is started; false while the server drains for an upgrade. */
+  acceptNew?: () => boolean;
 }
 
 export interface Host {
   home: string;
+  /** The settings folder this host read. */
+  configDir: string;
   config: Config;
+  /** The pack layer this start applied (and the packs it had to leave out). */
+  packs: PackLayer;
+  messages: Record<string, string>;
   ledger: ContractClient<typeof ledgerContract>;
   sessions: ContractClient<typeof sessionsContract>;
   tokens: ContractClient<typeof tokensContract>;
   trace: ContractClient<typeof traceContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
+  /** Reaches every module of this host (what the server serves on its local socket). */
+  transport: Transport;
+  /** Loads a transport plugin by id (the server needs the one that listens). */
+  openTransport(id: string): Promise<TransportKit>;
+  /** One dispatcher round, then the trace pull. */
+  tick(): Promise<{ applied: number; started: number; stalled: string | null }>;
+  logger: Logger;
   /** Runs rounds until no task is ready or running. Re-attaches to unfinished runs first. */
   drain(): Promise<DrainResult>;
   /** Pulls every module's trace outbox into the trace log. */
   flushTrace(): Promise<void>;
+  /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
+  backup(opts?: BackupOptions): Promise<BackupResult>;
   close(): Promise<void>;
 }
 
@@ -70,10 +93,16 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
 
   const { logger } = makeLogger(join(home, 'logs', 'kim.log'));
   const clock = monotonicClock();
+  for (const f of loaded.packLayer.failures) {
+    logger.warn('pack left out', { pack: f.packId, problems: f.problems.map((x) => `${x.field}: ${x.reason}`) });
+    opts.onProgress?.(`warning: pack ${f.packId} was left out: ${f.problems.map((x) => x.reason).join('; ')}`);
+  }
+  for (const w of loaded.packLayer.warnings) logger.warn(w);
+  for (const sh of loaded.shadowed) logger.warn('a setting was overridden by a later layer', { event: 'server.config.shadowed', ...sh });
 
   const registry = await loadRegistry({
     explicit: pluginsFile.plugins,
-    pluginDirs: pluginsFile.pluginDirs,
+    pluginDirs: [...pluginsFile.pluginDirs, ...loaded.packLayer.pluginDirs],
     dropInDir: join(home, 'plugins'),
     clock,
     logger,
@@ -126,6 +155,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       placement: { machineId: config.machineId ?? hostname().toLowerCase(), machines: loaded.machines },
       clock,
       logger,
+      ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
+      schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
       pollIntervalMs: config.pollIntervalMs,
       afterTick: async () => void (await holder.pull()),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
@@ -145,14 +176,22 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
 
     return {
       home,
+      configDir: loaded.configDir,
       config,
+      packs: loaded.packLayer,
+      messages: loaded.messages,
       ledger: ledgerC,
       sessions: sessionsC,
       tokens: tokensC,
       trace: client(traceContract, transport),
       dispatcher: dispatcherC,
+      transport,
+      openTransport: async (id) => (await registry.openTransport(id)).kit,
+      tick: () => dispatcher.tick(),
+      logger,
       drain: () => dispatcher.drain(),
       flushTrace: async () => void (await trace.pull()),
+      backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),
       close: () => storage.close(),
     };
   } catch (e) {
@@ -160,3 +199,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     throw e;
   }
 }
+export * from './client.js';
+export * from './outbox.js';
+export * from './config-migrate.js';
+export * from './service.js';

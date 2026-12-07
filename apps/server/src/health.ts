@@ -1,0 +1,110 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
+import type { HealthReport, HealthScoreSignal } from '@kimbiseo/contracts';
+import { HealthRulesSchema, createMonitor, evaluate, signalsOf, unknownRuleKeys } from '@kimbiseo/health';
+import type { HealthInputs, HealthRules, LevelChange } from '@kimbiseo/health';
+import { lastBackupTime } from '@kimbiseo/host';
+import type { Host } from '@kimbiseo/host';
+import { readRestoreTest } from './backup-job.js';
+
+const HOUR = 3_600_000;
+
+/** `config/health.json`: thresholds only. A broken file is reported and the defaults are used (fail-open). */
+export function loadHealthRules(configDir: string, warn: (m: string) => void): HealthRules {
+  const file = join(configDir, 'health.json');
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return {};
+  }
+  try {
+    const { doc } = upgradeConfigDoc(file, parseJsonFile(file, text));
+    const parsed = HealthRulesSchema.safeParse(doc);
+    if (!parsed.success) throw new Error(parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
+    for (const k of unknownRuleKeys(parsed.data.signals)) warn(`health.json: "${k}" is not a signal id and is ignored`);
+    return parsed.data.signals;
+  } catch (e) {
+    warn(`health.json cannot be used, the default thresholds apply: ${(e as Error).message}`);
+    return {};
+  }
+}
+
+export interface HealthDeps {
+  host: Host;
+  configDir: string;
+  /** Durations of the rounds of the last hour, kept by the server. */
+  rounds: () => Array<{ atMs: number; ms: number }>;
+  backupDisabled: () => boolean;
+  backupTarget: () => string;
+  /** How the restriction of server.json went when the server wrote it. */
+  endpointProtection: () => { ok: boolean; reason?: string } | null;
+  now?: () => Date;
+}
+
+export interface HealthService {
+  report(): Promise<HealthReport>;
+  signal(id: string): Promise<HealthScoreSignal | null>;
+  /** One evaluation interval: computes, applies flap suppression, and returns the level changes to record. */
+  evaluateOnce(): Promise<{ report: HealthReport; changes: LevelChange[] }>;
+}
+
+async function safe<T>(fn: () => Promise<T>): Promise<T | null> {
+  try {
+    return await fn();
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the inputs through the read contracts only. A read that fails leaves that input unmeasured, which is `unknown`, never red. */
+export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, string>): Promise<HealthInputs> {
+  const { host } = d;
+  const now = (d.now ?? (() => new Date()))();
+  const ready = await safe(() => host.ledger.find({ states: ['ready'], limit: 500 }));
+  const waits = await safe(() => host.ledger.waits({ open: true, limit: 500 }));
+  const status = await safe(() => host.dispatcher.status({}));
+  const outboxes = await Promise.all(
+    (
+      [
+        ['ledger', () => host.ledger.traceOutbox({ afterSeq: 0, limit: 1 })],
+        ['dispatcher', () => host.dispatcher.traceOutbox({ afterSeq: 0, limit: 1 })],
+        ['sessions', () => host.sessions.traceOutbox({ afterSeq: 0, limit: 1 })],
+        ['tokens', () => host.tokens.traceOutbox({ afterSeq: 0, limit: 1 })],
+      ] as Array<[string, () => Promise<Array<{ at: string }>>]>
+    ).map(async ([module, read]) => ({ module, rows: await safe(read) })),
+  );
+  const target = d.backupTarget();
+  const last = lastBackupTime(target);
+  const test = readRestoreTest(target);
+  const rounds = d.rounds().filter((r) => now.getTime() - r.atMs <= HOUR);
+  return {
+    now,
+    rounds: rounds.length ? rounds : null,
+    readyTasks: ready ? ready.map((t) => ({ taskId: t.id, since: t.updatedAt })) : null,
+    openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
+    inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec })) : null,
+    backup: { lastBackupAt: last ? last.toISOString() : null, lastRestoreTest: test ? { at: test.at, ok: test.ok, backup: test.backup } : null, disabled: d.backupDisabled() },
+    traceOutbox: outboxes.every((o) => o.rows === null)
+      ? null
+      : outboxes.filter((o) => o.rows && o.rows.length > 0).map((o) => ({ module: o.module, oldestAt: (o.rows as Array<{ at: string }>)[0]!.at })),
+    endpointProtection: d.endpointProtection(),
+    unknownSince,
+  };
+}
+
+export function createHealthService(d: HealthDeps, rules: HealthRules): HealthService {
+  const monitor = createMonitor();
+  const compute = async (): Promise<HealthReport> => evaluate({ inputs: await gatherInputs(d, monitor.unknownSince()), rules });
+  return {
+    report: compute,
+    async signal(id) {
+      return signalsOf(await compute()).find((s) => s.id === id) ?? null;
+    },
+    async evaluateOnce() {
+      const report = await compute();
+      return { report, changes: monitor.step(report).changes };
+    },
+  };
+}

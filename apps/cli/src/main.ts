@@ -1,8 +1,11 @@
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ConfigError, StorageLockedError } from '@kimbiseo/contracts';
-import { BackupError, PluginCommandError, addPlugin, backupHome, createHost, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
-import type { Host } from '@kimbiseo/host';
+import { ConfigError, StorageLockedError, sleep } from '@kimbiseo/contracts';
+import type { TransitionEvent } from '@kimbiseo/contracts';
+import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
+import { openBackend } from './backend.js';
+import { registerOps } from './ext.js';
+import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
   out: (line: string) => void;
@@ -30,48 +33,91 @@ function reportFailure(io: Io, e: unknown): number {
   return 3;
 }
 
-async function withHost<T>(io: Io, fn: (host: Host) => Promise<T>, quiet = false): Promise<T | undefined> {
-  let host: Host;
+interface BackendOpts extends Pick<OpenOptions, 'serverOnly'> {
+  quiet?: boolean;
+  json?: boolean;
+}
+
+/** Opens the server or an in-process host, sends what was queued while the server was down, then runs `fn`. */
+async function withBackend<T>(io: Io, fn: (b: Backend) => Promise<T>, o: BackendOpts = {}): Promise<T | undefined> {
+  let opened;
   try {
-    host = await createHost({ ...(quiet ? {} : { onProgress: (l: string) => io.err(l) }) });
+    opened = await openBackend({ ...(o.quiet || o.json ? {} : { onProgress: (l: string) => io.err(l) }), ...(o.serverOnly ? { serverOnly: true } : {}) });
   } catch (e) {
     process.exitCode = reportFailure(io, e);
     return undefined;
   }
+  if (!opened.ok) {
+    io.err(`error: ${opened.reason}`);
+    process.exitCode = opened.kind === 'down' ? 3 : 2;
+    return undefined;
+  }
+  const b = opened.backend;
   try {
-    return await fn(host);
+    try {
+      const sent = await b.flushOutbox();
+      if (sent.sent > 0) io.err(`sent ${sent.sent} command(s) that were queued while the server was down`);
+      for (const r of sent.refused) io.err(`queued command ${r.commandId} was refused: ${r.reason}`);
+      for (const w of sent.warnings) io.err(`warning: ${w}`);
+    } catch {
+      // The queue is retried at the next command.
+    }
+    return await fn(b);
   } finally {
-    await host.close();
+    await b.close();
   }
 }
 
-async function formatTask(host: Host, id: string, io: Io): Promise<boolean> {
-  const task = await host.ledger.get({ id });
-  if (!task) {
-    io.out(`no such task: ${id}`);
-    return false;
-  }
+/** One answer for humans and `--json` alike. */
+function emit(io: Io, json: boolean | undefined, value: unknown, human: () => void): void {
+  if (json) io.out(JSON.stringify(value));
+  else human();
+}
+
+async function taskSnapshot(b: Backend, id: string) {
+  const task = await b.ledger.get({ id });
+  if (!task) return null;
+  const [runs, usage, asks] = await Promise.all([b.sessions.byTask({ taskId: id }), b.tokens.usage({ taskId: id }), b.ledger.asks({ taskId: id, status: 'open' })]);
+  return { task, runs, usage, openAsks: asks };
+}
+
+type Snapshot = NonNullable<Awaited<ReturnType<typeof taskSnapshot>>>;
+
+function renderTask(s: Snapshot, io: Io): void {
+  const { task, runs, usage } = s;
   io.out(`task ${task.id}`);
   io.out(`  title:  ${task.title}`);
   io.out(`  state:  ${task.state} (rev ${task.rev}, lane ${task.lane})`);
   if (task.nextRunAt) io.out(`  next run at: ${task.nextRunAt}`);
   if (task.heldFrom) io.out(`  held from ${task.heldFrom} at ${task.heldAt}`);
-  const runs = await host.sessions.byTask({ taskId: id });
+  for (const a of s.openAsks) io.out(`  open question ${a.id}: ${a.question}`);
   for (const r of runs) {
     io.out(`  run ${r.id}: ${r.status}${r.outcome ? ` / ${r.outcome}` : ''} (attempt ${r.attempt}, ${r.provider} ${r.model})`);
     if (r.result && 'summary' in r.result) io.out(`    result: ${r.result.summary}`);
     if (r.result && 'detail' in r.result) io.out(`    failure: ${r.result.reason}: ${r.result.detail}`);
   }
-  const usage = await host.tokens.usage({ taskId: id });
   for (const u of usage) {
     io.out(`  usage run ${u.runId}: input ${u.input}, cached ${u.cachedInput}, output ${u.output}${u.costUsd !== null ? `, cost $${u.costUsd}` : ''} (${u.model})`);
   }
+}
+
+async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise<boolean> {
+  const s = await taskSnapshot(b, id);
+  if (!s) {
+    if (json) io.out(JSON.stringify({ ok: false, reason: 'no-such-task', taskId: id }));
+    else io.out(`no such task: ${id}`);
+    return false;
+  }
+  emit(io, json, { ok: true, ...s }, () => renderTask(s, io));
   return true;
 }
 
-async function printTrace(host: Host, filter: { taskId?: string; runId?: string }, io: Io): Promise<void> {
-  await host.flushTrace();
-  const events = await host.trace.query({ ...filter, limit: 1000 });
+async function traceEvents(b: Backend, filter: { taskId?: string; runId?: string }) {
+  await b.flushTrace();
+  return b.trace.query({ ...filter, limit: 1000 });
+}
+
+function renderTrace(events: Awaited<ReturnType<typeof traceEvents>>, io: Io): void {
   if (events.length === 0) {
     io.out('no trace events');
     return;
@@ -84,6 +130,20 @@ async function printTrace(host: Host, filter: { taskId?: string; runId?: string 
   }
 }
 
+/** Waits until the task is `done`, `held`, or has an open question (09 4.1). */
+async function waitForTask(b: Backend, id: string, pollMs = 200): Promise<void> {
+  for (;;) {
+    const t = await b.ledger.get({ id });
+    if (!t || t.state === 'done' || t.state === 'held') return;
+    if (t.state === 'running' || t.state === 'waiting') {
+      if ((await b.ledger.asks({ taskId: id, status: 'open', limit: 1 })).length > 0) return;
+    }
+    await sleep(pollMs);
+  }
+}
+
+const newCommandId = (prefix: string) => `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+
 export async function main(argv: string[], io: Io = stdio): Promise<void> {
   const program = new Command();
   program.name('kim').description('KimBiseo: run supervised agent CLI sessions from a task ledger').exitOverride();
@@ -92,64 +152,187 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
   program
     .command('do')
     .argument('<task>', 'what to do')
-    .description('create a task, run it, and print the result and its trace chain')
-    .action(async (text: string) => {
-      await withHost(io, async (host) => {
-        // Finish anything already waiting or in flight before adding new work.
-        const before = await host.drain();
-        if (before.stalled) io.err(`note: earlier work is stalled (${before.stalled})`);
-        const created = await host.ledger.create({
-          commandId: `do:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`,
-          title: text.length > 120 ? text.slice(0, 117) + '...' : text,
-          body: { prompt: text },
-          lane: 'fast',
-          actor: 'user',
-          ack: 'auto',
-        });
-        if (!created.ok) {
-          io.err(`could not create the task: ${created.reason}`);
-          process.exitCode = 1;
-          return;
-        }
-        io.out(`created task ${created.id}`);
-        const after = await host.drain();
-        await host.flushTrace();
-        await formatTask(host, created.id, io);
-        io.out('trace:');
-        await printTrace(host, { taskId: created.id }, io);
-        const task = await host.ledger.get({ id: created.id });
-        if (after.stalled) io.err(`stalled: ${after.stalled}`);
-        if (task?.state !== 'done') process.exitCode = 1;
-      });
+    .description('create a task and print its id at once; --wait blocks until it is done, held or has a question')
+    .option('--wait', 'block until the task is done, held or has an open question; exit non-zero unless done')
+    .option('--json', 'print one JSON document')
+    .action(async (text: string, o: { wait?: boolean; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const create = () =>
+            b.ledger.create({
+              commandId: newCommandId('do'),
+              title: text.length > 120 ? text.slice(0, 117) + '...' : text,
+              body: { prompt: text },
+              lane: 'fast',
+              actor: 'user',
+              ack: 'auto',
+            });
+          if (b.mode === 'local') {
+            // No server holds the database: run the task to the end here, in the foreground (09 4.1).
+            io.err('warning: no server is running; running the task in this process until it finishes (--wait has no extra effect)');
+            const before = await b.drain();
+            if (before.stalled) io.err(`note: earlier work is stalled (${before.stalled})`);
+            const created = await create();
+            if (!created.ok) {
+              io.err(`could not create the task: ${created.reason}`);
+              process.exitCode = 1;
+              return;
+            }
+            if (!o.json) io.out(`created task ${created.id}`);
+            const after = await b.drain();
+            await b.flushTrace();
+            const s = (await taskSnapshot(b, created.id)) as Snapshot;
+            if (o.json) {
+              io.out(JSON.stringify({ ok: s.task.state === 'done', taskId: created.id, mode: 'foreground', ...s, trace: await traceEvents(b, { taskId: created.id }) }));
+            } else {
+              renderTask(s, io);
+              io.out('trace:');
+              renderTrace(await traceEvents(b, { taskId: created.id }), io);
+            }
+            if (after.stalled) io.err(`stalled: ${after.stalled}`);
+            if (s.task.state !== 'done') process.exitCode = 1;
+            return;
+          }
+          const created = await create();
+          if (!created.ok) {
+            io.err(`could not create the task: ${created.reason}`);
+            process.exitCode = 1;
+            return;
+          }
+          if (!o.wait) {
+            emit(io, o.json, { ok: true, taskId: created.id, state: created.state }, () => io.out(`created task ${created.id}`));
+            return;
+          }
+          if (!o.json) io.out(`created task ${created.id}`);
+          await waitForTask(b, created.id);
+          const s = (await taskSnapshot(b, created.id)) as Snapshot;
+          const events = await traceEvents(b, { taskId: created.id });
+          if (o.json) io.out(JSON.stringify({ ok: s.task.state === 'done', taskId: created.id, ...s, trace: events }));
+          else {
+            renderTask(s, io);
+            io.out('trace:');
+            renderTrace(events, io);
+          }
+          if (s.task.state !== 'done') process.exitCode = 1;
+        },
+        { json: o.json ?? false },
+      );
     });
 
   program
     .command('run')
-    .description('re-attach to unfinished runs and work through all ready tasks, then exit')
-    .action(async () => {
-      await withHost(io, async (host) => {
-        const r = await host.drain();
-        await host.flushTrace();
-        const left = await host.ledger.find({ states: ['ready', 'running', 'held'], limit: 100 });
-        io.out(`done. ${left.filter((t) => t.state === 'held').length} held, ${left.filter((t) => t.state !== 'held').length} unfinished`);
-        if (r.stalled) {
-          io.err(`stalled: ${r.stalled}`);
-          process.exitCode = 1;
-        }
-      });
+    .description('work through all ready tasks, then exit (with a server: ask it for a round and report)')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.drain();
+          await b.flushTrace();
+          const left = await b.ledger.find({ states: ['ready', 'running', 'held'], limit: 100 });
+          const held = left.filter((t) => t.state === 'held').length;
+          const unfinished = left.filter((t) => t.state !== 'held').length;
+          emit(io, o.json, { ok: !r.stalled, mode: b.mode, held, unfinished, stalled: r.stalled }, () => io.out(b.mode === 'server' ? `asked the server for a round. ${held} held, ${unfinished} unfinished` : `done. ${held} held, ${unfinished} unfinished`));
+          if (r.stalled) {
+            io.err(`stalled: ${r.stalled}`);
+            process.exitCode = 1;
+          }
+        },
+        { json: o.json ?? false },
+      );
     });
 
   program
     .command('show')
     .argument('<id>', 'task id')
     .description('show a task, its runs and token usage')
-    .action(async (id: string) => {
-      await withHost(
+    .option('--json', 'print one JSON document')
+    .action(async (id: string, o: { json?: boolean }) => {
+      await withBackend(
         io,
-        async (host) => {
-          if (!(await formatTask(host, id, io))) process.exitCode = 1;
+        async (b) => {
+          if (!(await showTask(b, id, io, o.json))) process.exitCode = 1;
         },
-        true,
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  program
+    .command('status')
+    .description('show the server, the number of tasks per state and the queued commands')
+    .option('--json', 'print one JSON document')
+    .option('--server', 'fail unless a server answers (never starts a host in this process)')
+    .action(async (o: { json?: boolean; server?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const counts: Record<string, number> = {};
+          for (const state of ['backlog', 'ready', 'running', 'waiting', 'held'] as const) counts[state] = (await b.ledger.find({ states: [state], limit: 1000 })).length;
+          const server = b.server ? await b.server.info({}) : null;
+          const queued = listOutbox(b.home).length;
+          const ds = await b.dispatcher.status({});
+          emit(io, o.json, { mode: b.mode, server, tasks: counts, queued, inconsistencies: ds.inconsistencies, oldestInconsistencyAgeSec: ds.oldestInconsistencyAgeSec }, () => {
+            if (server) {
+              io.out(`server: up (pid ${server.pid}, version ${server.version}, started ${server.startedAt})${server.draining ? ' DRAINING: no new runs' : ''}`);
+              io.out(`  rounds: ${server.rounds} (${server.roundErrors} failed), last ${server.lastRoundMs ?? '-'} ms, p95 ${server.roundP95Ms ?? '-'} ms`);
+              if (server.lastRoundError) io.out(`  last round error: ${server.lastRoundError}`);
+            } else io.out('server: not running (commands run in this process)');
+            io.out(`tasks: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+            if (queued > 0) io.out(`queued commands: ${queued}`);
+            for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: task ${i.taskId} run ${i.runId ?? '-'} for ${i.ageSec}s`);
+          });
+        },
+        { quiet: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
+      );
+    });
+
+  program
+    .command('events')
+    .description('print ledger events in order; --follow keeps streaming (resume with --after <seq>)')
+    .option('--task <id>', 'only this task')
+    .option('--after <seq>', 'only events after this sequence number', '0')
+    .option('--follow', 'keep streaming new events (needs a running server)')
+    .option('--max-events <n>', 'stop after this many events')
+    .option('--json', 'one JSON object per line')
+    .action(async (o: { task?: string; after: string; follow?: boolean; maxEvents?: string; json?: boolean }) => {
+      const after = Number.parseInt(o.after, 10);
+      if (!Number.isInteger(after) || after < 0) {
+        io.err('error: --after needs a sequence number (0 or more)');
+        process.exitCode = 2;
+        return;
+      }
+      const max = o.maxEvents ? Number.parseInt(o.maxEvents, 10) : Infinity;
+      await withBackend(
+        io,
+        async (b) => {
+          if (o.follow && b.mode === 'local') io.err('note: no server is running, so nothing new can happen; showing the existing events only');
+          let seq = after;
+          let printed = 0;
+          let stop = false;
+          const onSig = () => {
+            stop = true;
+          };
+          process.once('SIGINT', onSig);
+          try {
+            while (!stop && printed < max) {
+              const rows = await b.ledger.events({ afterSeq: seq, limit: 200 });
+              for (const e of rows) {
+                seq = e.seq;
+                if (o.task && e.taskId !== o.task) continue;
+                io.out(o.json ? JSON.stringify(e) : `#${e.seq}  ${e.at}  ${e.type}  task=${e.taskId}  by ${e.actor}`);
+                if (++printed >= max) break;
+              }
+              if (rows.length === 0) {
+                if (!o.follow || b.mode === 'local') break;
+                await sleep(300);
+              }
+            }
+          } finally {
+            process.removeListener('SIGINT', onSig);
+          }
+        },
+        { quiet: true, json: o.json ?? false },
       );
     });
 
@@ -158,19 +341,81 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .description('show what was decided and done, in time order')
     .option('--task <id>', 'task id')
     .option('--run <id>', 'run id')
-    .action(async (o: { task?: string; run?: string }) => {
+    .option('--json', 'print one JSON document')
+    .action(async (o: { task?: string; run?: string; json?: boolean }) => {
       if (!o.task && !o.run) {
         io.err('error: give --task <id> or --run <id>');
         process.exitCode = 2;
         return;
       }
-      await withHost(
+      await withBackend(
         io,
-        async (host) => {
-          await printTrace(host, { ...(o.task ? { taskId: o.task } : {}), ...(o.run ? { runId: o.run } : {}) }, io);
+        async (b) => {
+          const events = await traceEvents(b, { ...(o.task ? { taskId: o.task } : {}), ...(o.run ? { runId: o.run } : {}) });
+          emit(io, o.json, { ok: true, events }, () => renderTrace(events, io));
         },
-        true,
+        { quiet: true, json: o.json ?? false },
       );
+    });
+
+  // hold, resume and close are the commands that can wait in the retry queue while the server is down.
+  const queued: Array<[string, TransitionEvent, string]> = [
+    ['hold', 'hold', 'stop a task for now (a running run is cancelled)'],
+    ['resume', 'resume', 'let a held task continue'],
+    ['close', 'close', 'end a task without finishing it'],
+  ];
+  for (const [name, event, description] of queued) {
+    program
+      .command(name)
+      .argument('<id>', 'task id')
+      .description(description)
+      .option('--json', 'print one JSON document')
+      .action(async (id: string, o: { json?: boolean }) => {
+        const commandId = newCommandId(name);
+        const opened = await openBackend({}).catch((e: unknown) => {
+          process.exitCode = reportFailure(io, e);
+          return undefined;
+        });
+        if (!opened) return;
+        if (!opened.ok) {
+          if (opened.kind === 'down') {
+            const file = enqueue(loadConfig().home, { commandId, kind: 'transition', taskId: id, event, actor: 'user', evidence: event === 'hold' ? { reason: 'user' } : {} });
+            emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. The command was queued (${file}) and is sent when the server is back.`));
+          } else io.err(`error: ${opened.reason}`);
+          process.exitCode = opened.kind === 'down' ? 3 : 2;
+          return;
+        }
+        const b = opened.backend;
+        try {
+          const task = await b.ledger.get({ id });
+          if (!task) {
+            emit(io, o.json, { ok: false, reason: 'no-such-task' }, () => io.err(`no such task: ${id}`));
+            process.exitCode = 1;
+            return;
+          }
+          const r = await b.ledger.transition({ commandId, taskId: id, event, rev: task.rev, actor: 'user', evidence: event === 'hold' ? { reason: 'user' } : {} });
+          emit(io, o.json, r, () => (r.ok ? io.out(`${name}: task ${id} is now ${r.state}`) : io.err(`${name} refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 1;
+        } finally {
+          await b.close();
+        }
+      });
+  }
+
+  program
+    .command('outbox')
+    .description('list commands that wait for the server to come back')
+    .option('--json', 'print one JSON document')
+    .action((o: { json?: boolean }) => {
+      try {
+        const items = listOutbox(loadConfig().home).map((e) => ({ file: e.file, status: e.status, ...(e.item ? { item: e.item } : {}), ...(e.reason ? { reason: e.reason } : {}) }));
+        emit(io, o.json, { items }, () => {
+          if (items.length === 0) io.out('no queued commands');
+          for (const i of items) io.out(i.status === 'ready' && i.item ? `${i.item.event} ${i.item.taskId} (${i.item.commandId}, queued ${i.item.queuedAt})` : `${i.file}: not sent (${i.reason})`);
+        });
+      } catch (e) {
+        process.exitCode = reportFailure(io, e);
+      }
     });
 
   program
@@ -219,14 +464,14 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         process.exitCode = 2;
         return;
       }
-      await withHost(
+      await withBackend(
         io,
         async (host) => {
           const r = await host.tokens.observe({ account: o.account, kind: o.kind, usedPct: used, resetAt: o.reset ?? null, source: o.source, ...(o.at ? { at: o.at } : {}) });
           io.out(r.applied ? `applied: ${o.account} ${o.kind} ${used}%` : `not applied: ${r.reason}`);
           if (!r.applied) process.exitCode = 1;
         },
-        true,
+        { quiet: true },
       );
     });
   tokensCmd
@@ -234,14 +479,14 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .argument('<account>', 'account id')
     .description('read the account windows through the usage reader now')
     .action(async (account: string) => {
-      await withHost(
+      await withBackend(
         io,
         async (host) => {
           const r = await host.tokens.refresh({ account });
           io.out(r.ok ? `read ${r.read} windows from ${r.reader}, ${r.applied} applied` : `not read: ${r.reason}`);
           if (!r.ok) process.exitCode = 1;
         },
-        true,
+        { quiet: true },
       );
     });
   tokensCmd
@@ -249,7 +494,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .option('--account <id>', 'only this account')
     .description('show each account window: used, held by reservations, headroom and when it resets')
     .action(async (o: { account?: string }) => {
-      await withHost(
+      await withBackend(
         io,
         async (host) => {
           const list = await host.tokens.status({ ...(o.account ? { account: o.account } : {}) });
@@ -262,7 +507,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
             }
           }
         },
-        true,
+        { quiet: true },
       );
     });
 
@@ -354,6 +599,8 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         process.exitCode = reportFailure(io, e);
       }
     });
+
+  registerOps(program, io, { reportFailure, emit });
 
   await program.parseAsync(argv, { from: 'user' });
 }

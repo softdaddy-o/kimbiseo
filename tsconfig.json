@@ -62,6 +62,12 @@
       "path": "./packages/core/dispatcher"
     },
     {
+      "path": "./packages/core/packs"
+    },
+    {
+      "path": "./packages/core/health"
+    },
+    {
       "path": "./packages/core/host"
     },
     {
@@ -93,6 +99,9 @@
     },
     {
       "path": "./apps/runner"
+    },
+    {
+      "path": "./apps/server"
     }
   ]
 }

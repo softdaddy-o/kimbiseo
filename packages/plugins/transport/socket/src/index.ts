@@ -5,6 +5,9 @@ import type { Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import type { ChildTarget, PluginContext, RemoteTransport, StreamIo, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
 import { ContractError } from '@kimbiseo/contracts';
+import { dialLocal, listenLocal } from './local.js';
+
+export { dialLocal, listenLocal };
 
 export const manifest: TransportPlugin['manifest'] = {
   slot: 'transport',
@@ -202,5 +205,5 @@ export async function serveSocket(io: StreamIo, local: Transport): Promise<void>
 }
 
 export function create(_ctx: PluginContext): TransportKit {
-  return { connect: connectSocket, serve: serveSocket };
+  return { connect: connectSocket, serve: serveSocket, listen: listenLocal, dial: dialLocal };
 }

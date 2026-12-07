@@ -41,6 +41,18 @@ export interface StreamIo {
   output: NodeJS.WritableStream;
 }
 
+/** Where a resident host listens, and the token every client must present first. */
+export interface ListenOptions {
+  /** A Windows named pipe (the path starts with two backslashes, a dot and "pipe") or a Unix socket file path. */
+  endpoint: string;
+  token: string;
+}
+
+export interface ListeningServer {
+  endpoint: string;
+  close(): Promise<void>;
+}
+
 /** What a transport plugin gives the host. Which parts exist is told by the manifest. */
 export interface TransportKit {
   /** Same-process calls. */
@@ -49,6 +61,10 @@ export interface TransportKit {
   connect?(target: ChildTarget): Promise<RemoteTransport>;
   /** Serves `local` to the other end of `io` until the input closes. */
   serve?(io: StreamIo, local: Transport): Promise<void>;
+  /** The resident entrance: listens on a local endpoint and serves `local` to clients that present the token. */
+  listen?(o: ListenOptions, local: Transport): Promise<ListeningServer>;
+  /** Connects to a resident entrance. */
+  dial?(o: ListenOptions, opts?: { timeoutMs?: number }): Promise<RemoteTransport>;
 }
 
 export interface TransportPlugin {

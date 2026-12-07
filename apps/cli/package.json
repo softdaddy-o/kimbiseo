@@ -21,6 +21,7 @@
   "dependencies": {
     "@kimbiseo/contracts": "*",
     "@kimbiseo/host": "*",
+    "@kimbiseo/packs": "*",
     "@kimbiseo/provider-claude": "*",
     "@kimbiseo/provider-codex": "*",
     "@kimbiseo/provider-gemini": "*",
@@ -28,6 +29,8 @@
     "@kimbiseo/workspace-git-worktree": "*",
     "@kimbiseo/storage-pglite": "*",
     "@kimbiseo/usage-claude": "*",
+    "@kimbiseo/transport-inproc": "*",
+    "@kimbiseo/transport-socket": "*",
     "commander": "15.1.0"
   },
   "devDependencies": {

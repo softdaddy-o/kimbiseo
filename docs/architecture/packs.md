@@ -47,7 +47,7 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
 | Content | Form | Place in the core |
 |---|---|---|
 | plugins | a plugin package of one of the 10 slots (subfolder or dependency package) | core 4.12 |
-| recurring task templates | `schedules/*.json` (cron, template, `missedPolicy`), task templates `templates/*.json` | core 5.1 `schedules`, 4.15.10 |
+| recurring task templates | `schedules/*.json` (`every` or a five-field `cron`, template, `missedPolicy`), task templates `templates/*.json`. A schedule creates a `normal` lane task (the `fast` lane belongs to the user) by actor `dispatcher`, origin `local`, with `body.schedule` set to `<packId>/<id>` | core 5.1 `schedules`, 5.6, 4.15.10 |
 | run profiles | `profiles/*.json` (model tier, context composition, instructions) | core 4.2 |
 | roles (additional personas) | `provides.roles` (role id, prompt, profile, wake trigger) | core 4.17.4 |
 | overriding judgment site prompts | `provides.judgmentPrompts.<site>` | core 4.17.3 layer 3 |
@@ -119,6 +119,7 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
   - Drop-in: `<KIMBISEO_HOME>/packs/<id>/`.
   - Explicit: the `source` of a `packs.json` entry (one of `git`, `package` and `path` in 1.3). `path` reads that folder as an explicit source. `git` and `package` are unpacked into the drop-in folder when received and follow that source's rules. In that case `source` is a record of the origin used for re-fetching, upgrading, and running `add` again after removal.
 - How to receive: the default is a git repository address (`kim pack add https://<host>/<owner>/<pack>.git#<tag>`). The commit hash is left in the lock file. A folder path or an npm package is also accepted. Everything received becomes a drop-in folder (the same way as `kim plugin add <pkg>`, core 4.12).
+- What may be a source: a git address (`https://`, `ssh://`, `git@host:path`, or a local `file://` repository) with an optional `#tag-or-commit`, a folder, a `.tgz` file, or a registry package written as `name` or `name@version` (a plain version, `^` or `~`, or a dist-tag). Anything else that npm would take (a git or URL form inside the package spec, ranges with operators, aliases) is refused. A source that one pack names for another (`requires.packs.*.source`) is text from the pack, not from the user, so only a git address or a registry package is accepted there, never a bare folder or tarball, and it is checked before anything is fetched. Programs run without a shell (no `cmd.exe`, no `sh`), npm runs with `--ignore-scripts`, and `git clone` takes the address after `--`.
 - A store (a list that returns a git address and tag for a name) is left only as an extension point. It is opened when it becomes necessary. It is not in the roadmap.
 - Trust: at install time the source, version, commit hash and `permissions` are shown and recorded. Git tag signature verification is M10. Until then pinning the commit hash is the only integrity device.
 - Security is the same as core 4.12: plugins in a pack run with host privileges. Install only packs from sources you trust.

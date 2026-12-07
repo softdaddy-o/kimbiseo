@@ -267,3 +267,18 @@ describe('ci-routing router', () => {
     void sep;
   });
 });
+
+describe('pack schedules fit the pack format of the installer', () => {
+  it.each(['ci-routing', 'machine-health'])('%s: every schedule file, rendered with sample values, is a valid schedule that creates a task', async (id) => {
+    const { ScheduleDefSchema } = await import('@kimbiseo/packs');
+    const files = [...walk(join(root, id, 'schedules'))].filter((f) => f.endsWith('.json'));
+    expect(files.length).toBeGreaterThan(0);
+    for (const f of files) {
+      const { schemaVersion: _v, ...doc } = render(json(f), SAMPLE[id]!) as Record<string, unknown>;
+      const parsed = ScheduleDefSchema.safeParse(doc);
+      expect(parsed.success, f + ' ' + JSON.stringify(parsed.error?.issues)).toBe(true);
+      const body = (parsed.data as { template: { body: { command?: { file?: string } } } }).template.body;
+      expect(body.command?.file).toBe('node');
+    }
+  });
+});

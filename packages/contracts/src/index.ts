@@ -23,6 +23,8 @@ export * from './modules/trace.js';
 export * from './modules/dispatcher.js';
 export * from './modules/tracker.js';
 export * from './modules/resources.js';
+export * from './modules/server.js';
+export * from './modules/health.js';
 export * from './modules/storage-read.js';
 export * from './version.js';
 export * from './modules/runner.js';

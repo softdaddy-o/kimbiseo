@@ -1,9 +1,17 @@
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
-import type { Clock, CollectionSchema, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
+import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
+import { classify, due } from './reconcile.js';
+import { parseCron, planCron, planSchedule } from './schedules.js';
+import type { CronExpr } from './schedules.js';
+import type { ScheduleSpec } from './schedules.js';
+import type { Inconsistency } from './reconcile.js';
+
+export * from './reconcile.js';
+export * from './schedules.js';
 
 
 export type Profile = ProfileBody;
@@ -27,7 +35,13 @@ export function selectProviders(catalog: ProviderCatalogEntry[], profile: Profil
   return { fit: fit.sort((a, b) => rank(a.id) - rank(b.id) || a.id.localeCompare(b.id)), dropped };
 }
 
-export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema];
+/** The last slot each schedule handled, so a restart does not run a slot twice or forget a missed one. */
+export const scheduleStateSchema: CollectionSchema = { name: 'schedule_state', fields: { lastSlot: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
+
+export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema, scheduleStateSchema];
+
+/** 1 -> 2: adds the `schedule_state` collection. Existing data is unchanged. */
+const ADD_SCHEDULE_STATE: DbMigration = { from: 1, to: 2, name: 'add schedule_state', run: async () => {} };
 
 export interface DispatcherOptions {
   /** Storage handle scoped to this module (only holds its trace outbox). */
@@ -54,6 +68,12 @@ export interface DispatcherOptions {
   maxStartFailures?: number;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
+  /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
+  schedules?: () => ScheduleSpec[];
+  /** Grace time `G` of the reconciliation table: an inconsistency is acted on only when it is at least this old. Default 60 seconds (09 4.14). */
+  graceMs?: number;
+  /** Asked before a new run is started. False stops new starts while running runs are still settled (upgrade drain). */
+  acceptNew?: () => boolean;
   /** Human-readable progress lines. */
   onProgress?: (line: string) => void;
 }
@@ -78,7 +98,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const tierProfiles = opts.tierProfiles ?? { small: 'worker-small', large: 'worker-large' };
   const say = opts.onProgress ?? (() => {});
   await opts.storage.define(dispatcherSchema);
-  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
+  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED, ADD_SCHEDULE_STATE], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(opts.storage, clock);
   /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
   const startedHere = new Set<string>();
@@ -267,7 +287,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const pickProvider = (profile: Profile) => selectProviders(opts.providers(), profile);
 
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
-    const due = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
+    const due = [...(await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 }))];
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
     due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
     let stalled: string | null = null;
@@ -419,12 +439,160 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     return { started: false, stalled, applied };
   }
 
+  // ---- Saga coordinator (09 4.14): find cross-module inconsistencies with read contracts and act on the old ones ----------
+
+  const graceMs = opts.graceMs ?? 60_000;
+  let found: Inconsistency[] = [];
+
+  /**
+   * Looks at every live run and every running task, classifies each pair with the decision table (first match
+   * wins) and acts when the inconsistency is at least `G` old. Ages come from timestamps stored by the modules, never
+   * from memory, so a restart does not reset them. Every action uses the same commandId as the step it repeats.
+   */
+  async function reconcile(): Promise<number> {
+    const nowMs = clock.now().getTime();
+    const pairs = new Map<string, { task: TaskView; run: RunView | null }>();
+    for (const run of await sessions.active({})) {
+      if (!run.taskId) continue;
+      const task = await ledger.get({ id: run.taskId });
+      if (task) pairs.set(`${task.id}:${run.id}`, { task, run });
+    }
+    for (const task of await ledger.find({ states: ['running'], limit: 200 })) {
+      const run = task.runId ? await sessions.get({ runId: task.runId }) : null;
+      pairs.set(`${task.id}:${run?.id ?? 'none'}`, { task, run });
+    }
+    const now: Inconsistency[] = [];
+    let acted = 0;
+    for (const { task, run } of pairs.values()) {
+      const rows = await ledger.transitions({ taskId: task.id });
+      const lastV4 = [...rows].reverse().find((r) => r.event === 'run-start');
+      const lastV4RunId = typeof lastV4?.evidence.runId === 'string' ? lastV4.evidence.runId : null;
+      const openAsks = (await ledger.asks({ taskId: task.id, status: 'open', limit: 1 })).length;
+      const applied = !(run && task.state === 'running' && task.runId === run.id);
+      const d = classify({ task, run, lastV4RunId, openAsks, applied });
+      if (!d.def || !d.def.inconsistent) continue;
+      let basis: string | null | undefined;
+      switch (d.def.ageBasis) {
+        case 'run.reservedAt':
+          basis = run?.reservedAt;
+          break;
+        case 'rev-raising transition at':
+          basis = rows.find((r) => run && r.rev > run.taskRev)?.at ?? task.updatedAt;
+          break;
+        case 'V4 at or run.endedAt':
+          basis = run?.endedAt ?? lastV4?.at ?? task.updatedAt;
+          break;
+        case 'run.endedAt':
+          basis = run?.endedAt;
+          break;
+      }
+      const ageMs = Math.max(0, nowMs - Date.parse(basis ?? task.updatedAt));
+      now.push({ row: d.row as Inconsistency['row'], taskId: task.id, runId: run?.id ?? null, ageMs });
+      if (!due(d, ageMs, graceMs)) continue;
+      await trace({ kind: 'action', name: 'dispatcher.reconcile.acted', taskId: task.id, ...(run ? { runId: run.id } : {}), reason: d.row as string, inputs: { action: d.action, ageSec: Math.round(ageMs / 1000), graceSec: Math.round(graceMs / 1000) }, outcome: d.action });
+      switch (d.action) {
+        case 'repair-v4':
+          if (run) await repairV4(run);
+          break;
+        case 'cancel-run':
+          if (run) {
+            await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `task-${task.state}` });
+            if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
+          }
+          break;
+        case 'mark-lost':
+          if (run) await applyRun({ ...run, status: run.status === 'cancelled' ? 'cancelled' : 'lost' });
+          else
+            await ledger.transition({ commandId: `apply:${task.runId ?? task.id}`, taskId: task.id, event: 'run-end:lost', rev: task.rev, actor: ACTOR, evidence: { runId: task.runId, attempt: 1, detail: 'run row missing' } });
+          break;
+        case 'apply-result':
+          if (run) await applyRun(run);
+          break;
+        case 'none':
+          break;
+      }
+      acted++;
+    }
+    found = now;
+    return acted;
+  }
+
+  // ---- periodic jobs ------------------------------------------------------------------------------------------------------
+
+  /** Creates the task of every schedule whose slot has come. The commandId names the slot, so a repeat creates nothing. */
+  const cronCache = new Map<string, CronExpr>();
+  const cronReported = new Set<string>();
+  const cronScanned = new Map<string, number>();
+  async function runSchedules(): Promise<number> {
+    const specs = opts.schedules?.() ?? [];
+    let fired = 0;
+    for (const spec of specs) {
+      const nowMs = clock.now().getTime();
+      const row = await opts.storage.transaction((tx) => tx.get('schedule_state', spec.key));
+      const last = row ? Number(row.lastSlot) : null;
+      let plan;
+      let scanTo: number | null = null;
+      if (spec.cron !== undefined) {
+        let expr = cronCache.get(spec.cron);
+        if (!expr) {
+          try {
+            expr = parseCron(spec.cron);
+          } catch (e) {
+            if (!cronReported.has(spec.key)) {
+              cronReported.add(spec.key);
+              opts.logger?.warn('schedule has an invalid cron expression and is not run', { event: 'dispatcher.schedule.invalid', schedule: spec.key, error: (e as Error).message });
+            }
+            continue;
+          }
+          cronCache.set(spec.cron, expr);
+        }
+        plan = planCron(expr, spec.missedPolicy, last, nowMs, cronScanned.get(spec.key) ?? null);
+        // The scan position moves forward only when nothing is left to store for these minutes (below): a create that throws is searched again.
+        scanTo = Math.floor(nowMs / 60_000);
+      } else {
+        plan = planSchedule({ everyMs: spec.everyMs as number, missedPolicy: spec.missedPolicy }, last, nowMs);
+      }
+      if (plan.action === 'none') {
+        if (scanTo !== null) cronScanned.set(spec.key, scanTo);
+        continue;
+      }
+      if (plan.action === 'fire') {
+        const created = await ledger.create({
+          commandId: `schedule:${spec.key}:${plan.slot}`,
+          title: spec.template.title,
+          body: { ...spec.template.body, schedule: spec.key, slot: plan.slot },
+          lane: spec.template.lane,
+          actor: 'dispatcher',
+          ack: 'auto',
+          project: spec.template.project,
+          origin: 'local',
+          state: 'ready',
+        });
+        await trace({ kind: 'action', name: 'dispatcher.schedule.fired', ...(created.ok ? { taskId: created.id } : {}), reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot, missed: plan.missed }, outcome: created.ok ? 'created' : `rejected:${created.reason}` });
+        // A refused create is final for this slot (the same request would be refused again), so the slot is marked handled below.
+        if (created.ok) fired++;
+      } else {
+        await trace({ kind: 'decision', name: 'dispatcher.schedule.skipped', reason: 'too-late', inputs: { schedule: spec.key, slot: plan.slot, lateSec: Math.round(plan.lateMs / 1000), missed: plan.missed }, outcome: 'skipped' });
+      }
+      const lastSlot = plan.slot;
+      await opts.storage.transaction(async (tx) => {
+        const patch = { lastSlot, updatedAt: iso(clock.now()) };
+        if (!(await tx.update('schedule_state', spec.key, patch))) await tx.insert('schedule_state', { id: spec.key, ...patch });
+      });
+      if (scanTo !== null) cronScanned.set(spec.key, scanTo);
+    }
+    return fired;
+  }
+
   async function tick(): Promise<{ applied: number; started: number; stalled: string | null }> {
     let applied = await settle();
+    // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
+    applied += await reconcile();
+    await runSchedules();
     let started = 0;
     let stalled: string | null = null;
     const active = await sessions.active({});
-    if (active.length === 0) {
+    if (active.length === 0 && (opts.acceptNew?.() ?? true)) {
       const r = await startOne();
       applied += r.applied;
       if (r.started) started = 1;
@@ -476,7 +644,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         ledger.find({ states: ['running'], limit: 1000 }),
         sessions.active({}),
       ]);
-      return { activeRuns: active.length, ready: ready.length, running: running.length };
+      const oldest = found.length ? Math.max(...found.map((f) => f.ageMs)) : null;
+      return {
+        activeRuns: active.length,
+        ready: ready.length,
+        running: running.length,
+        inconsistencies: found.map((f) => ({ row: f.row, taskId: f.taskId, runId: f.runId, ageSec: Math.round(f.ageMs / 1000) })),
+        oldestInconsistencyAgeSec: oldest === null ? null : Math.round(oldest / 1000),
+      };
     },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;

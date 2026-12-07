@@ -22,6 +22,8 @@
 //   id-literal     : provider or storage id string literals outside plugins
 //   tsconfig-reference: a package with a tsconfig.json that the root tsconfig.json does not reference (`tsc -b` would not build it,
 //                     and a stale dist could hide that). Checked when the root has a tsconfig.json.
+//   no-shell       : `shell: true` (or a computed shell option) and `exec`/`execSync` from child_process in any source file; programs run through
+//                    `runProgram` / `runProgramSync` of contracts, or `execFile`/`spawn` without a shell, so text from outside never becomes a command
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { basename, join, resolve, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -80,7 +82,7 @@ function* walk(dir) {
     if (entry === 'node_modules' || entry === 'dist') continue;
     const p = join(dir, entry);
     if (statSync(p).isDirectory()) yield* walk(p);
-    else if (/\.(ts|mts|js|mjs)$/.test(entry)) yield p;
+    else if (/\.(ts|mts|cts|js|mjs|cjs)$/.test(entry)) yield p;
   }
 }
 
@@ -171,6 +173,27 @@ for (const pkg of packages) {
         continue;
       }
       layerCheck(file, pkg, name, 'import');
+    }
+    if (!isTest) {
+      // Scanned over the whole text, so a statement that spans lines is found; the reported line is that of the match.
+      const EXEC = 'exec/execSync run a shell; use runProgram';
+      const cp = String.raw`['"](?:node:)?child_process['"]`;
+      const rules = [
+        [/\bshell\s*:(?!\s*false\b)/g, 'a shell option other than false'],
+        [new RegExp(String.raw`import\s*(?:type\s*)?\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*from\s*` + cp, 'g'), EXEC],
+        [new RegExp(String.raw`\{[^}]*\bexec(?:Sync)?\b[^}]*\}\s*=\s*(?:await\s+import|require)\(\s*` + cp, 'g'), EXEC],
+        [new RegExp(String.raw`(?:require|import)\(\s*` + cp + String.raw`\s*\)\s*\.exec(?:Sync)?\b`, 'g'), EXEC],
+        [/\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*process\.env\.(?:ComSpec|COMSPEC|SHELL)\b/g, 'the shell program of the environment started; use runProgram with the real program'],
+        [/\b\w+\[\s*['"]exec(?:Sync)?['"]\s*\]/g, EXEC],
+        [/\b(?:spawn|spawnSync|execFile|execFileSync)\s*\(\s*['"](?:cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh|sh|bash)['"]/g, 'a shell program started by name; use runProgram with the real program'],
+      ];
+      // `import * as cp from 'node:child_process'` (or a default import), then `cp.exec(`.
+      const ns = new RegExp(String.raw`import\s+(?:\*\s+as\s+(\w+)|(\w+))\s+from\s*` + cp).exec(text);
+      const nsName = ns ? (ns[1] ?? ns[2]) : null;
+      if (nsName) rules.push([new RegExp(String.raw`\b` + nsName + String.raw`\.exec(?:Sync)?\s*\(`, 'g'), EXEC]);
+      for (const [re, why] of rules) {
+        for (const m of text.matchAll(re)) fail(file, 'no-shell', `line ${text.slice(0, m.index).split('\n').length}: ${why}`);
+      }
     }
     if (pkg.kind !== 'plugin' && !isTest) {
       text.split('\n').forEach((line, i) => {

@@ -1,0 +1,208 @@
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { z } from 'zod';
+import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
+import type { ConfigProblem } from '@kimbiseo/contracts';
+import { dropInDir, readPacksFile, readValuesFile } from './files.js';
+import type { PackEntry, PackPaths } from './files.js';
+import { readPackManifest } from './manifest.js';
+import type { LoadedPack } from './manifest.js';
+import { effectiveValues, render, validateValues } from './values.js';
+
+/** `dir/*.json` style patterns: one `*` in the last segment, or a plain file or folder path. */
+export function expandGlob(root: string, pattern: string): string[] {
+  const full = resolve(root, pattern);
+  // A pattern may not leave the pack folder (a `..` in provides would read the user's own files as if the pack offered them).
+  const rel = relative(resolve(root), full);
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`"${pattern}" points outside the pack folder`);
+  if (!pattern.includes('*')) return existsSync(full) ? [full] : [];
+  const dir = dirname(full);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
+  const re = new RegExp('^' + (full.slice(dir.length + 1).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')) + '$');
+  return readdirSync(dir).filter((n) => re.test(n)).sort().map((n) => join(dir, n));
+}
+
+export const ScheduleDefSchema = z
+  .object({
+    id: z.string().min(1),
+    /** A fixed interval: a whole number and `s`, `m`, `h` or `d`. */
+    every: z.string().regex(/^\d+[smhd]$/, 'use a whole number and s, m, h or d, for example 15m').optional(),
+    /** A standard five-field cron expression (minute hour day-of-month month day-of-week) in the local time of the server. Use this or `every`. */
+    cron: z.string().min(1).optional(),
+    /** `skip`: a missed slot is not run later (only the slot of now). `catchup-one`: one run for however many slots were missed. */
+    missedPolicy: z.enum(['skip', 'catchup-one']).default('skip'),
+    enabled: z.boolean().default(true),
+    template: z
+      .object({
+        title: z.string().min(1),
+        body: z.record(z.string(), z.unknown()).default({}),
+        /** Only the normal lane: the fast lane belongs to the user (the ledger refuses it for any other actor). */
+        lane: z.literal('normal').default('normal'),
+        project: z.string().nullable().default(null),
+      })
+      .strict(),
+  })
+  .strict()
+  .refine((d) => (d.every === undefined) !== (d.cron === undefined), { message: 'give exactly one of every and cron', path: ['every'] });
+export type ScheduleDef = z.infer<typeof ScheduleDefSchema>;
+
+export function everyMs(every: string): number {
+  const n = Number.parseInt(every, 10);
+  return n * ({ s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }[every.slice(-1) as 's' | 'm' | 'h' | 'd'] as number);
+}
+
+export interface LayerSchedule extends ScheduleDef {
+  /** `<packId>/<id>`: stable and unique across packs. */
+  key: string;
+  packId: string;
+}
+
+export interface LayerProfile {
+  name: string;
+  packId: string;
+  doc: unknown;
+  file: string;
+}
+
+export interface PackLayer {
+  schedules: LayerSchedule[];
+  /** Raw profile documents; the host validates them with its profile schema. */
+  profiles: LayerProfile[];
+  templates: Array<{ name: string; packId: string; doc: unknown }>;
+  messages: Record<string, string>;
+  /** Folders to add to the registry's plugin search path (packs.md 1.3: found as if in `pluginDirs`). */
+  pluginDirs: string[];
+  /** Packs that were applied, in application order. */
+  applied: Array<{ id: string; version: string; dir: string }>;
+  /** Packs that were left out (fail-open): the pack and why. The server starts anyway. */
+  failures: Array<{ packId: string; problems: ConfigProblem[] }>;
+  warnings: string[];
+}
+
+export interface LayerOptions {
+  /** Host id of the placement; values under `hosts.<hostId>` win on that host. Default `main`. */
+  hostId?: string;
+}
+
+export function packDir(paths: PackPaths, entry: PackEntry): string {
+  if (entry.source && 'path' in entry.source) return resolve(entry.source.path);
+  return dropInDir(paths, entry.id);
+}
+
+/** Applies dependency packs first, in the order of packs.json otherwise. */
+function order(loaded: Array<{ entry: PackEntry; pack: LoadedPack }>): Array<{ entry: PackEntry; pack: LoadedPack }> {
+  const byId = new Map(loaded.map((l) => [l.pack.manifest.id, l]));
+  const out: typeof loaded = [];
+  const seen = new Set<string>();
+  const visit = (l: { entry: PackEntry; pack: LoadedPack }) => {
+    if (seen.has(l.pack.manifest.id)) return;
+    seen.add(l.pack.manifest.id);
+    for (const dep of Object.keys(l.pack.manifest.requires.packs)) {
+      const d = byId.get(dep);
+      if (d) visit(d);
+    }
+    out.push(l);
+  };
+  loaded.forEach(visit);
+  return out;
+}
+
+/**
+ * Computes the pack layer for one start: for every enabled pack, read the manifest, fill the values, validate them,
+ * and read the files the pack provides with `${values.x}` filled in. A pack that fails is left out and reported;
+ * the others still apply (fail-open).
+ */
+export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLayer {
+  const hostId = opts.hostId ?? 'main';
+  const layer: PackLayer = { schedules: [], profiles: [], templates: [], messages: {}, pluginDirs: [], applied: [], failures: [], warnings: [] };
+  const file = join(paths.configDir, 'packs.json');
+  let entries: PackEntry[];
+  try {
+    entries = readPacksFile(paths).packs.filter((p) => p.enabled);
+  } catch (e) {
+    layer.failures.push({ packId: '(packs.json)', problems: [{ file, field: '', reason: (e as Error).message }] });
+    return layer;
+  }
+  const loaded: Array<{ entry: PackEntry; pack: LoadedPack }> = [];
+  for (const entry of entries) {
+    try {
+      const pack = readPackManifest(packDir(paths, entry));
+      if (pack.manifest.id !== entry.id) throw new Error(`the folder holds pack "${pack.manifest.id}", not "${entry.id}"`);
+      loaded.push({ entry, pack });
+    } catch (e) {
+      layer.failures.push({ packId: entry.id, problems: [{ file, field: entry.id, reason: (e as Error).message }] });
+    }
+  }
+  for (const { entry, pack } of order(loaded)) {
+    const id = pack.manifest.id;
+    const valuesFile = (() => {
+      try {
+        return readValuesFile(paths, id);
+      } catch (e) {
+        layer.failures.push({ packId: id, problems: [{ file: join(paths.configDir, 'packs.values', `${id}.json`), field: '', reason: (e as Error).message }] });
+        return undefined;
+      }
+    })();
+    if (valuesFile === undefined) continue;
+    const values = effectiveValues(pack, valuesFile, hostId);
+    const problems = validateValues(pack, values, `packs.values/${id}.json`);
+    if (problems.length > 0) {
+      layer.failures.push({ packId: id, problems });
+      continue;
+    }
+    const missing = new Set<string>();
+    const read = (pattern: string): Array<{ file: string; doc: unknown }> =>
+      expandGlob(pack.dir, pattern).map((f) => {
+        const raw = parseJsonFile(f, readFileSync(f, 'utf8'));
+        const doc = render(upgradeConfigDoc(f, raw).doc, values, (k) => missing.add(k));
+        if (missing.size > 0) throw new Error(`${f}: uses values that are not set: ${[...missing].join(', ')}`);
+        return { file: f, doc };
+      });
+    try {
+      const mine: LayerSchedule[] = [];
+      for (const p of pack.manifest.provides.schedules) {
+        for (const { file: f, doc } of read(p)) {
+          const parsed = ScheduleDefSchema.safeParse(stripVersion(doc));
+          if (!parsed.success) throw new Error(`${f}: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`);
+          if (!parsed.data.enabled) continue;
+          // A schedule makes a task that a provider (LLM) run works on. This build has no executor for a `command` step, so a schedule that
+          // carries one is left out and said so; otherwise it would start a provider run on every slot that never runs the command.
+          if (parsed.data.template.body.command !== undefined) {
+            layer.warnings.push(`pack ${id}: schedule ${parsed.data.id} carries a command step, which this build cannot run; the schedule is not started`);
+            continue;
+          }
+          mine.push({ ...parsed.data, key: `${id}/${parsed.data.id}`, packId: id });
+        }
+      }
+      const profiles: LayerProfile[] = [];
+      for (const p of pack.manifest.provides.profiles) for (const { file: f, doc } of read(p)) profiles.push({ name: stem(f), packId: id, doc, file: f });
+      const templates: PackLayer['templates'] = [];
+      for (const p of pack.manifest.provides.templates) for (const { file: f, doc } of read(p)) templates.push({ name: stem(f), packId: id, doc });
+      const messages: Record<string, string> = {};
+      for (const p of pack.manifest.provides.messages) {
+        for (const { doc } of read(p)) Object.assign(messages, z.record(z.string(), z.string()).parse(stripVersion(doc)));
+      }
+      layer.schedules.push(...mine);
+      layer.profiles.push(...profiles);
+      layer.templates.push(...templates);
+      for (const [k, v] of Object.entries(messages)) layer.messages[k] = v;
+      for (const p of pack.manifest.provides.plugins) for (const dir of expandGlob(pack.dir, p)) layer.pluginDirs.push(dir);
+      for (const k of pack.unknownProvides) layer.warnings.push(`pack ${id}: unknown "provides.${k}" is ignored`);
+      layer.applied.push({ id, version: pack.version, dir: pack.dir });
+    } catch (e) {
+      layer.failures.push({ packId: id, problems: [{ file: pack.dir, field: '', reason: (e as Error).message }] });
+    }
+    void entry;
+  }
+  return layer;
+}
+
+const stem = (f: string): string => f.replace(/^.*[\\/]/, '').replace(/\.json$/, '');
+
+function stripVersion(doc: unknown): unknown {
+  if (doc && typeof doc === 'object' && !Array.isArray(doc)) {
+    const { schemaVersion: _v, ...rest } = doc as Record<string, unknown>;
+    return rest;
+  }
+  return doc;
+}
