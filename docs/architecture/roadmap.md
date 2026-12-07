@@ -27,7 +27,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), D0a and U1a to U1d (observation events), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), D0a and U1a to U1d (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -151,12 +151,23 @@ U1d. Trace input check signal (follow-up of D0a and U1a, after cutover)
 - Deliverables: on the record path, each event's `inputs` are checked with `parseTraceInputs` without rejecting the event; the failures are counted in the outbox and raised as a health signal. The record path stays fail-open.
 - Success definition: an event whose `inputs` break the schema is still recorded, the failure count rises by one and the health signal shows it; a valid event changes nothing.
 
+CW1. `kim wait <id>` (follow-up of the `kim do` removal)
+- Goal: a script or the user can block until a task settles, as `kim do --wait` did.
+- Deliverables: `kim wait <id> [--timeout <s>] [--json]` in `apps/cli`: blocks until the task is `done`, `held` or has an open question, prints the result, exits 0 only when `done`. It only reads; it creates and changes nothing.
+- Success definition: tests with seeded tasks: `done` exits 0, `held` exits 1, an open question exits non-zero with the question shown, a timeout exits non-zero and leaves the task untouched.
+
+TS1. Ledger command schema tests and sdk coverage (follow-up)
+- Goal: every ledger command's JSON input is verified for accept and reject independently of the CLI.
+- Deliverables: in `contracts`, one table-driven test per ledger command (a valid input accepted; each required field missing, a wrong type and an unknown field refused); `sdk` tests for its public functions and fixtures beyond the current two.
+- Success definition: every command named in the ledger contract appears in the table (a test fails when a command is added without a row); the `sdk` test count covers each exported function.
+
 Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
 | MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, CH3, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
+| CW1 (`kim wait`), TS1 (schema tests) | moves after cutover | follow-ups; scripts can poll `kim show --json` meanwhile |
 | U1d (trace input check signal) | moves after cutover | a run-time check of what U1a defined; the record path stays fail-open |
 | M4G G1 (size check) | moves after cutover (parked) | built on a branch; it does not help the migration run |
 | M4G G2 (follow-through) | moves after cutover | the migration is run by hand and watched |
