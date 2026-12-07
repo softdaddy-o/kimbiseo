@@ -501,11 +501,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
 
   async function sync(): Promise<SyncReportT> {
     const report: SyncReportT = { pulled: 0, pushed: 0, applied: 0, failures: 0, conflicts: 0, recovered: 0 };
-    try {
-      await recoverAssignments();
-    } catch (e) {
-      logger.warn('assignment recovery failed', { error: errText(e) });
-    }
+    // An interrupted chat assignment is not continued here: the coordinator's S5 row sends the same `assign` again (core 4.14), so one path recovers it.
     const trackers = new Set((await allLinks()).map((l) => l.tracker));
     for (const tracker of trackers) {
       try {
@@ -531,7 +527,31 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         await failed(link, 'sync', e, report);
       }
     }
+    for (const link of await allLinks()) {
+      if (link.syncState === 'unlinked' && link.mark !== null && due(link)) await unmarkPending(link);
+    }
     return report;
+  }
+
+  /**
+   * R5: a link that was released while its plugin was not loaded still carries `mark`. When the plugin is back, the mark is removed from the
+   * external issue (only when it is still ours), then cleared on the row. A failure backs off and tries again; it never makes lag.
+   */
+  async function unmarkPending(link: LinkRow): Promise<void> {
+    const plugin = pluginFor(link.tracker);
+    if (!plugin) return;
+    try {
+      if (plugin.mark) {
+        const view = await readView(plugin, link.externalId);
+        if (view && view.linkMark === link.mark) await within(plugin.mark(link.externalId, null) as Promise<unknown>, T.pluginTimeoutMs);
+      }
+      await patchLink(link.id, { mark: null, attempts: 0, nextAttemptAt: null, error: null });
+      await trace({ kind: 'action', name: 'tracker.link.unlinked', actor: actorOf(link.tracker), taskId: link.taskId, reason: 'release-unmark', inputs: { link: link.id }, outcome: 'mark-removed' });
+    } catch (e) {
+      const attempts = link.attempts + 1;
+      await patchLink(link.id, { attempts, nextAttemptAt: iso(new Date(nowMs() + backoffMs(attempts, T))), error: `unmark: ${errText(e)}` });
+      logger.warn('removing the link mark of a released link failed', { link: link.id, error: errText(e) });
+    }
   }
 
   // ---- chat assignment (saga S5) --------------------------------------------------------------------------
@@ -571,6 +591,12 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     return null;
   }
 
+  /** The result of a row that has already ended. */
+  function settledResult(row: AssignRow): AssignResult {
+    if (row.state === 'done') return { ok: true, taskId: row.taskId as string, linkId: linkId(row.tracker, row.externalId) };
+    return { ok: false, reason: row.reason ?? 'cancelled' };
+  }
+
   async function cancelAssign(a: AssignRow, reason: string, plugin: TrackerPlugin | undefined, marked: boolean): Promise<AssignResult> {
     if (marked && plugin?.mark) {
       try {
@@ -580,7 +606,14 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         return { ok: false, reason: `${reason} (the mark could not be removed yet; the next round retries)` };
       }
     }
-    await storage.transaction((tx) => tx.update('assignments', a.id, { state: 'cancelled', reason }));
+    // Compare-and-set: only an `assigning` row can become `cancelled`. A row that already ended keeps its end (A7).
+    const ended = await storage.transaction(async (tx) => {
+      const cur = (await tx.get('assignments', a.id)) as AssignRow | null;
+      if (cur && cur.state !== 'assigning') return cur;
+      await tx.update('assignments', a.id, { state: 'cancelled', reason });
+      return null;
+    });
+    if (ended) return settledResult(ended);
     await trace({ kind: 'decision', name: 'tracker.assign.cancelled', actor: actorOf(a.tracker), commandId: a.commandId, reason: 'assign-cancelled', inputs: { externalId: a.externalId, why: reason }, outcome: 'cancelled' });
     return { ok: false, reason };
   }
@@ -659,7 +692,10 @@ export async function createTracker(opts: TrackerOptions): Promise<{
   async function finishAssign(a: AssignRow, plugin: TrackerPlugin, view: RemoteView, taskId: string): Promise<AssignResult> {
     const created = { id: taskId };
     const id = linkId(a.tracker, a.externalId);
-    await storage.transaction(async (tx) => {
+    const ended = await storage.transaction(async (tx) => {
+      // Compare-and-set: only an `assigning` row becomes `done`; a row that already ended keeps its end and no link is written for it.
+      const cur = (await tx.get('assignments', a.id)) as AssignRow | null;
+      if (cur && cur.state !== 'assigning') return cur;
       if (!(await tx.get('links', id))) {
         await tx.insert('links', {
           id,
@@ -687,17 +723,31 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         });
       }
       await tx.update('assignments', a.id, { state: 'done', taskId: created.id });
+      return null;
     });
+    if (ended) return settledResult(ended);
     await trace({ kind: 'action', name: 'tracker.assign.done', actor: actorOf(a.tracker), taskId: created.id, commandId: a.commandId, reason: 'assigned', inputs: { externalId: a.externalId }, outcome: 'linked' });
     return { ok: true, taskId: created.id, linkId: id };
   }
 
-  async function recoverAssignments(): Promise<void> {
-    const rows = (await storage.transaction((tx) => tx.find('assignments', { where: { state: 'assigning' } }))).map(asAssign);
-    for (const a of rows) await continueAssign(a);
-  }
+  /**
+   * The commandIds whose assignment is being worked on in this process. A second `assign` for the same commandId (the coordinator's
+   * resend while the first call is still inside a slow plugin call) answers "in progress" and acts on nothing, so one commandId has
+   * one writer at a time. The host holding the database is one process, so this set is the lease.
+   */
+  const inFlight = new Set<string>();
 
   async function assign(req: { commandId: string; tracker: string; externalId: string; via: string }): Promise<AssignResult> {
+    if (inFlight.has(req.commandId)) return { ok: false, reason: 'this assignment is in progress' };
+    inFlight.add(req.commandId);
+    try {
+      return await assignOnce(req);
+    } finally {
+      inFlight.delete(req.commandId);
+    }
+  }
+
+  async function assignOnce(req: { commandId: string; tracker: string; externalId: string; via: string }): Promise<AssignResult> {
     const prev = await getAssign(req.commandId);
     if (prev) {
       if (prev.state === 'done') return { ok: true, taskId: prev.taskId as string, linkId: linkId(prev.tracker, prev.externalId) };
@@ -738,7 +788,10 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         return { ok: false, reason: `removing the link mark failed: ${errText(e)}` };
       }
     }
-    await moveLink(link, 'release', { error: null });
+    // The lag of a link that was let go is over: its retry state is cleared. The mark stays on the row only when it could not be removed
+    // (the plugin is not loaded, R5); `sync` removes it when the plugin is back.
+    const markGone = plugin !== undefined;
+    await moveLink(link, 'release', { error: null, attempts: 0, failingSince: null, nextAttemptAt: null, ...(markGone ? { mark: null } : {}) });
     const task = (await ledger.get({ id: link.taskId })) as TaskView | null;
     if (task && task.state !== 'done' && task.state !== 'held') {
       await ledger.transition({ commandId: `unlink:${link.id}:${task.rev}`, taskId: task.id, event: 'hold', rev: task.rev, actor: actorOf(link.tracker), evidence: { reason: 'unlinked' } });
@@ -788,6 +841,9 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     release: (req) => release(req),
     relink: (req) => relink(req),
     sync: () => sync(),
+    async plugins() {
+      return opts.plugins.list();
+    },
     policyAnswer: (req) => policyAnswer(req),
     async traceAck({ uptoSeq }) {
       return { removed: await outbox.ack(uptoSeq) };
@@ -815,6 +871,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       const reasons = new Set<string>();
       for (const l of links) {
         counts[l.syncState] = (counts[l.syncState] ?? 0) + 1;
+        // A link that was let go is not synchronized any more: it adds no lag and no reason.
+        if (l.syncState === 'unlinked') continue;
         if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX) && readRetry(l, k.slice(RETRY_PREFIX.length)) !== null)) reasons.add('policy-unavailable');
         if (l.failingSince) {
           maxLag = Math.max(maxLag, Math.floor((nowMs() - Date.parse(l.failingSince)) / 1000));

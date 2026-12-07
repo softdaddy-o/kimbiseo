@@ -280,7 +280,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
             } else io.out('server: not running (commands run in this process)');
             io.out(`tasks: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}`);
             if (queued > 0) io.out(`queued commands: ${queued}`);
-            for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: task ${i.taskId} run ${i.runId ?? '-'} for ${i.ageSec}s`);
+            for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: ${i.taskId ? `task ${i.taskId}` : `assignment ${i.assignmentId ?? '-'}`} run ${i.runId ?? '-'} for ${i.ageSec}s`);
           });
         },
         { quiet: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
@@ -353,6 +353,70 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         async (b) => {
           const events = await traceEvents(b, { ...(o.task ? { taskId: o.task } : {}), ...(o.run ? { runId: o.run } : {}) });
           emit(io, o.json, { ok: true, events }, () => renderTrace(events, io));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  // take and release are the chat-assignment entrance before M6 (core 4.10). They read the external issue first, so they are not queued.
+  /** The tracker plugin to use: the named one, or the only one that is loaded. A message when that cannot be decided. */
+  async function chooseTracker(b: Backend, named: string | undefined): Promise<{ id: string } | { error: string }> {
+    const loaded = (await b.tracker.plugins({})).map((p) => p.id);
+    if (named) return loaded.includes(named) ? { id: named } : { error: `no tracker plugin "${named}" is loaded${loaded.length ? ` (loaded: ${loaded.join(', ')})` : ''}` };
+    if (loaded.length === 1) return { id: loaded[0] as string };
+    return { error: loaded.length === 0 ? 'no tracker plugin is loaded; install one with "kim plugin add"' : `several tracker plugins are loaded; choose one with --tracker (${loaded.join(', ')})` };
+  }
+
+  program
+    .command('take')
+    .argument('<externalId>', 'the issue in the external tracker')
+    .description('hand an external issue over to KimBiseo: link it and create a task that runs here')
+    .option('--tracker <id>', 'the tracker plugin (needed only when several are loaded)')
+    .option('--json', 'print one JSON document')
+    .action(async (externalId: string, o: { tracker?: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const tracker = await chooseTracker(b, o.tracker);
+          if ('error' in tracker) {
+            emit(io, o.json, { ok: false, reason: tracker.error }, () => io.err(`error: ${tracker.error}`));
+            process.exitCode = 1;
+            return;
+          }
+          // The command is the user's entry (there is no chat before M6), so `via` names it.
+          const commandId = newCommandId('take');
+          const r = await b.tracker.assign({ commandId, tracker: tracker.id, externalId, via: `cli:${commandId}` });
+          emit(io, o.json, { ...r, tracker: tracker.id, externalId, commandId }, () => {
+            if (r.ok) io.out(`took ${externalId} from ${tracker.id} as task ${r.taskId}`);
+            else io.err(`take refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 1;
+          else if (b.mode === 'local' && !o.json) io.err('note: no server is running, so the task waits; "kim run" works on it');
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  program
+    .command('release')
+    .argument('<externalId>', 'the issue in the external tracker')
+    .description('send an issue back to the external tracker: remove the link mark, unlink it and hold its task')
+    .option('--tracker <id>', 'the tracker plugin (needed only when several are loaded)')
+    .option('--json', 'print one JSON document')
+    .action(async (externalId: string, o: { tracker?: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          // A named tracker is used as given: a plugin that was turned off can still be released (the link is dropped at once; the mark is removed when the plugin is back, core 4.10 R5, R6).
+          const tracker = o.tracker ? { id: o.tracker } : await chooseTracker(b, undefined);
+          if ('error' in tracker) {
+            emit(io, o.json, { ok: false, reason: tracker.error }, () => io.err(`error: ${tracker.error}`));
+            process.exitCode = 1;
+            return;
+          }
+          const r = await b.tracker.release({ commandId: newCommandId('release'), tracker: tracker.id, externalId });
+          emit(io, o.json, { ...r, tracker: tracker.id, externalId }, () => (r.ok ? io.out(`released ${externalId} to ${tracker.id}; its task is held`) : io.err(`release refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 1;
         },
         { quiet: true, json: o.json ?? false },
       );

@@ -246,6 +246,7 @@ interface Tx {
   - `kim show <id>` and `kim status` query state.
   - `kim events --follow [--task <id>] [--after <seq>] [--json]` streams ledger events ordered by `seq`, using the ledger event subscription (`afterSeq`). It is resumable with `--after` and runs over the local socket. The `http` transport serves the same stream as SSE.
   - `kim do ... --notify <channel-id>` selects a notification channel for that task (completion, question, failure). Channels, webhooks (POST callbacks) included, are registered once in `channels/*.json`. The CLI never accepts an arbitrary callback URL (secrets and validation).
+  - `kim take <externalId> [--tracker <id>]` and `kim release <externalId> [--tracker <id>]` are the chat-assignment entrance before M6 (4.10, "Entrance"). `--tracker` may be left out when exactly one tracker plugin is loaded. Like `kim do`, they need a host that answers; they are not put in the outbox, because a hand-over reads the external issue first.
   - Every command has `--json` output.
   - If no host holds the database lock (always, before M4), `kim do` prints a warning and runs the task to the end in the same process; `--wait` is then a no-op.
   - One rule for "no server": if the database lock is free, `kim` starts an in-process host and handles any command itself (including `kim do`, run in the foreground). Only when another host holds the lock but cannot be reached does `kim` report "server down" and put commands that do not run tasks (answers, holds, notes) into the outbox; `kim do` then fails with that message instead of queueing.
@@ -561,7 +562,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | `trace.write_failures` | trace | recording failures (1 hour), age of the oldest `trace_outbox` row | failures ≥ 1 or > 5 min | failures ≥ 10 or > 1 h | failure metrics, module | M4 |
 | `hookd.fallback` | hookd | number of hooks decided by the local cache because the server connection failed (1 hour) | ≥ 1 | blocked without a cache ≥ 1 | hook events | M5 |
 | `saga.inconsistency_age` | dispatcher | age of the oldest unresolved cross-module inconsistency (4.14) | > 2 min | > 15 min | task, run, reservation and lease ids | M4 |
-| `tracker.sync_lag` | tracker | synchronization lag of the most delayed link, number of `conflict` links | > 15 min | > 2 h or `conflict` ≥ 1 | link and task ids | M5 |
+| `tracker.sync_lag` | tracker | synchronization lag of the most delayed link (how long its plugin has been failing or missing, from `tracker.status`), number of `conflict` links | > 15 min | > 2 h or `conflict` ≥ 1 | link and task ids | M5 |
 | `ledger.inbox_age` | ledger | age of the oldest unprocessed `inbox` entry | > 15 min | > 1 h | entry ids | M6 |
 | `resources.lease_overrun` | resources | number of leases past expiry, age of `escalated` release directives | leases ≥ 1 | directive > 1 h | lease and directive ids | M7 |
 | `context.base_tokens` | sessions | per-profile p50 of first-turn input (24 hours) ÷ that profile's `startBudget` (4.2) | > 80% | > 100% | run ids | M4 |
@@ -612,6 +613,35 @@ interface TrackerPlugin {
   - ③ `ledger.create` (V1, `origin='tracker:<id>'`, `actor=tracker:<id>`, `evidence.via=<user entry id>`, `commandId='assign:<tracker>:<externalId>'`) → ④ `links`, and the intent row becomes `state='done'`. V1 and I8 let only `actor=tracker:<origin>` write externally owned fields, so the user's instruction is kept in `evidence.via`.
   - If the process dies in the middle, the coordinator continues from the intent row (4.14 decision table, row S5). If the assignment conditions broke by then, it deletes the mark, sets the intent row to `cancelled`, and tells the user in chat.
 - A task that comes from a tracker has `lane=normal`.
+- Entrance (M5 part B, unit B1). The data and the transitions below are the whole contract of the entrance; code decides every row, and no row is left to a model.
+  - Commands. `kim take <externalId> [--tracker <id>]` calls `tracker.assign({commandId, tracker, externalId, via})` with a new `commandId` (`take:<time>:<random>`) and `via = cli:<commandId>`. Before M6 there is no chat entry, so the CLI command is the user entry and `via` names it. `kim release <externalId> [--tracker <id>]` calls `tracker.release`. The tracker contract has one more query, `plugins`, that lists the loaded tracker plugins (id and declared capabilities); the CLI uses it to choose the default tracker. A refusal is returned as the reason text and the exit code is 1.
+  - Data: the intent row of `tracker.assignments` (5.1) is the only state of an assignment: `state ∈ {assigning, done, cancelled}`, `reason` (set with `cancelled`), `taskId` (set with `done`), `at` (time of the intent). The link row and the task are facts of their own modules and are never copied into it.
+  - Transitions of the intent row (the actor is the code of the `tracker` module, called by the user's command or by the coordinator):
+
+| # | Before | Event | Condition | After | Writes |
+|---|---|---|---|---|---|
+| A1 | none | `take` | ① conditions hold | `assigning` | intent row (①'), then continue as A3 to A6 |
+| A2 | none | `take` | ① fails (closed, `assignBlock`, mark present, linked, other tracker, not found, plugin silent) | none | nothing; the reason is returned |
+| A3 | `assigning` | continue | a task of this source already exists (③ happened before a stop) | `done` | the link (④); never `cancelled` |
+| A4 | `assigning` | continue | no task, conditions hold, ② ③ ④ succeed | `done` | mark (②), task (③, `assign:<tracker>:<externalId>`), link and `taskId` (④) |
+| A5 | `assigning` | continue | no task, and the conditions broke, the mark is refused, or the ledger refused | `cancelled` with `reason` | our mark is removed first; if the removal fails the row stays `assigning` and the next round retries |
+| A6 | `assigning` | continue | the plugin is not loaded or does not answer | `assigning` | nothing; the age of the row grows (S5 row of 4.14) |
+| A7 | `done`, `cancelled` | `take` again with the same `commandId` | — | unchanged | nothing; the first result is returned |
+| A8 | `assigning` | `take` or the coordinator's resend with the same `commandId` while another call of it is still running | — | unchanged | nothing; the answer is "in progress" |
+
+| # | Link before | Event | Condition | Link after | Task |
+|---|---|---|---|---|---|
+| R1 | `ok`, `lagging`, `conflict` | `release` | the plugin is loaded, and the mark is removed or the plugin has no mark | `unlinked`, `mark` cleared, retry state (`attempts`, `failingSince`, `nextAttemptAt`) cleared | V15 `held` (reason `unlinked`) unless `done` or `held` |
+| R2 | `unlinked` | `release` | — | unchanged | unchanged |
+| R3 | none | `release` | — | none | refused: no such link |
+| R4 | any active | `release` | removing the mark failed | unchanged | refused with the reason; nothing was changed |
+| R5 | `ok`, `lagging`, `conflict` | `release` | the plugin is not loaded | `unlinked`, `mark` kept as the pending removal, retry state cleared | V15 `held` as in R1 |
+| R6 | `unlinked` with `mark` set | `tracker.sync` | the plugin is loaded | `unlinked`, `mark` cleared | none; the mark is removed from the external issue only when it is still ours; a failure backs off and is tried again, and it is never lag |
+
+  - A link that is `unlinked` is not synchronized: `tracker.status` counts it under `unlinked` only, and it adds neither lag nor reasons, so `tracker.sync_lag` does not stay red for a link the user let go. An `unlinked` link that still has `mark` is a mark whose removal is pending (R5, R6); a new assignment of the issue is refused while the mark is on it.
+  - One commandId has one writer at a time: the tracker module keeps the set of commandIds being worked on in this process (the host that holds the database is one process), and the state writes of the intent row are compare-and-set on `assigning`, so no transition outside this table can happen, even when the `take` call is still inside a slow plugin call when the grace time `G` passes.
+  - Continue (A3 to A6) is one idempotent function of the intent row. It is called by the `take` command that wrote the row, and again, with the same `commandId`, by the coordinator when the row is still `assigning` after the grace time `G` (4.14, S5 row). `tracker.sync` does not continue assignments: one path recovers an interrupted assignment, so the age of an unfinished one is always counted (`saga.inconsistency_age`).
+  - Zero double execution: for a tracker whose backend you control, the conditional mark makes the check and the mark one transaction on the external side, so a session of the other system and a KimBiseo task for the same issue cannot both exist. For a general tracker, ① is read again after ② and the mark is removed when the condition broke. `release` removes the mark before it holds the task.
 - Per-field source of truth (the same fact has one source of truth; the opposite side's value is a projection):
 
 | Fact | Source of truth | Opposite side | Direction |
@@ -813,7 +843,7 @@ export const ledgerContract = defineContract({
 | `held`, `done`, `backlog`, or `task.rev > run.taskRev` | `reserved`, `launching`, `running` | S3 cancel target | `at` of the transition that raised rev | `sessions.cancel` (`cancel:<runId>`), release the reservation and lease |
 | `running` (0 questions) | none, `lost`, `cancelled` | run vanished after S1 ⑤ | V4 `at` or run `endedAt` | V10 (`lost`) |
 | any state | `ended` and no `apply:<runId>` | S2 not applied | run `endedAt` | apply with the same commandId (on a rev mismatch, a final refusal) |
-| (no run) a `tracker.assignments` row is `assigning` | — | S5 unfinished | intent row `at` | if the conditions still hold, continue ② to ④ with the same commandId. If broken, delete the mark, set the intent row to `cancelled`, and tell the user in chat |
+| (no task, no run) a `tracker.assignments` row is `assigning` | — | S5 unfinished (`S5-unfinished`) | intent row `at` | send `tracker.assign` again with the row's own `commandId`, `tracker`, `externalId` and `via`; the tracker continues ② to ④ if the conditions still hold, and otherwise deletes the mark, sets the intent row to `cancelled` and records `tracker.assign.cancelled` (the chat notice comes with M6 `notify`; before that it is the trace event and the `kim take` answer) |
 
   - Writes that do not raise rev (`note`, V21, V22) do not enter the S3 decision. So even if a precedence relation is fixed in the middle of S1 (V21), a run that was just launched is not cancelled. The new precedence applies from the next candidate selection.
   - Each row of the decision table is a test (M4 fault injection: a round between S1 ④ and ⑤, a round right after S3, a server restart). The row "a normal running task in a round past G → no action" must be included (this checks the first-match rule). The S5 row is tested in M5 by terminating between ①', ② and ③. Review stage (M4): test work run result → V7r → review run S1 (excluding the authoring account) → `approve` → V5 and V6, `changes` → V7c, and inject faults right after V7r, in a round between review run ④ and ⑤, and V15 during a review run (S3 cancel). Policy `ask` (M5): the re-application of an unapplied S2 for a run that has `policyAsk` creates exactly one V9.

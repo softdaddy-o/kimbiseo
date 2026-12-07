@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
 import type { HealthReport, HealthScoreSignal } from '@kimbiseo/contracts';
-import { HealthRulesSchema, createMonitor, evaluate, signalsOf, unknownRuleKeys } from '@kimbiseo/health';
+import { HealthRulesSchema, createMonitor, evaluate, signalsOf, trackerInputOf, unknownRuleKeys } from '@kimbiseo/health';
 import type { HealthInputs, HealthRules, LevelChange } from '@kimbiseo/health';
 import { lastBackupTime } from '@kimbiseo/host';
 import type { Host } from '@kimbiseo/host';
@@ -75,6 +75,8 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
       ] as Array<[string, () => Promise<Array<{ at: string }>>]>
     ).map(async ([module, read]) => ({ module, rows: await safe(read) })),
   );
+  const trackerStatus = await safe(() => host.tracker.status({}));
+  const trackerLinks = trackerStatus ? await safe(() => host.tracker.links({ limit: 1000 })) : null;
   const target = d.backupTarget();
   const last = lastBackupTime(target);
   const test = readRestoreTest(target);
@@ -84,11 +86,12 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     rounds: rounds.length ? rounds : null,
     readyTasks: ready ? ready.map((t) => ({ taskId: t.id, since: t.updatedAt })) : null,
     openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
-    inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec })) : null,
+    inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec, assignmentId: c.assignmentId })) : null,
     backup: { lastBackupAt: last ? last.toISOString() : null, lastRestoreTest: test ? { at: test.at, ok: test.ok, backup: test.backup } : null, disabled: d.backupDisabled() },
     traceOutbox: outboxes.every((o) => o.rows === null)
       ? null
       : outboxes.filter((o) => o.rows && o.rows.length > 0).map((o) => ({ module: o.module, oldestAt: (o.rows as Array<{ at: string }>)[0]!.at })),
+    tracker: trackerStatus ? trackerInputOf(trackerStatus, trackerLinks ?? []) : null,
     endpointProtection: d.endpointProtection(),
     unknownSince,
   };

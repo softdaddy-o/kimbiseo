@@ -1,7 +1,7 @@
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { createOutbox, iso, nullLogger, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
-import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
+import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 import { classify, due } from './reconcile.js';
@@ -49,6 +49,11 @@ export interface DispatcherOptions {
   ledger: ContractClient<typeof ledgerContract>;
   sessions: ContractClient<typeof sessionsContract>;
   tokens: ContractClient<typeof tokensContract>;
+  /**
+   * The tracker module (M5). With it, every round runs one synchronization (fail-open) and the coordinator watches the intent
+   * rows of chat assignments (S5 row, core 4.14). Without it the dispatcher knows nothing about trackers.
+   */
+  tracker?: ContractClient<typeof trackerContract>;
   /** Loaded provider plugins and their declared capabilities. */
   providers: () => ProviderCatalogEntry[];
   profiles: Record<string, Profile>;
@@ -485,6 +490,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         case 'run.endedAt':
           basis = run?.endedAt;
           break;
+        case 'assignment.at':
+          break;
       }
       const ageMs = Math.max(0, nowMs - Date.parse(basis ?? task.updatedAt));
       now.push({ row: d.row as Inconsistency['row'], taskId: task.id, runId: run?.id ?? null, ageMs });
@@ -513,8 +520,51 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       }
       acted++;
     }
+    acted += await reconcileAssignments(nowMs, now);
     found = now;
     return acted;
+  }
+
+  /**
+   * The S5 row of the table: an intent row of `tracker.assignments` that is still `assigning` has no task and no run. After `G` the
+   * same `assign` is sent again; the tracker continues steps 2 to 4 or removes the mark. A failure here changes nothing and the row
+   * is looked at again in the next round (fail-open: the rest of the round does not depend on it).
+   */
+  async function reconcileAssignments(nowMs: number, now: Inconsistency[]): Promise<number> {
+    if (!opts.tracker) return 0;
+    let rows: Awaited<ReturnType<ContractClient<typeof trackerContract>['assignments']>>;
+    try {
+      rows = await opts.tracker.assignments({ state: 'assigning', limit: 200 });
+    } catch (e) {
+      logger.warn('assignments could not be read', { error: (e as Error).message });
+      return 0;
+    }
+    let acted = 0;
+    for (const a of rows) {
+      const d = classify({ task: null, run: null, assignment: a, lastV4RunId: null, openAsks: 0, applied: false });
+      if (!d.def || !d.def.inconsistent) continue;
+      const ageMs = Math.max(0, nowMs - Date.parse(a.at));
+      now.push({ row: d.row as Inconsistency['row'], taskId: a.taskId, assignmentId: a.commandId, runId: null, ageMs });
+      if (!due(d, ageMs, graceMs)) continue;
+      await trace({ kind: 'action', name: 'dispatcher.reconcile.acted', commandId: a.commandId, reason: d.row as string, inputs: { action: d.action, tracker: a.tracker, externalId: a.externalId, ageSec: Math.round(ageMs / 1000), graceSec: Math.round(graceMs / 1000) }, outcome: d.action });
+      try {
+        await opts.tracker.assign({ commandId: a.commandId, tracker: a.tracker, externalId: a.externalId, via: a.via });
+      } catch (e) {
+        logger.warn('assignment could not be continued', { commandId: a.commandId, error: (e as Error).message });
+      }
+      acted++;
+    }
+    return acted;
+  }
+
+  /** One synchronization of the linked trackers (core 5.6, step 4.4). A tracker that fails never stops the round. */
+  async function trackerRound(): Promise<void> {
+    if (!opts.tracker) return;
+    try {
+      await opts.tracker.sync({});
+    } catch (e) {
+      logger.warn('tracker round failed', { error: (e as Error).message });
+    }
   }
 
   // ---- periodic jobs ------------------------------------------------------------------------------------------------------
@@ -586,6 +636,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   async function tick(): Promise<{ applied: number; started: number; stalled: string | null }> {
     let applied = await settle();
+    await trackerRound();
     // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
     applied += await reconcile();
     await runSchedules();
@@ -649,7 +700,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         activeRuns: active.length,
         ready: ready.length,
         running: running.length,
-        inconsistencies: found.map((f) => ({ row: f.row, taskId: f.taskId, runId: f.runId, ageSec: Math.round(f.ageMs / 1000) })),
+        inconsistencies: found.map((f) => ({ row: f.row, taskId: f.taskId, runId: f.runId, ageSec: Math.round(f.ageMs / 1000), assignmentId: f.assignmentId ?? null })),
         oldestInconsistencyAgeSec: oldest === null ? null : Math.round(oldest / 1000),
       };
     },

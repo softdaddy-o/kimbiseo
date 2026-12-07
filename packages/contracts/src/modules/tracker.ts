@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
+import { TrackerManifestSchema } from '../tracker.js';
 
 export const LinkState = z.enum(['ok', 'lagging', 'conflict', 'unlinked']);
 export type LinkState = z.infer<typeof LinkState>;
@@ -77,7 +78,7 @@ export const SyncReport = z.object({
 
 export const trackerContract = defineContract({
   module: 'tracker',
-  version: '1.0.0',
+  version: '1.1.0',
   commands: {
     /** Chat assignment (saga S5). `via` is the user entry that handed the issue over. */
     assign: {
@@ -94,7 +95,7 @@ export const trackerContract = defineContract({
       req: z.object({ commandId: z.string(), tracker: z.string(), externalId: z.string() }),
       res: z.union([z.object({ ok: z.literal(true) }), Failed]),
     },
-    /** One round: continue unfinished assignments, pull due links, push changes. Repeating a round is harmless. */
+    /** One round: pull due links, push changes. Repeating a round is harmless. An unfinished assignment is continued by `assign` with its own `commandId` (the coordinator's S5 row), not here. */
     sync: { req: z.object({}).default({}), res: SyncReport, naturallyIdempotent: true },
     /** The answer to a held external write (`kim policy allow|deny <key>`). */
     policyAnswer: {
@@ -110,6 +111,11 @@ export const trackerContract = defineContract({
     },
     assignments: { req: z.object({ state: AssignmentView.shape.state.optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(AssignmentView) },
     policyHolds: { req: z.object({ state: PolicyHoldView.shape.state.optional() }), res: z.array(PolicyHoldView) },
+    /** The loaded tracker plugins (1.1): what `kim take` reads to choose the tracker when none is named. */
+    plugins: {
+      req: z.object({}).default({}),
+      res: z.array(z.object({ id: z.string(), capabilities: TrackerManifestSchema.shape.capabilities })),
+    },
     /** Input of the health signal `tracker.sync_lag`. */
     status: {
       req: z.object({}).default({}),

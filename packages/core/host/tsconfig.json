@@ -25,6 +25,9 @@
       "path": "../tokens"
     },
     {
+      "path": "../tracker"
+    },
+    {
       "path": "../sessions"
     },
     {

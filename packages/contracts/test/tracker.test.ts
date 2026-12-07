@@ -35,6 +35,6 @@ describe('manifests', () => {
 describe('the tracker contract', () => {
   it('has the commands and queries of the design, and every command carries a commandId unless it is idempotent by nature', () => {
     expect(Object.keys(trackerContract.commands).sort()).toEqual(['assign', 'policyAnswer', 'release', 'relink', 'sync', 'traceAck']);
-    expect(Object.keys(trackerContract.queries).sort()).toEqual(['assignments', 'links', 'policyHolds', 'status', 'traceOutbox']);
+    expect(Object.keys(trackerContract.queries).sort()).toEqual(['assignments', 'links', 'plugins', 'policyHolds', 'status', 'traceOutbox']);
   });
 });

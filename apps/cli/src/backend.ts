@@ -1,4 +1,4 @@
-import { StorageLockedError, client, sleep, dispatcherContract, ledgerContract, serverContract, sessionsContract, tokensContract, traceContract } from '@kimbiseo/contracts';
+import { StorageLockedError, client, sleep, dispatcherContract, ledgerContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
 import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
 import { createHost, flushOutbox, loadConfig, probeServer } from '@kimbiseo/host';
 import type { FlushResult } from '@kimbiseo/host';
@@ -15,6 +15,7 @@ export interface Backend {
   sessions: ContractClient<typeof sessionsContract>;
   tokens: ContractClient<typeof tokensContract>;
   trace: ContractClient<typeof traceContract>;
+  tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
   /** Only with a server. */
   server: ContractClient<typeof serverContract> | null;
@@ -52,6 +53,7 @@ function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTranspor
     sessions: client(sessionsContract, t),
     tokens: client(tokensContract, t),
     trace: client(traceContract, t),
+    tracker: client(trackerContract, t),
     dispatcher: client(dispatcherContract, t),
     server: mode === 'server' ? client(serverContract, t) : null,
     async flushTrace() {
