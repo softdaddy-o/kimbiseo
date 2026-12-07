@@ -16,7 +16,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M4G Follow-through gates | G1 is built on a branch and parked; G2 planned; both after cutover |
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
 | D0a, U1a, U1b Observation events (auditor design) | planned, on the critical path before cutover |
-| CH1a to CH3 Minimal chat entrance (the minimum of M6 6.1 and 6.4, CLI and phone-usable web page) | planned, on the critical path before cutover |
+| CH1a to CH3 (with CH2b-1, CH2b-2 and CH3a) Minimal chat entrance (the minimum of M6 6.1 and 6.4, CLI and phone-usable web page) | planned, on the critical path before cutover |
 | AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b on the path) |
 | M5D Dashboards | planned, after cutover |
 | RS Resource spec gaps | planned (design only), after cutover |
@@ -27,7 +27,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), D0a and U1a to U1d (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and eleven side milestone groups: MG (the migration critical path), D0a and U1a to U1d (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -42,7 +42,7 @@ Goal:
 - The legacy ledger is being retired. The shortest path is: one real task from it (fields, thread history, state, result and report files) is imported and keeps progressing in KimBiseo; then every task is imported and checked; then the legacy ledger is frozen and stopped. Everything not needed for that path moves after cutover.
 
 What works end to end today (verified on `main`):
-- (first slice; `kim do` was removed later, see CH2a) a task is created, the dispatcher runs one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` finishes `ready` tasks after an interruption; the resident server runs rounds.
+- `kim do` creates a task, the dispatcher runs one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` finishes `ready` tasks after an interruption; the resident server runs rounds. (This was proven with `kim do`, which was removed after M5A; see CH2a.)
 - The ledger has projects, milestones, threads (`addThread`) and artifacts (`registerArtifact`, kind `report` or `evidence`), and `putProject`.
 
 What is missing to run a migrated task (verified by reading the contracts and the dispatcher):
@@ -104,7 +104,7 @@ Why it is on the path: the user talks to the assistant only in natural language.
 
 Choice between two ways (compared once):
 - Bridge: the legacy front desk keeps the chat and forwards to `kim` commands until KimBiseo has an entrance. It needs no KimBiseo code, but the legacy system must stay alive and healthy at cutover, which is the thing being retired; the language understanding stays in the old system and `kim` would see only structured commands.
-- Minimal entrance in KimBiseo (chosen): one entry command `kim "<text>"` on the CLI and one minimal web chat page (CH3), the built-in persona with the sites J1 and J2, and the judgment run applied by code. It is five small units; only CH3 needs the optional `http` transport and no unit needs a channel plugin, and it removes the dependency on the legacy front desk. The bridge remains an allowed stop-gap for the period before the units merge (for the first migrated tasks), but it is not a unit and is not counted.
+- Minimal entrance in KimBiseo (chosen): one entry command `kim "<text>"` on the CLI and one minimal web chat page (CH3), the built-in persona with the sites J1 and J2, and the judgment run applied by code. It is seven small units; only CH3 needs the optional `http` transport (CH3a) and no unit needs a channel plugin, and it removes the dependency on the legacy front desk. The bridge remains an allowed stop-gap for the period before the units merge (for the first migrated tasks), but it is not a unit and is not counted.
 
 CH1a. Judgment slot
 - Goal: the core can ask a judgment run for actions through one slot.
@@ -113,33 +113,43 @@ CH1a. Judgment slot
 
 CH1b. Persona and the sites J1 and J2
 - Goal: a model-backed plugin answers J1 (inbox entry) and J2 (task-thread entry) in the built-in persona.
-- Deliverables: `judgment-llm` (a run through a provider with the `judgment` profile and a read-only role), the built-in `kimbiseo` persona data (identity, common rules, prompts for J1 and J2), the validation of the returned actions, and the code default on failure (the entry stays `new` or in the thread). J1 produces a complete task: title, purpose, success definition, work detail and a project chosen from the existing project list (never guessed); when no project matches it asks one question in the thread instead of creating; before creating it looks for an open task with the same goal and routes the entry there. The input of J1 therefore carries the project list and the open task summaries.
-- Success definition: with the fake provider, a J1 reply that asks to create a task becomes a complete `create` action (all required fields, a project from the list) and a J2 reply becomes `answer` or `note`; a sentence with no matching project produces one question and no task; a sentence that restates an open task's goal produces a `route` to that task; an invalid reply falls back to the code default after two tries; the start context stays within the `judgment` `startBudget` (measured).
+- Deliverables: `judgment-llm` (a run through a provider with the `judgment` profile and a read-only role), the built-in `kimbiseo` persona data (identity, common rules, prompts for J1 and J2), the validation of the returned actions, and the code default on failure (the entry stays `new` or in the thread). J1 produces a complete task: title, purpose, success definition, work detail and a project chosen from the existing project list (never guessed); when no project matches it uses the `clarify` op (core 4.3): the inbox entry becomes `clarifying` with a one-line `reply` that the entrance shows, and nothing is created; before creating it looks for an open task with the same goal and routes the entry there. The input of J1 therefore carries the project list and the open task summaries.
+- Success definition: with the fake provider, a J1 reply that asks to create a task becomes a complete `create` action (all required fields, a project from the list) and a J2 reply becomes `answer` or `note`; a sentence with no matching project produces one `clarify` (the entry is `clarifying` with a reply) and no task, and the next entry of the same author is read by J1 together with it and can then create the task (both entries become `created`); a sentence that restates an open task's goal produces a `route` to that task; an invalid reply falls back to the code default after two tries; the start context stays within the `judgment` `startBudget` (measured).
 
 CH2a. The chat command: `kim chat`
 - Goal: the user types a sentence, or opens a conversation, and each sentence enters the ledger as an event.
-- Deliverables: `kim chat` with no text, the interactive console loop in the same terminal (stdin and stdout, plain text, ends on end of input or Ctrl-C) that shows replies, open questions and their answers in place (each typed line is one entry); and the one-shot `kim chat "<text>" [--task <id>]` (writes the entry, prints the result or acknowledgement, exits) with the bare `kim "<text>" [--task <id>]` as shorthand. Both forms are first-class: in help and in the README (there is no `--direct` shortcut: the user CLI creates tasks only through judgment). `kim chat` is pure CLI: it never opens a window, a browser or a web page and never starts a GUI or a server (the web chat page is CH3, served by the server). `kim do` is removed (unit `ci/cli-remove-do`) and no hidden development command takes its place; scripts, tests and automation create tasks through the SDK or `ledger.create`. The code lands in this unit, not in a separate one. For both forms: an entry without a task becomes an `inbox` row, an entry with `--task` (or a reply to the last shown task) becomes a `thread` entry by `user`; replies and the results of applied actions are printed; `--json`.
+- Deliverables: `kim chat` with no text, the interactive console loop in the same terminal (stdin and stdout, plain text, ends on end of input or Ctrl-C) that shows replies, open questions and their answers in place (each typed line is one entry; a typed answer to an open question is a structured V14 answer chosen by question number, not a judgment interpretation, so CH2a needs no judgment plugin); and the one-shot `kim chat "<text>" [--task <id>]` (writes the entry, prints the result or acknowledgement, exits) with the bare `kim "<text>" [--task <id>]` as shorthand (a single word that is a command name runs the command; use `kim chat` to send it as text). Both forms are first-class: in help and in the README (there is no `--direct` shortcut: the user CLI creates tasks only through judgment). `kim chat` is pure CLI: it never opens a window, a browser or a web page and never starts a GUI or a server (the web chat page is CH3, served by the server). `kim do` is removed (unit `ci/cli-remove-do`) and no hidden development command takes its place; scripts, tests and automation create tasks through the SDK or `ledger.create`. The code lands in this unit, not in a separate one. For both forms: an entry without a task becomes an `inbox` row, an entry with `--task` (or a reply to the last shown task) becomes a `thread` entry by `user`; replies and the results of applied actions are printed; `--json`.
 - Success definition: `kim chat` with no text shows a new reply and a new open question without a restart, and an answer typed there is recorded as one V14 answer; `kim chat "x"` and `kim "x"` write the same entry; both appear in `kim --help`; both entry kinds are written once (a repeated command id writes nothing); the entry appears in `kim show` and `kim trace`; with no judgment plugin installed the entry stays `new` and the command says so; `kim chat` starts no window, browser or server (checked by a test that counts spawned processes); `kim do` is not a command (`kim do x` fails as an unknown command).
 
-CH2b. Judgment batch for J1 and J2
+CH2b-1. Complete `create` and `clarify` in the ledger
+- Goal: the ledger refuses an incomplete task and supports the one-question path, before anything calls it.
+- Deliverables: in `ledger.applyJudgment` only (core 4.3): the code-side validation of the `create` action (the required fields, an existing project, `userWords` filled from the inbox entry, the duplicate check), the `clarify` op (inbox status `clarifying` and its `reply`), the inbox read rule for a follow-up entry, and the refusal reasons. It changes a shared contract, so it merges first among the CH units after CH1a.
+- Success definition: a `create` action that lacks `purpose`, `successDefinition`, `detail`, `title` or `project`, or names an unknown project, or repeats an open task of the same project, is refused with the reason and writes nothing; `userWords` equals the entry text byte for byte; `clarify` sets `clarifying` and the reply and creates nothing; a follow-up entry plus its `clarifying` entry can create one task and both end `created`. Tests call `applyJudgment` directly.
+
+CH2b-2. Judgment batch for J1 and J2
 - Goal: a user entry is interpreted by the judgment run and the result is applied by code.
-- Deliverables: the code-side validation of the `create` action in `ledger.applyJudgment` (core 4.3): the required fields, an existing project, `userWords` filled from the inbox entry, and the duplicate check; in the dispatcher, the judgment batch for the sites J1 and J2 only: wake on a `new` inbox entry or a user thread entry, minimum interval and daily cap, call of the `judgment` slot, application of the returned actions through `ledger.applyJudgment`, and the health signal `ledger.inbox_age`.
-- Success definition: a `create` action that lacks `purpose`, `successDefinition`, `detail`, `title` or `project`, or names an unknown project, or repeats an open task of the same project, is refused with the reason and writes nothing; `userWords` equals the typed sentence byte for byte; with a scripted plugin, "do X" typed as `kim chat "do X"` creates one complete task and "yes, go ahead" on a task with an open question answers it (V14); the cap stops a flood and leaves the entries `new`; a plugin failure leaves the entries unchanged and `ledger.inbox_age` turns yellow, then red.
+- Deliverables: in the dispatcher, the judgment batch for the sites J1 and J2 only: wake on a `new` inbox entry or a user thread entry, minimum interval and daily cap, call of the `judgment` slot, application of the returned actions through `ledger.applyJudgment`, and the health signal `ledger.inbox_age`.
+- Success definition: with a scripted plugin, "do X" typed as `kim chat "do X"` creates one complete task and "yes, go ahead" on a task with an open question answers it (V14); the cap stops a flood and leaves the entries `new`; a plugin failure leaves the entries unchanged and `ledger.inbox_age` turns yellow, then red.
+
+CH3a. The `http` transport
+- Goal: the server can serve module contracts over HTTP, which no plugin does yet (only `inproc`, `socket` and `stdio` exist).
+- Deliverables: the `transport-http` plugin (core 4.1: `/api/<module>/v<major>/<op>`), turned on only by the placement file; it binds only to `127.0.0.1` or to the one private-network address set in the settings (a wildcard address such as `0.0.0.0` is refused at start); access by a bearer token read by reference from the environment (never a value in a file); the transport contract test bundle.
+- Success definition: the transport passes the bundle; a request without the token or from an address that is not bound is refused; a start with a wildcard bind address is refused; with the transport off nothing listens.
 
 CH3. Minimal web chat page
 - Goal: the user can chat with KimBiseo from a phone browser, not only from the command line.
-- Deliverables: one page served by the server over the optional `http` transport and bound only to `127.0.0.1` or to the one private-network address set in the settings (a wildcard address such as `0.0.0.0` is refused at start); access by a bearer token read by reference from the environment (never a value in a file); the page posts a sentence into the same `inbox` or `thread` path as CH2a (the same contract call as `kim chat`, no web-only function), shows the replies and the results of applied actions, lists open questions with answer buttons that send V14 answers, and shows a task list by state. It works at phone width without horizontal scroll, with no external script or font.
-- Success definition: a sentence typed on the page and the same sentence typed with `kim "<text>"` create the same entry; an answer button writes one V14 answer and a second press writes nothing; a request without the token or from an address that is not bound is refused; a start with a wildcard bind address is refused; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
-- After CH2a (it uses the same entrance) and the `http` transport of M0; the full web front end of M8 later reuses this page as its chat screen.
+- Deliverables: one page served by the server through CH3a; the page posts a sentence into the same `inbox` or `thread` path as CH2a (the same contract call as `kim chat`, no web-only function), shows the replies and the results of applied actions, lists open questions with answer buttons that send V14 answers, and shows a task list by state. It works at phone width without horizontal scroll, with no external script or font.
+- Success definition: a sentence typed on the page and the same sentence typed with `kim "<text>"` create the same entry; an answer button writes one V14 answer and a second press writes nothing; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
+- After CH2a (it uses the same entrance) and CH3a (the `http` transport); the full web front end of M8 later reuses this page as its chat screen.
 
-MG5. Cutover (after U1b, CH2b, CH3)
+MG5. Cutover (after U1b, CH2b-2, CH3)
 - Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
 - Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes, `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
-- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped.
+- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b-2) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped.
 - Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the gate above passes in a walk with a scripted plugin and once with the real provider; every step of the checklist is recorded.
 - Open questions for the checklist, each decided and recorded there: (1) if the legacy system also grants machine and editor leases, those grants stop at cutover; until the resources milestone (M7) and the resource spec work (RS) are done, leases are handled by hand or kept in the legacy system for that function only. (2) The legacy system has a per-session message box (push to resident sessions, read and acknowledge with evidence) that KimBiseo does not have; decide to keep it on the legacy system or to rely on thread entries, questions, waits and the run context of MG3.
 
-After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and ten more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, CH3, MG5) for the full cutover: fourteen in all. They run in three lanes that do not depend on each other until MG5: migration (MG1 to MG4), observation (D0a, U1a, U1b) and chat (CH1a to CH3). U1c (sessions and server events) is not needed for the cutover and comes after it.
+After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and twelve more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, MG5) for the full cutover: sixteen in all. They run in three lanes that do not depend on each other until MG5: migration (MG1 to MG4), observation (D0a, U1a, U1b) and chat (CH1a to CH3). U1c (sessions and server events) is not needed for the cutover and comes after it.
 
 U1c. Session and server events (after cutover)
 - Goal: run idleness and server load are recorded.
@@ -165,7 +175,7 @@ Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
-| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, CH3, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
+| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, CH3a, CH3, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
 | CW1 (`kim wait`), TS1 (schema tests) | moves after cutover | follow-ups; scripts can poll `kim show --json` meanwhile |
 | U1d (trace input check signal) | moves after cutover | a run-time check of what U1a defined; the record path stays fail-open |
@@ -211,9 +221,9 @@ Stubbed in the slice:
 - Authentication and safety devices: while open question Q2 is undecided, use the subscription login and the user's default hooks as they are, and do not use `--bare`.
 
 Success definition:
-- On Windows, a task seeded through the ledger and `kim run` create one task, runs one run with the `provider-claude` that the registry selected by capability, and the task becomes `done` through V6. The result summary and usage are left on the run and the task.
+- On Windows, `kim do "<short task>"` creates one task, runs one run with the `provider-claude` that the registry selected by capability, and the task becomes `done` through V6. The result summary and usage are left on the run and the task.
 - `kim trace --task <id>` shows the chain V1 → candidate selection → run start (V4) → run end → V6 on one screen.
-- If the `kim` process is killed during a run and `kim run` is started, it either reattaches to the live wrapper and waits, or applies the result from `exit.json`. If the wrapper also died, it runs once more as `lost` → V10. In every case the result is applied only once, and `kim run` drains the remaining `ready` tasks first.
+- If the `kim` process is killed during a run and `kim run` is started, it either reattaches to the live wrapper and waits, or applies the result from `exit.json`. If the wrapper also died, it runs once more as `lost` → V10. In every case the result is applied only once, and `kim run` and `kim do` drain the remaining `ready` tasks first. (proven with `kim do`, since removed; see CH2a)
 - Sending the same commandId twice writes nothing the second time.
 - With a fake CLI the same path passes in CI (CI does not call the real Claude). No console window opens during a run.
 - Core sources contain zero provider id literals, zero static plugin imports and zero imports of another module's internals. The public gate is green.
@@ -318,7 +328,7 @@ Success definition:
 - The acceptance scenarios for the run and session-lifetime category pass.
 - A git worktree is created for each run and `RunSpec.cwd` is that folder. After the run, `classify` shows leftover worktrees as `orphan` and does not delete them. A profile with `instructions=none` does not carry project instructions (measured).
 - The first-turn input per profile is at or below its `startBudget` (measured per provider). A provider that declares it cannot change a context item drops out of the candidates of profiles that require that item.
-- Hands-on use right after M2: the user handles 5 real small tasks (seeded through the ledger JSON input) with `kim run`.
+- Hands-on use right after M2: the user handles 5 real small tasks with `kim do` (proven with `kim do`, since removed; see CH2a).
 
 Depends on: M0. Parallel: M1, M3.
 
@@ -353,7 +363,7 @@ Goal:
 Deliverables:
 - `dispatcher`: run transitions, rounds, the judgment-batch skeleton, periodic jobs (`schedules`)
 - `apps/server`: the module host (not a web server). It owns Storage, one local socket is the only write entrance, reattaches runs at start, outputs metrics, and is supervised by a hidden scheduled task
-- CLI async contract (core 4.1): `kim show` and `kim status`, `kim events --follow [--task] [--after] [--json]` (resumable event stream over the local socket, SSE over `http`), and `--json` output on every command
+- CLI async contract (core 4.1): asynchronous `kim do` that prints the task id at once, `kim do --wait` (blocks until `done`, `held` or a question; non-zero exit unless `done`; proven, then removed after M5A; `kim wait` in CW1 replaces the wait), `kim show` and `kim status`, `kim events --follow [--task] [--after] [--json]` (resumable event stream over the local socket, SSE over `http`), and `--json` output on every command
 - `apps/cli`: the default entrance to everything (tasks, answering questions, hold, close, trace, health, backup). A local retry queue while the server is down
 - Real use of the `socket` transport plugin (`kim` ↔ host, two hosts) and the switch from the M0 TCP loopback to named pipes (Windows) and Unix sockets (core 4.13); saga steps S1 to S8 and the coordinator (core 4.14); the health signal `saga.inconsistency_age`; the `dispatcher` as a thin policy that only composes contracts
 - Dispatcher decision events (candidates, selection, skip reasons), `kim trace --task|--run`
@@ -365,7 +375,7 @@ Deliverables:
 - Five context signals (`context.*`, core 4.9)
 
 Success definition:
-- With a fake provider, V1→V4→V5→V14→done runs with `kim` commands alone (HTTP off). a task seeded through the ledger is run by the server, and `kim events --follow --after <seq>` resumes the stream without gaps or duplicates.
+- With a fake provider, V1→V4→V5→V14→done runs with `kim` commands alone (HTTP off). `kim do` returns the task id at once, `--wait` exits non-zero unless `done` (proven, since removed; see CW1), and `kim events --follow --after <seq>` resumes the stream without gaps or duplicates.
 - Running a round twice on the same input writes nothing the second time.
 - Round p95 ≤ 2 seconds (with 5,000 tasks loaded).
 - After a fault injection, the next round continues by itself.
@@ -719,10 +729,10 @@ Units CH1a to CH3 of the migration path already deliver the minimum of 6.1 (the 
 
 | Unit | Deliverables | Success items it proves |
 |---|---|---|
-| 6.1 Persona and judgment slot | the built-in persona, `persona.json`, pack site-prompt overrides, the `judgment` slot and `judgment-llm`, pack roles | J1 to J3 without packs; the name and tone in `persona.json` appear in the prompt; later pack wins with `server.config.shadowed`; start context ≤ `startBudget` |
-| 6.2 Wait engine | the full wait engine, judgment batches, the daily cap | wait release and escalation follow core 5.2 in tests |
+| 6.1 Persona and judgment slot (the rest) | `persona.json`, pack site-prompt overrides, pack roles (the `judgment` slot, `judgment-llm` and the built-in persona with J1 and J2 are owned by CH1a and CH1b) | J1 to J3 without packs; the name and tone in `persona.json` appear in the prompt; later pack wins with `server.config.shadowed`; start context ≤ `startBudget` |
+| 6.2 Wait engine | the full wait engine and the J3 judgment batch (the J1 and J2 batch and its daily cap are owned by CH2b-2) | wait release and escalation follow core 5.2 in tests |
 | 6.3 Channels and notification | the `Channel` interface, `notify`, the `channel` slot, `channel-webhook`, `channel-telegram`, the per-task `--notify` choice, the `secrets` slot with `secrets-env`, the adapter secret resolver | notification scenarios; disallowed senders discarded |
-| 6.4 Chat entrance and follow-ups | `kim chat`, channel entries as events, V14 button answers, `onDone` / `onResult`, binding a role to a channel, the supervisor judgment run, `ledger.inbox_age` | replies enter the task thread; one follow-up task per completion; human question and answer scenarios |
+| 6.4 Chat entrance and follow-ups (the rest) | channel entries as events, `onDone` / `onResult`, binding a role to a channel, the supervisor judgment run (`kim chat`, the V14 answers on the page and `ledger.inbox_age` are owned by CH2a, CH2b-2 and CH3) | replies enter the task thread; one follow-up task per completion; human question and answer scenarios |
 | 6.5 Packs | the full `secretary`, `supervisor`, `reports`, `roadmap`, `instruction-care`, `knowledge-harvest`, `usage-collectors`, `secretary-kit` | empty settings folder + `kim pack add secretary-kit` + values file works |
 
 After 6.5, and outside any unit's merge, the operation items are checked unchanged: 7 days of all work running to the end in KimBiseo, 7 days of zero double executions, zero cases of `tracker.sync_lag` red for more than an hour, the `escalateAfter` measurement and adjustment, ≥ 90% of non-`judgment` waits released by code, and assistant LLM turns ≤ 300 per day.

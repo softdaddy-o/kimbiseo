@@ -110,7 +110,7 @@ One entry for the user, a few commands around it. There is no shortcut that crea
 ```sh
 npm ci
 npm run build
-# tasks enter the ledger through the contract (SDK or import), then:
+# a task enters the ledger through the contract (the SDK, or `kim import` once it lands), then:
 node apps/cli/dist/bin.js run
 node apps/cli/dist/bin.js show <id>
 node apps/cli/dist/bin.js trace --task <id>
