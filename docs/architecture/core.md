@@ -26,7 +26,7 @@ This document is the canonical design of the KimBiseo core: modules, interfaces,
 
 | Item | Content |
 |---|---|
-| Goal | Build a public core made of packages that do not know one another (ledger, dispatcher, sessions, resources, tokens). A user environment attaches through private adapters and tracker links. An existing ledger is never migrated. |
+| Goal | Build a public core made of packages that do not know one another (ledger, dispatcher, sessions, resources, tokens). A user environment attaches through private adapters and tracker links. An existing ledger is not synchronized or reverse-mapped; a retiring legacy ledger enters through a one-way import (roadmap, MG). |
 | Scope | Public repository layout, monorepo comparison, module boundaries, Storage and Provider interfaces, schemas and transition tables, dependency packages, reuse candidates, fast track, coexistence, token goals, roadmap and risks. |
 | Impact | KimBiseo executes only the work sent to it. An older system, if present, keeps running and is linked through a tracker plugin. Each system keeps its own screen. |
 | Risk | PGlite is Alpha (0.6.1) and has no data-directory lock. Running two systems in parallel costs effort. Public-repository information leaks are possible. Some providers (Gemini among the defaults) do not guarantee structured output. Subscription authentication limits how far the starting context can shrink. Mitigations are in section 13. |

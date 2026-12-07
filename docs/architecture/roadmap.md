@@ -12,23 +12,89 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M3 Tokens | done |
 | M4 Dispatcher, server, CLI and packs | done |
 | M5 part A (build) | done |
-| M4G Follow-through gates | planned |
-| M5 part B (switchover and observation) | by unit: B1 is on a branch awaiting review; B2a to B4b planned |
-| M5C HTTP API provider | planned |
-| M5R Report storage interface | planned |
-| M5X Import and export | planned |
+| MG Migration critical path (first migrated task, bulk import, cutover) | planned, first priority |
+| M4G Follow-through gates | G1 is built on a branch awaiting review; G2 planned |
+| M5 part B (switchover and observation) | B1 is on a branch under review; B2a to B4b planned, after cutover |
+| RS Resource spec gaps | planned (design only), after cutover |
+| M5C HTTP API provider | planned, after cutover |
+| M5R Report storage interface | planned, after cutover |
+| M5X Import and export plugins | planned, after cutover |
 | M6 to M10 | planned |
 
 ## Overview
 
-- There are ten milestones, M0 to M9, plus the hardening milestone M10 and four side milestones: M4G (follow-through gates), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export).
+- There are eleven milestones (M0 to M10) and six side milestones: MG (the migration critical path), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
-- There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel.
+- There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
 - Packs ([packs.md](packs.md)): the pack format and `kim pack` come in M4. Assistant-style functions move as packs in the milestone in which the function arrives (M5 to M9).
-- The ledger is never migrated. Work enters through tracker links (core NOD 10). There is no move tool, freeze, tombstone, reverse mapping, delegated number issuing or merged screen.
+- Work enters through tracker links (core NOD 10) or, for a retiring legacy ledger, through a one-way import (MG). There is no live sync with the legacy ledger, no reverse mapping and no merged screen.
 - The first slice, built right after the repository exists, is the thinnest end-to-end path: CLI input → a task → one short run through one provider plugin → result recording, completion and tracing. It brings forward parts of M0 to M4, and the rest is stubbed.
 - Open questions Q2 and Q3 (core, "Decisions and open questions") are not decided by this roadmap.
+
+## Critical path: the first migrated task
+
+Goal:
+- The legacy ledger is being retired. The shortest path is: one real task from it (fields, thread history, state, result and report files) is imported and keeps progressing in KimBiseo; then every task is imported and checked; then the legacy ledger is frozen and stopped. Everything not needed for that path moves after cutover.
+
+What works end to end today (verified on `main`):
+- `kim do` creates a task, the dispatcher runs one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` finishes `ready` tasks after an interruption; the resident server runs rounds.
+- The ledger has projects, milestones, threads (`addThread`) and artifacts (`registerArtifact`, kind `report` or `evidence`), and `putProject`.
+
+What is missing to run a migrated task (verified by reading the contracts and the dispatcher):
+- No import path. `create` stamps the creation time itself and starts only in `backlog` or `ready`; `addThread` stamps the entry time itself, so a thread cannot keep its original timestamps, authors or order. A finished or held task cannot be created as such.
+- No idempotent source key: importing the same task twice would create two tasks.
+- A run's prompt is `body.prompt` or the title only (dispatcher), so a worker would not see the thread history or the report files of a migrated task.
+- No batch import, no verification report and no cutover procedure.
+
+Units on the path, in order (each one deliverable, one boundary, one independent review; merged after the local gate before the next starts):
+
+MG1. Ledger import command
+- Goal: the ledger can store one task exactly as it was in another system.
+- Deliverables: `ledger.importTask` (contract and handler): task fields, state, creation and update times, thread entries with their original times, roles as `by` and order, artifacts (kind `report` or `evidence`, with path and hash), and a source key (`source`, `sourceId`) that makes the command idempotent. A re-run appends only thread entries and artifacts it has not seen, and moves state only forward in time. One `import` event per task.
+- Success definition: a golden test imports a task with 12 thread entries, a `done` state and two report artifacts and reads back the same entries in the same order with the same timestamps; importing it twice changes nothing; a re-run with 2 new entries appends exactly those 2; an invalid state or a missing project is refused and writes nothing.
+- On the path because: without it history cannot be preserved (hard requirement).
+
+MG2. Portable task file and `kim import`
+- Goal: a task described in one versioned file can be imported with one command.
+- Deliverables: a versioned `portable-task` schema (zod, in `contracts`) with the fields of MG1; `kim import task <file> [--dry-run]` and `kim import dir <folder>` for a folder of such files; copying report files into `<home>/reports/<task>/` with hashes; a dry-run that prints counts and unmapped fields and writes nothing. The legacy side is a private adapter outside this repository that writes these files; only the schema and the importer are public.
+- Success definition: a sample file imports into a temporary home and `kim show` lists the thread and the report artifacts; a file with an unknown schema version, a path outside the file's folder or a missing field is refused with the file and field named; the dry run writes nothing.
+- On the path because: it is the entrance the private adapter feeds.
+
+MG3. Run context for a migrated task
+- Goal: a worker that continues an imported task sees what was said and which reports exist.
+- Deliverables: in the dispatcher, a bounded context block added to the run prompt: the last N thread entries (default 20, newest last, roles and times), the artifact list with paths, and the task body; the size is capped and the cap is recorded in the `sessions.run.context` event.
+- Success definition: with a fake provider, the prompt of a migrated `ready` task contains the thread tail and the report paths; a task with no thread gets the same prompt as before; the block stays within the profile `startBudget` (measured).
+- On the path because: without it a migrated open task restarts with no memory.
+
+First migrated task (an operation, not a review unit): import one real open task from the private adapter's file into the real home, run `kim run`, and confirm that a worker run starts with the context, the result is recorded as a thread entry and an artifact, and the thread keeps its original history. Success: the task reaches `done` or a question in KimBiseo with its history intact.
+
+MG4. Bulk import and verification
+- Goal: every legacy task and report is imported and the result is checked.
+- Deliverables: `kim import dir` over the whole export (resumable, idempotent), `kim import verify <folder>` comparing counts, per-task thread length, report hashes and states against the files, and a spot-check list (a random sample with the file and task ids).
+- Success definition: on a fixture of 200 tasks, `verify` reports zero differences after the import and names the differing task when one thread entry is removed; a second import changes nothing; an interrupted import resumes without duplicates.
+
+MG5. Cutover
+- Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
+- Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes, `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
+- Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; every step of the checklist is recorded.
+- Open question for the checklist: if the legacy system also grants machine and editor leases, those grants stop at cutover. Until the resources milestone (M7) and the resource spec work (RS) are done, leases are handled by hand or kept in the legacy system for that function only. The decision is recorded in the checklist.
+
+After MG5 the legacy ledger is stopped. The path needs three review units (MG1 to MG3) before the first migrated task runs, and two more (MG4, MG5) for the full cutover.
+
+Which units stay on the path and which move:
+
+| Unit | Position | Why |
+|---|---|---|
+| MG1, MG2, MG3, MG4, MG5 | on the path | each is needed to import with history, run, verify or switch |
+| M4G G1 (size check) | stays, already built | it keeps the units above small; merge when reviewed |
+| M4G G2 (follow-through) | moves after cutover | the migration is run by hand and watched |
+| M5 part B (B1 to B4b) | moves after cutover | the tracker hand-over, hooks and policy gates are not needed to run an imported task; B1 stays under review and merges when it passes |
+| RS (resource spec gaps) | moves after cutover | design only; no gap blocks running the first migrated task (migrated tasks use no resources); the lease question above is the one open point |
+| M5C (HTTP API provider) | moves after cutover | a CLI provider already runs tasks |
+| M5R (report storage) | moves after cutover | migrated reports are files with `artifacts` rows (kind `report`); the storage interface later wraps the same rows |
+| M5X (import and export plugins) | moves after cutover | the generic plugin contracts come after the one-way importer has been proven; the legacy reader stays a private adapter |
+| M6 to M10 | after cutover, in the order of their dependencies | unchanged |
 
 ## 0. First slice
 
@@ -246,8 +312,8 @@ G1. Milestone size check
 
 G2. Worker-done follow-through
 - Goal: when a task or worker ends, the next unit starts or a wait reason is on record.
-- Deliverables: in the dispatcher, a step after run end (the V6, V10 and V15 paths) that either creates the next ready unit of the roadmap or writes a `wait` with a reason; a periodic job `roadmap.idle_check` that reports any project with nothing running, nothing ready and no recorded reason; the health signal `roadmap.idle_age`.
-- Success definition: fault-injection tests (a run ends, the process stops before the follow-up is written, the next round writes it once); a roadmap with no running unit and no reason turns the signal yellow, then red after the configured age; recording a reason returns it to green.
+- Deliverables: in the dispatcher, a step on the transitions that can leave a roadmap idle: V6 (a run ends `done`) starts the next ready unit of the roadmap, and V11 (failure cap or `policy`, a judgment wait) and V15 (`hold`) record a wait reason when no other unit is running. V7 and V10 are not triggers: the same task goes back to `ready` and nothing is idle. The step also covers a periodic job and signal: `roadmap.idle_check` reports any project with nothing running, nothing ready and no recorded reason; the health signal `roadmap.idle_age`.
+- Success definition: fault-injection tests (a run ends with V6, V11 or V15, the process stops before the follow-up is written, the next round writes it once); a roadmap with no running unit and no reason turns the signal yellow, then red after the configured age; recording a reason returns it to green.
 
 Depends on: M4. Parallel: M5 part B.
 
@@ -297,7 +363,7 @@ Success definition:
 - The tests for the filter on the other ledger's side (it excludes linked issues from its assignment paths) pass.
 - A merge command without a review `approve` is blocked by the policy plugin and a `policy` event is left. An `ask` decision during a run ends that run as one V9 question, and after the answer the next run passes the same command. If the policy plugin is turned off or raises an error, only built-in irreversible patterns are blocked.
 
-Review and integration units of part B. Each unit is about half a day of work, is reviewed and merged on its own, in this order, and is deployed (merged to `main` with green CI) before the next one starts. The success items above are split among them; the operation items are checked after B4b.
+Review and integration units of part B. Each unit is about half a day of work, is reviewed and merged on its own, in this order. The next unit starts after the local gate (build, tests, public gate) passes; failures of the hosted CI after a push are collected and fixed in batches. The success items above are split among them; the operation items are checked after B4b.
 
 B1. Assignment entrance
 - Goal: a user can hand a linked issue to KimBiseo and hand it back by command, and the hand-over survives an interruption.
@@ -312,12 +378,12 @@ B2a. Hook daemon core
 B2b. Hook client and provider hooks
 - Goal: a running provider session sends its hooks to the daemon through a thin client, with no new Node process per hook.
 - Deliverables: `@kimbiseo/hook-client`, the `hooks` capability of one provider plugin (default `provider-claude`) and the settings it writes, injection of `guards` at command assembly.
-- Success definition: no new Node process starts per hook (measured); a run found in violation after the server returns ends as `policy` and goes to V11; zero runs are left stopped.
+- Success definition: no new Node process starts per hook (measured); with the server off the client falls back to the cache or to the built-in patterns only (the policy engine comes in B3a); zero runs are left stopped.
 
 B3a. Policy call sites
 - Goal: the policy engine decides at the two places where an agent acts.
 - Deliverables: `policy` call sites in `hookd` and in `sessions` (the `command` action), the `ask` path as one V9 question, the fallback to built-in patterns when the policy plugin is off or fails.
-- Success definition: an `ask` decision during a run ends that run as one V9 question and, after the answer, the next run passes the same command; a failing plugin blocks only built-in irreversible patterns.
+- Success definition: an `ask` decision during a run ends that run as one V9 question and, after the answer, the next run passes the same command; a failing plugin blocks only built-in irreversible patterns; a run found in violation after the server returns ends as `policy` and goes to V11, and zero runs are left stopped.
 
 B3b. Review gate
 - Goal: a merge needs a review `approve`.
@@ -363,50 +429,85 @@ Depends on: M2, M3. Parallel: M5 part B, M7, M8.
 ### M5R. Report storage interface
 
 Goal:
-- Reports and results are kept behind one storage contract, so a local Markdown folder, an Obsidian vault or another store can hold them. Tasks refer to a stored report by URI and do not embed it.
+- Reports and results are kept behind one storage contract, so a local Markdown folder, an Obsidian vault or another store can hold them. A task refers to a stored report only through its `artifacts` row (kind `report`, `path` = `report:<store>/<id>`); the `artifacts` collection stays the only place that links a task to a report. After cutover.
 
 Review and integration units:
 
-R1. Contract and local Markdown plugin
-- Goal: write, read and link a report through a plugin chosen in the registry.
-- Deliverables: the `reportstore` slot and its manifest zod, the contract (write, read, list, link, delete by tombstone; versioned metadata: task id, created, tags, content hash), the URI form `report:<store>/<id>`, the contract test bundle, `reportstore-markdown` (a folder of Markdown files with a front-matter block; atomic writes), `kim report write|show|list|link`, and the task field `reports` that holds URIs only.
-- Success definition: the contract bundle passes for the Markdown plugin and a memory fake; writing the same report twice with the same key creates one version; a task shows its report URIs and `kim report show` resolves them; no report body is stored in the ledger (test).
+R1a. Report store contract
+- Goal: one contract that every report store implements.
+- Deliverables: the `reportstore` slot and its manifest zod; the contract (write, read, list, link, delete by tombstone; versioned metadata: task id, created, tags, content hash); the URI form `report:<store>/<id>`; the contract test bundle; a memory fake.
+- Success definition: the bundle passes for the memory fake; writing the same report twice with the same key creates one version; the contract has no task field (the link is an `artifacts` row).
+
+R1b. Local Markdown plugin and commands
+- Goal: reports are written and read as Markdown files.
+- Deliverables: `reportstore-markdown` (a folder of Markdown files with a front-matter block, atomic writes) and `kim report write|show|list`; `kim report link` registers an `artifacts` row of kind `report`; the files that MG2 copied under `<home>/reports/` are readable through the store.
+- Success definition: the bundle passes for the plugin; `kim report show` resolves a task's report artifacts; no report body is stored in the ledger (test).
 
 R2. Obsidian plugin
 - Goal: the same contract over an Obsidian vault.
 - Deliverables: `reportstore-obsidian` with two modes, a plain vault folder (files and links) and the local REST API of the app (address and key by reference); notes carry the same metadata as front matter; links are wiki links.
 - Success definition: the same contract bundle passes in both modes (the REST mode against a fake server); the key never appears in an event or a file; if the app is not running, the folder mode still works.
 
-Depends on: M0 (registry) and M1 (the task field). Parallel: M5 part B.
+Depends on: M0 (registry), M1 (`artifacts`). Starts after MG5.
 
-### M5X. Import and export
+### M5X. Import and export plugins
 
 Goal:
-- Moving work between systems is one generic interface with plugins on both ends: a plugin can read tasks and reports from a source and write them into KimBiseo (import), or write KimBiseo data out (export). Retiring an older assistant system is one use of it. Private mapping settings stay outside the repository.
+- After the one-way importer of MG has proven itself, moving work between systems becomes one generic interface with plugins on both ends: a plugin can read tasks and reports from a source and write them into KimBiseo (import), or write KimBiseo data out (export). Concrete legacy readers stay private adapters; only generic file-based plugins are public. Starts after MG5.
 
 Review and integration units:
 
-X1. Contracts, dry run and a reference plugin
-- Goal: an import or export can be planned, previewed and repeated safely.
-- Deliverables: the `importer` and `exporter` slots and contracts (list, read, map, write, dry-run report, idempotent re-run, id mapping table `idmap` keyed by source and source id), the dry-run report (counts per kind, unmapped fields, conflicts), `kim import|export --plugin <id> [--dry-run]`, and `portable-json`, a reference plugin that exports tasks and events to JSON and Markdown and imports them back.
-- Success definition: a round trip (export, then import into an empty ledger) gives the same tasks, states and links; importing twice writes nothing the second time; the dry run writes nothing and lists every unmapped field.
+E1a. Import and export contracts
+- Goal: the two contracts and their report types are fixed.
+- Deliverables: the `importer` and `exporter` slots and manifests; the contracts (list, read, map, write, dry-run report, idempotent re-run, id mapping table keyed by source and source id), built on `ledger.importTask` and the `portable-task` schema of MG1 and MG2; the contract test bundle and a memory fake.
+- Success definition: the bundle passes for the fake; the dry-run report lists counts per kind, unmapped fields and conflicts; a second run writes nothing.
 
-X2. Task importer for an older ledger
-- Goal: tasks, states, history and links of an older SQLite task ledger enter KimBiseo.
-- Deliverables: `importer-ledger-sqlite` (read-only access to the source; mapping of states, history and links through a mapping file given by the user, not in the repository; a sample mapping with generic names) and the id mapping table.
-- Success definition: on a fixture ledger, counts match the dry-run report; every task has one `import` event with its source id; state and history are preserved; a re-run adds only new source rows.
+E1b. Portable JSON plugin
+- Goal: KimBiseo's own data can be exported and imported back (backup and portability).
+- Deliverables: `portable-json`, an exporter and importer of tasks, threads, artifacts and events as JSON plus Markdown reports; `kim export --plugin <id>` and `kim import --plugin <id> [--dry-run]`.
+- Success definition: a round trip (export, then import into an empty ledger) gives the same tasks, states, threads and artifacts; the dry run writes nothing.
 
-X3. Report importer
-- Goal: report files and evidence folders enter the report store and are linked to their tasks.
-- Deliverables: `importer-report-folder` (Markdown results and evidence folders; the task link is read from the file or from the id mapping table), writing through the `reportstore` contract.
-- Success definition: every report is stored once and linked by URI to the task its source row names; reports without a task are listed in the dry run; a re-run creates no second copy.
+Depends on: MG1 and MG2 (E1a), E1a (E1b). Parallel: R1a, R1b.
 
-X4. Cutover
-- Goal: switch from the older system to KimBiseo with a record and a read-only freeze of the old one.
-- Deliverables: a cutover checklist document (final dry run, final import, count comparison, freeze, rollback), a `kim import verify` command that compares counts and hashes against the id mapping table, and a freeze step that asks the source plugin to switch the source to read-only.
-- Success definition: on fixtures, `verify` reports zero differences after the final import; after the freeze, a write to the source is refused; the checklist is walked once on a copy and every step is recorded.
+### RS. Resource spec gaps (design only)
 
-Depends on: X1 after M1 and M0; X2 after X1; X3 after X1 and R1; X4 after X2 and X3. Parallel: M5 part B.
+Goal:
+- Close the gaps between the resource design (core 4.6, core-schema 5.5, `resource.ts`, `grant.ts`) and what a busy day of field use needed. The cases and requirements are in [resource-cases.md](resource-cases.md) (14 cases, requirements R1 to R25, and a gap table). The deliverable of each unit is a design document, plus the changes to schemas and the transition table that the design needs. No code. After cutover; no gap blocks running the first migrated task.
+
+Each unit answers the design questions below. A question is closed when the document states the decision, the schema or table change and a test case that would prove it.
+
+RS1. Request life cycle and queue
+- Q1. Amend and re-queue: which request fields may change in place (scope, reference, need list) while keeping id and queue position; what the immediate reply carries (wait reason, rank, next re-evaluation time). Success: the transition table has `amend` and `requeue` rows with guards; no cancel-and-resend is needed for a scope change.
+- Q2. Head-of-line policy: `waitingAhead` refuses with `queue` (`grant.ts`, core-schema 5.5), so a held head blocks everything behind it. Decide the order policy (skip unrunnable, per-resource order, aging) and which hold reasons may block followers. Success: a table of hold reasons marked blocking or non-blocking; a test case where an unrunnable head does not delay a runnable request on a different resource.
+- Q3. Single owner of request state: the resource module alone owns request identity and life cycle, admission never depends on another store, a mirror is derived and never a gate; a waiter subscribes to its own request and is notified at close, abort and expiry. Success: the doc names every consumer of request state and states that none is a gate.
+- Q4. Typed vocabulary: a request declares only resources and modes; the reply lists the resources and conflicts that apply; guidance on resource granularity (`exclusiveWith`) and a default service-resource template. Success: free text never enters a decision.
+- Q5. Preconditions: fixable preconditions (a workspace revision behind head) move into a prepare step inside the lease; requests may carry a moving reference (`head`); on a failed check the options are sync inside the lease or pin to the current revision. Success: the transition table shows the prepare step and the two options.
+
+RS2. Admission and capacity
+- Q6. Concurrency model per resource: capacity as a count; shared versus exclusive; whether readers and writers are limited separately. Success: the schema states `capacity`, `sharedMax` and `writers` semantics with examples.
+- Q7. Application resources: whether several instances may run on one machine; one resource with capacity N versus one resource per instance; the binding of a holder to an instance (process id and start time). Success: one model is chosen and the other rejected with the reason; an example of an editor with a maximum of two instances.
+- Q8. Per-machine limits: memory per instance, maximum instances, admission against measured free memory and disk by what the request will use; read-only requests pass; cleanup candidates from an allow list or reroute. Success: the request declares its expected use; the admission function is pure and listed with its inputs.
+- Q9. Observation failure: `grant.ts` counts a failed observation as available. Decide fail-open versus `unknown` per resource kind, and what `unknown` does to admission. Success: a table per kind; `unknown` is never read as `busy` or as `available` without a stated rule.
+
+RS3. Approvals, time windows and preemption
+- Q10. One structured approval record (who, scope, target, validity window, link to the original words, source channel), produced by any channel and read by the decision code only; automatic expiry. Success: the schema and the rule that no decision reads free text.
+- Q11. Time windows: when a machine may be used (for example reserved for its owner by day), pre-approved overrides, and how an approval changes a window without a config edit. Success: a window table and an override example.
+- Q12. Preemption: whether an urgent request may displace a running lease and how (notice, grace, checkpoint). Success: a decision (allowed or not) and, if allowed, the transition rows.
+
+RS4. Holders, reclaim and release
+- Q13. Holder and actor: the owning task versus a list of acting workers or sub-agents; registration of an actor; guards that decide on process-ownership evidence, not on command text; which session kinds cannot be closed remotely, reported at lease time. Success: `LeaseRef` has an owner and an actor list; a sub-agent closing its own editor passes.
+- Q14. Idle-lease reclaim: a lease that was granted and started but is never used; the signal that means "in use"; the deadline for first use; safe conditions for automatic reclaim. Success: a reclaim row in the transition table with its guard and the signal.
+- Q15. Release: coupled to process exit (a surviving process keeps the lock); a leftover check (processes, workspace changes); cleanup of side effects (temporary files, open changes); the owner of cleanup before the next grant. Success: the `return` row has a leftover check and a follow-up state.
+- Q16. Post-grant review values: use, delay and disagreement from source values. Success: the field list.
+
+RS5. Machine state and scheduler load
+- Q17. Machine state: available, busy, asleep, unreachable; wake on demand as a prepare step (including wake-on-network); reachability after wake; reroute when waking fails. Success: a state table with transitions and a reroute rule.
+- Q18. Machine registration: a command and its fields (identity, capacity, windows, wake settings) and a health check. Success: the command and the settings file schema.
+- Q19. Scheduler self-load budget: cycle time, CPU, headless session count and token rate as budgeted resources; at the cap, no new work is accepted; a watchdog that reaches its restart cap alerts a human; a repeated identical hold is recorded only on change. Success: a budget table and an alert row.
+- Q20. Per-process liveness from the process's own signal; no signal means unknown. Success: each resource plugin declares its signal or `none`.
+- Q21. "Cannot decide" holds: a deadline and a post-deadline action; requests supply the facts the code needs as attributes. Success: every hold reason has a deadline and an action.
+
+Depends on: M7 design (core 4.6, core-schema 5.5). Parallel: everything else.
 
 ### M6. Wait engine, judgment, notification and chat
 
