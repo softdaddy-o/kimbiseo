@@ -31,6 +31,8 @@
     "commander": "15.1.0"
   },
   "devDependencies": {
+    "@kimbiseo/dispatcher": "*",
+    "@kimbiseo/health": "*",
     "@kimbiseo/ledger": "*",
     "@kimbiseo/policy": "*",
     "@kimbiseo/policy-content": "*",

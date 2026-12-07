@@ -143,7 +143,7 @@ describe('coordinator', () => {
     await d.tick();
     expect(calls.filter((c) => c.startsWith('cancel'))).toEqual([]);
     const s = await d.handlers.status({});
-    expect(s.inconsistencies).toEqual([{ row: 'S3-cancel', taskId: 't1', runId: 'r1', ageSec: 29 }]);
+    expect(s.inconsistencies).toEqual([{ row: 'S3-cancel', taskId: 't1', runId: 'r1', ageSec: 29, assignmentId: null }]);
   });
 
   it('a normal running task past G is left alone (the first-match rule), and counts as no inconsistency', async () => {
