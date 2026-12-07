@@ -130,6 +130,17 @@ describe('ledger.importTask', () => {
     expect(await h.c.find({})).toEqual([]);
   });
 
+  it('keeps the invariants for every state it can create and never creates a wait or a question', async () => {
+    const h = await boot();
+    for (const [i, state] of (['backlog', 'ready', 'held', 'done'] as const).entries()) {
+      // the invariant check runs inside the same transaction as the write, so a violation would refuse the import
+      expect(await h.c.importTask(base(h, { sourceId: `S-${i}`, state, thread: [], artifacts: [] }))).toMatchObject({ ok: true, state });
+    }
+    expect(await ns(h, 'waits')).toEqual([]);
+    expect(await ns(h, 'asks')).toEqual([]);
+    expect((await h.c.find({})).every((t) => t.runId === null && t.origin === 'local' && t.blockedBy.length === 0)).toBe(true);
+  });
+
   it('keeps tasks of different sources apart', async () => {
     const h = await boot();
     await h.c.importTask(base(h));

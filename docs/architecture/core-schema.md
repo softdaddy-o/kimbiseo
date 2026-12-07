@@ -114,6 +114,7 @@ A `rev` mismatch is refused. Every row is recorded in `transitions`.
 | V18 | `done` | `reopen` | in the same transaction as a user entry (`by=user`), or `actor=tracker:<origin>` (an external reopen, the evidence is the external version) | `ready` | ledger, tracker synchronization |
 | V21 | not done (running excluded) | `set-blocked-by` | the dedicated command `ledger.setBlockedBy`. No cycle, I9. It does not raise `rev` (4.14 decision table) | state unchanged (an open `task` wait is re-decided with the new `blockedBy`) | user, judgment run |
 | V22 | any state | `sync-update` | `origin ≠ local`, `actor=tracker:<origin>`, only the externally owned fields (`title`, `body`, `priority`) | state unchanged. It does not raise `rev` (so a run result is not discarded by a rev mismatch). The new value is used from the next context bundle | tracker synchronization |
+| V23 | (none), or `backlog`, `ready`, `held` while `rev == importedRev` | `import`, `import-sync` | `ledger.importTask`. The target state is `backlog`, `ready`, `held` or `done`; a task that was running or waiting in the source is mapped by the adapter to `ready` or `held` before the call. No run, wait or question is created. `import-sync` applies only when the source time is newer and the task has had no change here | the target state (`held` records `heldFrom` and `heldAt`). `origin` is `local`, `lane` is `normal`, `blockedBy` is empty. The original times are kept in `createdAt` and `updatedAt` | import adapter (`actor=import:<source>`) |
 
 - Ordinary entries (`comment`, `note`) do not change state. The only exception is V18. The rows V19a to V19c and V20 (ledger move) were removed (NOD 10). Numbers are not reused.
 - When a judgment run relays a user instruction, `actor` is `user` and the source entry id is kept in `via`. This prevents the problem where a user's instruction is lost because the author changed to the system.
@@ -153,6 +154,7 @@ Columns: the number of open waits (W) and open questions (Q) after the transitio
 | V18 reopen | ready | 0 | 0 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (done has W=Q=0) | ✓ | ✓ |
 | V21 set-blocked-by | unchanged | unchanged | unchanged | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | condition: only ids of the KimBiseo ledger |
 | V22 sync-update | unchanged | unchanged | unchanged | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | condition: `actor=tracker:<origin>`, externally owned fields only | ✓ |
+| V23 import | backlog, ready, held, done | 0 | 0 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (never `running`) | ✓ | ✓ (`origin=local`) | ✓ (`blockedBy` is empty) |
 | wait release during `held` | held | 1→0 | unchanged | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 
 - I8 checks only writes that change the externally owned fields (`title`, `body`, `priority`). V2 to V21 do not change those fields, so they are ✓. V1 needs `origin` and `actor` to match, and after that the only transition that changes those fields is V22.
