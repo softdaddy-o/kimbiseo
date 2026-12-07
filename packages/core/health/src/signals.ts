@@ -1,4 +1,5 @@
 import type { HealthLevel } from '@kimbiseo/contracts';
+import { percentileOf } from '@kimbiseo/contracts';
 
 type Reason = { taskId?: string; runId?: string; leaseId?: string; traceSeq?: number; note?: string };
 
@@ -87,9 +88,7 @@ const ageSec = (now: Date, iso: string): number => Math.max(0, (now.getTime() - 
 const top = <T>(rows: T[], n = 20): T[] => rows.slice(0, n);
 
 export function percentile(values: number[], p: number): number | null {
-  if (values.length === 0) return null;
-  const s = [...values].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)] as number;
+  return percentileOf(values, p);
 }
 
 /** A read that failed or returned nothing: `unknown`, and it turns yellow when it lasts over an hour. */

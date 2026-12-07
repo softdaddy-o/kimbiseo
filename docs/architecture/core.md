@@ -414,7 +414,7 @@ Goal: for every judgment, action and failure, record "what was seen and why it w
 | `durationMs` | int or null | time the action took |
 | `error` | json or null | `{class, message, stackHash}`. Stored after secrets are masked with `contracts` `redact` |
 
-- Measurement events (M5, units D0a and U1a to U1c: the contract names, schemas and query filters are U1a; the dispatcher events and the health signal are U1b; the session and server events are U1c). They are additive: no transition, no decision and no stored state change. The shape of `inputs` of each name is fixed by a zod schema in `contracts` (`TRACE_INPUT_SCHEMAS`), so a reader can rely on it. The query `trace.query` can filter by `name` and `since`.
+- Measurement events (M5, units D0a and U1a to U1c: the contract names, schemas and query filters are U1a; the dispatcher events and the health signal are U1b; the session and server events are U1c). They are additive: no transition, no decision and no stored state change. The shape of `inputs` of each name is fixed by a zod schema in `contracts` (`TRACE_INPUT_SCHEMAS`), so a reader can rely on it. The query `trace.query` can filter by `name` and `since`. The schemas are checked by the producers' tests (`parseTraceInputs` on the `inputs` of every event a producer writes), and by the intake of the supervisor file at run time; the record path itself does not validate, because a recording failure must never stop work (fail-open, above).
 
 | Event | Component, kind | `inputs` |
 |---|---|---|
@@ -436,6 +436,7 @@ Goal: for every judgment, action and failure, record "what was seen and why it w
   2. `dispatcher.round.discarded` means that the round threw. No time limit on a round exists in the code, so `limitMs` is null and the event has no limit semantics yet. A limit, when one is added, fills `limitMs`.
   3. `sessions.run.started` has no `machine`: the session manager does not know the machine of a run. `server.load.window` carries `diskQueue` and `tokenRatePct` as null until a source for them exists.
   4. The service supervisor that kills a hung server is not built. Only its intake is: the file `server.events.jsonl` and the schemas of `server.watchdog.killed` and `server.watchdog.cap_reached`. Until a supervisor writes that file, these two events never appear.
+  5. core-schema.md 5.6 (the step list 1 to 8 of the round and the 60 second limit after which a round is discarded) is the designed round. The code has not implemented that limit or that whole list yet: the timed steps of item 1 are what exists. These events describe the round as it is; when 5.6 is implemented, its steps are added to `ROUND_STAGES` and the limit fills `limitMs`.
   Also: the `auditor` component id is reserved here and no event of it exists yet; the finding, proposal and detector parts of the design are not part of this contract.
 - The server is not a contract module, so its events go through a `server` outbox that the host reads like the others. The server writes its own events through the host (`recordServerEvent`).
 - Volume on a quiet day: one `dispatcher.rounds.window` and one `server.load.window` per 5 minutes, 576 rows a day, and nothing else unless a round is slow or discarded.

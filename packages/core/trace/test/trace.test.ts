@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Storage } from '@kimbiseo/contracts';
-import { createOutbox, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import { createOutbox, nullLogger, parseTraceInputs, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createTestStorage as createStorage, fixedClock } from '@kimbiseo/sdk/testing';
 import { traceContract } from '@kimbiseo/contracts';
 import { createTrace } from '@kimbiseo/trace';
@@ -22,6 +22,9 @@ async function moduleOutbox(name: string) {
   };
   return { ns, outbox, source };
 }
+
+/** A `dispatcher.rounds.window` input that matches its schema, with `n` rounds. */
+const WINDOW = (n: number) => ({ windowStart: '2030-01-01T00:00:00.000Z', windowMs: 300000, n, p50Ms: 1, p95Ms: 1, maxMs: 1, maxGapMs: 0, stages: { settle: { p95Ms: 1, maxMs: 1 }, tracker: { p95Ms: 1, maxMs: 1 }, reconcile: { p95Ms: 1, maxMs: 1 }, schedules: { p95Ms: 1, maxMs: 1 }, start: { p95Ms: 1, maxMs: 1 }, afterTick: { p95Ms: 1, maxMs: 1 } }, skipped: {}, started: 0, discarded: 0 });
 
 describe('trace', () => {
   it('pulls module outboxes once, keeps them in time order and trims the outboxes', async () => {
@@ -101,9 +104,10 @@ describe('trace', () => {
     const tt = createInprocTransport({ validateResponses: true });
     tt.mount(traceContract, t.handlers);
     const c = client(traceContract, tt);
-    await a.outbox.recordAlone({ component: 'dispatcher', kind: 'action', name: 'dispatcher.rounds.window', actor: 'dispatcher', inputs: { n: 1 } });
+    await a.outbox.recordAlone({ component: 'dispatcher', kind: 'action', name: 'dispatcher.rounds.window', actor: 'dispatcher', inputs: WINDOW(1) });
     await a.outbox.recordAlone({ component: 'dispatcher', kind: 'decision', name: 'dispatcher.candidate.skipped', actor: 'dispatcher' });
-    await a.outbox.recordAlone({ component: 'dispatcher', kind: 'action', name: 'dispatcher.rounds.window', actor: 'dispatcher', inputs: { n: 2 } });
+    await a.outbox.recordAlone({ component: 'dispatcher', kind: 'action', name: 'dispatcher.rounds.window', actor: 'dispatcher', inputs: WINDOW(2) });
+    for (const e of [1, 2]) expect(parseTraceInputs('dispatcher.rounds.window', WINDOW(e))).toEqual({ ok: true });
     await t.pull();
     const all = await c.query({ name: 'dispatcher.rounds.window', limit: 100 });
     expect(all.map((e) => (e.inputs as { n: number }).n)).toEqual([1, 2]);

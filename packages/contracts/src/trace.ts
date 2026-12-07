@@ -81,7 +81,10 @@ export const TRACE_NAMES = [
 ] as const;
 export type TraceName = (typeof TRACE_NAMES)[number];
 
-/** The steps of one dispatcher round that are timed (core 5.6): settle, the tracker round, reconcile, schedules, start, and the trace pull after the round. */
+/**
+ * The steps of one dispatcher round that the code times today: settle, the tracker round, reconcile, schedules, start, and the trace pull after the round.
+ * core-schema.md 5.6 describes the designed round (steps 1 to 8); this list is the part of it that exists, see core.md 4.4. A step added later is added here.
+ */
 export const ROUND_STAGES = ['settle', 'tracker', 'reconcile', 'schedules', 'start', 'afterTick'] as const;
 export type RoundStage = (typeof ROUND_STAGES)[number];
 
@@ -136,7 +139,7 @@ export function parseTraceInputs(name: string, inputs: unknown): { ok: true } | 
   const schema = (TRACE_INPUT_SCHEMAS as Record<string, z.ZodType | undefined>)[name];
   if (!schema) return { ok: true };
   const r = schema.safeParse(inputs);
-  return r.success ? { ok: true } : { ok: false, problems: r.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') };
+  return r.success ? { ok: true } : { ok: false, problems: r.error.issues.map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; ') };
 }
 
 export const TraceKind = z.enum(['decision', 'action', 'failure']);

@@ -193,3 +193,14 @@ describe('a read that keeps failing stays yellow', () => {
     expect(run(122, null)).toBe('unknown');
   });
 });
+
+describe('percentile', () => {
+  it('uses the nearest rank, and p at or below 0 gives the smallest value, never undefined', async () => {
+    const { percentile } = await import('../src/signals.js');
+    expect(percentile([], 95)).toBeNull();
+    expect(percentile([9], 0)).toBe(9);
+    expect(percentile([5, 1, 3], 0)).toBe(1);
+    expect(percentile([5, 1, 3], -1)).toBe(1);
+    expect(percentile([5, 1, 3], 95)).toBe(5);
+  });
+});

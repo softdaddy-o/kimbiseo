@@ -65,9 +65,9 @@ export function deepFreeze<T>(v: T): T {
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** Nearest-rank percentile (the same rule `health` uses). Null for no values. */
+/** Nearest-rank percentile (`health` uses the same function). Null for no values; `p` at or below 0 gives the smallest value and at or above 100 the largest. */
 export function percentileOf(values: number[], p: number): number | null {
   if (values.length === 0) return null;
   const s = [...values].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1)] as number;
+  return s[Math.max(0, Math.min(s.length - 1, Math.ceil((p / 100) * s.length) - 1))] as number;
 }
