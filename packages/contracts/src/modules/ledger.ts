@@ -125,6 +125,8 @@ export const ProjectSettings = z
   .object({
     requireReview: z.boolean(),
     queuePolicy: z.enum(['gate', 'exempt']),
+    /** `flag` (default) records an oversized milestone; `strict` refuses it. */
+    milestoneSize: z.enum(['flag', 'strict']),
     onDone: z.array(FollowUp).max(20),
     onResult: z.array(FollowUp).max(20),
   })
@@ -142,6 +144,10 @@ export const ProjectView = z.object({
 });
 export type ProjectView = z.infer<typeof ProjectView>;
 
+/** What a milestone delivers and which boundaries (module, contract or plugin slot) it touches. More than one of either is oversized. */
+export const MilestoneSize = z.object({ deliverables: z.array(z.string()).max(50), boundaries: z.array(z.string()).max(50) });
+export type MilestoneSize = z.infer<typeof MilestoneSize>;
+
 export const MilestoneView = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -149,6 +155,7 @@ export const MilestoneView = z.object({
   status: z.enum(['pending', 'active', 'done', 'dropped']),
   goal: json,
   dependsOn: z.array(z.string()),
+  size: MilestoneSize.nullable().optional(),
 });
 export type MilestoneView = z.infer<typeof MilestoneView>;
 
@@ -367,6 +374,7 @@ export const ledgerContract = defineContract({
         status: MilestoneView.shape.status.default('pending'),
         goal: json.default({}),
         dependsOn: z.array(z.string()).default([]),
+        size: MilestoneSize.optional(),
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
     },

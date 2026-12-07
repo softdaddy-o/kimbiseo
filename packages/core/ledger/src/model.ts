@@ -160,6 +160,7 @@ export const ledgerSchema: CollectionSchema[] = [
       status: { type: 'string', enum: ['pending', 'active', 'done', 'dropped'] },
       goal: { type: 'json' },
       dependsOn: { type: 'json' },
+      size: { type: 'json', nullable: true },
     },
     indexes: [['projectId']],
   },

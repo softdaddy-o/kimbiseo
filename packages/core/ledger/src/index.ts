@@ -550,7 +550,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const m = await tx.get('milestones', id);
           if (m) stack.push(...((m.dependsOn as string[]) ?? []));
         }
-        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps };
+        const size = req.size ?? null;
+        const count = { deliverables: size?.deliverables.length ?? 0, boundaries: size?.boundaries.length ?? 0 };
+        const oversized = count.deliverables > 1 || count.boundaries > 1;
+        if (oversized) {
+          const project = await tx.get('projects', req.projectId);
+          const strict = ((project?.settings as { milestoneSize?: string } | undefined)?.milestoneSize) === 'strict';
+          const at = stamp(mkEnv(tx));
+          await tx.append('events', { v: ROW_V, type: 'milestone.size.flagged', taskId: req.id, actor: 'ledger', payload: { milestoneId: req.id, ...count, refused: strict }, at });
+          if (strict) {
+            const refused = bad('milestone-too-large');
+            await remember(tx, req.commandId, refused, at);
+            return refused;
+          }
+        }
+        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, size };
         if (await tx.get('milestones', req.id)) await tx.update('milestones', req.id, row);
         else await tx.insert('milestones', { id: req.id, ...row });
         const result = { ok: true as const, id: req.id };
