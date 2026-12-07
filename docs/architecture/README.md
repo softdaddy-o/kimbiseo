@@ -10,5 +10,6 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [packs.md](packs.md) | The pack format: manifest, installation overlay, lifecycle commands, distribution, bundle packs, personas, and the list of public packs |
 | [roadmap.md](roadmap.md) | Milestones M0 to M10 with status, deliverables and success criteria, and the token goals and measurement plan |
 | [resource-cases.md](resource-cases.md) | Field cases, requirements and a gap table for the resource manager design (input to the RS milestone) |
+| [portable-task.md](portable-task.md) | The versioned task file that the one-way import reads, and what an adapter maps before writing it |
 
 Section numbers (for example 4.13 or 5.3) are continuous across the three core files.

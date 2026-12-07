@@ -1,0 +1,24 @@
+{
+  "schema": "kimbiseo.portable-task",
+  "version": 1,
+  "source": "legacy",
+  "sourceId": "L-100",
+  "title": "Fix the export step",
+  "body": { "prompt": "Continue: the export step still drops the last row." },
+  "state": "done",
+  "priority": 400,
+  "tier": "small",
+  "ack": "user",
+  "project": null,
+  "createdAt": "2029-05-01T08:00:00.000Z",
+  "updatedAt": "2029-06-02T10:00:00.000Z",
+  "thread": [
+    { "at": "2029-05-01T08:00:00.000Z", "by": "user", "kind": "comment", "text": "Please fix the export step." },
+    { "at": "2029-05-01T08:05:00.000Z", "by": "worker", "kind": "comment", "text": "Found the off-by-one; patch ready." },
+    { "at": "2029-06-02T09:59:00.000Z", "by": "system", "kind": "system", "text": "Closed by the user." }
+  ],
+  "artifacts": [
+    { "kind": "report", "file": "reports/summary.md", "hash": "sha256:aa11", "at": "2029-06-02T09:50:00.000Z" },
+    { "kind": "evidence", "file": "evidence/run-log.txt", "hash": "sha256:bb22", "at": "2029-06-02T09:51:00.000Z" }
+  ]
+}

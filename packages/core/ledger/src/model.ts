@@ -207,6 +207,17 @@ export const ledgerSchema: CollectionSchema[] = [
     },
     indexes: [['taskId']],
   },
+  {
+    name: 'imports',
+    fields: {
+      taskId: { type: 'string' },
+      importedRev: { type: 'int' },
+      entries: { type: 'json' },
+      artifacts: { type: 'json' },
+      at: { type: 'timestamp' },
+    },
+    indexes: [['taskId']],
+  },
   { name: 'commands', fields: { result: { type: 'json' }, at: { type: 'timestamp' } } },
   traceOutboxSchema,
 ];

@@ -1,4 +1,5 @@
 import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
+import { createHash } from 'node:crypto';
 import { ContractError, ProjectSettings, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
 import type { TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
@@ -508,6 +509,127 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return result;
       });
       return out as never;
+    },
+
+    async importTask(req) {
+      type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
+      const out = await storage.transaction(async (tx): Promise<Out> => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return { kind: 'done', result: prev };
+        // Every check happens before the first write, so a refusal writes nothing.
+        if (!req.title.trim()) return { kind: 'rejected', reason: 'title-required' };
+        const times = [req.createdAt, req.updatedAt, ...(req.heldAt ? [req.heldAt] : []), ...req.thread.map((e) => e.at), ...req.artifacts.map((a) => a.at)];
+        if (times.some((t) => !Number.isFinite(Date.parse(t)))) return { kind: 'rejected', reason: 'bad-time' };
+        if (Date.parse(req.updatedAt) < Date.parse(req.createdAt)) return { kind: 'rejected', reason: 'time-order' };
+        if (req.project !== null && !(await tx.get('projects', req.project))) return { kind: 'rejected', reason: 'no-such-project' };
+        const keyId = JSON.stringify([req.source, req.sourceId]);
+        const known = await tx.get('imports', keyId);
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        const norm = (t: string): string => new Date(t).toISOString();
+        // An entry is identified by its content; identical entries are told apart by their count within the source.
+        const seen = new Map<string, number>();
+        const entryKeys = req.thread.map((e) => {
+          const h = createHash('sha256').update(JSON.stringify([norm(e.at), e.by, e.kind, e.text])).digest('hex').slice(0, 24);
+          const n = (seen.get(h) ?? 0) + 1;
+          seen.set(h, n);
+          return `${h}#${n}`;
+        });
+        const artKey = (a: { kind: string; path: string; hash: string }): string => JSON.stringify([a.kind, a.path, a.hash]);
+        const knownEntries = new Set<string>((known?.entries as string[] | undefined) ?? []);
+        const knownArts = new Set<string>((known?.artifacts as string[] | undefined) ?? []);
+
+        let id: string;
+        let created = false;
+        let stateApplied = false;
+        let rev: number;
+        let state: TaskView['state'];
+        let importedRev: number;
+        if (!known) {
+          id = env.ids();
+          created = true;
+          state = req.state;
+          rev = 1;
+          importedRev = 1;
+          await tx.insert('tasks', {
+            id,
+            state,
+            rev,
+            lane: 'normal',
+            priority: req.priority,
+            title: req.title,
+            body: req.body,
+            ack: req.ack,
+            tier: req.tier,
+            nextStep: null,
+            nextRunAt: null,
+            blockedBy: [],
+            needs: [],
+            project: req.project,
+            origin: 'local',
+            heldFrom: state === 'held' ? req.heldFrom : null,
+            heldAt: state === 'held' ? norm(req.heldAt ?? req.updatedAt) : null,
+            holdUntil: null,
+            runId: null,
+            createdAt: norm(req.createdAt),
+            updatedAt: norm(req.updatedAt),
+          });
+          await logTransition(tx, { taskId: id, from: null, to: state, rule: 'import', branch: 'import', event: 'import', actor: `import:${req.source}`, rev, evidence: { source: req.source, sourceId: req.sourceId }, commandId: req.commandId, at });
+          await assertTask(tx, id);
+        } else {
+          id = known.taskId as string;
+          const task = await tx.get('tasks', id);
+          if (!task) return { kind: 'rejected', reason: 'import-record-orphan' };
+          rev = task.rev as number;
+          state = task.state as TaskView['state'];
+          importedRev = known.importedRev as number;
+          // The state follows the source only while nothing has changed here and the source is newer.
+          // A done task never moves back through an import: reopening is V18 (a user entry or a tracker actor).
+          if (state !== 'done' && rev === importedRev && state !== req.state && Date.parse(req.updatedAt) > Date.parse(task.updatedAt as string)) {
+            const to = req.state;
+            rev += 1;
+            await tx.update('tasks', id, {
+              state: to,
+              rev,
+              updatedAt: norm(req.updatedAt),
+              heldFrom: to === 'held' ? req.heldFrom : null,
+              heldAt: to === 'held' ? norm(req.heldAt ?? req.updatedAt) : null,
+              holdUntil: null,
+            });
+            await logTransition(tx, { taskId: id, from: state, to, rule: 'import', branch: 'import', event: 'import-sync', actor: `import:${req.source}`, rev, evidence: { source: req.source, sourceId: req.sourceId }, commandId: req.commandId, at });
+            await assertTask(tx, id);
+            state = to;
+            importedRev = rev;
+            stateApplied = true;
+          }
+        }
+
+        // New thread entries go in the order of their original time.
+        const freshEntries = req.thread
+          .map((e, i) => ({ e, key: entryKeys[i] as string }))
+          .filter((x) => !knownEntries.has(x.key))
+          .sort((a, b) => Date.parse(a.e.at) - Date.parse(b.e.at));
+        for (const { e } of freshEntries) await tx.append('thread', { v: ROW_V, taskId: id, at: norm(e.at), by: e.by, kind: e.kind, text: e.text, runId: null, ref: e.ref });
+        let artifactsAdded = 0;
+        for (const a of req.artifacts) {
+          const k = artKey(a);
+          if (knownArts.has(k)) continue;
+          knownArts.add(k);
+          await tx.insert('artifacts', { id: env.ids(), taskId: id, runId: null, kind: a.kind, path: a.path, hash: a.hash, meta: a.meta, registeredAt: norm(a.at) });
+          artifactsAdded += 1;
+        }
+        const record = { taskId: id, importedRev, entries: [...knownEntries, ...freshEntries.map((x) => x.key)], artifacts: [...knownArts], at };
+        if (known) await tx.update('imports', keyId, record);
+        else await tx.insert('imports', { id: keyId, ...record });
+        if (created || freshEntries.length > 0 || artifactsAdded > 0 || stateApplied) {
+          await tx.append('events', { v: ROW_V, type: 'task.imported', taskId: id, actor: `import:${req.source}`, payload: { source: req.source, sourceId: req.sourceId, created, threadAdded: freshEntries.length, artifactsAdded, stateApplied }, at });
+        }
+        const result = { ok: true as const, id, created, state, stateApplied, threadAdded: freshEntries.length, artifactsAdded };
+        await remember(tx, req.commandId, result, at);
+        return { kind: 'done', result };
+      });
+      if (out.kind === 'rejected') return reject(`import:${req.source}`, null, req.commandId, out.reason, null, null, 'import');
+      return out.result as never;
     },
 
     async putProject(req) {

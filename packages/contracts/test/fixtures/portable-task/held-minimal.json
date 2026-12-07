@@ -1,0 +1,15 @@
+{
+  "schema": "kimbiseo.portable-task",
+  "version": 1,
+  "source": "legacy",
+  "sourceId": "L-101",
+  "title": "Waiting for the vendor",
+  "state": "held",
+  "heldFrom": "ready",
+  "heldAt": "2029-06-03T12:00:00+09:00",
+  "createdAt": "2029-06-01T00:00:00Z",
+  "updatedAt": "2029-06-03T12:00:00+09:00",
+  "thread": [
+    { "at": "2029-06-03T12:00:00+09:00", "by": "system", "kind": "system", "text": "Source state was waiting: held until the vendor answers." }
+  ]
+}

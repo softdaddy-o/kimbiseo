@@ -142,6 +142,22 @@ export const ProjectView = z.object({
 });
 export type ProjectView = z.infer<typeof ProjectView>;
 
+/** One thread entry of an imported task: the original time and author role are kept. */
+export const ImportThreadEntry = z.object({
+  at: z.string(),
+  by: z.string().min(1),
+  kind: z.enum(['comment', 'note', 'system']).default('comment'),
+  text: z.string().min(1),
+  ref: json.nullable().default(null),
+});
+export const ImportArtifact = z.object({
+  kind: z.enum(['result', 'report', 'evidence']),
+  path: z.string().min(1),
+  hash: z.string().default(''),
+  meta: json.default({}),
+  at: z.string(),
+});
+
 export const MilestoneView = z.object({
   id: z.string(),
   projectId: z.string(),
@@ -346,6 +362,44 @@ export const ledgerContract = defineContract({
         meta: json.default({}),
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
+    },
+    /**
+     * Stores one task of another system as it was (the migration entrance, roadmap MG1): its state, times, thread entries
+     * (original time, role as `by`, order) and report or evidence files. `(source, sourceId)` makes it idempotent: a re-run adds only the
+     * thread entries and artifacts not seen before, and moves the state forward only while the task has had no change here.
+     */
+    importTask: {
+      req: z.object({
+        commandId: z.string(),
+        source: z.string().min(1).max(64),
+        sourceId: z.string().min(1).max(200),
+        title: z.string(),
+        body: json.default({}),
+        state: z.enum(['backlog', 'ready', 'held', 'done']),
+        priority: z.number().int().min(0).max(1000).default(500),
+        tier: z.enum(['small', 'large']).default('small'),
+        ack: z.enum(['auto', 'user']).default('user'),
+        project: z.string().nullable().default(null),
+        /** For `held`: the state the task resumes to. */
+        heldFrom: z.enum(['backlog', 'ready']).default('ready'),
+        heldAt: z.string().optional(),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+        thread: z.array(ImportThreadEntry).max(2000).default([]),
+        artifacts: z.array(ImportArtifact).max(500).default([]),
+      }),
+      res: z.union([
+        z.object({
+          ok: z.literal(true),
+          id: z.string(),
+          created: z.boolean(),
+          state: TaskState,
+          stateApplied: z.boolean(),
+          threadAdded: z.number().int(),
+          artifactsAdded: z.number().int(),
+        }),
+        Rejected,
+      ]),
     },
     putProject: {
       req: z.object({

@@ -27,4 +27,5 @@ export * from './modules/server.js';
 export * from './modules/health.js';
 export * from './modules/storage-read.js';
 export * from './version.js';
+export * from './portable-task.js';
 export * from './modules/runner.js';
