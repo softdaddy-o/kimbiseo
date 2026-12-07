@@ -1,0 +1,49 @@
+import { describe, expect, it } from 'vitest';
+import { createMonitor, evaluate, signalsOf, trackerInputOf } from '@kimbiseo/health';
+import type { HealthInputs } from '@kimbiseo/health';
+
+// `tracker.sync_lag` (core 4.9): the lag of the most delayed link, and `conflict` links.
+
+const NOW = new Date('2030-01-01T12:00:00.000Z');
+const status = (over: { maxLagSec?: number; links?: Record<string, number>; reasons?: string[] } = {}) => ({ links: { ok: 1, lagging: 0, conflict: 0, unlinked: 0, ...over.links }, maxLagSec: over.maxLagSec ?? 0, reasons: over.reasons ?? [] });
+const link = (id: string, syncState: string) => ({ id, taskId: `task-${id}`, syncState });
+const sig = (tracker: HealthInputs['tracker']) => signalsOf(evaluate({ inputs: { now: NOW, ...(tracker !== undefined ? { tracker } : {}) } })).find((s) => s.id === 'tracker.sync_lag')!;
+
+describe('tracker.sync_lag', () => {
+  it.each([[0, 'green'], [15 * 60, 'green'], [15 * 60 + 1, 'yellow'], [2 * 3600, 'yellow'], [2 * 3600 + 1, 'red']])('a link failing for %i s is %s', (sec, want) => {
+    expect(sig(trackerInputOf(status({ maxLagSec: sec }), [])).level).toBe(want);
+  });
+
+  it('a link in conflict is red at once, whatever the lag, and says which link and task', () => {
+    const s = sig(trackerInputOf(status({ links: { ok: 0, conflict: 1 } }), [link('fake:EXT-1', 'conflict')]));
+    expect(s.level).toBe('red');
+    expect(s.reasons).toEqual(expect.arrayContaining([{ taskId: 'task-fake:EXT-1', note: 'link fake:EXT-1 is conflict' }]));
+  });
+
+  it('with the plugin off the reason names it, and the lagging links are listed with their tasks', () => {
+    const s = sig(trackerInputOf(status({ maxLagSec: 20 * 60, links: { ok: 0, lagging: 2 }, reasons: ['plugin-missing'] }), [link('a', 'lagging'), link('b', 'lagging'), link('c', 'ok')]));
+    expect(s.level).toBe('yellow');
+    expect(s.reasons.map((r) => r.note)).toEqual(['plugin-missing', 'link a is lagging', 'link b is lagging']);
+    expect(s.reasons.map((r) => r.taskId)).toEqual([undefined, 'task-a', 'task-b']);
+  });
+
+  it('a tracker that could not be read is unknown (never red), and a build that does not read it is unavailable', () => {
+    expect(sig(null).level).toBe('unknown');
+    const off = sig(undefined);
+    expect(off.level).toBe('unknown');
+    expect(off.unavailable).toBe(true);
+  });
+
+  it('a healthy tracker with no links is green with value 0', () => {
+    const s = sig(trackerInputOf(status({ links: { ok: 0 } }), []));
+    expect(s).toMatchObject({ level: 'green', value: 0, module: 'tracker' });
+  });
+
+  it('red is shown at once, and recovery to green is shown after two evaluations that agree (flap suppression)', () => {
+    const monitor = createMonitor();
+    const step = (sec: number) => monitor.step(evaluate({ inputs: { now: NOW, tracker: trackerInputOf(status({ maxLagSec: sec }), []) } }));
+    expect(step(3 * 3600).shown['tracker.sync_lag']).toBe('red');
+    expect(step(0).shown['tracker.sync_lag']).toBe('red');
+    expect(step(0).shown['tracker.sync_lag']).toBe('green');
+  });
+});

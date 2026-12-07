@@ -30,12 +30,27 @@ export interface HealthInputs {
   traceOutbox?: Array<{ module: string; oldestAt: string }> | null;
   /** Unresolved cross-module inconsistencies (core 4.14). */
   inconsistencies?: Array<{ taskId: string | null; runId: string | null; ageSec: number; assignmentId?: string | null }> | null;
+  /** The tracker module (core 4.10): seconds the longest-failing link has been failing, the number of `conflict` links, why, and the links that are not fine. `undefined` when the module is not read here. */
+  tracker?: { maxLagSec: number; conflicts: number; reasons: string[]; links: Array<{ id: string; taskId: string; syncState: string }> } | null;
   /** Whether server.json could be restricted to the current user (the token in it is the only guard of the local entrance on Windows). */
   endpointProtection?: { ok: boolean; reason?: string } | null;
   /** The signals of the `context.*` family need M2 data (usage, `sessions.run.context`): not measured yet. */
   context?: unknown;
   /** Per signal, when it first became `unknown` (a derived cache of the server; `unknown` for over an hour counts as yellow). */
   unknownSince?: Record<string, string>;
+}
+
+/** What `HealthInputs.tracker` is made of: the answers of `tracker.status` and `tracker.links` (core 4.10), as plain data. */
+export function trackerInputOf(
+  status: { links: Record<string, number>; maxLagSec: number; reasons: string[] },
+  links: Array<{ id: string; taskId: string; syncState: string }>,
+): NonNullable<HealthInputs['tracker']> {
+  return {
+    maxLagSec: status.maxLagSec,
+    conflicts: status.links.conflict ?? 0,
+    reasons: status.reasons,
+    links: links.filter((l) => l.syncState === 'lagging' || l.syncState === 'conflict').map((l) => ({ id: l.id, taskId: l.taskId, syncState: l.syncState })),
+  };
 }
 
 export interface Thresholds {
@@ -239,6 +254,25 @@ export const SIGNALS: SignalDef[] = [
       if (i.inconsistencies.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.inconsistencies].sort((a, b) => b.ageSec - a.ageSec);
       return { value: (sorted[0] as { ageSec: number }).ageSec / 60, reasons: top(sorted).map((c) => ({ ...(c.taskId ? { taskId: c.taskId } : {}), ...(c.runId ? { runId: c.runId } : {}), ...(c.assignmentId ? { note: `unfinished assignment ${c.assignmentId}` } : {}) })) };
+    },
+  },
+  {
+    id: 'tracker.sync_lag',
+    module: 'tracker',
+    unit: 'min',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    // Yellow after 15 minutes of failing, red after 2 hours; a link in `conflict` is red at once (overwriting stopped, a person has to look).
+    defaults: { yellow: 15, red: 120 },
+    stage: 'M5',
+    measure: (i) => {
+      if (i.tracker === undefined) return UNAVAILABLE('the tracker module is not read here');
+      if (!i.tracker) return NOT_MEASURED('tracker status could not be read');
+      const t = i.tracker;
+      const bad = t.links.filter((l) => l.syncState === 'lagging' || l.syncState === 'conflict');
+      const reasons: Reason[] = [...t.reasons.map((r) => ({ note: r })), ...top(bad).map((l) => ({ taskId: l.taskId, note: `link ${l.id} is ${l.syncState}` }))];
+      return { value: t.maxLagSec / 60, reasons, ...(t.conflicts >= 1 ? { floor: 'red' as const } : {}) };
     },
   },
   ...[
