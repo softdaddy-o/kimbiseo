@@ -43,7 +43,7 @@ Goal:
 - The legacy ledger is being retired. The shortest path is: one real task from it (fields, thread history, state, result and report files) is imported and keeps progressing in KimBiseo; then every task is imported and checked; then the legacy ledger is frozen and stopped. Everything not needed for that path moves after cutover.
 
 What works end to end today (verified on `main`):
-- `kim do` creates a task, the dispatcher runs one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` finishes `ready` tasks after an interruption; the resident server runs rounds. (This was proven with `kim do`, which was removed after M5A; see CH2a.)
+- A task created through `ledger.create` is run by the dispatcher with one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` runs the `ready` tasks, also after an interruption; the resident server runs rounds. (The first slice was proven with `kim do`, which is removed; the CLI tests now seed tasks through the ledger input.)
 - The ledger has projects, milestones, threads (`addThread`) and artifacts (`registerArtifact`, kind `report` or `evidence`), and `putProject`.
 
 What is missing to run a migrated task (verified by reading the contracts and the dispatcher):
