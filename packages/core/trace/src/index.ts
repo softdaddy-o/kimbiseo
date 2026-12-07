@@ -39,7 +39,7 @@ export const traceSchema: CollectionSchema[] = [
       error: { type: 'json', nullable: true },
     },
     unique: [['src']],
-    indexes: [['taskId'], ['runId']],
+    indexes: [['taskId'], ['runId'], ['name', 'at']],
   },
   { name: 'cursors', fields: { afterSeq: { type: 'int' } } },
 ];
@@ -114,12 +114,14 @@ export async function createTrace(opts: TraceOptions): Promise<{
       }
       return { removed: last > 0 ? await storage.transaction((tx) => tx.trim('trace', last)) : 0 };
     },
-    async query({ taskId, runId, component, kind, limit }) {
+    async query({ taskId, runId, component, kind, name, since, limit }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
       if (runId) where.runId = runId;
       if (component) where.component = component;
       if (kind) where.kind = kind;
+      if (name) where.name = name;
+      if (since) where.at = { gte: since };
       const rows = await storage.transaction((tx) =>
         tx.find('trace', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'at' }, { field: 'seq' }], limit }),
       );

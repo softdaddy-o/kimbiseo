@@ -94,4 +94,22 @@ describe('trace', () => {
     // a pulled event is not pulled again after it was pruned
     expect(await trace.pull()).toBe(0);
   });
+
+  it('the query filters by name and by time, and a name filter returns only that name', async () => {
+    const a = await moduleOutbox('alpha');
+    const t = await createTrace({ storage, sources: { alpha: a.source } });
+    const tt = createInprocTransport({ validateResponses: true });
+    tt.mount(traceContract, t.handlers);
+    const c = client(traceContract, tt);
+    await a.outbox.recordAlone({ component: 'dispatcher', kind: 'action', name: 'dispatcher.rounds.window', actor: 'dispatcher', inputs: { n: 1 } });
+    await a.outbox.recordAlone({ component: 'dispatcher', kind: 'decision', name: 'dispatcher.candidate.skipped', actor: 'dispatcher' });
+    await a.outbox.recordAlone({ component: 'dispatcher', kind: 'action', name: 'dispatcher.rounds.window', actor: 'dispatcher', inputs: { n: 2 } });
+    await t.pull();
+    const all = await c.query({ name: 'dispatcher.rounds.window', limit: 100 });
+    expect(all.map((e) => (e.inputs as { n: number }).n)).toEqual([1, 2]);
+    // the fixed clock moves one second per event: the third event is the only one at or after its own time
+    const since = await c.query({ name: 'dispatcher.rounds.window', since: all[1]!.at, limit: 100 });
+    expect(since.map((e) => (e.inputs as { n: number }).n)).toEqual([2]);
+    expect(await c.query({ name: 'no.such.name', limit: 100 })).toEqual([]);
+  });
 });

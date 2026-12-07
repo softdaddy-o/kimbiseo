@@ -4,7 +4,7 @@ import { TraceEventSchema, TraceKind } from '../trace.js';
 
 export const traceContract = defineContract({
   module: 'trace',
-  version: '1.1.0',
+  version: '1.2.0',
   commands: {
     /** Pulls every module outbox into the trace log. Cursor based, so replays are harmless. */
     pull: {
@@ -26,6 +26,10 @@ export const traceContract = defineContract({
         runId: z.string().optional(),
         component: z.string().optional(),
         kind: TraceKind.optional(),
+        /** Only events of this name (the windows of one hour are found this way). */
+        name: z.string().optional(),
+        /** Only events recorded at or after this time. */
+        since: z.string().optional(),
         limit: z.number().int().min(1).max(5000).default(1000),
       }),
       res: z.array(TraceEventSchema),
