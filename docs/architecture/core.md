@@ -704,7 +704,7 @@ Every external dependency has the same shape (NOD 20). The feature package owns 
 | Policy decision | check just before an action (`hookd`, `sessions`, `tracker`) | `PolicyPlugin` (4.15.4) | none | submission scope and merge gates (a generic pack policy + private values), tracker content rules (public pack `content-policy` + private pattern values) |
 | Secrets | settings resolution | `SecretResolver` (4.15.14) | `secrets-env` | OS secret store (adapter) |
 | Account usage reading | `tokens` (4.15.16) | `UsageReader` | `usage-claude` (on by default); one for Codex follows `provider-codex` | a reader for an environment that needs its own lookup, for example a team account (adapter) |
-| Judgment engine | the chat entrance and the sites J1 to J3 (4.17) | `JudgmentEngine` (4.17.3) | `judgment-fake` (a scripted engine for tests; not on by default); `judgment-llm` follows (CH1b) | a rule-based or resident engine (layer 2 plugin) |
+| Judgment engine | the chat entrance and the sites J1 to J3 (4.17) | `JudgmentEngine` (4.17.3) | `judgment-fake` (a scripted engine for tests; not on by default); `judgment-llm` (on by default) | a rule-based or resident engine (layer 2 plugin) |
 
 - Registration always goes through the plugin registry (4.12).
 - Common rules: a plugin imports only `contracts`. A feature package does not import plugins and receives them at assembly (`apps/server` reads the settings file and chooses). Each plugin kind has a conformance test bundle (`conformance/<slot>` in `core/registry`, reused by `sdk/testing`), and both default and private plugins must pass it. A plugin failure follows the fail-open rule of each feature section.

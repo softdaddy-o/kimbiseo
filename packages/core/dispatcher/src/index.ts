@@ -12,6 +12,8 @@ import type { ScheduleSpec } from './schedules.js';
 import type { Inconsistency } from './reconcile.js';
 
 export * from './reconcile.js';
+export * from './judgment.js';
+export * from './persona.js';
 export * from './schedules.js';
 
 

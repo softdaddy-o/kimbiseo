@@ -1,0 +1,41 @@
+import type { JudgmentEngine, JudgmentInput, JudgmentPlugin, JudgmentPrepared, PluginContext } from '@kimbiseo/contracts';
+
+export const manifest: JudgmentPlugin['manifest'] = {
+  slot: 'judgment',
+  apiVersion: '1.0.0',
+  capabilities: { llm: true },
+};
+
+/**
+ * The prompt of a judgment run, in the fixed order of 4.17.2: identity, common rules, appended instructions, the site prompt, the
+ * allowed actions, then the input of this run. The part before the input does not change between runs, so a provider can cache it.
+ */
+export function buildPrompt(input: JudgmentInput): string {
+  const { persona, bundle } = input;
+  const parts = [
+    persona.identity,
+    persona.rules,
+    ...persona.appended,
+    persona.sitePrompt,
+    `Allowed actions at this site: ${persona.allowedOps.join(', ')}.`,
+    'Input:',
+    JSON.stringify({ site: input.site, entries: bundle.entries, ...bundle.context }, null, 1),
+  ];
+  return parts.filter((p) => p.trim() !== '').join('\n\n');
+}
+
+/**
+ * The options may name a `model`, an `effort` or `tools` for the run. The core checks them against the profile's guards
+ * before anything starts, so a value outside the profile is refused there.
+ */
+export function create(ctx: Pick<PluginContext, 'options'>): JudgmentEngine {
+  const model = typeof ctx.options.model === 'string' && ctx.options.model !== '' ? ctx.options.model : undefined;
+  const effort = typeof ctx.options.effort === 'string' && ctx.options.effort !== '' ? ctx.options.effort : undefined;
+  const tools = Array.isArray(ctx.options.tools) ? (ctx.options.tools as unknown[]).filter((t): t is string => typeof t === 'string') : undefined;
+  return {
+    capabilities: { llm: true },
+    async prepare(input: JudgmentInput): Promise<JudgmentPrepared> {
+      return { kind: 'run', runSpec: { prompt: buildPrompt(input), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(tools ? { tools } : {}) } };
+    },
+  };
+}

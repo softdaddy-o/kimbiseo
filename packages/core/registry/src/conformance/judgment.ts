@@ -12,7 +12,7 @@ const SITES: JudgmentSiteName[] = ['inbox', 'thread', 'wait', 'role:supervisor']
 
 const sample = (site: JudgmentSiteName): JudgmentInput => ({
   site,
-  persona: { name: 'Conformance', tone: 'short', identity: 'a test persona', rules: 'request only allowed actions', appended: [], sitePrompt: `the ${site} site` },
+  persona: { name: 'Conformance', tone: 'short', identity: 'a test persona', rules: 'request only allowed actions', appended: [], sitePrompt: `the ${site} site`, allowedOps: [] },
   bundle: {
     entries: [{ id: 'e1', by: 'user', text: 'please look at this', at: '2030-01-01T00:00:00.000Z', taskId: null }],
     context: { conformance: true },

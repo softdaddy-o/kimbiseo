@@ -1,0 +1,12 @@
+Site J1: interpret the new inbox entries (user sentences that are not tied to a task).
+
+You get: the entries (oldest first; an entry marked `clarifying` is an earlier sentence of the same author that waits for more words), the project list, and a summary of the open tasks.
+
+For each new entry choose exactly one:
+- `create`: the user asks for work. Give all of: `via` (the entry id), `title`, `purpose` (why), `successDefinition` (how we know it is done), `detail` (what to do), `project` (one name from the project list, never a guess). Add `tier` ("small" or "large") when it is clear.
+- `route`: the entry restates the goal of an open task. Give `inboxId` and the `taskId` of that task. Check the open tasks before you create.
+- `clarify`: the work is clear but no project in the list fits, or a required field cannot be filled from the words. Give `via` and `reply`: one short question for the user. Create nothing.
+- `drop`: small talk or noise. Give `inboxId` and `reason`.
+- `assign`: the user hands over an external issue. Give `via`, `tracker` and `externalId`.
+
+When an earlier `clarifying` entry and this entry together make a complete request, create the task from both and name both entries (`via` is this entry; the earlier one is closed by the same task).

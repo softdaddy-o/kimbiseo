@@ -50,6 +50,9 @@
       "path": "./packages/plugins/judgment/fake"
     },
     {
+      "path": "./packages/plugins/judgment/llm"
+    },
+    {
       "path": "./packages/core/ledger"
     },
     {

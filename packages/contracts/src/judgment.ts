@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { PluginContext, RunSpec } from './provider.js';
+import type { PluginContext } from './provider.js';
 import { JudgmentAction, JudgmentSite } from './modules/ledger.js';
 
 // ---- The `judgment` slot: the one way the core asks for actions from a judgment run (core-extensions 4.17.3) ----
@@ -18,6 +18,8 @@ export const ResolvedPersona = z.object({
   appended: z.array(z.string()),
   /** The prompt of the site that is asked. */
   sitePrompt: z.string(),
+  /** The ops a run may request at this site (decided by code, `sites.json`). The engine tells the model; the core checks again. */
+  allowedOps: z.array(z.string()),
 });
 export type ResolvedPersona = z.infer<typeof ResolvedPersona>;
 
@@ -28,6 +30,8 @@ export const JudgmentEntry = z.object({
   text: z.string(),
   at: z.string(),
   taskId: z.string().nullable().default(null),
+  /** For an inbox entry: `new`, or `clarifying` when the entry waits for more words. */
+  status: z.string().optional(),
 });
 export type JudgmentEntry = z.output<typeof JudgmentEntry>;
 
@@ -53,11 +57,23 @@ export const JudgmentRunResult = z.object({
 });
 export type JudgmentRunResult = z.output<typeof JudgmentRunResult>;
 
+/**
+ * What an engine may choose about a run: the prompt, and optionally the model, the effort and the tools. Everything else
+ * (profile, guards, schema, instructions, folder, ids, time limit) is decided by the core when it checks the draft.
+ */
+export const JudgmentRunDraft = z.object({
+  prompt: z.string().min(1),
+  model: z.string().min(1).optional(),
+  effort: z.string().min(1).optional(),
+  tools: z.array(z.string()).optional(),
+});
+export type JudgmentRunDraft = z.infer<typeof JudgmentRunDraft>;
+
 /** A run the core must launch (`sessions` executes it), or a result the engine already has (rule based and so on). */
-export type JudgmentPrepared = { kind: 'run'; runSpec: RunSpec } | { kind: 'result'; result: JudgmentRunResult };
+export type JudgmentPrepared = { kind: 'run'; runSpec: JudgmentRunDraft } | { kind: 'result'; result: JudgmentRunResult };
 
 export const JudgmentPreparedSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('run'), runSpec: z.object({ prompt: z.string().min(1) }).passthrough() }),
+  z.object({ kind: z.literal('run'), runSpec: JudgmentRunDraft }),
   z.object({ kind: z.literal('result'), result: JudgmentRunResult }),
 ]);
 
