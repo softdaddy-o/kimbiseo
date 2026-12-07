@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ContractError, StorageLockedError } from '@kimbiseo/contracts';
-import { serverFilePath } from '@kimbiseo/host';
+import { createHost, serverFilePath } from '@kimbiseo/host';
 import { startServer } from '@kimbiseo/server';
 import type { RunningServer } from '@kimbiseo/server';
 import { connect, makeHome, waitFor } from './helpers.js';
@@ -50,15 +50,30 @@ describe('resident server', () => {
     await expect(startServer({ home: home.home, env: home.env, lockWaitMs: 0 })).rejects.toBeInstanceOf(StorageLockedError);
   });
 
-  it('waits for the database lock when a short-lived holder has it, instead of exiting (a service wrapper keeps a server)', async () => {
-    const { home, server: first } = await up();
+  it('waits for the database lock when a short-lived command holds it, instead of exiting (a service wrapper keeps a server)', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const command = await createHost({ home: home.home, env: home.env });
     const waiting = startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20, lockWaitMs: 20_000 });
     await new Promise((r) => setTimeout(r, 1000));
-    await first.stop();
+    await command.close();
     const second = await waiting;
     servers.push(second);
-    expect(second.info.pid).toBe(process.pid);
     expect(existsSync(serverFilePath(home.home))).toBe(true);
+  });
+
+  it('a lock that a command keeps past the wait is an ordinary failure, not "another server is running" (the wrapper starts again)', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const command = await createHost({ home: home.home, env: home.env });
+    try {
+      const err = await startServer({ home: home.home, env: home.env, lockWaitMs: 600 }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(StorageLockedError);
+      expect((err as Error).message).toMatch(/still held after/);
+    } finally {
+      await command.close();
+    }
   });
 
   it('refuses a client with the wrong token, and removes server.json when it stops', async () => {

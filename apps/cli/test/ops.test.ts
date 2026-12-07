@@ -160,28 +160,24 @@ describe('a client that arrives while the server is starting', { timeout: 240_00
     await kim(home, ['server', 'stop']);
   });
 
-  it('a server that starts while another process holds the database waits for it and then serves, instead of exiting with code 3', async () => {
+  it('a server that starts while a kim command holds the database waits for it and then serves, instead of exiting', async () => {
     const home = fresh();
     const env = { ...home.env, KIM_SERVER_LOCK_WAIT_MS: '120000' };
-    const holder = spawn(process.execPath, [serverBin, '--home', home.home], { env, windowsHide: true, stdio: 'ignore' });
+    // A command that holds the database for 4 seconds and lets go.
+    const code = "import { createHost } from '@kimbiseo/host'; const h = await createHost({ home: process.env.KIMBISEO_HOME }); await new Promise((r) => setTimeout(r, 4000)); await h.close();";
+    const holder = spawn(process.execPath, ['--input-type=module', '-e', code], { env, cwd: join(root, 'apps', 'cli'), windowsHide: true, stdio: 'ignore' });
     procs.push(holder);
     await holdsLock(home.home, holder.pid as number);
     let exitCode: number | null = null;
     const late = spawn(process.execPath, [serverBin, '--home', home.home], { env, windowsHide: true, stdio: 'ignore' });
     procs.push(late);
     late.once('exit', (c) => (exitCode = c));
-    await new Promise((r) => setTimeout(r, 2000));
+    await new Promise((r) => setTimeout(r, 1500));
     expect(exitCode).toBeNull();
-    for (const end = Date.now() + 120_000; ; ) {
-      if ((await kim(home, ['status', '--json', '--server'])).code === 0) break;
-      if (Date.now() > end) throw new Error('the first server did not come up');
-      await new Promise((r) => setTimeout(r, 300));
-    }
-    expect((await kim(home, ['server', 'stop'])).stdout).toMatch(/stop accepted/);
-    await holdsLock(home.home, late.pid as number);
     const up = await kim({ ...home, env: { ...home.env, KIM_STARTUP_GRACE_MS: '90000' } }, ['status', '--json']);
     expect(up.code, up.stderr).toBe(0);
     expect(JSON.parse(up.stdout).mode).toBe('server');
+    expect(exitCode).toBeNull();
     await kim(home, ['server', 'stop']);
   });
 });

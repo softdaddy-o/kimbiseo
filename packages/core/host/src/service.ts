@@ -27,10 +27,10 @@ export interface ServiceOptions {
 }
 
 /**
- * Exit codes of `kim-server` that mean "do not start me again": 0 stopped on request, 2 bad configuration. Code 3 (the database is held)
- * is not one of them: the server already waited for the lock, and whoever holds it (a `kim` command) lets go sooner or later.
+ * Exit codes of `kim-server` that mean "do not start me again": 0 stopped on request, 2 bad configuration, 3 another server is running.
+ * A database lock that a `kim` command holds for too long is not code 3 (the start waits for it, then exits with 1), so the wrapper tries again.
  */
-export const NO_RESTART_CODES = [0, 2] as const;
+export const NO_RESTART_CODES = [0, 2, 3] as const;
 /** Pause between restarts, so a crash loop does not spin. */
 export const RESTART_PAUSE_MS = 5000;
 

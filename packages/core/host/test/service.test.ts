@@ -87,7 +87,7 @@ describe('service install', () => {
     expect(existsSync(plan.wrapperFile)).toBe(true);
     const text = readFileSync(plan.wrapperFile, 'utf8');
     expect(text).toContain(', 0, True)');
-    expect(text).toContain('If code = 0 Or code = 2 Then Exit Do');
+    expect(text).toContain('If code = 0 Or code = 2 Or code = 3 Then Exit Do');
     expect((await serviceStatus({ home, platform: 'win32', exec })).registered).toBe(true);
     const gone = await uninstallService({ home, platform: 'win32', exec });
     expect(gone).toEqual({ removedTask: true, removedWrapper: true });
