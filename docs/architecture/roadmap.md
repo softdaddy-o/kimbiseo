@@ -27,7 +27,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), D0a and U1a to U1c (observation events), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), D0a and U1a to U1d (observation events), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -42,7 +42,7 @@ Goal:
 - The legacy ledger is being retired. The shortest path is: one real task from it (fields, thread history, state, result and report files) is imported and keeps progressing in KimBiseo; then every task is imported and checked; then the legacy ledger is frozen and stopped. Everything not needed for that path moves after cutover.
 
 What works end to end today (verified on `main`):
-- `kim do` creates a task, the dispatcher runs one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` finishes `ready` tasks after an interruption; the resident server runs rounds.
+- (first slice; `kim do` was removed later, see CH2a) a task is created, the dispatcher runs one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` finishes `ready` tasks after an interruption; the resident server runs rounds.
 - The ledger has projects, milestones, threads (`addThread`) and artifacts (`registerArtifact`, kind `report` or `evidence`), and `putProject`.
 
 What is missing to run a migrated task (verified by reading the contracts and the dispatcher):
@@ -118,8 +118,8 @@ CH1b. Persona and the sites J1 and J2
 
 CH2a. The chat command: `kim chat`
 - Goal: the user types a sentence, or opens a conversation, and each sentence enters the ledger as an event.
-- Deliverables: `kim chat` with no text, the interactive loop that shows replies, open questions and their answers in place (each typed line is one entry); and the one-shot `kim chat "<text>" [--task <id>]` with the bare `kim "<text>" [--task <id>]` as shorthand. Both forms are first-class: in help and in the README (there is no `--direct` shortcut: the user CLI creates tasks only through judgment). `kim do` stays only as a development and test command, hidden from help; scripts and automation create tasks through the SDK or `ledger.create`. The code lands in this unit, not in a separate one. For both forms: an entry without a task becomes an `inbox` row, an entry with `--task` (or a reply to the last shown task) becomes a `thread` entry by `user`; replies and the results of applied actions are printed; `--json`.
-- Success definition: `kim chat` with no text shows a new reply and a new open question without a restart, and an answer typed there is recorded as one V14 answer; `kim chat "x"` and `kim "x"` write the same entry; both appear in `kim --help`; both entry kinds are written once (a repeated command id writes nothing); the entry appears in `kim show` and `kim trace`; with no judgment plugin installed the entry stays `new` and the command says so; `kim do` no longer appears in the help output and the existing tests that use it still pass.
+- Deliverables: `kim chat` with no text, the interactive console loop in the same terminal (stdin and stdout, plain text, ends on end of input or Ctrl-C) that shows replies, open questions and their answers in place (each typed line is one entry); and the one-shot `kim chat "<text>" [--task <id>]` (writes the entry, prints the result or acknowledgement, exits) with the bare `kim "<text>" [--task <id>]` as shorthand. Both forms are first-class: in help and in the README (there is no `--direct` shortcut: the user CLI creates tasks only through judgment). `kim chat` is pure CLI: it never opens a window, a browser or a web page and never starts a GUI or a server (the web chat page is CH3, served by the server). `kim do` is removed (unit `ci/cli-remove-do`) and no hidden development command takes its place; scripts, tests and automation create tasks through the SDK or `ledger.create`. The code lands in this unit, not in a separate one. For both forms: an entry without a task becomes an `inbox` row, an entry with `--task` (or a reply to the last shown task) becomes a `thread` entry by `user`; replies and the results of applied actions are printed; `--json`.
+- Success definition: `kim chat` with no text shows a new reply and a new open question without a restart, and an answer typed there is recorded as one V14 answer; `kim chat "x"` and `kim "x"` write the same entry; both appear in `kim --help`; both entry kinds are written once (a repeated command id writes nothing); the entry appears in `kim show` and `kim trace`; with no judgment plugin installed the entry stays `new` and the command says so; `kim chat` starts no window, browser or server (checked by a test that counts spawned processes); `kim do` is not a command (`kim do x` fails as an unknown command).
 
 CH2b. Judgment batch for J1 and J2
 - Goal: a user entry is interpreted by the judgment run and the result is applied by code.
@@ -146,12 +146,18 @@ U1c. Session and server events (after cutover)
 - Deliverables: in `sessions`, `run.idle` and the added start and end fields; in the server, `server.load.window` and `server.started`.
 - Success definition: a run that produces no output for the idle time writes one `run.idle`; the load window is written every 5 minutes.
 
+U1d. Trace input check signal (follow-up of D0a and U1a, after cutover)
+- Goal: format drift that the producer tests miss shows at run time.
+- Deliverables: on the record path, each event's `inputs` are checked with `parseTraceInputs` without rejecting the event; the failures are counted in the outbox and raised as a health signal. The record path stays fail-open.
+- Success definition: an event whose `inputs` break the schema is still recorded, the failure count rises by one and the health signal shows it; a valid event changes nothing.
+
 Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
 | MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, CH3, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
+| U1d (trace input check signal) | moves after cutover | a run-time check of what U1a defined; the record path stays fail-open |
 | M4G G1 (size check) | moves after cutover (parked) | built on a branch; it does not help the migration run |
 | M4G G2 (follow-through) | moves after cutover | the migration is run by hand and watched |
 | M5 part B (B2a to B4b) | moves after cutover | hooks, policy gates and fast track are not needed to run an imported task (B1, the assignment entrance, is already merged) |
@@ -169,7 +175,7 @@ Goal:
 - Once the repository exists, build first the thinnest end-to-end path that does real work: CLI input → a task in the ledger → the dispatcher runs one short run through one provider plugin (`provider-claude`) that the registry selected → the result is recorded → the task becomes `done` → every step leaves a trace event.
 
 Deliverables:
-- `kim do "<task>"`: starts the module host inside one process, performs the startup cleanup (below), **first drains any `ready` tasks that already exist**, creates the new task (V1, `lane=fast`, `actor=user`, `ack=auto`), runs rounds until it ends, prints the result and the trace chain, and exits. Chat input joins in M6 through the same `ledger.create` contract.
+- (history; removed after M5A) `kim do "<task>"`: starts the module host inside one process, performs the startup cleanup (below), **first drains any `ready` tasks that already exist**, creates the new task (V1, `lane=fast`, `actor=user`, `ack=auto`), runs rounds until it ends, prints the result and the trace chain, and exits. Chat input joins in M6 through the same `ledger.create` contract.
 - `kim run`: creates no new task. It performs the same startup cleanup and rounds to finish the remaining `ready` and `running` tasks, then exits (for continuing after an interruption).
 - Startup cleanup (the minimal reattachment, only items (1) and (2) of `adopt` in 5.4): for each `launching` or `running` run: (1) if `exit.json` exists, apply the result (S2, `apply:<runId>`); (2) if the wrapper is alive (pid and bornAt match), reattach and wait until it ends; (3) if there is positive evidence that the wrapper and child died and there is no `exit.json`, `lost` → V10. Termination uses only a fallback path: for a `launching` run past the receipt deadline that cannot be recovered, kill only the pid tree of our own wrapper named in that run's receipt, by pid, and mark it `lost`. Nothing is terminated by process name.
 - `kim show <id>` and `kim trace --task <id>`: read the same database file (refused if another process holds it open).
@@ -194,9 +200,9 @@ Stubbed in the slice:
 - Authentication and safety devices: while open question Q2 is undecided, use the subscription login and the user's default hooks as they are, and do not use `--bare`.
 
 Success definition:
-- On Windows, `kim do "<short task>"` creates one task, runs one run with the `provider-claude` that the registry selected by capability, and the task becomes `done` through V6. The result summary and usage are left on the run and the task.
+- On Windows, a task seeded through the ledger and `kim run` create one task, runs one run with the `provider-claude` that the registry selected by capability, and the task becomes `done` through V6. The result summary and usage are left on the run and the task.
 - `kim trace --task <id>` shows the chain V1 → candidate selection → run start (V4) → run end → V6 on one screen.
-- If the `kim` process is killed during a run and `kim run` is started, it either reattaches to the live wrapper and waits, or applies the result from `exit.json`. If the wrapper also died, it runs once more as `lost` → V10. In every case the result is applied only once, and `kim run` and `kim do` drain the remaining `ready` tasks first.
+- If the `kim` process is killed during a run and `kim run` is started, it either reattaches to the live wrapper and waits, or applies the result from `exit.json`. If the wrapper also died, it runs once more as `lost` → V10. In every case the result is applied only once, and `kim run` drains the remaining `ready` tasks first.
 - Sending the same commandId twice writes nothing the second time.
 - With a fake CLI the same path passes in CI (CI does not call the real Claude). No console window opens during a run.
 - Core sources contain zero provider id literals, zero static plugin imports and zero imports of another module's internals. The public gate is green.
@@ -301,7 +307,7 @@ Success definition:
 - The acceptance scenarios for the run and session-lifetime category pass.
 - A git worktree is created for each run and `RunSpec.cwd` is that folder. After the run, `classify` shows leftover worktrees as `orphan` and does not delete them. A profile with `instructions=none` does not carry project instructions (measured).
 - The first-turn input per profile is at or below its `startBudget` (measured per provider). A provider that declares it cannot change a context item drops out of the candidates of profiles that require that item.
-- Hands-on use right after M2: the user handles 5 real small tasks with `kim do`.
+- Hands-on use right after M2: the user handles 5 real small tasks (seeded through the ledger JSON input) with `kim run`.
 
 Depends on: M0. Parallel: M1, M3.
 
@@ -336,7 +342,7 @@ Goal:
 Deliverables:
 - `dispatcher`: run transitions, rounds, the judgment-batch skeleton, periodic jobs (`schedules`)
 - `apps/server`: the module host (not a web server). It owns Storage, one local socket is the only write entrance, reattaches runs at start, outputs metrics, and is supervised by a hidden scheduled task
-- CLI async contract (core 4.1): asynchronous `kim do` that prints the task id at once, `kim do --wait` (blocks until `done`, `held` or a question; non-zero exit unless `done`), `kim show` and `kim status`, `kim events --follow [--task] [--after] [--json]` (resumable event stream over the local socket, SSE over `http`), and `--json` output on every command
+- CLI async contract (core 4.1): `kim show` and `kim status`, `kim events --follow [--task] [--after] [--json]` (resumable event stream over the local socket, SSE over `http`), and `--json` output on every command
 - `apps/cli`: the default entrance to everything (tasks, answering questions, hold, close, trace, health, backup). A local retry queue while the server is down
 - Real use of the `socket` transport plugin (`kim` ↔ host, two hosts) and the switch from the M0 TCP loopback to named pipes (Windows) and Unix sockets (core 4.13); saga steps S1 to S8 and the coordinator (core 4.14); the health signal `saga.inconsistency_age`; the `dispatcher` as a thin policy that only composes contracts
 - Dispatcher decision events (candidates, selection, skip reasons), `kim trace --task|--run`
@@ -348,7 +354,7 @@ Deliverables:
 - Five context signals (`context.*`, core 4.9)
 
 Success definition:
-- With a fake provider, V1→V4→V5→V14→done runs with `kim` commands alone (HTTP off). `kim do` returns the task id at once, `--wait` exits non-zero unless `done`, and `kim events --follow --after <seq>` resumes the stream without gaps or duplicates.
+- With a fake provider, V1→V4→V5→V14→done runs with `kim` commands alone (HTTP off). a task seeded through the ledger is run by the server, and `kim events --follow --after <seq>` resumes the stream without gaps or duplicates.
 - Running a round twice on the same input writes nothing the second time.
 - Round p95 ≤ 2 seconds (with 5,000 tasks loaded).
 - After a fault injection, the next round continues by itself.
@@ -680,7 +686,7 @@ Goal:
 Deliverables:
 - The full wait engine (core 5.2), judgment batches and the daily cap
 - The `notify` package (events → channels), the `channel` slot zod schema (core 4.12), the default `channel-webhook` (`send-only`) and the default `channel-telegram` (`conversation`; chat ids and so on are user values)
-- `kim do --notify <channel-id>`: a per-task notification channel (completion, question, failure) chosen from the channels registered in `channels/*.json`, webhooks included. The CLI takes no arbitrary callback URL
+- `--notify <channel-id>` on the entrances that create a task: a per-task notification channel (completion, question, failure) chosen from the channels registered in `channels/*.json`, webhooks included. The CLI takes no arbitrary callback URL
 - The chat entrance `kim chat` (entries without a task go to `inbox`, entries on a task go to `thread`), turning entries from channel plugins into events, the supervisor judgment run (`health.level_changed` → judgment → improvement task `create`), and the health signal `ledger.inbox_age`
 - Core extensions (core 4.15): the `Channel` interface (capability `mode` `send-only` and `conversation`, inbound entries, sending replies, button answers), project `onDone` and `onResult` follow-up tasks, the `secrets` slot with `secrets-env`, and an adapter secret resolver
 - Packs (packs.md): the full `secretary` (judgment prompts, notification rules), `supervisor`, `reports`, `roadmap`, `instruction-care` (instruction review, dreaming), `knowledge-harvest`, `usage-collectors`, and the bundle pack `secretary-kit`
@@ -704,7 +710,7 @@ Units CH1a to CH3 of the migration path already deliver the minimum of 6.1 (the 
 |---|---|---|
 | 6.1 Persona and judgment slot | the built-in persona, `persona.json`, pack site-prompt overrides, the `judgment` slot and `judgment-llm`, pack roles | J1 to J3 without packs; the name and tone in `persona.json` appear in the prompt; later pack wins with `server.config.shadowed`; start context ≤ `startBudget` |
 | 6.2 Wait engine | the full wait engine, judgment batches, the daily cap | wait release and escalation follow core 5.2 in tests |
-| 6.3 Channels and notification | the `Channel` interface, `notify`, the `channel` slot, `channel-webhook`, `channel-telegram`, `kim do --notify`, the `secrets` slot with `secrets-env`, the adapter secret resolver | notification scenarios; disallowed senders discarded |
+| 6.3 Channels and notification | the `Channel` interface, `notify`, the `channel` slot, `channel-webhook`, `channel-telegram`, the per-task `--notify` choice, the `secrets` slot with `secrets-env`, the adapter secret resolver | notification scenarios; disallowed senders discarded |
 | 6.4 Chat entrance and follow-ups | `kim chat`, channel entries as events, V14 button answers, `onDone` / `onResult`, binding a role to a channel, the supervisor judgment run, `ledger.inbox_age` | replies enter the task thread; one follow-up task per completion; human question and answer scenarios |
 | 6.5 Packs | the full `secretary`, `supervisor`, `reports`, `roadmap`, `instruction-care`, `knowledge-harvest`, `usage-collectors`, `secretary-kit` | empty settings folder + `kim pack add secretary-kit` + values file works |
 

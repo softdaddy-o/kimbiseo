@@ -1,6 +1,6 @@
 # M2 measurements
 
-Measured on the development machine (Windows 11) with the real command line tools, driven through `kim do`. Counts are single runs unless noted; treat them as indications, not statistics.
+Measured on the development machine (Windows 11) with the real command line tools, driven through `kim run` on seeded tasks. Counts are single runs unless noted; treat them as indications, not statistics.
 
 ## Provider runs
 

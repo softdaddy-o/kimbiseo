@@ -100,8 +100,8 @@ One entry for the user, a few commands around it. There is no shortcut that crea
 
 | Command | What it does |
 |---|---|
-| `kim chat` (*planned*) | opens the conversation: replies, open questions and their answers are shown in place, and every line you type is one entry |
-| `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` (*planned*) | sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
+| `kim chat` (*planned*) | an interactive console loop in the same terminal (no window, browser or server): replies, open questions and their answers are shown in place, and every line you type is one entry |
+| `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` (*planned*) | one-shot, then exits: sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
 | `kim import task\|dir\|issue` (*planned*; `issue` replaces `kim take`) | imports a task file or a folder of them with their history, or hands over an outside tracker issue |
 | `kim show`, `kim trace`, `kim status`, `kim events`, `kim run`, `kim release` | read state, follow events, finish ready tasks, give an issue back |
 
@@ -110,8 +110,9 @@ One entry for the user, a few commands around it. There is no shortcut that crea
 ```sh
 npm ci
 npm run build
-# development command (hidden from help); the user entry `kim "<text>"` arrives with the chat entrance
-node apps/cli/dist/bin.js do "say hello in one word"
+# tasks enter the ledger through the contract (SDK or import), then:
+node apps/cli/dist/bin.js run
+node apps/cli/dist/bin.js show <id>
 node apps/cli/dist/bin.js trace --task <id>
 ```
 

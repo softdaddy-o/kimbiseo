@@ -16,7 +16,7 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
 - The sources, priority, `apiVersion` and security rules are exactly those of the plugin registry (core 4.12). What was added for packs is `kimbiseo.kind: "pack"` in the manifest and the default install method, a git address (`kim pack add <git-url>`; the received result is a drop-in folder). A store is left only as an extension point.
 - A **bundle pack (meta-pack)** is a pack that has only a pack list and value presets. A public bundle pack `secretary-kit` installed with a filled values file gives a complete assistant setup.
 - A personal layer holds only values. Code that can be shared is a default plugin or a public pack. For example the Telegram channel is the default plugin `channel-telegram`, and only the chat id and the name of the token secret are personal values.
-- The core takes work and processes it through several short-lived runs, and has one built-in persona `kimbiseo`. The three core judgment sites (inbox, task entries, judgment waits) call only it. Customization is by three layers: settings values, a `judgment` plugin, and packs. Additional roles such as a supervisor or a conversation assistant are chosen by packs. Work runs with `kim do` alone, without any pack (1.8 and 1.9, core 4.17).
+- The core takes work and processes it through several short-lived runs, and has one built-in persona `kimbiseo`. The three core judgment sites (inbox, task entries, judgment waits) call only it. Customization is by three layers: settings values, a `judgment` plugin, and packs. Additional roles such as a supervisor or a conversation assistant are chosen by packs. Work runs with `kim run` alone, without any pack (1.8 and 1.9, core 4.17).
 - Chat and notification are the same `channel` slot. The capability `mode` separates `send-only` (notification) from `conversation` (chat). Web chat, Telegram and team chat are implementations of it (core 4.15.7).
 - Context management belongs to the core (core 4.2 context composition of run profiles and per-role start-context budgets, and core 4.9 `context.*` signals). Instruction review and "dreaming" are not core: they are the public pack `instruction-care`.
 
@@ -154,7 +154,7 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
 | message keys | display wording |
 | health signals (`health`, core 4.9) | the rules by which a supervisor role reads signals and creates improvement tasks |
 
-- Check without packs: from an empty settings folder, `kim do "<work>"` → V1 → the dispatcher runs it with the default profile → result → V5 and V14 or V6 → `done`. Only code decisions and the default profile are used. The M4 success definition in the roadmap ("with a fake provider, V1→V4→V5→V14→done works with `kim` commands alone") is this check.
+- Check without packs: from an empty settings folder, a task created through `ledger.create` → `kim run` → V1 → the dispatcher runs it with the default profile → result → V5 and V14 or V6 → `done`. Only code decisions and the default profile are used. The M4 success definition in the roadmap ("with a fake provider, V1→V4→V5→V14→done works with `kim` commands alone") is this check.
 
 ### 1.9 Persona use cases
 
@@ -187,7 +187,7 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
 | `jira` | `tracker-jira` mapping presets, a query-condition skeleton | address, project key, account secret name |
 | `backup-extra` | scheduled `command` jobs for encrypted repository backup and secret-file backup | target path, key secret name |
 | `content-policy` | a general policy plugin that refuses or masks tracker writes (`tracker.write`) by string and pattern | list of banned patterns, masking rules |
-| `ci-routing` | scheduled `command` jobs (`kim do`) that read CI job results and test result files and create tasks | CI address, job names, result folder, target project |
+| `ci-routing` | scheduled `command` jobs (task creation through the ledger contract) that read CI job results and test result files and create tasks | CI address, job names, result folder, target project |
 | `mail-sources` | IMAP, POP3 and Gmail collection → `reports` sources | account and server, secret names |
 | `obsidian` | recurring tasks that write a daily agenda and weekly review into a vault | vault path |
 | `secretary-kit` (bundle) | the packs `secretary`, `supervisor`, `reports`, `roadmap`, `git-workflow`, `instruction-care`, `knowledge-harvest` and `usage-collectors` above, with presets. Channels use default plugins such as `channel-telegram`, and only values are filled in | the remaining values of each pack, channel values |
