@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { runProgramSync } from '@kimbiseo/contracts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -23,6 +24,21 @@ describe('server.json protection', () => {
     } else {
       expect(statSync(serverFilePath(home)).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it('entries that the file already has of its own (SYSTEM, Administrators: what a file made by an elevated process carries) are removed too', () => {
+    if (process.platform !== 'win32') return;
+    const dir = mkdtempSync(join(tmpdir(), 'kb-sf-'));
+    dirs.push(dir);
+    const file = join(dir, 'x.json');
+    writeFileSync(file, '{}');
+    const icacls = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'icacls.exe');
+    // Own (not inherited) entries for two more accounts, as on a CI runner.
+    runProgramSync(icacls, [file, '/inheritance:r']);
+    runProgramSync(icacls, [file, '/grant', '*S-1-5-18:(F)', '/grant', '*S-1-5-32-544:(F)']);
+    expect((aclEntries(file) ?? []).length).toBeGreaterThan(1);
+    expect(restrictToCurrentUser(file)).toEqual({ ok: true });
+    expect(aclEntries(file)).toHaveLength(1);
   });
 
   it('a file that cannot be restricted gives a reason instead of passing silently', () => {

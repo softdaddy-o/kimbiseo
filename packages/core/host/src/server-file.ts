@@ -77,8 +77,18 @@ export function restrictToCurrentUser(file: string): Protection {
   }
   const sid = currentSid();
   if (!sid) return { ok: false, reason: 'cannot read the SID of the current user (whoami /user failed)' };
-  const r = runProgramSync(sys32('icacls.exe'), [file, '/inheritance:r', '/grant:r', '*' + sid + ':(F)']);
-  if (r.code !== 0) return { ok: false, reason: 'icacls failed (exit ' + r.code + '): ' + (r.stderr || r.stdout).trim().split(/\r?\n/)[0] };
+  const fail = (x: { code: number | null; stdout: string; stderr: string }): Protection => ({ ok: false, reason: 'icacls failed (exit ' + x.code + '): ' + (x.stderr || x.stdout).trim().split(/\r?\n/)[0] });
+  const icacls = sys32('icacls.exe');
+  const cut = runProgramSync(icacls, [file, '/inheritance:r']);
+  if (cut.code !== 0) return fail(cut);
+  // Entries that are not inherited stay after the inheritance is cut: a file made by an elevated process (a CI runner, an administrator's
+  // shell) carries the default entries of its token (SYSTEM, Administrators, the user) as its own. Remove every entry, then grant the user.
+  for (const name of aclEntries(file) ?? []) {
+    const rm = runProgramSync(icacls, [file, '/remove', name]);
+    if (rm.code !== 0) return fail(rm);
+  }
+  const r = runProgramSync(icacls, [file, '/grant:r', '*' + sid + ':(F)']);
+  if (r.code !== 0) return fail(r);
   const entries = aclEntries(file);
   if (!entries) return { ok: false, reason: 'the ACL could not be read back' };
   if (entries.length !== 1) return { ok: false, reason: 'the ACL still has ' + entries.length + ' entries: ' + entries.join(', ') };
