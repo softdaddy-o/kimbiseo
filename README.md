@@ -5,7 +5,7 @@
 The more AI agents you run, the more your attention splinters. Now there is one to talk to.
 Tell KimBiseo. You can forget the rest.
 
-*This is the goal. Today the foundation (M0) and the task ledger (M1) are done; see [What exists today](#what-exists-today).*
+*This is the goal. Today the core through the resident server and packs (M0 to M4) and the tracker building blocks (M5 part A) are done; see [What exists today](#what-exists-today).*
 
 ## Today: AI multitasking
 
@@ -79,17 +79,19 @@ Using one agent well and getting real work done with many agents are different p
 
 ## What exists today
 
-This page describes the goal. What is built is the foundation, described below.
+This page describes the goal. What is built is the core described below.
 
 KimBiseo is a small task ledger plus dispatcher that runs supervised, short-lived
 agent CLI sessions and records what happened. It is a monorepo of small modules that
 only talk through validated JSON contracts, with plugins for providers and storage.
 
-Status: M0 (foundation) and M1 (task ledger) are done; every stored format carries a version.
-The ledger enforces a data-defined transition table and invariants. `kim do "<task>"` creates a task, runs it once through a provider
+Status: M0 to M4 and M5 part A are done (see the status table in [the roadmap](docs/architecture/roadmap.md)); every stored format carries a version.
+The ledger enforces a data-defined transition table and invariants. `kim do "<task>"` creates a task, runs it through a provider
 plugin, records the result and token usage, and `kim trace --task <id>` shows the
-chain of decisions and actions. Storage, transports and providers are plugins behind a registry.
-On the roadmap: multi-model handoff, chat, waits, resource ownership and self-improvement.
+chain of decisions and actions. Token budgets are decided per account window, a resident server runs the rounds and
+scheduled jobs, packs add settings from a git address, and a tracker module with a fake and a Jira plugin
+links outside issues to tasks. Storage, transports, providers, trackers and policy are plugins behind a registry.
+On the roadmap: the hand-over entrance and hook daemon (M5 part B), waits, chat and notification, resource ownership and a web front end.
 The design is in [docs/architecture](docs/architecture/README.md).
 
 ## Quick start
@@ -106,10 +108,10 @@ State lives under `~/.kimbiseo` (override with `KIMBISEO_HOME`).
 ## Layout
 
 - `packages/contracts`: interfaces, per-module contracts, plugin manifest schemas, trace event schema
-- `packages/core/<module>`: ledger, trace, sessions, tokens, dispatcher; registry (plugin sources, manifest checks, per-slot contract tests); host (configuration, module layout, backup, plugin commands, and the in-process composition of the built-in modules)
-- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/claude`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio,socket}`
+- `packages/core/<module>`: ledger, trace, sessions, tokens, dispatcher, tracker, policy, health, resources, packs; registry (plugin sources, manifest checks, per-slot contract tests); host (configuration, module layout, backup, plugin commands, and the in-process composition of the built-in modules)
+- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/{claude,codex,gemini}`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio,socket}`, `tracker/{fake,jira}`, `policy/content`, `usage/claude`, `resource/process`, `workspace/{none,git-worktree}`
 - `packages/sdk`: testing kit (scripted stand-in CLI and fake provider, fake modules, golden replay, `createTestRegistry`); `@kimbiseo/sdk/testing` also re-exports the shared contract test suites
-- `apps/cli`: the `kim` command; `apps/kim-tools`: stand-alone tools that serve a module layout or one module over stdin and stdout
+- `apps/cli`: the `kim` command; `apps/server`: the resident server; `apps/runner`: the remote runner; `apps/kim-tools`: stand-alone tools that serve a module layout or one module over stdin and stdout
 - `tools/`: folder-based import-boundary check and the public gate
 - `docs/`: notes that are not code (name collision record)
 
@@ -169,8 +171,7 @@ next start.
 Modules talk through contracts over a transport. `kimbiseo.topology.json` says which host runs which module, so the same
 modules run in one process (`inproc`) or in several (`stdio`, or `socket` on 127.0.0.1 only) by changing that file only.
 `kim-tools serve --topology <file> --host <name>`, `kim-tools module <path|package>` and `kim-tools check <file>`
-serve, run alone and validate them. The built-in modules (ledger, tokens, sessions, dispatcher, trace) run in one
-process for now.
+serve, run alone and validate them. The built-in modules run in one process by default.
 
 ## Development
 

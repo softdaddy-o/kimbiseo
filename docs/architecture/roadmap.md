@@ -8,7 +8,13 @@ This document lists the milestones, deliverables and success criteria of KimBise
 |---|---|
 | M0 Foundation | done |
 | M1 Ledger | done |
-| M2 to M10 | planned |
+| M2 Sessions and providers | done |
+| M3 Tokens | done |
+| M4 Dispatcher, server, CLI and packs | done |
+| M5 part A (build) | done |
+| M5 part B (switchover and observation) | in progress, by unit |
+| M5C HTTP API provider | planned |
+| M6 to M10 | planned |
 
 ## Overview
 
