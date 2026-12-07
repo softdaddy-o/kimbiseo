@@ -270,11 +270,11 @@ Review and integration units of part B (each is reviewed and merged on its own, 
 | Unit | Deliverables | Success items it proves |
 |---|---|---|
 | B1. Assignment entrance | `kim take` / `kim release`, the S5 row, `tracker.sync_lag` | zero double executions in fault injection; `sync_lag` turns yellow or red with the plugin off |
-| B2. Minimal hook daemon | `hookd`, `hook-client`, the `hooks` provider plugin, `observe` and `guard`, `guards.cache.json`, `hookd.fallback` | hook p95, no process per hook, server-off behavior, zero runs left stopped |
-| B3. Policy call sites and review gate | `policy` call sites in `hookd` and `sessions`, `requireReview`, `artifacts.kind=change`, the `git-workflow` pack | merge without `approve` blocked; `ask` as one V9 question; plugin off or failing falls back to built-in patterns |
-| B4. Fast track and first packs | the fast-track flow, the minimal `secretary` pack, the adapter `guards` file and version-control signals, the filter on the other ledger's side | request → run start p50; a usage row per run; zero judgment turns; the external integration scenarios; the filter tests |
+| B2. Minimal hook daemon | `hookd`, `hook-client`, the `hooks` provider plugin, `observe` and `guard`, `guards.cache.json`, `hookd.fallback` | hook p95, no process per hook; with the server off, `observe` passes and `guard` decides from the cache or the built-in patterns |
+| B3. Policy call sites and review gate | `policy` call sites in `hookd` and `sessions`, `requireReview`, `artifacts.kind=change`, the `git-workflow` pack | merge without `approve` blocked; `ask` as one V9 question; plugin off or failing falls back to built-in patterns; a run found in violation after the server returns ends as `policy`, and zero runs are left stopped |
+| B4. Fast track and first packs | the fast-track flow, the minimal `secretary` pack, personal values, the adapter `guards` file and version-control signals, the filter on the other ledger's side | request → run start p50; a usage row per run; zero judgment turns; the external integration scenarios; the filter tests |
 
-The 3-day operation item and the public-switch question come after B4 and are not part of any unit's merge.
+B3 changes shared schemas after B2 because its policy call sites need the hook daemon of B2; the `policy` contract itself already merged in part A. After B4, and outside any unit's merge: zero double executions in real operation, the 3-day run of 10 fast-track tasks and 10 handed-over issues, and the public-switch question.
 
 Depends on: M4, and part A. Parallel: M7, M8. Followed by: M6, M9.
 
@@ -304,15 +304,17 @@ Success definition:
 - From an empty settings folder, `kim pack add secretary-kit` and a values file alone make morning reports, supervisor checks and Telegram notifications work.
 - Without packs, J1 to J3 run with the built-in persona. The name and tone in `persona.json` appear in the judgment run prompt, and if two packs override the same site prompt the later pack wins and `server.config.shadowed` is left. The start context of a judgment run is at or below the `judgment` `startBudget` (16K) (measured).
 
-Review and integration units of M6 (each is reviewed and merged on its own, in this order; the 7-day items are checked after the last unit):
+Review and integration units of M6 (each is reviewed and merged on its own, in this order). 6.1 comes first because the judgment batches of 6.2 take the `judgment` slot and the resolved persona (core-extensions 4.17):
 
 | Unit | Deliverables | Success items it proves |
 |---|---|---|
-| 6.1 Wait engine | the full wait engine, judgment batches, the daily cap | waits released by code ≥ 90% in tests; escalation measurement hook in place |
-| 6.2 Channels and notification | the `Channel` interface, `notify`, the `channel` slot, `channel-webhook`, `channel-telegram`, `kim do --notify`, the `secrets` slot with `secrets-env` | notification scenarios; disallowed senders discarded |
-| 6.3 Chat entrance and follow-ups | `kim chat`, channel entries as events, V14 button answers, `onDone` / `onResult`, `ledger.inbox_age` | replies enter the task thread; one follow-up task per completion; human question and answer scenarios |
-| 6.4 Persona and judgment slot | the built-in persona, `persona.json`, pack site-prompt overrides, the `judgment` slot and `judgment-llm`, pack roles, the supervisor judgment run | J1 to J3 without packs; later pack wins with `server.config.shadowed`; start context ≤ `startBudget` |
+| 6.1 Persona and judgment slot | the built-in persona, `persona.json`, pack site-prompt overrides, the `judgment` slot and `judgment-llm`, pack roles | J1 to J3 without packs; the name and tone in `persona.json` appear in the prompt; later pack wins with `server.config.shadowed`; start context ≤ `startBudget` |
+| 6.2 Wait engine | the full wait engine, judgment batches, the daily cap | wait release and escalation follow core 5.2 in tests |
+| 6.3 Channels and notification | the `Channel` interface, `notify`, the `channel` slot, `channel-webhook`, `channel-telegram`, `kim do --notify`, the `secrets` slot with `secrets-env`, the adapter secret resolver | notification scenarios; disallowed senders discarded |
+| 6.4 Chat entrance and follow-ups | `kim chat`, channel entries as events, V14 button answers, `onDone` / `onResult`, binding a role to a channel, the supervisor judgment run, `ledger.inbox_age` | replies enter the task thread; one follow-up task per completion; human question and answer scenarios |
 | 6.5 Packs | the full `secretary`, `supervisor`, `reports`, `roadmap`, `instruction-care`, `knowledge-harvest`, `usage-collectors`, `secretary-kit` | empty settings folder + `kim pack add secretary-kit` + values file works |
+
+After 6.5, and outside any unit's merge, the operation items are checked unchanged: 7 days of all work running to the end in KimBiseo, 7 days of zero double executions, zero cases of `tracker.sync_lag` red for more than an hour, the `escalateAfter` measurement and adjustment, ≥ 90% of non-`judgment` waits released by code, and assistant LLM turns ≤ 300 per day.
 
 Depends on: M5. Parallel: M9.
 
