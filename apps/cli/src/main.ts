@@ -130,95 +130,12 @@ function renderTrace(events: Awaited<ReturnType<typeof traceEvents>>, io: Io): v
   }
 }
 
-/** Waits until the task is `done`, `held`, or has an open question (09 4.1). */
-async function waitForTask(b: Backend, id: string, pollMs = 200): Promise<void> {
-  for (;;) {
-    const t = await b.ledger.get({ id });
-    if (!t || t.state === 'done' || t.state === 'held') return;
-    if (t.state === 'running' || t.state === 'waiting') {
-      if ((await b.ledger.asks({ taskId: id, status: 'open', limit: 1 })).length > 0) return;
-    }
-    await sleep(pollMs);
-  }
-}
-
 const newCommandId = (prefix: string) => `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
 
 export async function main(argv: string[], io: Io = stdio): Promise<void> {
   const program = new Command();
   program.name('kim').description('KimBiseo: run supervised agent CLI sessions from a task ledger').exitOverride();
   program.configureOutput({ writeOut: (s) => process.stdout.write(s), writeErr: (s) => process.stderr.write(s) });
-
-  program
-    .command('do')
-    .argument('<task>', 'what to do')
-    .description('create a task and print its id at once; --wait blocks until it is done, held or has a question')
-    .option('--wait', 'block until the task is done, held or has an open question; exit non-zero unless done')
-    .option('--json', 'print one JSON document')
-    .action(async (text: string, o: { wait?: boolean; json?: boolean }) => {
-      await withBackend(
-        io,
-        async (b) => {
-          const create = () =>
-            b.ledger.create({
-              commandId: newCommandId('do'),
-              title: text.length > 120 ? text.slice(0, 117) + '...' : text,
-              body: { prompt: text },
-              lane: 'fast',
-              actor: 'user',
-              ack: 'auto',
-            });
-          if (b.mode === 'local') {
-            // No server holds the database: run the task to the end here, in the foreground (09 4.1).
-            io.err('warning: no server is running; running the task in this process until it finishes (--wait has no extra effect)');
-            const before = await b.drain();
-            if (before.stalled) io.err(`note: earlier work is stalled (${before.stalled})`);
-            const created = await create();
-            if (!created.ok) {
-              io.err(`could not create the task: ${created.reason}`);
-              process.exitCode = 1;
-              return;
-            }
-            if (!o.json) io.out(`created task ${created.id}`);
-            const after = await b.drain();
-            await b.flushTrace();
-            const s = (await taskSnapshot(b, created.id)) as Snapshot;
-            if (o.json) {
-              io.out(JSON.stringify({ ok: s.task.state === 'done', taskId: created.id, mode: 'foreground', ...s, trace: await traceEvents(b, { taskId: created.id }) }));
-            } else {
-              renderTask(s, io);
-              io.out('trace:');
-              renderTrace(await traceEvents(b, { taskId: created.id }), io);
-            }
-            if (after.stalled) io.err(`stalled: ${after.stalled}`);
-            if (s.task.state !== 'done') process.exitCode = 1;
-            return;
-          }
-          const created = await create();
-          if (!created.ok) {
-            io.err(`could not create the task: ${created.reason}`);
-            process.exitCode = 1;
-            return;
-          }
-          if (!o.wait) {
-            emit(io, o.json, { ok: true, taskId: created.id, state: created.state }, () => io.out(`created task ${created.id}`));
-            return;
-          }
-          if (!o.json) io.out(`created task ${created.id}`);
-          await waitForTask(b, created.id);
-          const s = (await taskSnapshot(b, created.id)) as Snapshot;
-          const events = await traceEvents(b, { taskId: created.id });
-          if (o.json) io.out(JSON.stringify({ ok: s.task.state === 'done', taskId: created.id, ...s, trace: events }));
-          else {
-            renderTask(s, io);
-            io.out('trace:');
-            renderTrace(events, io);
-          }
-          if (s.task.state !== 'done') process.exitCode = 1;
-        },
-        { json: o.json ?? false },
-      );
-    });
 
   program
     .command('run')

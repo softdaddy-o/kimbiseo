@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeProviderCliPath, removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { openBackend } from '../src/backend.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 export const kimBin = join(root, 'apps', 'cli', 'dist', 'bin.js');
@@ -102,4 +103,60 @@ export async function waitFor<T>(what: string, fn: () => T | undefined | null | 
 
 export function readLines(path: string): string[] {
   return existsSync(path) ? readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean) : [];
+}
+
+/**
+ * Puts one task into the ledger of a throwaway home through the ledger's own JSON input (the same request a script or an adapter
+ * sends), without any user command. It works with or without a resident server (the backend finds out which).
+ */
+export async function seedTask(home: TestHome, text: string, over: { state?: 'backlog' | 'ready' } = {}): Promise<string> {
+  const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
+  if (!opened.ok) throw new Error(`could not open the ledger: ${opened.reason}`);
+  const b = opened.backend;
+  try {
+    const created = await b.ledger.create({
+      commandId: `seed:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`,
+      title: text.length > 120 ? `${text.slice(0, 117)}...` : text,
+      body: { prompt: text },
+      lane: over.state ? 'normal' : 'fast',
+      ...(over.state ? { state: over.state } : {}),
+      actor: 'user',
+      ack: 'auto',
+    });
+    if (!created.ok) throw new Error(`could not create the task: ${created.reason}`);
+    return created.id;
+  } finally {
+    await b.close();
+  }
+}
+
+/** Polls `kim show --json` until the task is `done` or `held` (a server is running the rounds). */
+export async function waitSettled(home: TestHome, id: string, timeoutMs = 90_000): Promise<{ task: { state: string } } & Record<string, unknown>> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const r = await kim(home, ['show', id, '--json']);
+    if (r.code === 0) {
+      const doc = JSON.parse(r.stdout) as { task: { state: string } } & Record<string, unknown>;
+      if (doc.task.state === 'done' || doc.task.state === 'held') return doc;
+    }
+    if (Date.now() > end) throw new Error(`task ${id} did not settle`);
+    await new Promise((res) => setTimeout(res, 300));
+  }
+}
+
+export interface RanTask extends Finished {
+  taskId: string;
+}
+
+/**
+ * Seeds one task, runs it to the end with `kim run` (no server), and returns what `kim show` and `kim trace` print for it.
+ * The code is 0 only when the task is done.
+ */
+export async function runToEnd(home: TestHome, text: string): Promise<RanTask> {
+  const taskId = await seedTask(home, text);
+  const run = await kim(home, ['run']);
+  const show = await kim(home, ['show', taskId]);
+  const trace = await kim(home, ['trace', '--task', taskId]);
+  const done = /state:\s+done/.test(show.stdout);
+  return { taskId, code: done && run.code === 0 ? 0 : 1, stdout: `created task ${taskId}\n${show.stdout}trace:\n${trace.stdout}`, stderr: run.stderr + show.stderr };
 }

@@ -4,7 +4,7 @@ import { join, relative, sep } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { createHost } from '@kimbiseo/host';
-import { kim, makeHome } from './helpers.js';
+import { kim, makeHome, runToEnd } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const homes: TestHome[] = [];
@@ -38,7 +38,7 @@ describe('a bad configuration', () => {
   it('refuses to start and says which file, which field and why; kim config check says the same', async () => {
     const home = fresh();
     writeFileSync(join(home.home, 'config', 'kimbiseo.json'), JSON.stringify({ retry: { baseSec: 'soon' }, pollIntervalMs: 1 }));
-    const run = await kim(home, ['do', 'say hi']);
+    const run = await kim(home, ['run']);
     expect(run.code).toBe(2);
     expect(run.stderr).toContain('nothing was started');
     expect(run.stderr).toContain(join(home.home, 'config', 'kimbiseo.json'));
@@ -61,9 +61,9 @@ describe('a bad configuration', () => {
 describe('kim backup and kim restore', () => {
   it('brings the same data and configuration back into an empty folder', async () => {
     const home = fresh();
-    const done = await kim(home, ['do', 'say hello in one word']);
+    const done = await runToEnd(home, 'say hello in one word');
     expect(done.code).toBe(0);
-    const taskId = /created task (\w+)/.exec(done.stdout)?.[1] as string;
+    const taskId = done.taskId;
     const before = await kim(home, ['show', taskId]);
     expect(before.stdout).toContain('state:  done');
 
@@ -99,7 +99,7 @@ describe('kim backup and kim restore', () => {
   describe('backup head versions', () => {
     async function backupCopy(): Promise<{ home: TestHome; copy: string; manifest: Record<string, unknown> }> {
       const home = fresh();
-      expect((await kim(home, ['do', 'say hello in one word'])).code).toBe(0);
+      expect((await runToEnd(home, 'say hello in one word')).code).toBe(0);
       const target = tmp('backups');
       expect((await kim(home, ['backup', '--to', target])).code).toBe(0);
       const copy = tmp('copy');
@@ -157,7 +157,7 @@ describe('kim backup and kim restore', () => {
 
   it('refuses to restore over existing configuration or data, and changes nothing', async () => {
     const home = fresh();
-    expect((await kim(home, ['do', 'say hello in one word'])).code).toBe(0);
+    expect((await runToEnd(home, 'say hello in one word')).code).toBe(0);
     const target = tmp('backups');
     expect((await kim(home, ['backup', '--to', target])).code).toBe(0);
     const backupDir = join(target, readdirSync(target)[0] as string);

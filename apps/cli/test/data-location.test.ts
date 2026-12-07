@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
-import { kim, makeHome } from './helpers.js';
+import { kim, makeHome, runToEnd } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const homes: TestHome[] = [];
@@ -37,7 +37,7 @@ describe('one place decides where the data lives', () => {
     main.options = { dataDir };
     writeFileSync(file, JSON.stringify(doc));
 
-    expect((await kim(home, ['do', 'say hello in one word'])).code).toBe(0);
+    expect((await runToEnd(home, 'say hello in one word')).code).toBe(0);
     expect(existsSync(dataDir)).toBe(true);
     expect(existsSync(join(home.home, 'data', 'db'))).toBe(false);
 
@@ -64,7 +64,7 @@ describe('one place decides where the data lives', () => {
     const kf = join(home.home, 'config', 'kimbiseo.json');
     writeFileSync(kf, JSON.stringify({ ...readJson(kf), dataDir: join(tmp('b'), 'db') }));
 
-    for (const args of [['do', 'x'], ['config', 'check'], ['backup', '--to', tmp('t')]]) {
+    for (const args of [['run'], ['config', 'check'], ['backup', '--to', tmp('t')]]) {
       const r = await kim(home, args);
       expect(r.code, args.join(' ')).toBe(2);
       expect(r.stderr).toMatch(/dataDir.*keep only one/);
@@ -75,7 +75,7 @@ describe('one place decides where the data lives', () => {
 describe('a failed restore leaves nothing behind', () => {
   it('removes the configuration it wrote when the database cannot be loaded, so a retry is possible', async () => {
     const home = fresh();
-    expect((await kim(home, ['do', 'say hello in one word'])).code).toBe(0);
+    expect((await runToEnd(home, 'say hello in one word')).code).toBe(0);
     const target = tmp('backups');
     expect((await kim(home, ['backup', '--to', target])).code).toBe(0);
     const backupDir = join(target, readdirSync(target)[0] as string);

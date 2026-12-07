@@ -6,7 +6,7 @@ import type { FlushResult } from '@kimbiseo/host';
 /**
  * What a command works against: the resident server over its local socket, or, when no server is running and
  * the database lock is free, a host started in this process (09 4.1, "no server" rule). Commands do not
- * know which one they have, except where the contract says so (`kim do` runs in the foreground without a server).
+ * know which one they have.
  */
 export interface Backend {
   mode: 'server' | 'local';

@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHost } from '@kimbiseo/host';
-import { kim, makeHome } from './helpers.js';
+import { kim, makeHome, seedTask, waitSettled } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -48,32 +48,27 @@ async function startServerProc(home: TestHome) {
 }
 
 describe('kim with a resident server', { timeout: 180_000 }, () => {
-  it('do prints the id at once; --wait blocks until done and prints JSON; a failed task exits non-zero', async () => {
+  it('a task put into the ledger while the server runs is run to done by the server; a failing one is held', async () => {
     const home = fresh({ maxAttempts: 1 });
     await startServerProc(home);
 
-    const quick = await kim(home, ['do', 'say hello']);
-    expect(quick.code).toBe(0);
-    expect(quick.stdout).toMatch(/^created task \w+\r?\n$/);
-
-    const waited = await kim(home, ['do', 'say hello again', '--wait', '--json']);
-    expect(waited.code).toBe(0);
-    const doc = JSON.parse(waited.stdout);
-    expect(doc.ok).toBe(true);
+    const okId = await seedTask(home, 'say hello again');
+    const doc = await waitSettled(home, okId);
     expect(doc.task.state).toBe('done');
-    expect(doc.runs.length).toBeGreaterThanOrEqual(1);
-    expect(doc.trace.length).toBeGreaterThan(0);
+    expect((doc.runs as unknown[]).length).toBeGreaterThanOrEqual(1);
+    const trace = JSON.parse((await kim(home, ['trace', '--task', okId, '--json'])).stdout);
+    expect(trace.events.length).toBeGreaterThan(0);
 
-    const failed = await kim(home, ['do', 'this fails [fail]', '--wait']);
-    expect(failed.code).toBe(1);
-    expect(failed.stdout).toMatch(/state:  held/);
+    const failId = await seedTask(home, 'this fails [fail]');
+    expect((await waitSettled(home, failId)).task.state).toBe('held');
+    expect((await kim(home, ['show', failId])).stdout).toMatch(/state:  held/);
   });
 
   it('status, show and trace work over the socket and every command has --json', async () => {
     const home = fresh();
     await startServerProc(home);
-    const done = JSON.parse((await kim(home, ['do', 'hello', '--wait', '--json'])).stdout);
-    const id = done.taskId as string;
+    const id = await seedTask(home, 'hello');
+    await waitSettled(home, id);
     const status = JSON.parse((await kim(home, ['status', '--json'])).stdout);
     expect(status.server.rounds).toBeGreaterThan(0);
     expect(status.tasks.running).toBe(0);
@@ -88,7 +83,7 @@ describe('kim with a resident server', { timeout: 180_000 }, () => {
   it('events resumes after a sequence number without gaps or duplicates, and --follow streams new events', async () => {
     const home = fresh();
     await startServerProc(home);
-    await kim(home, ['do', 'first', '--wait']);
+    await waitSettled(home, await seedTask(home, 'first'));
     const lines = (s: string) => s.trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l) as { seq: number });
     const all = lines((await kim(home, ['events', '--json'])).stdout);
     expect(all.length).toBeGreaterThan(2);
@@ -100,7 +95,7 @@ describe('kim with a resident server', { timeout: 180_000 }, () => {
     const last = all[all.length - 1]!.seq;
     const follow = kim(home, ['events', '--follow', '--json', '--after', String(last), '--max-events', '2'], 20_000);
     await new Promise((r) => setTimeout(r, 1500));
-    await kim(home, ['do', 'second']);
+    await seedTask(home, 'second');
     const streamed = lines((await follow).stdout);
     expect(streamed).toHaveLength(2);
     expect(streamed[0]!.seq).toBe(last + 1);
@@ -120,9 +115,6 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
       const r = await kim(home, ['hold', id, '--json']);
       expect(r.code).toBe(3);
       expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, queued: true });
-      const doFail = await kim(home, ['do', 'not queued']);
-      expect(doFail.code).toBe(3);
-      expect(doFail.stderr).toMatch(/server down/);
       const box = JSON.parse((await kim(home, ['outbox', '--json'])).stdout);
       expect(box.items).toHaveLength(1);
       expect(box.items[0].item).toMatchObject({ formatVersion: 1, event: 'hold', taskId: id });

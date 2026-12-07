@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { kim, makeHome, fakeCli } from './helpers.js';
+import { kim, makeHome, fakeCli, runToEnd } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // A provider written by someone else: one folder in the drop-in folder, plain JavaScript, no import of this repository.
@@ -73,7 +73,7 @@ describe('a third-party provider in the drop-in folder', () => {
 
     // The profile prefers the new plugin and needs validated output, which the shipped fake-llm (none) cannot give.
     writeFileSync(join(home.home, 'config', 'profiles', 'worker-small.json'), JSON.stringify({ model: 'test-model', timeoutSec: 60, prefer: ['third', 'fake-llm'], requires: { structuredOutput: ['validated'] }, estimateTokens: 100 }));
-    const r = await kim(home, ['do', 'say hello']);
+    const r = await runToEnd(home, 'say hello');
     expect(r.code, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toContain('state:  done');
     expect(r.stdout).toMatch(/ended \/ result \(attempt 1, third test-model\)/);

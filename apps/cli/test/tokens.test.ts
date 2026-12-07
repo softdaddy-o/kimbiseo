@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { kim, makeHome } from './helpers.js';
+import { kim, makeHome, runToEnd } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const homes: TestHome[] = [];
@@ -44,7 +44,7 @@ describe('kim tokens', () => {
     expect(status.stdout).toMatch(/main \(fake-llm, available, ceiling 100%\)/);
     expect(status.stdout).toMatch(/5h\s+measured\s+used 100%\s+held 0%\s+headroom 0%/);
 
-    const refused = await kim(home, ['do', 'say hello in one word']);
+    const refused = await runToEnd(home, 'say hello in one word');
     expect(refused.code).not.toBe(0);
     expect(refused.stderr).toContain('no provider could reserve budget');
     expect(refused.stdout).not.toContain('state:  done');
@@ -53,7 +53,7 @@ describe('kim tokens', () => {
     await new Promise((r) => setTimeout(r, 20));
     const free = await kim(home, ['tokens', 'observe', '--account', 'main', '--kind', '5h', '--used', '5', '--reset', reset]);
     expect(free.stdout).toContain('applied: main 5h 5%');
-    const ok = await kim(home, ['do', 'say hello in one word']);
+    const ok = await runToEnd(home, 'say hello in one word');
     expect(ok.code, ok.stderr + ok.stdout).toBe(0);
     expect(ok.stdout).toContain('state:  done');
     expect(ok.stdout).toMatch(/tokens\.reserve\.allowed/);

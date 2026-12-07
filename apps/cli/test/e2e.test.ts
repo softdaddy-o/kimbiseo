@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHost } from '@kimbiseo/host';
 import { StorageLockedError, killTree, pidExists } from '@kimbiseo/contracts';
-import { kim, kimBackground, makeHome, readLines, waitFor } from './helpers.js';
+import { kim, kimBackground, makeHome, readLines, runToEnd, seedTask, waitFor } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const homes: TestHome[] = [];
@@ -16,8 +16,6 @@ const fresh = (...a: Parameters<typeof makeHome>) => {
 afterEach(async () => {
   for (const h of homes.splice(0)) await h.cleanup();
 });
-
-const taskIdFrom = (stdout: string) => /created task (\w+)/.exec(stdout)?.[1] as string;
 
 async function inspect(home: TestHome, taskId: string) {
   const host = await createHost({ home: home.home, env: home.env });
@@ -35,12 +33,12 @@ async function inspect(home: TestHome, taskId: string) {
   }
 }
 
-describe('kim do', () => {
+describe('a task through the whole path', () => {
   it('creates a task, runs it once, ends done, and shows the whole chain on one screen', async () => {
     const home = fresh();
-    const r = await kim(home, ['do', 'say hello in one word']);
+    const r = await runToEnd(home, 'say hello in one word');
     expect(r.code).toBe(0);
-    const id = taskIdFrom(r.stdout);
+    const id = r.taskId;
     expect(r.stdout).toContain('state:  done');
     expect(r.stdout).toContain('result: hello');
     expect(r.stdout).toMatch(/usage run \w+: input 12, cached 5, output 3, cost \$0\.0012/);
@@ -82,9 +80,9 @@ describe('kim do', () => {
 
   it('retries a failing run with backoff, then holds the task after the attempt limit', async () => {
     const home = fresh({ maxAttempts: 3 });
-    const r = await kim(home, ['do', '[fail] this will not work']);
+    const r = await runToEnd(home, '[fail] this will not work');
     expect(r.code).toBe(1);
-    const id = taskIdFrom(r.stdout);
+    const id = r.taskId;
     const state = await inspect(home, id);
     expect(state.task?.state).toBe('held');
     expect(state.task?.heldFrom).toBe('running');
@@ -96,20 +94,20 @@ describe('kim do', () => {
 
   it('holds a task whose provider executable cannot be started', async () => {
     const home = fresh({ executable: 'definitely-not-a-real-program-xyz', prefixArgs: [] });
-    const r = await kim(home, ['do', 'hi']);
+    const r = await runToEnd(home, 'hi');
     expect(r.code).toBe(1);
-    const state = await inspect(home, taskIdFrom(r.stdout));
+    const state = await inspect(home, r.taskId);
     expect(state.task?.state).toBe('held');
     expect(state.trace.some((e) => e.name === 'dispatcher.run.start_failed')).toBe(true);
   });
 });
 
 describe('restart recovery', () => {
-  /** Starts `kim do` in the background with a slow task and waits until the provider process is running. */
+  /** Seeds a slow task, starts `kim run` in the background and waits until the provider process is running. */
   async function startSlow(home: TestHome, sleepMs: number) {
     const marker = join(home.home, 'marker.txt');
-    const bg = kimBackground(home, ['do', `[mark=${marker}][sleepfirst=${sleepMs}] slow job`]);
-    const id = await waitFor('task id', () => taskIdFrom(bg.out.stdout) || undefined, 30_000);
+    const id = await seedTask(home, `[mark=${marker}][sleepfirst=${sleepMs}] slow job`);
+    const bg = kimBackground(home, ['run']);
     await waitFor('provider start', () => readLines(marker).length > 0, 30_000);
     const runsDir = join(home.home, 'runs');
     const runId = await waitFor('run folder', () => readdirSync(runsDir)[0], 10_000);

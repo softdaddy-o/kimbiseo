@@ -6,7 +6,7 @@ import { FORMAT_VERSIONS, TransitionEvent, checkVersion } from '@kimbiseo/contra
 /**
  * The local retry queue (09 4.1): commands that do not run tasks are kept here while another host holds the
  * database but does not answer, and are sent again with the same `commandId` when the server returns.
- * One file per item. `kim do` is never queued.
+ * One file per item. Only commands that change an existing task are queued; creating a task is never queued.
  */
 export const OutboxItemSchema = z
   .object({
