@@ -68,7 +68,7 @@ describe('judgment-llm', () => {
     const p = provider([{ summary: 's', actions: [] }]);
     await runJudgment(deps(await engine(), p), inboxInput(), facts);
     const prompt = p.specs[0]!.prompt;
-    const order = ['You are KimBiseo', 'Rules for every answer', 'Site J1', 'Allowed actions at this site: create, route, drop, assign, clarify.', 'Input:', 'sync job'].map((s) => prompt.indexOf(s));
+    const order = ['You are KimBiseo', 'Rules for every answer', 'Site J1', 'Allowed actions at this site: create, route, drop, assign, clarify.', 'The key of the action name is "op"', 'Input:', 'sync job'].map((s) => prompt.indexOf(s));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(prompt).toContain('"alpha"');

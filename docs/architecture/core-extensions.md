@@ -241,6 +241,7 @@ interface Channel {
 | (c) one persona definition + per-site task prompts, short-lived calls (`wakeKey` batches) | the fixed front part (identity, common rules) is identical, so it rides the prompt cache. Context is small per run | good. The input bundle and prompt hash are in `trace` (4.4), so the same input can be rerun | good. If one run fails, the next batch is a new run |
 
 - Recommended: (c). Use the current judgment run structure (short-lived, batched, result schema) as it is, and fix the prompt order as "identity → common rules → appended instructions → site prompt → input bundle". The unchanging front part rides the cache.
+- The prompt names the answer shape once, after the allowed actions and before the input: one JSON object `{summary, actions: [{op, ...}]}`. Without it a model guesses the key (a real-model run wrote `action` for `op` on every first try). A provider has no authentication of its own; it follows the environment the run starts in.
 - There are four reasons not to make resident the default: the resident-context cost, decisions that are not reproducible because of conversation history, a single point of failure, and the principle "every session is short lived" (Conclusion). A user who needs a resident approach adds it only as a `judgment` slot plugin (4.17.3 layer 2).
 
 #### 4.17.3 The built-in persona `kimbiseo` and customization layers

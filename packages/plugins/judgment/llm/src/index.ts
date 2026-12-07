@@ -19,6 +19,7 @@ export function buildPrompt(input: JudgmentInput): string {
     ...persona.appended,
     persona.sitePrompt,
     `Allowed actions at this site: ${persona.allowedOps.join(', ')}.`,
+    'Reply with only one JSON object, no other text: {"summary": string, "actions": [{"op": <one of the allowed actions>, ...the fields of that action}]}. The key of the action name is "op".',
     'Input:',
     // The conversation so far comes before the entries to judge, so the prompt reads in time order.
     JSON.stringify({ site: input.site, ...(recent !== undefined ? { recent } : {}), entries: bundle.entries, ...rest }, null, 1),
