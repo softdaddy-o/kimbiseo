@@ -16,7 +16,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M4G Follow-through gates | G1 is built on a branch and parked; G2 planned; both after cutover |
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
 | D0a, U1a, U1b Observation events (auditor design) | planned, on the critical path before cutover |
-| CH1a to CH2b Minimal chat entrance (the minimum of M6 6.1 and 6.4) | planned, on the critical path before cutover |
+| CH1a to CH3 Minimal chat entrance (the minimum of M6 6.1 and 6.4, CLI and phone-usable web page) | planned, on the critical path before cutover |
 | AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b on the path) |
 | M5D Dashboards | planned, after cutover |
 | RS Resource spec gaps | planned (design only), after cutover |
@@ -104,7 +104,7 @@ Why it is on the path: the user talks to the assistant only in natural language.
 
 Choice between two ways (compared once):
 - Bridge: the legacy front desk keeps the chat and forwards to `kim` commands until KimBiseo has an entrance. It needs no KimBiseo code, but the legacy system must stay alive and healthy at cutover, which is the thing being retired; the language understanding stays in the old system and `kim` would see only structured commands.
-- Minimal entrance in KimBiseo (chosen): one `kim chat` channel on the CLI, the built-in persona with the sites J1 and J2, and the judgment run applied by code. It is four small units, none of which needs a new transport or a channel plugin, and it removes the dependency on the legacy front desk. The bridge remains an allowed stop-gap for the period before the units merge (for the first migrated tasks), but it is not a unit and is not counted.
+- Minimal entrance in KimBiseo (chosen): one `kim chat` channel on the CLI and one minimal web chat page (CH3), the built-in persona with the sites J1 and J2, and the judgment run applied by code. It is five small units; only CH3 needs the optional `http` transport and no unit needs a channel plugin, and it removes the dependency on the legacy front desk. The bridge remains an allowed stop-gap for the period before the units merge (for the first migrated tasks), but it is not a unit and is not counted.
 
 CH1a. Judgment slot
 - Goal: the core can ask a judgment run for actions through one slot.
@@ -126,14 +126,20 @@ CH2b. Judgment batch for J1 and J2
 - Deliverables: in the dispatcher, the judgment batch for the sites J1 and J2 only: wake on a `new` inbox entry or a user thread entry, minimum interval and daily cap, call of the `judgment` slot, application of the returned actions through `ledger.applyJudgment`, and the health signal `ledger.inbox_age`.
 - Success definition: with a scripted plugin, "do X" in `kim chat` creates one task and "yes, go ahead" on a task with an open question answers it (V14); the cap stops a flood and leaves the entries `new`; a plugin failure leaves the entries unchanged and `ledger.inbox_age` turns yellow, then red.
 
-MG5. Cutover (after U1b, CH2b)
+CH3. Minimal web chat page
+- Goal: the user can chat with KimBiseo from a phone browser, not only from the command line.
+- Deliverables: one page served by the server over the optional `http` transport and bound only to `127.0.0.1` or to the one private-network address set in the settings (a wildcard address such as `0.0.0.0` is refused at start); access by a bearer token read by reference from the environment (never a value in a file); the page posts a sentence into the same `inbox` or `thread` path as CH2a (the same contract call as `kim chat`, no web-only function), shows the replies and the results of applied actions, lists open questions with answer buttons that send V14 answers, and shows a task list by state. It works at phone width without horizontal scroll, with no external script or font.
+- Success definition: a sentence typed on the page and the same sentence typed with `kim chat` create the same entry; an answer button writes one V14 answer and a second press writes nothing; a request without the token or from an address that is not bound is refused; a start with a wildcard bind address is refused; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
+- After CH2a (it uses the same entrance) and the `http` transport of M0; the full web front end of M8 later reuses this page as its chat screen.
+
+MG5. Cutover (after U1b, CH2b, CH3)
 - Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
 - Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes, `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
-- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b). Without it the legacy system is not stopped.
+- Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped.
 - Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the gate above passes in a walk with a scripted plugin and once with the real provider; every step of the checklist is recorded.
 - Open questions for the checklist, each decided and recorded there: (1) if the legacy system also grants machine and editor leases, those grants stop at cutover; until the resources milestone (M7) and the resource spec work (RS) are done, leases are handled by hand or kept in the legacy system for that function only. (2) The legacy system has a per-session message box (push to resident sessions, read and acknowledge with evidence) that KimBiseo does not have; decide to keep it on the legacy system or to rely on thread entries, questions, waits and the run context of MG3.
 
-After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and nine more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, MG5) for the full cutover: thirteen in all. They run in three lanes that do not depend on each other until MG5: migration (MG1 to MG4), observation (D0a, U1a, U1b) and chat (CH1a to CH2b). U1c (sessions and server events) is not needed for the cutover and comes after it.
+After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and ten more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, CH3, MG5) for the full cutover: fourteen in all. They run in three lanes that do not depend on each other until MG5: migration (MG1 to MG4), observation (D0a, U1a, U1b) and chat (CH1a to CH3). U1c (sessions and server events) is not needed for the cutover and comes after it.
 
 U1c. Session and server events (after cutover)
 - Goal: run idleness and server load are recorded.
@@ -144,7 +150,7 @@ Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
-| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
+| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b, CH3, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
 | M4G G1 (size check) | moves after cutover (parked) | built on a branch; it does not help the migration run |
 | M4G G2 (follow-through) | moves after cutover | the migration is run by hand and watched |
@@ -155,7 +161,7 @@ Which units stay on the path and which move:
 | M5C (HTTP API provider) | moves after cutover | a CLI provider already runs tasks |
 | M5R (report storage) | moves after cutover | migrated reports are files with `artifacts` rows (kind `report`); the storage interface later wraps the same rows |
 | M5X (import and export plugins) | moves after cutover | the generic plugin contracts come after the one-way importer has been proven; the legacy reader stays a private adapter |
-| M6 (the rest: 6.2 wait engine, 6.3 channels, the remainder of 6.1 and 6.4, 6.5 packs) to M10 | after cutover, in the order of their dependencies | CH1a to CH2b deliver the minimum of 6.1 and 6.4 first; Telegram and the other channels, the wait engine and the packs are not needed to talk to KimBiseo from the command line |
+| M6 (the rest: 6.2 wait engine, 6.3 channels, the remainder of 6.1 and 6.4, 6.5 packs) to M10 | after cutover, in the order of their dependencies | CH1a to CH3 deliver the minimum of 6.1 and 6.4 first; Telegram and the other channels, the wait engine and the packs are not needed to talk to KimBiseo from the command line |
 
 ## 0. First slice
 
@@ -692,7 +698,7 @@ Success definition:
 - From an empty settings folder, `kim pack add secretary-kit` and a values file alone make morning reports, supervisor checks and Telegram notifications work.
 - Without packs, J1 to J3 run with the built-in persona. The name and tone in `persona.json` appear in the judgment run prompt, and if two packs override the same site prompt the later pack wins and `server.config.shadowed` is left. The start context of a judgment run is at or below the `judgment` `startBudget` (16K) (measured).
 
-Units CH1a to CH2b of the migration path already deliver the minimum of 6.1 (the `judgment` slot, `judgment-llm`, the persona with J1 and J2) and of 6.4 (`kim chat`, the inbox and thread entrance, `ledger.inbox_age`); the units below then add the rest. Review and integration units of M6 (each is reviewed and merged on its own, in this order). 6.1 comes first because the judgment batches of 6.2 take the `judgment` slot and the resolved persona (core-extensions 4.17):
+Units CH1a to CH3 of the migration path already deliver the minimum of 6.1 (the `judgment` slot, `judgment-llm`, the persona with J1 and J2) and of 6.4 (`kim chat` and the minimal web page, the inbox and thread entrance, `ledger.inbox_age`); the units below then add the rest. Review and integration units of M6 (each is reviewed and merged on its own, in this order). 6.1 comes first because the judgment batches of 6.2 take the `judgment` slot and the resolved persona (core-extensions 4.17):
 
 | Unit | Deliverables | Success items it proves |
 |---|---|---|
