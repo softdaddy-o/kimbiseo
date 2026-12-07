@@ -1,5 +1,0 @@
-{
-  "inbox": ["create", "route", "drop", "assign", "clarify"],
-  "thread": ["answer", "promote", "demote", "hold", "close", "note"],
-  "wait": ["resolve-judgment"]
-}

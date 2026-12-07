@@ -1,16 +1,11 @@
 import { readFileSync } from 'node:fs';
-import type { JudgmentSiteName, ResolvedPersona } from '@kimbiseo/contracts';
+import { judgmentSiteOps } from '@kimbiseo/contracts';
+import type { ResolvedPersona } from '@kimbiseo/contracts';
 
 // ---- The built-in persona (core-extensions 4.17.2): data files, read when a site is asked --------------------------
 
 const DIR = new URL('../persona/kimbiseo/', import.meta.url);
 const read = (rel: string): string => readFileSync(new URL(rel, DIR), 'utf8').trim();
-
-/** Per site, the ops a run may request (`sites.json`). The ledger checks the same set again when it applies the actions. */
-export function siteOps(site: JudgmentSiteName): string[] {
-  const all = JSON.parse(read('sites.json')) as Record<string, string[]>;
-  return [...(all[site] ?? [])];
-}
 
 /** The settings values of layer 1 (`persona.json`): the display name, the tone and files appended to the common rules. */
 export interface PersonaSettings {
@@ -33,11 +28,20 @@ export function resolvePersona(site: 'inbox' | 'thread', settings: PersonaSettin
     rules: read('rules.md'),
     appended: [...(settings.appended ?? [])],
     sitePrompt: read(`sites/${site}.md`),
-    allowedOps: siteOps(site),
+    allowedOps: [...judgmentSiteOps(site)],
   };
 }
 
-/** A rough size in tokens (four characters to a token). Used only to compare with budgets, never to cut text. */
+/**
+ * A rough, on the high side, size in tokens: four ASCII characters to a token, and one token for every other character (Korean and
+ * other scripts take about one token a character). Used only to compare with budgets, never to cut text.
+ */
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
+  let ascii = 0;
+  let other = 0;
+  for (const ch of text) {
+    if ((ch.codePointAt(0) as number) < 128) ascii += 1;
+    else other += 1;
+  }
+  return Math.ceil(ascii / 4) + other;
 }

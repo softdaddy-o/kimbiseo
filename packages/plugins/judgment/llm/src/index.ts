@@ -12,6 +12,7 @@ export const manifest: JudgmentPlugin['manifest'] = {
  */
 export function buildPrompt(input: JudgmentInput): string {
   const { persona, bundle } = input;
+  const { recent, ...rest } = bundle.context;
   const parts = [
     persona.identity,
     persona.rules,
@@ -19,7 +20,8 @@ export function buildPrompt(input: JudgmentInput): string {
     persona.sitePrompt,
     `Allowed actions at this site: ${persona.allowedOps.join(', ')}.`,
     'Input:',
-    JSON.stringify({ site: input.site, entries: bundle.entries, ...bundle.context }, null, 1),
+    // The conversation so far comes before the entries to judge, so the prompt reads in time order.
+    JSON.stringify({ site: input.site, ...(recent !== undefined ? { recent } : {}), entries: bundle.entries, ...rest }, null, 1),
   ];
   return parts.filter((p) => p.trim() !== '').join('\n\n');
 }

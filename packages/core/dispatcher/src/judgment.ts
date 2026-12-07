@@ -1,6 +1,6 @@
-import { JudgmentRunResult, consultJudgment } from '@kimbiseo/contracts';
-import type { Guards, JudgmentEngine, JudgmentInput, JudgmentRunDraft, JudgmentSiteName, RunSpec } from '@kimbiseo/contracts';
-import { siteOps } from './persona.js';
+import { JudgmentRunResult, consultJudgment, judgmentSiteOps } from '@kimbiseo/contracts';
+import type { Guards, JudgmentEngine, JudgmentInput, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
+import { estimateTokens } from './persona.js';
 
 // ---- Asking a judgment engine at a site and checking what comes back (core-extensions 4.17.3) -----------------------
 
@@ -37,7 +37,7 @@ export function finalizeRunSpec(draft: JudgmentRunDraft, ctx: FinalizeContext): 
   for (const t of draft.tools ?? []) {
     if (!profile.guards.allowTools.includes(t)) return { ok: false, field: 'tools', detail: `tool ${t} is not allowed for the judgment profile` };
   }
-  if (draft.effort !== undefined && profile.effort !== undefined && draft.effort !== profile.effort) return { ok: false, field: 'effort', detail: `effort ${draft.effort} differs from the judgment profile` };
+  if (draft.effort !== undefined && draft.effort !== profile.effort) return { ok: false, field: 'effort', detail: `effort ${draft.effort} differs from the judgment profile` };
   return {
     ok: true,
     spec: {
@@ -65,6 +65,8 @@ export interface SiteFacts {
   openTaskIds: string[];
   /** The ids of the entries of the batch. */
   entryIds: string[];
+  /** The ids of the open questions the code gave (thread site). An `answer` may name only one of them. */
+  openAskIds?: string[];
 }
 
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
@@ -76,7 +78,7 @@ const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== 
  */
 export function validateSiteActions(site: JudgmentSiteName, actions: Array<Record<string, unknown> & { op: string }>, facts: SiteFacts): string[] {
   const problems: string[] = [];
-  const allowed = siteOps(site);
+  const allowed = judgmentSiteOps(site);
   const used = new Set<string>();
   actions.forEach((a, i) => {
     const at = `action ${i} (${a.op})`;
@@ -128,7 +130,7 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
       case 'answer':
         task('taskId');
         rev();
-        need('askId');
+        if (!text(a.askId) || !(facts.openAskIds ?? []).includes(a.askId)) bad('askId must be one of the open question ids');
         if (typeof a.answer !== 'object' || a.answer === null || Array.isArray(a.answer)) bad('answer must be an object');
         entry('via');
         break;
@@ -153,6 +155,37 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
     }
   });
   return problems;
+}
+
+export interface RecentBounds {
+  /** The most exchanges to keep (the newest). Default 12. */
+  maxItems?: number;
+  /** The most tokens (estimated) the window may take. Default 2000. */
+  maxTokens?: number;
+  /** A long text is cut to this many characters. Default 400. */
+  maxChars?: number;
+}
+
+/**
+ * The recent conversation window of an author, bounded by count and by tokens, oldest first. The newest exchanges are kept; a long
+ * text is cut with an ellipsis. Pure: the exchanges are read from the ledger records by the caller and nothing is stored here.
+ */
+export function boundRecent(exchanges: RecentExchange[], bounds: RecentBounds = {}): RecentExchange[] {
+  const maxItems = bounds.maxItems ?? 12;
+  const maxTokens = bounds.maxTokens ?? 2000;
+  const maxChars = bounds.maxChars ?? 400;
+  const cut = (t: string | null): string | null => (t !== null && t.length > maxChars ? `${t.slice(0, maxChars - 1)}…` : t);
+  const kept: RecentExchange[] = [];
+  let tokens = 0;
+  const ordered = [...exchanges].sort((x, y) => x.at.localeCompare(y.at));
+  for (const e of ordered.slice(-maxItems).reverse()) {
+    const trimmed: RecentExchange = { ...e, text: cut(e.text) as string, assistant: cut(e.assistant) };
+    const cost = estimateTokens(JSON.stringify(trimmed));
+    if (kept.length > 0 && tokens + cost > maxTokens) break;
+    tokens += cost;
+    kept.push(trimmed);
+  }
+  return kept.reverse();
 }
 
 export interface RunJudgmentDeps {

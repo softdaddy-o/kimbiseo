@@ -8,6 +8,21 @@ import { JudgmentAction, JudgmentSite } from './modules/ledger.js';
 export const JudgmentSiteName = z.union([JudgmentSite, z.string().regex(/^role:[a-z0-9][a-z0-9-]*$/)]);
 export type JudgmentSiteName = z.infer<typeof JudgmentSiteName>;
 
+/**
+ * Per site, the ops a judgment run may request (core-extensions 4.17.3). The one place of this list: the ledger checks every action
+ * against it, and the dispatcher tells the model the same set. A pack role (`role:<id>`) has the set its manifest declares, not an entry here.
+ */
+export const JUDGMENT_SITE_OPS = {
+  inbox: ['create', 'route', 'drop', 'assign', 'clarify'],
+  thread: ['answer', 'promote', 'demote', 'hold', 'close', 'note'],
+  wait: ['resolve-judgment'],
+} as const satisfies Record<z.infer<typeof JudgmentSite>, readonly string[]>;
+
+/** The ops of a site; empty for a role (its ops come from its manifest). */
+export function judgmentSiteOps(site: JudgmentSiteName): readonly string[] {
+  return site in JUDGMENT_SITE_OPS ? JUDGMENT_SITE_OPS[site as keyof typeof JUDGMENT_SITE_OPS] : [];
+}
+
 /** The persona after the layers are applied. The engine decides whether to use it. */
 export const ResolvedPersona = z.object({
   name: z.string().min(1),
@@ -18,7 +33,7 @@ export const ResolvedPersona = z.object({
   appended: z.array(z.string()),
   /** The prompt of the site that is asked. */
   sitePrompt: z.string(),
-  /** The ops a run may request at this site (decided by code, `sites.json`). The engine tells the model; the core checks again. */
+  /** The ops a run may request at this site (`JUDGMENT_SITE_OPS`, decided by code). The engine tells the model; the core checks again. */
   allowedOps: z.array(z.string()),
 });
 export type ResolvedPersona = z.infer<typeof ResolvedPersona>;
@@ -34,6 +49,22 @@ export const JudgmentEntry = z.object({
   status: z.string().optional(),
 });
 export type JudgmentEntry = z.output<typeof JudgmentEntry>;
+
+/**
+ * One earlier exchange of the same author, read from the ledger (the entry, what became of it, and what the assistant said back), so that
+ * a sentence like "do that" can be read against what was said just before. Never stored as a copy: the ledger records are the source.
+ */
+export const RecentExchange = z.object({
+  at: z.string(),
+  entryId: z.string().min(1),
+  /** The user's words, as written. */
+  text: z.string(),
+  /** What became of the entry: `created`, `routed`, `dropped`, `clarifying` or `answered`, with the task it ended in and the reason of a drop. */
+  outcome: z.object({ status: z.string(), taskId: z.string().nullable().default(null), reason: z.string().nullable().default(null) }),
+  /** The sentence the assistant answered with (a reply, a question or a suggestion), or null. */
+  assistant: z.string().nullable().default(null),
+});
+export type RecentExchange = z.output<typeof RecentExchange>;
 
 /** What the core hands the engine: the entries and the context around them (built by code from the ledger). */
 export const JudgmentBundle = z.object({

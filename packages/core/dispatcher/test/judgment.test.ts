@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { JudgmentInput, RunSpec } from '@kimbiseo/contracts';
+import { judgmentSiteOps } from '@kimbiseo/contracts';
+import type { JudgmentInput, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
-import { estimateTokens, finalizeRunSpec, resolvePersona, runJudgment, siteOps, validateSiteActions } from '../src/index.js';
+import { boundRecent, estimateTokens, finalizeRunSpec, resolvePersona, runJudgment, validateSiteActions } from '../src/index.js';
 import type { JudgmentProfile, RunJudgmentDeps, SiteFacts } from '../src/index.js';
 
 // The judgment engine `judgment-llm` loaded through the registry, a scripted execute in place of a provider, and the checks of the core.
@@ -71,6 +72,16 @@ describe('judgment-llm', () => {
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(prompt).toContain('"alpha"');
+  });
+
+  it('the appended instructions come after the common rules and before the site prompt', async () => {
+    const p = provider([{ summary: 's', actions: [] }]);
+    const input = { ...inboxInput(), persona: resolvePersona('inbox', { appended: ['APPENDED-ONE', 'APPENDED-TWO'] }) };
+    await runJudgment(deps(await engine(), p), input, facts);
+    const prompt = p.specs[0]!.prompt;
+    const at = ['Rules for every answer', 'APPENDED-ONE', 'APPENDED-TWO', 'Site J1', 'Input:'].map((s) => prompt.indexOf(s));
+    expect(at.every((i) => i >= 0)).toBe(true);
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(prompt).toContain('fix the login page');
   });
 });
@@ -153,7 +164,7 @@ describe('J2: the thread site', () => {
     },
     resultSchema: {},
   });
-  const tfacts: SiteFacts = { projects: [], openTaskIds: ['t1'], entryIds: ['e9'] };
+  const tfacts: SiteFacts = { projects: [], openTaskIds: ['t1'], entryIds: ['e9'], openAskIds: ['a1'] };
 
   it('a reply that answers the question becomes an answer action with the entry in via', async () => {
     const act = { op: 'answer', taskId: 't1', rev: 4, askId: 'a1', answer: { choice: 'yes' }, via: 'e9' };
@@ -165,6 +176,19 @@ describe('J2: the thread site', () => {
   it('a reply that only adds information becomes a note', async () => {
     const out = await runJudgment(deps(await engine(), provider([{ summary: 'noted', actions: [{ op: 'note', taskId: 't1', text: 'the user prefers plan A' }] }])), threadInput(), tfacts);
     expect(out).toMatchObject({ ok: true });
+  });
+
+  it('an answer that names a question id the code did not give is an invalid reply; the second try is told, and can answer the real question', async () => {
+    const invented = { op: 'answer', taskId: 't1', rev: 4, askId: 'a99', answer: { choice: 'yes' }, via: 'e9' };
+    const real = { ...invented, askId: 'a1' };
+    const p = provider([{ summary: 'x', actions: [invented] }, { summary: 'answered', actions: [real] }]);
+    const out = await runJudgment(deps(await engine(), p), threadInput(), tfacts);
+    expect(out).toMatchObject({ ok: true, tries: 2 });
+    expect(p.specs[1]!.prompt).toContain('askId must be one of the open question ids');
+    if (out.ok) expect(out.result.actions).toEqual([real]);
+    const never = provider([{ summary: 'x', actions: [invented] }]);
+    expect(await runJudgment(deps(await engine(), never), threadInput(), tfacts)).toMatchObject({ ok: false, reason: 'invalid-reply' });
+    expect(validateSiteActions('thread', [real], { ...tfacts, openAskIds: undefined })[0]).toContain('askId must be one of the open question ids');
   });
 
   it('an answer without a rev, or for another task, is invalid', () => {
@@ -191,6 +215,13 @@ describe('the run spec check', () => {
     const out = await runJudgment(deps(await engine({ model: 'big-model' }), p), inboxInput(), facts);
     expect(out).toMatchObject({ ok: false, reason: 'runspec-rejected', field: 'model', tries: 1 });
     expect(p.specs).toEqual([]);
+  });
+
+  it('a profile without an effort takes no effort from the draft either', () => {
+    const { effort: _unused, ...withoutEffort } = profile;
+    const noEffort = { ...ctx, profile: withoutEffort };
+    expect(finalizeRunSpec({ ...draft, effort: 'high' }, noEffort)).toMatchObject({ ok: false, field: 'effort' });
+    expect(finalizeRunSpec(draft, noEffort)).toMatchObject({ ok: true });
   });
 
   it('an empty allow list allows only the profile model and no tool', () => {
@@ -222,14 +253,15 @@ describe('the persona and the start context budget', () => {
     }
   });
 
-  it('the settings change the display name and the tone; the allowed ops are the ones of sites.json', () => {
+  it('the settings change the display name and the tone; the allowed ops are the ones of contracts', () => {
     const persona = resolvePersona('inbox', { name: 'Maru', tone: 'warm and brief', appended: ['Always answer in Korean.'] });
     expect(persona.name).toBe('Maru');
     expect(persona.identity).toContain('You are Maru');
     expect(persona.identity).toContain('warm and brief');
     expect(persona.appended).toEqual(['Always answer in Korean.']);
-    expect(persona.allowedOps).toEqual(siteOps('inbox'));
-    expect(siteOps('thread')).toEqual(['answer', 'promote', 'demote', 'hold', 'close', 'note']);
+    expect(persona.allowedOps).toEqual([...judgmentSiteOps('inbox')]);
+    expect(judgmentSiteOps('thread')).toEqual(['answer', 'promote', 'demote', 'hold', 'close', 'note']);
+    expect(judgmentSiteOps('role:supervisor')).toEqual([]);
   });
 
   it('a full prompt (30 projects, 60 open tasks, a batch of 5 entries) is within the start budget of the judgment profile', async () => {
@@ -240,6 +272,88 @@ describe('the persona and the start context budget', () => {
     const p = provider([{ summary: 's', actions: [] }]);
     await runJudgment(deps(await engine(), p), input, { projects, openTaskIds: openTasks.map((t) => t.id), entryIds: entries.map((e) => e.id) });
     const tokens = estimateTokens(p.specs[0]!.prompt);
+    expect(tokens).toBeLessThanOrEqual(profile.startBudget!);
+  });
+});
+
+describe('J1 reads the recent conversation of the author', () => {
+  const ex = (n: number, over: Partial<RecentExchange> = {}): RecentExchange => ({
+    at: `2030-01-01T00:${String(n).padStart(2, '0')}:00.000Z`,
+    entryId: `old${n}`,
+    text: `earlier sentence ${n}`,
+    outcome: { status: 'dropped', taskId: null, reason: 'small talk' },
+    assistant: null,
+    ...over,
+  });
+  const withRecent = (text: string, recent: RecentExchange[], openTasks: unknown[] = []): JudgmentInput => ({
+    site: 'inbox',
+    persona: resolvePersona('inbox'),
+    bundle: {
+      entries: [{ id: 'p1', by: 'user', text, at: '2030-01-01T01:00:00.000Z', taskId: null }],
+      context: { projects: ['alpha', 'beta'], openTasks, recent: boundRecent(recent) },
+    },
+    resultSchema: {},
+  });
+  const ofFacts = (openTaskIds: string[] = []): SiteFacts => ({ projects: ['alpha', 'beta'], openTaskIds, entryIds: ['p1'] });
+
+  it('"do that" after a suggestion of the assistant: the suggestion is in the prompt, and the reply that creates that work is accepted', async () => {
+    const recent = [ex(5, { text: 'the sync job keeps failing at night', outcome: { status: 'dropped', taskId: null, reason: 'a question, not work' }, assistant: 'Shall I add a bounded retry to the sync job in alpha?' })];
+    const p = provider([{ summary: 'creates the suggested work', actions: [{ ...complete, title: 'Add a bounded retry to the sync job' }] }]);
+    const out = await runJudgment(deps(await engine(), p), withRecent('do that', recent), ofFacts());
+    expect(out).toMatchObject({ ok: true, tries: 1 });
+    const prompt = p.specs[0]!.prompt;
+    expect(prompt).toContain('Shall I add a bounded retry to the sync job in alpha?');
+    expect(prompt).toContain('"recent"');
+    expect(prompt.indexOf('Shall I add a bounded retry')).toBeLessThan(prompt.indexOf('"text": "do that"'));
+  });
+
+  it('"that one" about a task that was just created is a route to it', async () => {
+    const recent = [ex(7, { text: 'fix the login page', outcome: { status: 'created', taskId: 't9', reason: null }, assistant: 'Created the task "Fix the login page" in beta.' })];
+    const p = provider([{ summary: 'same task', actions: [{ op: 'route', inboxId: 'p1', taskId: 't9' }] }]);
+    const out = await runJudgment(deps(await engine(), p), withRecent('make that one urgent', recent, [{ id: 't9', title: 'Fix the login page', project: 'beta', state: 'backlog' }]), ofFacts(['t9']));
+    expect(out).toMatchObject({ ok: true });
+    expect(p.specs[0]!.prompt).toContain('"taskId": "t9"');
+  });
+
+  it('two candidates: the reply is a clarify that names them, and the entry is clarifying instead of a guess', async () => {
+    const recent = [
+      ex(6, { text: 'sync is slow', assistant: 'I can add a cache or add a retry.' }),
+      ex(8, { text: 'login is broken', outcome: { status: 'created', taskId: 't9', reason: null }, assistant: 'Created "Fix the login page".' }),
+    ];
+    const p = provider([{ summary: 'asks', actions: [{ op: 'clarify', via: 'p1', reply: 'Which one: the cache, the retry, or the login fix?' }] }]);
+    const out = await runJudgment(deps(await engine(), p), withRecent('do that', recent), ofFacts(['t9']));
+    expect(out).toMatchObject({ ok: true });
+    if (out.ok) expect(out.result.actions.map((a) => a.op)).toEqual(['clarify']);
+  });
+
+  it('the window is bounded by count and tokens, keeps the newest, oldest first, and cuts long texts', () => {
+    const many = Array.from({ length: 40 }, (_, i) => ex(i, { assistant: 'a'.repeat(100) }));
+    const kept = boundRecent(many);
+    expect(kept).toHaveLength(12);
+    expect(kept.map((e) => e.entryId)).toEqual(many.slice(-12).map((e) => e.entryId));
+    const long = boundRecent([ex(1, { text: 'x'.repeat(5000), assistant: 'y'.repeat(5000) })]);
+    expect(long[0]!.text.length).toBeLessThanOrEqual(400);
+    expect(long[0]!.assistant!.length).toBeLessThanOrEqual(400);
+    const tight = boundRecent(many, { maxTokens: 150 });
+    expect(tight.length).toBeGreaterThanOrEqual(1);
+    expect(tight.length).toBeLessThan(12);
+    expect(estimateTokens(JSON.stringify(tight))).toBeLessThanOrEqual(150 + estimateTokens(JSON.stringify(tight[0])));
+    expect(boundRecent([])).toEqual([]);
+    expect(tight.at(-1)!.entryId).toBe('old39');
+  });
+
+  it('a conversation in a script with one token per character (Hangul syllables, written by code point) with 30 projects, 60 open tasks, 5 entries and a full window is within the 16K start budget', async () => {
+    // Text of the length of ordinary Korean sentences, made of Hangul syllables from their code points, so the source holds no such text.
+    const ko = (n: number, seed: number): string => Array.from({ length: n }, (_, i) => (i % 6 === 5 ? ' ' : String.fromCodePoint(0xac00 + ((i * 37 + seed * 101) % 11000)))).join('');
+    const projects = Array.from({ length: 30 }, (_, i) => `${ko(6, i)}-${i}`);
+    const openTasks = Array.from({ length: 60 }, (_, i) => ({ id: `task-${i}`, title: ko(32, i), project: projects[i % 30], state: 'ready' }));
+    const entries = Array.from({ length: 5 }, (_, i) => ({ id: `p${i}`, by: 'user', text: ko(45, i), at: '2030-01-01T01:00:00.000Z', taskId: null }));
+    const recent = Array.from({ length: 30 }, (_, i) => ex(i, { text: ko(60, i), assistant: ko(70, i + 1) }));
+    const input: JudgmentInput = { site: 'inbox', persona: resolvePersona('inbox'), bundle: { entries, context: { projects, openTasks, recent: boundRecent(recent) } }, resultSchema: {} };
+    const p = provider([{ summary: 's', actions: [] }]);
+    await runJudgment(deps(await engine(), p), input, { projects, openTaskIds: openTasks.map((t) => t.id), entryIds: entries.map((e) => e.id) });
+    const tokens = estimateTokens(p.specs[0]!.prompt);
+    expect([...p.specs[0]!.prompt].some((c) => (c.codePointAt(0) as number) > 127)).toBe(true);
     expect(tokens).toBeLessThanOrEqual(profile.startBudget!);
   });
 });

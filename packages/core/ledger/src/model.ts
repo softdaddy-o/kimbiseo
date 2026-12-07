@@ -2,6 +2,7 @@
 // The code that decides and applies transitions (decide.ts, index.ts) reads these tables; it does not
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
+import { JUDGMENT_SITE_OPS } from '@kimbiseo/contracts';
 import type { CollectionSchema } from '@kimbiseo/contracts';
 import { OnExpire, WaitKind, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
@@ -421,12 +422,8 @@ export const ESCALATION_OPTIONS = ['keep-waiting', 'hold', 'close', 'proceed'] a
 // ---------------------------------------------------------------------------------------------
 // Judgment actions (09 4.3)
 
-/** Per site, the ops a judgment run may send (4.17.3 `sites.json`). */
-export const SITE_OPS: Record<'inbox' | 'thread' | 'wait', readonly string[]> = {
-  inbox: ['create', 'route', 'drop', 'assign', 'clarify'],
-  thread: ['answer', 'promote', 'demote', 'hold', 'close', 'note'],
-  wait: ['resolve-judgment'],
-};
+/** Per site, the ops a judgment run may send: the list of `contracts` (4.17.3), which the dispatcher also reads. */
+export const SITE_OPS: Record<'inbox' | 'thread' | 'wait', readonly string[]> = JUDGMENT_SITE_OPS;
 
 /** Every op the judgment result schema knows. Anything else (V4~V11, V18, V22 ...) is not requestable. */
 export const JUDGMENT_OPS = ['create', 'promote', 'demote', 'answer', 'hold', 'close', 'resolve-judgment', 'note', 'route', 'drop', 'assign', 'clarify'] as const;
