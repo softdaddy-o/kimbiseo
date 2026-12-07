@@ -158,5 +158,5 @@ export async function runToEnd(home: TestHome, text: string): Promise<RanTask> {
   const show = await kim(home, ['show', taskId]);
   const trace = await kim(home, ['trace', '--task', taskId]);
   const done = /state:\s+done/.test(show.stdout);
-  return { taskId, code: done && run.code === 0 ? 0 : 1, stdout: `created task ${taskId}\n${show.stdout}trace:\n${trace.stdout}`, stderr: run.stderr + show.stderr };
+  return { taskId, code: done && run.code === 0 ? 0 : 1, stdout: `${show.stdout}trace:\n${trace.stdout}`, stderr: run.stderr + show.stderr };
 }
