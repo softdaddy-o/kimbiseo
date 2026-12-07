@@ -100,7 +100,8 @@ One entry for the user, a few commands around it. There is no shortcut that crea
 
 | Command | What it does |
 |---|---|
-| `kim "<text>" [--task <id>]` (*planned*, alias `kim chat`) | the one user entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
+| `kim chat` (*planned*) | opens the conversation: replies, open questions and their answers are shown in place, and every line you type is one entry |
+| `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` (*planned*) | sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
 | `kim import task\|dir\|issue` (*planned*; `issue` replaces `kim take`) | imports a task file or a folder of them with their history, or hands over an outside tracker issue |
 | `kim show`, `kim trace`, `kim status`, `kim events`, `kim run`, `kim release` | read state, follow events, finish ready tasks, give an issue back |
 
