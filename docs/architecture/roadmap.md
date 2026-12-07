@@ -221,7 +221,7 @@ Stubbed in the slice:
 - Authentication and safety devices: while open question Q2 is undecided, use the subscription login and the user's default hooks as they are, and do not use `--bare`.
 
 Success definition:
-- On Windows, `kim do "<short task>"` creates one task, runs one run with the `provider-claude` that the registry selected by capability, and the task becomes `done` through V6. The result summary and usage are left on the run and the task.
+- On Windows, `kim do "<short task>"` creates one task, runs one run with the `provider-claude` that the registry selected by capability, and the task becomes `done` through V6. The result summary and usage are left on the run and the task. (Proven with `kim do`, since removed; see CH2a.)
 - `kim trace --task <id>` shows the chain V1 → candidate selection → run start (V4) → run end → V6 on one screen.
 - If the `kim` process is killed during a run and `kim run` is started, it either reattaches to the live wrapper and waits, or applies the result from `exit.json`. If the wrapper also died, it runs once more as `lost` → V10. In every case the result is applied only once, and `kim run` and `kim do` drain the remaining `ready` tasks first. (proven with `kim do`, since removed; see CH2a)
 - Sending the same commandId twice writes nothing the second time.
