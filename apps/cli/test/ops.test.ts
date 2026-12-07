@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -129,15 +129,59 @@ describe('kim server start and kim health', { timeout: 240_000 }, () => {
   });
 });
 
+/** Waits until the process holds the database lock (a `.lock` file next to the data folder names its pid). */
+async function holdsLock(root: string, pid: number): Promise<void> {
+  const find = (dir: string): boolean => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (find(p)) return true;
+      } else if (e.name.endsWith('.lock') && readFileSync(p, 'utf8').includes('"pid":' + pid)) return true;
+    }
+    return false;
+  };
+  const end = Date.now() + 120_000;
+  while (!find(root)) {
+    if (Date.now() > end) throw new Error('the server never took the lock');
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
 describe('a client that arrives while the server is starting', { timeout: 240_000 }, () => {
   it('waits for the server instead of reporting it down, and a lock holder that never announces itself is reported down after the grace time', async () => {
     const home = fresh();
     const child = spawn(process.execPath, [serverBin, '--home', home.home], { env: home.env, windowsHide: true, stdio: 'ignore' });
     procs.push(child);
-    // The server takes the database lock first and writes server.json after its first round; ask at once.
+    // The server takes the database lock first and writes server.json after its first round: wait until it holds the lock, then ask at once.
+    await holdsLock(home.home, child.pid as number);
     const status = await kim({ ...home, env: { ...home.env, KIM_STARTUP_GRACE_MS: '90000' } }, ['status', '--json']);
     expect(status.code, status.stderr).toBe(0);
     expect(JSON.parse(status.stdout).mode).toBe('server');
+    await kim(home, ['server', 'stop']);
+  });
+
+  it('a server that starts while another process holds the database waits for it and then serves, instead of exiting with code 3', async () => {
+    const home = fresh();
+    const env = { ...home.env, KIM_SERVER_LOCK_WAIT_MS: '120000' };
+    const holder = spawn(process.execPath, [serverBin, '--home', home.home], { env, windowsHide: true, stdio: 'ignore' });
+    procs.push(holder);
+    await holdsLock(home.home, holder.pid as number);
+    let exitCode: number | null = null;
+    const late = spawn(process.execPath, [serverBin, '--home', home.home], { env, windowsHide: true, stdio: 'ignore' });
+    procs.push(late);
+    late.once('exit', (c) => (exitCode = c));
+    await new Promise((r) => setTimeout(r, 2000));
+    expect(exitCode).toBeNull();
+    for (const end = Date.now() + 120_000; ; ) {
+      if ((await kim(home, ['status', '--json', '--server'])).code === 0) break;
+      if (Date.now() > end) throw new Error('the first server did not come up');
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    expect((await kim(home, ['server', 'stop'])).stdout).toMatch(/stop accepted/);
+    await holdsLock(home.home, late.pid as number);
+    const up = await kim({ ...home, env: { ...home.env, KIM_STARTUP_GRACE_MS: '90000' } }, ['status', '--json']);
+    expect(up.code, up.stderr).toBe(0);
+    expect(JSON.parse(up.stdout).mode).toBe('server');
     await kim(home, ['server', 'stop']);
   });
 });

@@ -47,7 +47,18 @@ describe('resident server', () => {
 
   it('is the only owner of the database: a second server on the same state folder is refused', async () => {
     const { home } = await up();
-    await expect(startServer({ home: home.home, env: home.env })).rejects.toBeInstanceOf(StorageLockedError);
+    await expect(startServer({ home: home.home, env: home.env, lockWaitMs: 0 })).rejects.toBeInstanceOf(StorageLockedError);
+  });
+
+  it('waits for the database lock when a short-lived holder has it, instead of exiting (a service wrapper keeps a server)', async () => {
+    const { home, server: first } = await up();
+    const waiting = startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20, lockWaitMs: 20_000 });
+    await new Promise((r) => setTimeout(r, 1000));
+    await first.stop();
+    const second = await waiting;
+    servers.push(second);
+    expect(second.info.pid).toBe(process.pid);
+    expect(existsSync(serverFilePath(home.home))).toBe(true);
   });
 
   it('refuses a client with the wrong token, and removes server.json when it stops', async () => {

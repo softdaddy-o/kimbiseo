@@ -5,7 +5,8 @@ import { startServer } from './server.js';
 const homeArg = process.argv.indexOf('--home');
 
 async function run(): Promise<void> {
-  const server = await startServer({ ...(homeArg > 0 ? { home: process.argv[homeArg + 1] as string } : {}), onProgress: (l) => process.stderr.write(l + '\n') });
+  const lockWait = process.env.KIM_SERVER_LOCK_WAIT_MS ? Number(process.env.KIM_SERVER_LOCK_WAIT_MS) : undefined;
+  const server = await startServer({ ...(lockWait !== undefined ? { lockWaitMs: lockWait } : {}), ...(homeArg > 0 ? { home: process.argv[homeArg + 1] as string } : {}), onProgress: (l) => process.stderr.write(l + '\n') });
   process.stderr.write(`kim-server ${server.info.version} listening on ${server.info.endpoint} (pid ${server.info.pid})\n`);
   const stop = () => void server.stop();
   process.once('SIGINT', stop);

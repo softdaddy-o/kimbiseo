@@ -1,4 +1,4 @@
-import { ContractError, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import { ContractError, StorageLockedError, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
 import { appVersion, createHost, newServerToken, removeServerInfo, serverEndpoint, writeServerInfo } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
@@ -18,6 +18,8 @@ export interface ServerOptions {
   /** Listening endpoint; default is derived from the state folder. */
   endpoint?: string;
   /** Test hooks for the backup duty (core 4.20). */
+  /** How long the start waits for the database lock when a `kim` command holds it. Default 60 seconds. */
+  lockWaitMs?: number;
   /** Time between health evaluations. Default 1 minute (core 4.9). */
   healthIntervalMs?: number;
   backup?: { firstDelayMs?: number; everyMs?: number; restoreTestEveryMs?: number };
@@ -53,12 +55,24 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const idleMs = opts.idleTickMs ?? 30_000;
   const minGap = opts.minRoundGapMs ?? 2_000;
   let accepting = true;
-  const host = await createHost({
-    ...(opts.home ? { home: opts.home } : {}),
-    ...(opts.env ? { env: opts.env } : {}),
-    ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-    acceptNew: () => accepting,
-  });
+  // A `kim` command that arrives first holds the database lock for a moment. Wait for it instead of exiting: a service wrapper
+  // must not be left without a server because of a short-lived command.
+  const lockDeadline = Date.now() + (opts.lockWaitMs ?? 60_000);
+  let host: Host;
+  for (;;) {
+    try {
+      host = await createHost({
+        ...(opts.home ? { home: opts.home } : {}),
+        ...(opts.env ? { env: opts.env } : {}),
+        ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
+        acceptNew: () => accepting,
+      });
+      break;
+    } catch (e) {
+      if (!(e instanceof StorageLockedError) || Date.now() >= lockDeadline) throw e;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
   const home = host.home;
   const startedAt = new Date().toISOString();
   const backupJob = createBackupJob({ host, startedAtMs: Date.now(), ...(opts.backup ?? {}) });
