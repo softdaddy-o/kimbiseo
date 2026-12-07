@@ -13,6 +13,7 @@ import { workspaceCases } from './workspace.js';
 import { probeDef, resourceCases } from './resource.js';
 import type { ResourceDef } from '@kimbiseo/contracts';
 import { usageCases } from './usage.js';
+import { judgmentCases } from './judgment.js';
 import type { ConformanceResult } from './types.js';
 import { runCases } from './types.js';
 
@@ -30,6 +31,8 @@ export { probeDef, resourceCases } from './resource.js';
 export type { ResourceSubject } from './resource.js';
 export { usageCases } from './usage.js';
 export type { UsageKit } from './usage.js';
+export { judgmentCases } from './judgment.js';
+export type { JudgmentKit } from './judgment.js';
 
 /** A stand-in owner for read-only storages: every read finds nothing. */
 const emptyReader: Transport = {
@@ -78,6 +81,11 @@ export async function runConformance(registry: Registry, id: string, extra: { re
     const reader = registry.usage.get(id);
     if (!reader) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded usage reader with id ${id}` }];
     return runCases('usage', usageCases, { reader, providers: manifest.capabilities.providers, windows: manifest.capabilities.windows });
+  }
+  if (manifest.slot === 'judgment') {
+    const engine = registry.judgment.get(id);
+    if (!engine) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded judgment engine with id ${id}` }];
+    return runCases('judgment', judgmentCases, { engine, llm: manifest.capabilities.llm });
   }
   // The remaining slot is `workspace`. A plugin that needs git gets a throwaway repository and worktree folder.
   const caps = manifest.capabilities;
