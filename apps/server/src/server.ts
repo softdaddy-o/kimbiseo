@@ -1,6 +1,6 @@
 import { ContractError, StorageLockedError, pidExists, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
-import { appVersion, createHost, defaultHome, newServerToken, readServerInfo, removeServerInfo, serverEndpoint, writeServerInfo } from '@kimbiseo/host';
+import { appVersion, createHost, defaultHome, newServerToken, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
@@ -61,24 +61,34 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // must not be left without a server because of a short-lived command.
   const lockDeadline = Date.now() + (opts.lockWaitMs ?? 60_000);
   let host: Host;
-  for (;;) {
-    try {
-      host = await createHost({
-        ...(opts.home ? { home: opts.home } : {}),
-        ...(opts.env ? { env: opts.env } : {}),
-        ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-        acceptNew: () => accepting,
-      });
-      break;
-    } catch (e) {
-      if (!(e instanceof StorageLockedError)) throw e;
-      // Another server that is running is not waited for (exit code 3: the wrapper does not start this one again).
-      const other = readServerInfo(opts.home ?? defaultHome(opts.env ?? process.env));
-      if (other.status === 'ok' && pidExists(other.info.pid)) throw e;
-      // A `kim` command holds it: past the wait this is an ordinary failure (exit code 1), and the wrapper starts the server again.
-      if (Date.now() >= lockDeadline) throw new Error(`the database lock was still held after ${Math.round((opts.lockWaitMs ?? 60_000) / 1000)} seconds: ${e.message}`);
-      await new Promise((r) => setTimeout(r, 250));
+  const stateHome = opts.home ?? defaultHome(opts.env ?? process.env);
+  try {
+    for (;;) {
+      try {
+        host = await createHost({
+          ...(opts.home ? { home: opts.home } : {}),
+          ...(opts.env ? { env: opts.env } : {}),
+          ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
+          acceptNew: () => accepting,
+        });
+        break;
+      } catch (e) {
+        if (!(e instanceof StorageLockedError)) throw e;
+        // Another server that is running is not waited for (exit code 3: the wrapper does not start this one again).
+        const other = readServerInfo(opts.home ?? defaultHome(opts.env ?? process.env));
+        if (other.status === 'ok' && pidExists(other.info.pid)) throw e;
+        // A `kim` command holds it: past the wait this is an ordinary failure (exit code 1), and the wrapper starts the server again.
+        if (Date.now() >= lockDeadline) {
+          throw new Error(`the database lock was still held after ${Math.round((opts.lockWaitMs ?? 60_000) / 1000)} seconds: ${e.message}`);
+        }
+        // Tell clients that a server is waiting, so none of them takes the lock when it is freed (renewed at every step).
+        writeStarting(stateHome, process.pid);
+        await new Promise((r) => setTimeout(r, 250));
+      }
     }
+  } finally {
+    // Whatever the outcome (started, refused, timed out), the marker is not left behind.
+    removeStarting(stateHome, process.pid);
   }
   const home = host.home;
   const startedAt = new Date().toISOString();

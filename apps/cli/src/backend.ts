@@ -1,6 +1,6 @@
 import { StorageLockedError, client, sleep, dispatcherContract, ledgerContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
 import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
-import { createHost, flushOutbox, loadConfig, probeServer } from '@kimbiseo/host';
+import { createHost, flushOutbox, loadConfig, probeServer, readStarting } from '@kimbiseo/host';
 import type { FlushResult } from '@kimbiseo/host';
 
 /**
@@ -111,6 +111,10 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
   }
   if (probe.state === 'unsupported') return { ok: false, kind: 'unsupported', reason: probe.reason };
   if (o.serverOnly) return { ok: false, kind: 'down', reason: probe.state === 'unreachable' ? probe.reason : 'no server is running', starting: false };
+  // A server that waits for the database lock leaves a marker. Taking the lock the moment it is freed would leave that server without a
+  // database, so wait for it (the caller's grace time bounds this; a stale marker or a dead process is ignored).
+  const waiting = readStarting(home);
+  if (waiting && waiting.pid !== process.pid) return { ok: false, kind: 'down', reason: `server down: a server (pid ${waiting.pid}) is starting and waits for the database`, starting: true };
   // No server answered. If the database lock is free we are the host; if not, someone else holds it.
   try {
     const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}) });
