@@ -91,7 +91,7 @@ plugin, records the result and token usage, and `kim trace --task <id>` shows th
 chain of decisions and actions. Token budgets are decided per account window, a resident server runs the rounds and
 scheduled jobs, packs add settings from a git address, and a tracker module with a fake and a Jira plugin
 links outside issues to tasks. Storage, transports, providers, trackers and policy are plugins behind a registry.
-On the roadmap: the hand-over entrance and hook daemon (M5 part B), waits, chat and notification, resource ownership and a web front end.
+On the roadmap, first: a one-way import of a retiring task ledger with its history, then waits, chat and notification, resource ownership, dashboards and a web front end.
 The design is in [docs/architecture](docs/architecture/README.md).
 
 ## Quick start

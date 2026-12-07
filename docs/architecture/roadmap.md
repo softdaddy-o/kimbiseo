@@ -15,8 +15,8 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | MG Migration critical path (first migrated task, bulk import, cutover) | planned, first priority |
 | M4G Follow-through gates | G1 is built on a branch and parked; G2 planned; both after cutover |
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
-| U1 Observation emission (auditor design) | planned, on the critical path before cutover |
-| AU Auditor (U2 to U9) | planned, after cutover |
+| D0a, U1a, U1b Observation events (auditor design) | planned, on the critical path before cutover |
+| AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b on the path) |
 | M5D Dashboards | planned, after cutover |
 | RS Resource spec gaps | planned (design only), after cutover |
 | M5C HTTP API provider | planned, after cutover |
@@ -26,7 +26,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), U1 (observation emission), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and eight side milestones: MG (the migration critical path), D0a and U1a to U1c (observation events), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -53,16 +53,20 @@ What is missing to run a migrated task (verified by reading the contracts and th
 Units on the path, in order (each one deliverable, one boundary, one independent review; merged after the local gate before the next starts):
 
 MG1. Ledger import command
-- Goal: the ledger can store one task exactly as it was in another system.
-- Deliverables: `ledger.importTask` (contract and handler): task fields, state, creation and update times, thread entries with their original times, roles as `by` and order, artifacts (kind `report` or `evidence`, with path and hash), and a source key (`source`, `sourceId`) that makes the command idempotent. A re-run appends only thread entries and artifacts it has not seen, and moves state only forward in time. One `import` event per task.
-- Success definition: a golden test imports a task with 12 thread entries, a `done` state and two report artifacts and reads back the same entries in the same order with the same timestamps; importing it twice changes nothing; a re-run with 2 new entries appends exactly those 2; an invalid state or a missing project is refused and writes nothing.
+- Goal: the ledger can store one task exactly as it was in another system, through a defined transition.
+- Deliverables: `ledger.importTask` (contract and handler): task fields, state, creation and update times, thread entries with their original times, roles as `by` and order, artifacts (kind `result`, `report` or `evidence`, with path and hash), and a source key (`source`, `sourceId`) that makes the command idempotent. A new transition row `import` in the transition table (core-schema 5.3) with a row in the invariant cross-check (5.3a). The states an import may create are `backlog`, `ready`, `held` and `done`. A legacy task that was running or waiting is mapped by the private adapter to `ready` (or `held` when it must not run) and its original state is written as a thread entry of kind `system`; the ledger never creates a `running` or `waiting` task, an open question or a wait, so no run, wait or ask row is bypassed. `blockedBy` is not imported (the adapter writes it as text in the thread). A re-run appends only thread entries and artifacts it has not seen, and moves the state only while the task has had no change here and the source is newer. One `task.imported` event per change.
+- Success definition: a golden test imports a task with 12 thread entries, a `done` state and two report artifacts and reads back the same entries in the same order with the same timestamps; I1 to I9 pass after every import state (the invariant check runs in the same transaction); importing twice changes nothing; a re-run with 2 new entries appends exactly those 2; a missing project, a bad time order or a bad time is refused and writes nothing.
 - On the path because: without it history cannot be preserved (hard requirement).
 
-MG2. Portable task file and `kim import`
-- Goal: a task described in one versioned file can be imported with one command.
-- Deliverables: a versioned `portable-task` schema (zod, in `contracts`) with the fields of MG1; `kim import task <file> [--dry-run]` and `kim import dir <folder>` for a folder of such files; copying report files into `<home>/reports/<task>/` with hashes; a dry-run that prints counts and unmapped fields and writes nothing. The legacy side is a private adapter outside this repository that writes these files; only the schema and the importer are public.
-- Success definition: a sample file imports into a temporary home and `kim show` lists the thread and the report artifacts; a file with an unknown schema version, a path outside the file's folder or a missing field is refused with the file and field named; the dry run writes nothing.
-- On the path because: it is the entrance the private adapter feeds.
+MG2a. Portable task file schema
+- Goal: one versioned file format describes a task to import.
+- Deliverables: a versioned `portable-task` schema (zod, in `contracts`) with the fields of MG1 (the mapping from a legacy `running` or `waiting` state is documented there and done by the adapter), golden sample files and a validator function.
+- Success definition: the golden samples validate; an unknown schema version, a missing field or a time that is not a time is refused with the field named; a sample converts to an `importTask` request without loss (test).
+
+MG2b. `kim import`
+- Goal: a task file imports with one command, and a folder of files with one command.
+- Deliverables: `kim import task <file> [--dry-run]` and `kim import dir <folder> [--dry-run]` (the only owner of these two commands); copying report files into `<home>/reports/<task>/` with hashes; a dry run that prints counts and unmapped fields and writes nothing. The legacy side is a private adapter outside this repository that writes the files; only the schema and the importer are public.
+- Success definition: a sample file imports into a temporary home and `kim show` lists the thread and the report artifacts; a path outside the file's folder is refused with the file and field named; the dry run writes nothing.
 
 MG3. Run context for a migrated task
 - Goal: a worker that continues an imported task sees what was said and which reports exist.
@@ -70,37 +74,53 @@ MG3. Run context for a migrated task
 - Success definition: with a fake provider, the prompt of a migrated `ready` task contains the thread tail and the report paths; a task with no thread gets the same prompt as before; the block stays within the profile `startBudget` (measured).
 - On the path because: without it a migrated open task restarts with no memory.
 
-U1. Observation emission
-- Goal: the cutover can be observed from recorded events, not from memory.
-- Deliverables: in `contracts`, the new `trace` event names, the `auditor` component id and the `inputs` schemas of the new names; in the dispatcher, `dispatcher.rounds.window` (a window summary every 5 minutes: count, p50, p95, max, largest gap, per-stage p95 and max, skip counts by reason), `dispatcher.round.slow` (one round over the slow threshold, with its stage breakdown) and the added skip and select fields; in `sessions`, `run.idle` and the added start and end fields; in the server, `server.load.window` and `server.started`; the health signal `dispatcher.cycle_p95` reads the window events from `trace` instead of server memory. The design is in the core docs (section 4.19, added by the design unit D0 of AU). No decision or transition changes.
-- Success definition: after a server restart `kim health --why dispatcher.cycle_p95` still shows the last hour; a fault-injected slow stage appears in `round.slow` with the right stage; added rows per quiet day ≤ 1,000.
-- On the path because: the cutover's observation items (request → run start, a 3-day run with zero manual edits) are measured from these events. It is a small additive contract unit and merges first among the later units. It does not block the first migrated task, so it runs in parallel with MG4.
-
 First migrated task (an operation, not a review unit): import one real open task from the private adapter's file into the real home, run `kim run`, and confirm that a worker run starts with the context, the result is recorded as a thread entry and an artifact, and the thread keeps its original history. Success: the task reaches `done` or a question in KimBiseo with its history intact.
 
 MG4. Bulk import and verification
 - Goal: every legacy task and report is imported and the result is checked.
-- Deliverables: `kim import dir` over the whole export (resumable, idempotent), `kim import verify <folder>` comparing counts, per-task thread length, report hashes and states against the files, and a spot-check list (a random sample with the file and task ids).
+- Deliverables: resumable batch state for `kim import dir` (`--resume`; the command itself belongs to MG2b), `kim import verify <folder>` comparing counts, per-task thread length, report hashes and states against the files, and a spot-check list (a random sample with the file and task ids).
 - Success definition: on a fixture of 200 tasks, `verify` reports zero differences after the import and names the differing task when one thread entry is removed; a second import changes nothing; an interrupted import resumes without duplicates.
 
-MG5. Cutover (after U1)
+D0a. Event contract design
+- Goal: the events that U1a to U1c add are written down in the core documents before they are coded.
+- Deliverables: the minimal part of the auditor design (core section 4.19): the new `trace` event names, the `auditor` component id, the `inputs` fields, the window-summary and slow-round event definitions, and the event budget. Docs only. The rest of the design (D0b) comes after cutover.
+- Success definition: review agrees that the event definitions contradict no existing section; every event named by U1a to U1c is defined there.
+- On the path because: U1a needs a written contract, and the cutover must be observed.
+
+U1a. Observation event contract
+- Goal: the new event names and fields exist in the shared contract.
+- Deliverables: in `contracts` only: the new `trace` event names, the `auditor` component id and the `inputs` schemas, with golden tests. Merges first among the U1 units.
+- Success definition: the golden tests pass; existing events are unchanged (additive only).
+
+U1b. Dispatcher window events
+- Goal: the dispatcher's round times survive a restart and a slow round is explained.
+- Deliverables: `dispatcher.rounds.window` (a summary every 5 minutes: count, p50, p95, max, largest gap, per-stage p95 and max, skip counts by reason), `dispatcher.round.slow` (one round over the slow threshold with its stage breakdown), the added skip and select fields, and the health signal `dispatcher.cycle_p95` reading the window events from `trace` instead of server memory. No decision or transition changes.
+- Success definition: after a server restart `kim health --why dispatcher.cycle_p95` still shows the last hour; a fault-injected slow stage appears in `round.slow` with the right stage; added rows per quiet day ≤ 1,000. Only U1a and U1b are needed to measure request → run start during cutover.
+
+MG5. Cutover (after U1b)
 - Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
 - Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes, `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
 - Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; every step of the checklist is recorded.
-- Open question for the checklist: if the legacy system also grants machine and editor leases, those grants stop at cutover. Until the resources milestone (M7) and the resource spec work (RS) are done, leases are handled by hand or kept in the legacy system for that function only. The decision is recorded in the checklist.
+- Open questions for the checklist, each decided and recorded there: (1) if the legacy system also grants machine and editor leases, those grants stop at cutover; until the resources milestone (M7) and the resource spec work (RS) are done, leases are handled by hand or kept in the legacy system for that function only. (2) The legacy system has a per-session message box (push to resident sessions, read and acknowledge with evidence) that KimBiseo does not have; decide to keep it on the legacy system or to rely on thread entries, questions, waits and the run context of MG3.
 
-After MG5 the legacy ledger is stopped. The path needs three review units (MG1 to MG3) before the first migrated task runs, and three more (MG4, U1, MG5) for the full cutover.
+After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and five more (MG4, D0a, U1a, U1b, MG5) for the full cutover: nine in all. U1c (sessions and server events) is not needed for the cutover and comes after it.
+
+U1c. Session and server events (after cutover)
+- Goal: run idleness and server load are recorded.
+- Deliverables: in `sessions`, `run.idle` and the added start and end fields; in the server, `server.load.window` and `server.started`.
+- Success definition: a run that produces no output for the idle time writes one `run.idle`; the load window is written every 5 minutes.
 
 Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
-| MG1, MG2, MG3, MG4, MG5 | on the path | each is needed to import with history, run, verify or switch |
+| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, MG5 | on the path | each is needed to import with history, run, verify, observe or switch |
+| U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
 | M4G G1 (size check) | moves after cutover (parked) | built on a branch; it does not help the migration run |
 | M4G G2 (follow-through) | moves after cutover | the migration is run by hand and watched |
 | M5 part B (B2a to B4b) | moves after cutover | hooks, policy gates and fast track are not needed to run an imported task (B1, the assignment entrance, is already merged) |
 | M5D (dashboards) | moves after cutover | the first migrated task needs no dashboard; reports already work as `artifacts` files |
-| AU (auditor units U2 to U9) | moves after cutover | detectors, findings and proposals help after the cutover has run; only the emission unit U1 is needed to observe it |
+| AU (D0b, U1c, U2 to U9) | moves after cutover | detectors, findings and proposals help after the cutover has run; only D0a, U1a and U1b are needed to observe it |
 | RS (resource spec gaps) | moves after cutover | design only; no gap blocks running the first migrated task (migrated tasks use no resources); the lease question above is the one open point |
 | M5C (HTTP API provider) | moves after cutover | a CLI provider already runs tasks |
 | M5R (report storage) | moves after cutover | migrated reports are files with `artifacts` rows (kind `report`); the storage interface later wraps the same rows |
@@ -483,19 +503,19 @@ Depends on: MG1 and MG2 (E1a), E1a (E1b). Parallel: R1a, R1b.
 ### AU. Auditor
 
 Goal:
-- The core observes itself: the resource manager, the dispatcher and the session manager write structured events (U1 and U2), a scheduled pass analyzes them with code detectors, and what it finds becomes improvement proposals that the user approves. Nothing is applied automatically. The module id is `auditor`, the CLI is `kim audit`, and the persona is a colleague behind the KimBiseo front desk: its reports reach the user through KimBiseo and are signed with its display name, which is a value in the persona data (the default is set there, not in code). The `trace` log stays the one event stream; the auditor keeps only the finding lifecycle and the user's decision. After cutover, except U1 (on the critical path, above).
+- The core observes itself: the resource manager, the dispatcher and the session manager write structured events (U1a to U1c and U2), a scheduled pass analyzes them with code detectors, and what it finds becomes improvement proposals that the user approves. Nothing is applied automatically. The module id is `auditor`, the CLI is `kim audit`, and the persona is a colleague behind the KimBiseo front desk: its reports reach the user through KimBiseo and are signed with its display name, which is a value in the persona data (the default is set there, not in code). The `trace` log stays the one event stream; the auditor keeps only the finding lifecycle and the user's decision. After cutover, except D0a, U1a and U1b (on the critical path, above).
 
 Review and integration units (each one deliverable and one boundary, in this order):
 
-D0. Design in the core docs
-- Goal: the auditor design is part of the core documents.
+D0b. Rest of the design in the core docs (D0a is on the critical path)
+- Goal: the whole auditor design is part of the core documents.
 - Deliverables: a new core section (the auditor), additions to the trace event names, the settings file `auditor.json`, the health signal `auditor.detect_p95`, the judgment site J4 and the front-desk rule, the `supervisor` pack row, and this roadmap.
-- Success definition: review agrees that the documents contain no contradiction with the existing sections. Docs only. It merges before U1 so that U1 has a written contract.
+- Success definition: review agrees that the documents contain no contradiction with the existing sections. Docs only. D0a, the event part, has already merged before U1a.
 
 U2. Resource manager emission
 - Goal: the resource module records what a bottleneck analysis needs.
 - Deliverables: `blocked` (`rank`, `headLeaseId`, `headReason`), `first_use`, `idle`, `released` (`heldMs`, `usedMs`, `leftovers`), `request.withdrawn`, `machine.state`; identical repeated holds collapse to one row plus the changes.
-- Success definition: each new field is present in golden tests; a repeated identical hold writes one row. Starts with M7, or earlier when a migrated task first takes a lease.
+- Success definition: each new field is present in golden tests; a repeated identical hold writes one row. Starts with M7 (migrated tasks use no resources).
 
 U3. Auditor core with one detector
 - Goal: the finding lifecycle works end to end with one detector.
@@ -534,39 +554,52 @@ U9. Notification and example pack
 
 Open questions for the user (from the design): whether an accepted proposal of kind `setting` or `instruction` may be carried out by KimBiseo itself or must wait for the user; and whether event evidence (resource names, task titles) may go to the model provider as is or only as ids and numbers.
 
-Depends on: U1 (emission), M4 (dispatcher), M6 for U7 and U9. U3 to U6 can run in parallel with M6 and M7 after cutover.
+Depends on: U1a and U1b (emission), M4 (dispatcher), M6 for U7 and U9. U3 to U6 can run in parallel with M6 and M7 after cutover.
 
 ### M5D. Dashboards
 
 Goal:
-- The core has dashboards the way it has reports: a stored, listed, quickly navigable page of current state. What a dashboard shows, and how its content is gathered, is defined outside the core (a pack or the settings files). The core only stores the result, keeps it by a retention mode and runs the producer on a schedule. After cutover; the first migrated task does not need it.
+- The core has dashboards: interactive web pages over stored data, where filtering and sorting are the main actions. The core provides one generic viewer with data-driven components; what a dashboard shows and how its data is gathered is defined outside the core (a pack or the settings files). Producers output structured data, never rendered pages. After cutover; the first migrated task does not need it.
 
 Design note:
-- A dashboard is an `artifacts` row of kind `dashboard` (a new value of `ArtifactKind`) whose `path` is a stored file or, once M5R is merged, a report-store URI. There is no second store. The retention mode decides the row key, not a new collection: `latest` overwrites one row, `daily` and `monthly` keep one row per day or month (the key carries the period).
+- A producer outputs a data snapshot: rows with a typed column schema (`string`, `number`, `time`, `bool`, `enum`), plus a view spec (default sort, default filters, visible columns, chart type). It does not output HTML or Markdown. The viewer renders any snapshot with the same components: a table with column filter, sort and text search, basic charts (bar, line, pie), and view state encoded in the URL so a filtered view can be linked.
+- The snapshot file is stored and a dashboard row in `artifacts` (kind `dashboard`, a new value of `ArtifactKind`) points to it. No second store. A dashboard belongs to no task: for this kind `taskId` is null (the column becomes nullable, with a core-schema row and an invariant note: only kind `dashboard` may have a null `taskId`).
+- Retention is the row key, not data inside `meta`: the artifact `id` is `dashboard:<name>:<period>`, where `<period>` is `latest` (one row, replaced), `YYYY-MM-DD` (daily) or `YYYY-MM` (monthly). A write is an upsert on that id by a ledger command of its own (`putDashboard`) with a transition row, because `registerArtifact` is append-only. The latest daily or monthly snapshot is the maximum period key (derived, never stored twice).
+- Retention modes apply to the data snapshots, and the viewer switches between the snapshots of one dashboard.
 
 Review and integration units (each one deliverable and one boundary, in this order):
 
-DB1. Dashboard contract and storage
-- Goal: a dashboard can be written, listed and opened by name, and kept by its retention mode.
-- Deliverables: the `dashboard` artifact kind and its `meta` schema (name, title, retention `latest|daily|monthly`, period key, producer id, updated time); the ledger write that keeps one row per (name, period key) and applies the retention (`latest` replaces, `daily` and `monthly` add and never touch an older period); `kim dashboard list|show|open <name> [--period <key>]` with `--json`. The web list and the fast navigation view are added to M8 as one deliverable that reads the same contract.
-- Success definition: golden tests for the three retention modes (writing the same period twice leaves one row; a new day or month adds a row; `latest` leaves one row); `kim dashboard list` shows name, retention and last update; no dashboard body is stored in the ledger (the row holds the path); the `dashboard` kind passes the `artifacts` contract tests.
+DB1a. Dashboard contract
+- Goal: the data, view spec and row key are fixed in the shared contract.
+- Deliverables: in `contracts`: the snapshot schema (typed columns, rows, view spec) with golden samples, the `dashboard` artifact kind with nullable `taskId` for that kind only, the id rule `dashboard:<name>:<period>`, the retention modes, the `putDashboard` request and response, and the core-schema rows.
+- Success definition: golden samples validate; a row with a wrong column type, an unknown chart type or a period key that does not match the retention mode is refused with the field named; existing artifact contract tests still pass.
 
-DB2. Scheduled producer
-- Goal: a dashboard is refreshed on a schedule by code or by an instruction that is defined outside the core.
-- Deliverables: a dashboard definition file (name, schedule, producer, retention) in the settings folder or in a pack (the pack manifest gains a `dashboards` list); the producer is either a `command` run (a program that prints the content; the pack permission check of M4 applies) or an instruction for a worker run with a profile; the definition creates a periodic job in the existing `schedules` path of the dispatcher; the result is written through DB1; a failed producer keeps the previous content and records a failure event.
-- Success definition: with a fake command producer and a fake provider, a definition makes the dashboard appear at the next scheduled time and refresh at each run; a failing producer leaves the last good content and one failure event; removing the pack stops the schedule and leaves the stored rows; the definition with an unknown producer kind is refused at load with the file and field named.
+DB1b. Storage, retention and CLI
+- Goal: a snapshot can be written, kept by its retention mode and read.
+- Deliverables: the `putDashboard` handler (upsert on the id, one transition row, an `artifacts` row that holds the path to the snapshot file), and `kim dashboard list|show <name> [--period <key>]` (`show` prints the table in the default view) with `--json`.
+- Success definition: writing the same period twice leaves one row; a new day or month adds a row and never touches an older one; `latest` leaves one row; `kim dashboard list` shows name, retention, period count and last update; no snapshot body is stored in the ledger (the row holds the path); a write to the same id with the same commandId changes nothing.
 
-DB3. Example dashboard pack
+DB2. Web viewer
+- Goal: a user opens a dashboard in the web app and filters, sorts and searches it.
+- Deliverables: in `apps/web` (M8): a dashboard list with fast navigation by name, the generic viewer (table with column filter, sort and search; bar, line and pie charts), the default view from the view spec, URL-encoded view state, and snapshot switching.
+- Success definition: a sample snapshot renders with its default sort and filters; changing a filter or a sort changes the URL and a copy of that URL opens the same view; switching to another period shows that snapshot; every value on screen comes from the snapshot file (no separate storage); screen path p95 ≤ 300 ms.
+
+DB3. Scheduled producer
+- Goal: a dashboard is refreshed on a schedule by code or by an instruction defined outside the core.
+- Deliverables: a dashboard definition file (name, schedule, producer, retention) in the settings folder or in a pack (the pack manifest gains a `dashboards` list); the producer is either a `command` run that prints a snapshot (the pack permission check of M4 applies) or an instruction for a worker run that must return a snapshot; the definition creates a periodic job in the existing `schedules` path; the result is validated against the snapshot schema and written through DB1b; a failed or invalid producer keeps the previous content and records a failure event.
+- Success definition: with a fake command producer and a fake provider, a definition makes the dashboard appear at the next scheduled time and refresh at each run; an output that is not a valid snapshot leaves the last good content and one failure event; removing the pack stops the schedule and leaves the stored rows; a definition with an unknown producer kind is refused at load with the file and field named.
+
+DB4. Example dashboard pack
 - Goal: one real dashboard proves the path from event stream to page.
-- Deliverables: the public example pack `ops-dashboard`: a command producer that reads `trace` and `health` (the window events of U1) and writes the round time, queue age, run failure rate and the open findings of the auditor when AU exists; retention `daily` with a `latest` pointer.
-- Success definition: from an empty settings folder, `kim pack add ops-dashboard` shows the dashboard at the next schedule; the content is derived from `trace` only (test: no separate store); with AU absent the findings part is omitted without an error.
+- Deliverables: the public example pack `ops-dashboard`: a command producer that reads `trace` and `health` (the window events of U1b) and writes a snapshot with round time, queue age and run failure rate per window, and the open findings of the auditor when AU exists; retention `daily`.
+- Success definition: from an empty settings folder, `kim pack add ops-dashboard` shows the dashboard in the viewer at the next schedule, and the table can be sorted and filtered; the content is derived from `trace` only (test: no separate store); with AU absent the findings part is omitted without an error.
 
-Depends on: M4 (schedules, packs), M1 (`artifacts`); DB3 on U1; the report-store URI form of M5R is used when it exists (DB1 works with files first). Parallel: M5R, AU, M8.
+Depends on: M4 (schedules, packs), M1 (`artifacts`); DB2 on M8 (the web app); DB4 on U1b. The report-store URI of M5R is used for the snapshot path when it exists (files first). Parallel: M5R, AU.
 
 ### RS. Resource spec gaps (design only)
 
 Goal:
-- Close the gaps between the resource design (core 4.6, core-schema 5.5, `resource.ts`, `grant.ts`) and what a busy day of field use needed. The cases and requirements are in [resource-cases.md](resource-cases.md) (14 cases, requirements R1 to R25, and a gap table). The deliverable of each unit is a design document, plus the changes to schemas and the transition table that the design needs. No code. After cutover; no gap blocks running the first migrated task.
+- Close the gaps between the resource design (core 4.6, core-schema 5.5, `resource.ts`, `grant.ts`) and what a busy day of field use needed. The cases and requirements are in [resource-cases.md](resource-cases.md) (17 cases, requirements R1 to R25, and a gap table). The deliverable of each unit is a design document, plus the changes to schemas and the transition table that the design needs. No code. After cutover; no gap blocks running the first migrated task.
 
 Each unit answers the design questions below. A question is closed when the document states the decision, the schema or table change and a test case that would prove it.
 
@@ -680,7 +713,7 @@ Deliverables:
 - `apps/web`: lists, task detail, answering questions, run state, token status, report list, roadmap view
 - Web chat: the default `channel-web` (`conversation`, core 4.15.7). Entries go to `inbox` and `thread`, and replies go to the thread on the same screen
 - Health tiles at the top of the first screen (overall and per-module level, moving from a signal's reason to an event query)
-- Dashboards: a list and fast navigation over the `dashboard` artifacts of M5D (DB1), by name and period
+- Dashboards: the web app hosts the dashboard viewer of M5D (DB2): a list with fast navigation by name and period
 - Connection to the adapter display settings
 - The screen part of the migration of linked tasks (showing external links on linked tasks)
 

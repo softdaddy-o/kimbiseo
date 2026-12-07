@@ -6,7 +6,7 @@ Terms: a **lease** is exclusive or shared use of a resource for a stretch of tim
 
 ## Summary
 
-- Seventeen cases. Fifteen were verified from the orchestrator ledger, task threads and machine logs (part of case 6 excepted). One (case 7) could not be traced to a source and is marked unverified.
+- Seventeen cases. Sixteen were verified from the orchestrator ledger, task threads and machine logs (part of case 6 excepted). One (case 7) could not be traced to a source and is marked unverified.
 - Three roots recur: (1) decisions depend on free text with no structured input path; (2) leases, requests and machine state live on different life cycles; (3) the scheduler itself (its load, its judgment latency, its token rate) is a resource that nobody counts.
 
 ## Case 1. A human approval was not read as an approval
