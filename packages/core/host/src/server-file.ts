@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync,
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
-import { FORMAT_VERSIONS, checkVersion, runProgramSync } from '@kimbiseo/contracts';
+import { FORMAT_VERSIONS, checkVersion, pidExists, runProgramSync } from '@kimbiseo/contracts';
 
 /** `server.json`: where a running server listens and the token a client must present. Written by the server, 0600. */
 export const ServerInfoFileSchema = z
@@ -143,4 +143,62 @@ export function readServerInfo(home: string): ServerInfoRead {
   const parsed = ServerInfoFileSchema.safeParse(raw);
   if (!parsed.success) return { status: 'invalid', reason: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') };
   return { status: 'ok', info: parsed.data };
+}
+
+// ---- the "starting" marker -------------------------------------------------------------------------------------
+// A server that waits for the database lock (a short-lived `kim` command holds it) leaves this marker and renews it on every
+// wait step. A client that sees a fresh marker of a live process does not take the lock the moment it is freed, which would
+// leave the waiting server without a database; it waits for the server instead (bounded by its own grace time). A stale marker
+// or a dead pid is ignored, so a crashed server never blocks anyone (fail-open).
+
+export const STARTING_FILE = 'server.starting';
+/**
+ * The server renews the marker every 250 ms from its own timer. A marker older than this is stale; the limit is far above the renewal
+ * period, because a lock attempt can take seconds on a loaded machine (a process check starts a program). A dead pid is ignored at once.
+ */
+export const STARTING_MAX_AGE_MS = 10_000;
+export const startingFilePath = (home: string): string => join(home, STARTING_FILE);
+
+export function writeStarting(home: string, pid: number, nowMs: number = Date.now()): void {
+  mkdirSync(home, { recursive: true });
+  const file = startingFilePath(home);
+  const tmp = file + '.' + pid + '.tmp';
+  try {
+    writeFileSync(tmp, JSON.stringify({ pid, at: nowMs }));
+    renameSync(tmp, file);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // No temporary file was left.
+    }
+    throw e;
+  }
+}
+
+export function removeStarting(home: string, onlyPid?: number): void {
+  const file = startingFilePath(home);
+  if (!existsSync(file)) return;
+  if (onlyPid !== undefined && readStarting(home, { maxAgeMs: Infinity, aliveOnly: false })?.pid !== onlyPid) return;
+  try {
+    unlinkSync(file);
+  } catch {
+    // Already gone.
+  }
+}
+
+/** The server that is waiting to start, or null when there is none, the marker is stale, unreadable, or its process is gone. */
+export function readStarting(home: string, o: { nowMs?: number; maxAgeMs?: number; aliveOnly?: boolean } = {}): { pid: number; at: number } | null {
+  try {
+    const raw = JSON.parse(readFileSync(startingFilePath(home), 'utf8')) as { pid?: unknown; at?: unknown };
+    if (typeof raw.pid !== 'number' || typeof raw.at !== 'number') return null;
+    const age = (o.nowMs ?? Date.now()) - raw.at;
+    const limit = o.maxAgeMs ?? STARTING_MAX_AGE_MS;
+    // Too old, or from the future (a clock that went back): either way nobody is known to be waiting.
+    if (age > limit || age < -limit) return null;
+    if ((o.aliveOnly ?? true) && !pidExists(raw.pid)) return null;
+    return { pid: raw.pid, at: raw.at };
+  } catch {
+    return null;
+  }
 }

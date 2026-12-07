@@ -4,7 +4,7 @@ import type { Clock } from './util.js';
 import { iso, redact } from './util.js';
 import { FORMAT_VERSIONS, rowVersionField } from './version.js';
 
-export const TRACE_COMPONENT = /^(ledger|dispatcher|sessions|resources|tokens|tracker|policy|notify|trace|health|hookd|server|plugin:[a-z0-9-]+)$/;
+export const TRACE_COMPONENT = /^(ledger|dispatcher|sessions|resources|tokens|tracker|policy|notify|trace|health|hookd|server|auditor|plugin:[a-z0-9-]+)$/;
 
 /** Closed list of trace event names. A name outside this list is rejected. */
 export const TRACE_NAMES = [
@@ -22,6 +22,9 @@ export const TRACE_NAMES = [
   'dispatcher.schedule.fired',
   'dispatcher.schedule.skipped',
   'dispatcher.run.reattached',
+  'dispatcher.rounds.window',
+  'dispatcher.round.slow',
+  'dispatcher.round.discarded',
   'sessions.run.reserved',
   'sessions.run.started',
   'sessions.run.ended',
@@ -31,6 +34,7 @@ export const TRACE_NAMES = [
   'sessions.run.context',
   'sessions.run.policy',
   'sessions.run.revalidated',
+  'sessions.run.idle',
   'sessions.workspace.prepared',
   'sessions.workspace.finalized',
   'resources.authority.claimed',
@@ -70,8 +74,73 @@ export const TRACE_NAMES = [
   'tokens.window.ignored',
   'tokens.usage.read_failed',
   'tokens.models.refused',
+  'server.load.window',
+  'server.started',
+  'server.watchdog.killed',
+  'server.watchdog.cap_reached',
 ] as const;
 export type TraceName = (typeof TRACE_NAMES)[number];
+
+/**
+ * The steps of one dispatcher round that the code times today: settle, the tracker round, reconcile, schedules, start, and the trace pull after the round.
+ * core-schema.md 5.6 describes the designed round (steps 1 to 8); this list is the part of it that exists, see core.md 4.4. A step added later is added here.
+ */
+export const ROUND_STAGES = ['settle', 'tracker', 'reconcile', 'schedules', 'start', 'afterTick'] as const;
+export type RoundStage = (typeof ROUND_STAGES)[number];
+
+const stageStat = z.object({ p95Ms: z.number(), maxMs: z.number() });
+const stageMs = z.object(Object.fromEntries(ROUND_STAGES.map((k) => [k, z.number()])) as Record<RoundStage, z.ZodNumber>);
+
+/**
+ * The shape of `inputs` for the events that carry measurements. One schema per name, so a reader of `trace` can rely on it.
+ * Events not listed here keep free-form `inputs`.
+ */
+export const TRACE_INPUT_SCHEMAS = {
+  /** One window of rounds, written every `windowMs` (default 5 minutes). The only record of round time after a restart. */
+  'dispatcher.rounds.window': z.object({
+    windowStart: z.string(),
+    windowMs: z.number(),
+    n: z.number().int(),
+    p50Ms: z.number(),
+    p95Ms: z.number(),
+    maxMs: z.number(),
+    /** Largest interval between two round starts in the window (and from the last round of the window before). */
+    maxGapMs: z.number(),
+    stages: z.object(Object.fromEntries(ROUND_STAGES.map((k) => [k, stageStat])) as Record<RoundStage, typeof stageStat>),
+    /** Candidate skips of the window by reason. */
+    skipped: z.record(z.string(), z.number().int()),
+    started: z.number().int(),
+    discarded: z.number().int(),
+  }),
+  /** One round over `slowRoundMs`, with the time of each step of that round. */
+  'dispatcher.round.slow': z.object({ durationMs: z.number(), slowRoundMs: z.number(), stages: stageMs, started: z.number().int(), candidates: z.number().int().nullable() }),
+  /** A round that stopped before its end: it threw, so its remaining steps did not run. */
+  'dispatcher.round.discarded': z.object({ stage: z.enum(ROUND_STAGES), limitMs: z.number().nullable(), elapsedMs: z.number() }),
+  'sessions.run.idle': z.object({ sinceOutputMs: z.number(), lastEvent: z.string(), idleAfterMs: z.number() }),
+  'server.load.window': z.object({
+    windowStart: z.string(),
+    windowMs: z.number(),
+    samples: z.number().int(),
+    cpuPct: z.object({ p95: z.number(), max: z.number() }).nullable(),
+    procCpuPct: z.number().nullable(),
+    rssMb: z.number(),
+    loopLagMs: z.object({ p95: z.number(), max: z.number() }),
+    diskQueue: z.object({ max: z.number() }).nullable(),
+    headlessRuns: z.number().int().nullable(),
+    tokenRatePct: z.number().nullable(),
+  }),
+  'server.started': z.object({ previousExit: z.enum(['clean', 'crash', 'killed-hung', 'unknown']), downMs: z.number().nullable(), pid: z.number().int() }),
+  'server.watchdog.killed': z.object({ reason: z.string(), silentMs: z.number(), restartCount: z.number().int() }),
+  'server.watchdog.cap_reached': z.object({ restartCount: z.number().int(), windowMs: z.number() }),
+} as const;
+
+/** Checks the `inputs` of an event against the schema of its name. Names without a schema are accepted as they are. */
+export function parseTraceInputs(name: string, inputs: unknown): { ok: true } | { ok: false; problems: string } {
+  const schema = (TRACE_INPUT_SCHEMAS as Record<string, z.ZodType | undefined>)[name];
+  if (!schema) return { ok: true };
+  const r = schema.safeParse(inputs);
+  return r.success ? { ok: true } : { ok: false, problems: r.error.issues.map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; ') };
+}
 
 export const TraceKind = z.enum(['decision', 'action', 'failure']);
 
