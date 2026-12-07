@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { AccountsFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
 import type { AccountConfig, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
@@ -270,8 +271,15 @@ let cachedDefaults: Record<string, ProfileConfig> | undefined;
 
 /** The profiles that ship with the host (a data file). */
 export function defaultProfiles(): Record<string, ProfileConfig> {
-  cachedDefaults ??= z
-    .object({ schemaVersion: z.literal(FORMAT_VERSIONS.config), profiles: z.record(z.string(), ProfileBodySchema) })
-    .parse(JSON.parse(readFileSync(new URL('../profiles.default.json', import.meta.url), 'utf8'))).profiles;
+  cachedDefaults ??= readDefaultProfiles(fileURLToPath(new URL('../profiles.default.json', import.meta.url)));
   return cachedDefaults;
+}
+
+/** Reads and checks a defaults file; a rejection names the file and the field like every other configuration file. */
+export function readDefaultProfiles(file: string): Record<string, ProfileConfig> {
+  const parsed = z
+    .object({ schemaVersion: z.literal(FORMAT_VERSIONS.config), profiles: z.record(z.string(), ProfileBodySchema) })
+    .safeParse(parseJsonFile(file, readFileSync(file, 'utf8')));
+  if (!parsed.success) throw new ConfigError(zodProblems(file, parsed.error));
+  return parsed.data.profiles;
 }

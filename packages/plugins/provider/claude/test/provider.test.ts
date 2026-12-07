@@ -78,6 +78,31 @@ describe('provider-claude', () => {
     expect(parseStream(success, '', 0).loaded).toBeUndefined();
   });
 
+  describe('result field holding a tool-call fragment', () => {
+    // Event order and shapes follow the stream-json output: one assistant event per content block.
+    const ev = (o: object) => JSON.stringify(o);
+    const text = (t: string) => ev({ type: 'assistant', message: { model: 'm', content: [{ type: 'text', text: t }] } });
+    const tool = ev({ type: 'assistant', message: { model: 'm', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } });
+    const res = (r: string) => ev({ type: 'result', subtype: 'success', is_error: false, result: r, session_id: 's-2' });
+    const run = (...lines: string[]) => parseStream(lines.join('\n'), '', 0).text;
+
+    it('takes the answer that came after the last tool call', () => {
+      expect(run(text('I will check.'), tool, text('Hello there.'), res('<invoke:Bash>'))).toBe('Hello there.');
+    });
+    it('keeps the fragment when the only later text is the fragment itself', () => {
+      expect(run(text('Done: 3 files.'), tool, text('<invoke:Bash>'), res('<invoke:Bash>'))).toBe('<invoke:Bash>');
+    });
+    it('does not replace an empty result with a preamble sent before a tool call', () => {
+      expect(run(text('I will run the command now.'), tool, res(''))).toBe('');
+    });
+    it('keeps a real answer that mentions a tool tag', () => {
+      expect(run(text('x'), res('<invoke name="Bash"> is how the call looks, explained below.'))).toBe('<invoke name="Bash"> is how the call looks, explained below.');
+    });
+    it('keeps a plain result', () => {
+      expect(run(text('draft'), res('Real answer.'))).toBe('Real answer.');
+    });
+  });
+
   it('parses text, session id, models and usage from the stream', () => {
     expect(parseStream(success, '', 0)).toEqual({
       text: 'Hello.',

@@ -19,6 +19,14 @@ function reportFailure(io: Io, e: unknown): number {
   if (e instanceof ConfigError) {
     io.err('error: the configuration cannot be used, nothing was started:');
     for (const p of e.problems) io.err(`  ${p.file}${p.field ? `: ${p.field}` : ''}: ${p.reason}`);
+    if (e.problems.some((p) => /profiles\.default\.json$/.test(p.file))) {
+      io.err('  hint: the built-in defaults were rejected, not your own files. The installed build is older than its data; run npm run build.');
+    }
+    return 2;
+  }
+  if (e instanceof Error && e.name === 'ZodError' && Array.isArray((e as { issues?: unknown }).issues)) {
+    io.err('error: a configuration value was rejected (source file unknown):');
+    for (const i of (e as unknown as { issues: Array<{ path: Array<string | number>; message: string }> }).issues) io.err(`  ${i.path.join('.') || '(root)'}: ${i.message}`);
     return 2;
   }
   if (e instanceof StorageLockedError) {
