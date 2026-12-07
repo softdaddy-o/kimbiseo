@@ -277,6 +277,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   // -------------------------------------------------------------------------------------------
   // Judgment actions (09 4.3)
 
+  const normalizeTitle = (t: string): string => t.trim().replace(/\s+/g, ' ').toLowerCase();
+
   type JResult = { index: number; op: string; ok: boolean; reason?: string; taskId?: string };
 
   async function postOf(tx: Tx, via: string): Promise<{ by: string; at: string } | null> {
@@ -398,16 +400,34 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const post = await tx.get('inbox', stripPrefix(a.via as string, 'inbox:'));
           if (!post) return { reason: 'no-such-post' };
           if (post.status !== 'new') return { reason: 'post-not-new' };
+          // The task must be complete: the code refuses a missing field, an unknown project and a repeat of an open task (4.3).
+          const title = (a.title as string).trim();
+          const project = (a.project as string).trim();
+          const given = a.body as Rec;
+          const field = (k: string): string => (typeof given[k] === 'string' ? (given[k] as string).trim() : '');
+          const missing = [['title', title], ['project', project], ['purpose', field('purpose')], ['successDefinition', field('successDefinition')], ['detail', field('detail')]].filter(([, v]) => !v).map(([k]) => k);
+          if (missing.length > 0) return { reason: `create-incomplete:${missing.join(',')}` };
+          if (!(await tx.get('projects', project))) return { reason: 'create-project-unknown' };
+          const same = normalizeTitle(title);
+          const open = await tx.find('tasks', { where: { project } });
+          const repeat = open.find((t) => t.state !== 'done' && normalizeTitle(t.title as string) === same);
+          if (repeat) return { reason: `create-duplicate:${repeat.id as string}` };
+          // An earlier entry of the same author on the same channel that waits for more words is part of this request: its words come first, and it ends with the task.
+          const earlier = (await tx.find('inbox', { where: { status: 'clarifying' }, orderBy: [{ field: 'at' }] })).filter((r) => r.by === post.by && r.channel === post.channel && (r.at as string) <= (post.at as string));
+          const userWords = [...earlier.map((r) => r.text as string), post.text as string].join('\n');
+          const purpose = field('purpose');
+          const successDefinition = field('successDefinition');
+          const detail = field('detail');
           const made = await createTask(tx, env, {
             commandId: subId,
-            title: a.title as string,
-            body: a.body as Rec,
+            title,
+            body: { ...given, purpose, successDefinition, detail, userWords, prompt: typeof given.prompt === 'string' && given.prompt ? given.prompt : `${title}\n\nPurpose: ${purpose}\nSuccess definition: ${successDefinition}\nDetail: ${detail}` },
             lane: 'normal',
             actor: 'judgment',
             ack: 'user',
             tier: a.tier as 'small' | 'large',
             priority: 500,
-            project: null,
+            project,
             origin: 'local',
             blockedBy: a.blockedBy as string[],
             needs: [],
@@ -415,11 +435,34 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           });
           if (!made.ok) return { reason: made.reason };
           await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId });
+          for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'created', taskId: made.id, runId });
           await remember(tx, subId, made, stamp(env));
           return { id: made.id };
         });
         if (out.reason) return rejectJudgment(subId, index, op, out.reason, null);
         return remember1(subId, { index, op, ok: true, taskId: out.id as string });
+      }
+      case 'clarify': {
+        const out = await storage.transaction(async (tx): Promise<{ reason?: string }> => {
+          const prev = await replayed(tx, subId);
+          if (prev) return {};
+          const post = await tx.get('inbox', stripPrefix(a.via as string, 'inbox:'));
+          if (!post) return { reason: 'no-such-post' };
+          if (post.status !== 'new') return { reason: 'post-not-new' };
+          const reply = (a.reply as string).trim();
+          if (!reply || /[\r\n]/.test(reply) || reply.length > 300) return { reason: 'reply-invalid' };
+          // An author has at most one clarifying entry per channel.
+          const open = await tx.find('inbox', { where: { status: 'clarifying' } });
+          if (open.some((r) => r.by === post.by && r.channel === post.channel)) return { reason: 'clarify-already-open' };
+          const env = mkEnv(tx);
+          const at = stamp(env);
+          await tx.update('inbox', post.id as string, { status: 'clarifying', reply, runId });
+          await tx.append('events', { v: ROW_V, type: 'inbox.clarifying', taskId: 'judgment', actor: 'judgment', payload: { inboxId: post.id }, at });
+          await remember(tx, subId, { ok: true }, at);
+          return {};
+        });
+        if (out.reason) return rejectJudgment(subId, index, op, out.reason, null);
+        return remember1(subId, { index, op, ok: true });
       }
       case 'assign':
         // The tracker connection arrives with M5. Until then a judgment run cannot assign.
@@ -482,7 +525,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const env = mkEnv(tx);
         const id = env.ids();
         const at = stamp(env);
-        await tx.insert('inbox', { id, at, by: req.by, text: req.text, channel: req.channel, status: 'new', taskId: null, runId: null });
+        await tx.insert('inbox', { id, at, by: req.by, text: req.text, channel: req.channel, status: 'new', taskId: null, runId: null, reply: null });
         const result = { ok: true as const, id };
         await remember(tx, req.commandId, result, at);
         return result as never;
@@ -734,7 +777,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit }))) as never;
     },
 
-    async inbox({ status, limit }) {
+    async inbox({ status, statuses, limit }) {
+      if (statuses) {
+        const rows = await storage.transaction((tx) => tx.find('inbox', { orderBy: [{ field: 'at' }] }));
+        return rows.filter((r) => (statuses as string[]).includes(r.status as string)).slice(0, limit) as never;
+      }
       return (await storage.transaction((tx) => tx.find('inbox', { where: status ? { status } : undefined, orderBy: [{ field: 'at' }], limit }))) as never;
     },
 

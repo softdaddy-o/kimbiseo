@@ -53,7 +53,7 @@ function deps(e: Awaited<ReturnType<typeof engine>>, p: ReturnType<typeof provid
   return { engine: e, execute: p.execute, profile, newRunId: () => `j${++id}`, sandboxDir: '/sandbox', ...over };
 }
 
-const complete = { op: 'create', via: 'p1', title: 'Retry the sync job', purpose: 'a failed sync is lost today', successDefinition: 'a failed sync is retried three times', detail: 'add a bounded retry', project: 'alpha' };
+const complete = { op: 'create', via: 'p1', title: 'Retry the sync job', project: 'alpha', body: { purpose: 'a failed sync is lost today', successDefinition: 'a failed sync is retried three times', detail: 'add a bounded retry' } };
 
 describe('judgment-llm', () => {
   it('passes the judgment contract suite', async () => {
@@ -127,7 +127,7 @@ describe('J1: the inbox site', () => {
   });
 
   it('an invalid reply twice falls back to the code default (a failure, the entry stays as it is)', async () => {
-    const p = provider(['not json at all', { summary: 'x', actions: [{ ...complete, purpose: '' }] }]);
+    const p = provider(['not json at all', { summary: 'x', actions: [{ ...complete, body: { ...complete.body, purpose: '' } }] }]);
     const out = await runJudgment(deps(await engine(), p), inboxInput(), facts);
     expect(out).toMatchObject({ ok: false, reason: 'invalid-reply', tries: 2 });
     expect(p.specs).toHaveLength(2);

@@ -22,8 +22,9 @@ const inputFor = (postId: string): JudgmentInput => ({
 describe('the judgment slot with the ledger', () => {
   it('an action outside the allowed set of the site is refused and writes nothing; the allowed one next to it is applied', async () => {
     const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active' }));
     const post = await ok(h.c.addInbox({ commandId: h.cid(), by: 'user', text: 'please do x' }));
-    const engine = await engineWith([{ result: { actions: [{ op: 'close', taskId: 'nope', rev: 1, evidence: 'x' }, { op: 'create', via: post.id, title: 'do x' }] } }]);
+    const engine = await engineWith([{ result: { actions: [{ op: 'close', taskId: 'nope', rev: 1, evidence: 'x' }, { op: 'create', via: post.id, title: 'do x', project: 'alpha', body: { purpose: 'p', successDefinition: 's', detail: 'd' } }] } }]);
     const out = await consultJudgment(engine, inputFor(post.id), { timeoutMs: 1000 });
     expect(out.ok).toBe(true);
     if (!out.ok || out.prepared.kind !== 'result') throw new Error('expected a result');

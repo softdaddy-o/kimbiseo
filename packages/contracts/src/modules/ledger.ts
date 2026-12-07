@@ -96,9 +96,12 @@ export const InboxView = z.object({
   by: z.string(),
   text: z.string(),
   channel: z.string(),
-  status: z.enum(['new', 'routed', 'created', 'dropped']),
+  /** `clarifying`: the judgment asked one question (`reply`) and waits for the next entry of the same author. */
+  status: z.enum(['new', 'clarifying', 'routed', 'created', 'dropped']),
   taskId: z.string().nullable(),
   runId: z.string().nullable(),
+  /** The one-line question of a `clarify` action, which the entrance shows; null otherwise. */
+  reply: z.string().nullable().default(null),
 });
 export type InboxView = z.infer<typeof InboxView>;
 
@@ -454,7 +457,8 @@ export const ledgerContract = defineContract({
       req: z.object({ taskId: z.string().optional(), status: z.enum(['open', 'answered', 'cancelled']).optional(), limit: z.number().int().min(1).max(1000).default(200) }),
       res: z.array(AskView),
     },
-    inbox: { req: z.object({ status: InboxView.shape.status.optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(InboxView) },
+    /** `statuses` reads several statuses at once, oldest first: a judgment reads `['new', 'clarifying']`, so a follow-up entry arrives with the entry it answers. */
+    inbox: { req: z.object({ status: InboxView.shape.status.optional(), statuses: z.array(InboxView.shape.status).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(InboxView) },
     thread: { req: z.object({ taskId: z.string(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
     /** `artifacts.list` of 09 4.15.11. */
     artifactsList: {
