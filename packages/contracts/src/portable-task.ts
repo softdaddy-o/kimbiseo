@@ -14,8 +14,18 @@ import { z } from 'zod';
 export const PORTABLE_TASK_SCHEMA = 'kimbiseo.portable-task';
 export const PORTABLE_TASK_VERSION = 1;
 
-const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
-const time = z.string().refine((t) => ISO_TIME.test(t) && Number.isFinite(Date.parse(t)), { message: 'not an ISO-8601 time with a zone, for example 2029-06-02T10:00:00Z' });
+const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+/** The fields must be a real calendar time: the engine rolls Feb 30 or 24:00 over silently, so the parts are checked directly. */
+function isRealTime(t: string): boolean {
+  const m = ISO_TIME.exec(t);
+  if (!m || !Number.isFinite(Date.parse(t))) return false;
+  const [y, mo, d, h, mi, s, oh, om] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? '0', m[7] ?? '0', m[8] ?? '0'].map(Number) as [number, number, number, number, number, number, number, number];
+  const daysInMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  return mo >= 1 && mo <= 12 && d >= 1 && d <= daysInMonth && h <= 23 && mi <= 59 && s <= 59 && oh <= 23 && om <= 59;
+}
+
+const time = z.string().refine((t) => isRealTime(t), { message: 'not an ISO-8601 time with a zone, for example 2029-06-02T10:00:00Z' });
 
 /** A path inside the folder of the file: relative, with `/` separators and no `.` or `..` segment. */
 const relativeFile = z.string().refine(
@@ -53,7 +63,7 @@ export const PortableTaskV1 = z
     version: z.literal(PORTABLE_TASK_VERSION),
     source: z.string().min(1).max(64),
     sourceId: z.string().min(1).max(200),
-    title: z.string().min(1),
+    title: z.string().refine((s) => s.trim().length > 0, { message: 'is empty' }),
     body: json.default({}),
     state: z.enum(['backlog', 'ready', 'held', 'done']),
     priority: z.number().int().min(0).max(1000).default(500),

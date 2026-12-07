@@ -50,6 +50,19 @@ describe('portable-task schema', () => {
     expect(fields(validatePortableTask(bad))).toContain('thread.1.at');
   });
 
+  it('refuses a date that does not exist instead of rolling it over (Feb 30, Apr 31, 24:00, a non-leap Feb 29, minute 60)', () => {
+    for (const at of ['2029-02-30T00:00:00Z', '2029-04-31T00:00:00Z', '2029-01-01T24:00:00Z', '2029-02-29T10:00:00Z', '2029-01-01T10:60:00Z', '2029-01-01T10:00:00+24:00']) {
+      expect(fields(validatePortableTask(withChange('done-with-reports.json', (d) => ((d.thread as { at: string }[])[1]!.at = at)))), at).toContain('thread.1.at');
+    }
+    for (const at of ['2028-02-29T10:00:00Z', '2029-12-31T23:59:59.999+09:00']) {
+      expect(validatePortableTask(withChange('done-with-reports.json', (d) => ((d.thread as { at: string }[])[1]!.at = at)))).toMatchObject({ ok: true });
+    }
+  });
+
+  it('refuses a blank title and names the field', () => {
+    expect(fields(validatePortableTask(withChange('done-with-reports.json', (d) => (d.title = '   '))))).toContain('title');
+  });
+
   it('refuses a state the ledger cannot create (running, waiting)', () => {
     for (const state of ['running', 'waiting', 'open']) {
       expect(fields(validatePortableTask(withChange('done-with-reports.json', (d) => (d.state = state)))), state).toContain('state');

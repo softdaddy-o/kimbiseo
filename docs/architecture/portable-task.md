@@ -12,7 +12,7 @@ One JSON file describes one task of another system so that `ledger.importTask` c
 | `state` | `backlog`, `ready`, `held` or `done` only |
 | `heldFrom`, `heldAt` | For `held`: the state to resume to (default `ready`) and the time the hold began (required) |
 | `createdAt`, `updatedAt` | ISO-8601 times with a zone. `updatedAt` is not earlier than `createdAt` |
-| `thread[]` | `at`, `by` (a role such as `user`, `worker`, `system`), `kind` (`comment`, `note`, `system`), `text`, optional `ref`. Order is by `at`; original times are kept |
+| `thread[]` | `at`, `by` (a role such as `user`, `worker`, `system`), `kind` (`comment`, `note`, `system`), `text`, optional `ref`. Entries may be in any order; the ledger stores new entries by `at`; original times are kept; a time must be a real calendar time (Feb 30 and 24:00 are refused, not rolled over) |
 | `artifacts[]` | `kind` (`result`, `report`, `evidence`), `file` (a path relative to the folder of the file, no `..`, no drive, no backslash), `hash`, `meta`, `at` |
 
 Unknown keys are refused, so a typo does not silently drop data.
