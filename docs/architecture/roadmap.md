@@ -194,7 +194,7 @@ Which units stay on the path and which move:
 | M5C (HTTP API provider) | moves after cutover | a CLI provider already runs tasks |
 | M5R (report storage) | moves after cutover | migrated reports are files with `artifacts` rows (kind `report`); the storage interface later wraps the same rows |
 | M5X (import and export plugins) | moves after cutover | the generic plugin contracts come after the one-way importer has been proven; the legacy reader stays a private adapter |
-| M6 (the rest: 6.2 wait engine, 6.3 channels, the remainder of 6.1 and 6.4, 6.5 packs) to M10 | after cutover, in the order of their dependencies | CH1a to CH3 deliver the minimum of 6.1 and 6.4 first; Telegram and the other channels, the wait engine and the packs are not needed to talk to KimBiseo from the command line |
+| M6 (the rest: 6.2 wait engine, 6.3 channels, the remainder of 6.1 and 6.4, 6.5 packs) to M10 | after cutover, in the order of their dependencies, except the part of M7 that RG1 delivers (machine and editor grants), which is on the path | CH1a to CH3 deliver the minimum of 6.1 and 6.4 first; Telegram and the other channels, the wait engine and the packs are not needed to talk to KimBiseo from the command line |
 
 ## 0. First slice
 
