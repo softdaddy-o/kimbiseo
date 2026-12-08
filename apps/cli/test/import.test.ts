@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { kim, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
@@ -21,6 +21,15 @@ const newHome = (): TestHome => {
   homes.push(h);
   return h;
 };
+/**
+ * One home for the cases that must leave the home untouched (refusals and dry runs). Nothing in it is ever imported, so each of
+ * those cases still starts from an empty ledger and an unchanged folder; they no longer pay for a database of their own.
+ */
+let untouched: TestHome | undefined;
+const untouchedHome = (): TestHome => (untouched ??= makeHome());
+afterAll(async () => {
+  await untouched?.cleanup();
+});
 const newFolder = (): string => {
   const f = mkdtempSync(join(tmpdir(), 'kb-import-'));
   folders.push(f);
@@ -127,7 +136,7 @@ describe('kim import task', { timeout: 180_000 }, () => {
   });
 
   it('a path outside the folder of the file is refused, naming the file and the field, and nothing is written', async () => {
-    const home = newHome();
+    const home = untouchedHome();
     const folder = newFolder();
     const file = writeSample(folder, 'bad.json');
     const doc = sample();
@@ -143,7 +152,7 @@ describe('kim import task', { timeout: 180_000 }, () => {
   });
 
   it('a missing report file, a wrong hash and an unknown field are refused with the field named', async () => {
-    const home = newHome();
+    const home = untouchedHome();
     const folder = newFolder();
     const file = writeSample(folder, 'x.json');
 
@@ -181,7 +190,7 @@ describe('kim import task', { timeout: 180_000 }, () => {
   });
 
   it('the dry run prints counts and unmapped fields and writes nothing', async () => {
-    const home = newHome();
+    const home = untouchedHome();
     const folder = newFolder();
     const file = writeSample(folder);
     const before = listAll(home.home);
@@ -219,7 +228,7 @@ describe('kim import dir', { timeout: 180_000 }, () => {
   });
 
   it('one bad file means no file of the folder is imported', async () => {
-    const home = newHome();
+    const home = untouchedHome();
     const folder = newFolder();
     writeSample(folder, 'a.json');
     writeFileSync(join(folder, 'b.json'), '{ not json');
@@ -232,7 +241,7 @@ describe('kim import dir', { timeout: 180_000 }, () => {
   });
 
   it('a folder without task files is refused; the dry run of a folder counts and writes nothing', async () => {
-    const home = newHome();
+    const home = untouchedHome();
     const empty = newFolder();
     const r = await kim(home, ['import', 'dir', empty]);
     expect(r.code).toBe(1);
@@ -249,7 +258,7 @@ describe('kim import dir', { timeout: 180_000 }, () => {
   });
 
   it('a folder with one file naming a missing project imports no file at all (the batch is all or nothing)', async () => {
-    const home = newHome();
+    const home = untouchedHome();
     const folder = newFolder();
     writeSample(folder, 'a.json');
     writeSample(folder, 'b.json', { sourceId: 'L-101', project: 'no-such-project' });
@@ -262,7 +271,7 @@ describe('kim import dir', { timeout: 180_000 }, () => {
   });
 
   it('a single file naming a missing project is refused before any report file is copied', async () => {
-    const home = newHome();
+    const home = untouchedHome();
     const folder = newFolder();
     const file = writeSample(folder, 'p.json', { project: 'no-such-project' });
     const r = await kim(home, ['import', 'task', file]);

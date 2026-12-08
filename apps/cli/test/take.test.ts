@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { kim, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
@@ -30,6 +30,19 @@ function homeWithTracker(trackers: Array<{ id: string; issues: Array<Record<stri
   return h;
 }
 
+/** One home for the cases that only get refused (nothing is ever taken in it), built once for the file. */
+let refusing: TestHome | undefined;
+const refusingHome = (): TestHome => {
+  if (!refusing) {
+    refusing = homeWithTracker();
+    homes.splice(homes.indexOf(refusing), 1); // the per-test cleanup must not remove it; afterAll does
+  }
+  return refusing;
+};
+afterAll(async () => {
+  await refusing?.cleanup();
+});
+
 describe('kim take and kim release without a server (in-process host)', { timeout: 120_000 }, () => {
   it('take links the issue and creates a ready task; the same issue is refused the second time; release holds the task', async () => {
     const home = homeWithTracker();
@@ -56,7 +69,7 @@ describe('kim take and kim release without a server (in-process host)', { timeou
   });
 
   it('an issue that does not exist is refused with the reason and exit code 1, and nothing is created', async () => {
-    const home = homeWithTracker();
+    const home = refusingHome();
     const r = await kim(home, ['take', 'NOPE-9']);
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/take refused: the issue was not found/);
@@ -65,7 +78,7 @@ describe('kim take and kim release without a server (in-process host)', { timeou
   });
 
   it('releasing an issue that was never taken is refused', async () => {
-    const home = homeWithTracker();
+    const home = refusingHome();
     const r = await kim(home, ['release', 'EXT-1']);
     expect(r.code).toBe(1);
     expect(r.stderr).toMatch(/release refused: no such link/);
@@ -139,8 +152,7 @@ describe('kim import issue and its hidden alias kim take (roadmap MG2b)', { time
   });
 
   it('take is hidden from the help; import and its subcommands are listed', async () => {
-    const home = makeHome();
-    homes.push(home);
+    const home = refusingHome();
     const help = await kim(home, ['--help']);
     expect(help.stdout).not.toMatch(/^\s+take\b/m);
     expect(help.stdout).toMatch(/^\s+import\b/m);
