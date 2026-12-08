@@ -12,16 +12,12 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M3 Tokens | done |
 | M4 Dispatcher, server, CLI and packs | done |
 | M5 part A (build) | done |
-| MG Migration critical path (first migrated task, bulk import, cutover) | planned, first priority |
+| W0 to W6 Work milestones (test infrastructure, migration, observation, chat, specification, resource grants, cutover) | W0 planned, first; W1 to W5 partly done (see the Work milestones table); W6 planned, last |
 | M4G Follow-through gates | G1 is built on a branch and parked; G2 planned; both after cutover |
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
-| D0a, U1a, U1b Observation events (auditor design) | planned, on the critical path before cutover |
-| CH1a to CH3 (with CH2b-1, CH2b-2 and CH3a) Minimal chat entrance (the minimum of M6 6.1 and 6.4, CLI and phone-usable web page) | planned, on the critical path before cutover |
-| SP1, SP1b, SP1c, SP1d Task specification tiers (schema, tier function, gate; elicitation; import drafts; gate at run start) | planned, on the critical path before cutover (chat lane; SP1c needs MG1) |
 | SP2 to SP5 (with SP4a and SP4b) Specification at run time, exception table, check runner, result judgment, measurement | planned, after cutover (baseline collection starts before) |
 | AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b on the path) |
 | M5D Dashboards | planned, after cutover |
-| RG1a to RG1e Grant migration (M7 minimum and the RS decisions that grants need) | planned, on the critical path before cutover |
 | RS Resource spec gaps | planned (design only); the decisions that grants need are in RG1a on the path, the rest after cutover |
 | M5C HTTP API provider | planned, after cutover |
 | M5R Report storage interface | planned, after cutover |
@@ -30,7 +26,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 
 ## Overview
 
-- There are eleven milestones (M0 to M10) and eleven side milestone groups: MG (the migration critical path), SP (task specifications), D0a and U1a to U1e (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). The chat entrance CH1a to CH3a is a further, separate group on the critical path. MG is the first priority: see [Critical path](#critical-path-the-first-migrated-task).
+- There are eleven milestones (M0 to M10) and eleven side milestone groups: MG (the migration units of W1), SP (task specifications), D0a and U1a to U1e (observation events), CW1 and TS1 (follow-ups), AU (the auditor), M5D (dashboards), M4G (follow-through gates), RS (resource spec gaps, design only), M5C (an HTTP API provider), M5R (report storage) and M5X (import and export plugins). The chat entrance CH1a to CH3a is a further, separate group on the critical path. The work that remains before cutover is grouped into the work milestones W0 to W6: see [Work milestones](#work-milestones).
 - The "minimal at first, then harden" principle applies to observation, the hook daemon, resource plugins, settings files, backups, the health score and tracker integration. Only the minimal piece that keeps work from stopping goes into the earliest milestone: observation M0 to M4, settings files and manual backup M0, periodic backup and restore test M4, hook daemon M5, resource plugins and release directives M7, health signals M4 (with more added per package in M5 to M8), tracker integration M5, `tracker-jira` M9. The rest is deferred to M10 (core 4.4 to 4.10). If PGlite fails the M0 gate, a `storage-sqlite` implementation is needed in addition.
 - There are three parallel groups. After M0, {M1, M2, M3} run in parallel. M5 part A (build) runs in parallel with M4. After M4, {M5 part B, M7, M8} run in parallel, and after M5, {M6, M9} run in parallel. The side milestones have their own dependencies (listed in each section) and MG runs ahead of everything else that is not already under review.
 - Review and integration unit: a milestone is split into units that one independent review can judge in full (one feature or one boundary). Each unit is reviewed and merged on its own, in order, so that later units rebase onto a small, already merged change. A unit that changes shared contracts (`contracts`, version tables) merges first. P3 findings do not block a merge; they are recorded as remaining work. M5 part B and M6 are listed below as such units.
@@ -39,7 +35,92 @@ This document lists the milestones, deliverables and success criteria of KimBise
 - The first slice, built right after the repository exists, is the thinnest end-to-end path: CLI input → a task → one short run through one provider plugin → result recording, completion and tracing. It brings forward parts of M0 to M4, and the rest is stubbed.
 - Open questions Q2 and Q3 (core, "Decisions and open questions") are not decided by this roadmap.
 
-## Critical path: the first migrated task
+## Work milestones
+
+The work that remains before the legacy ledger can be stopped is grouped into seven work milestones, W0 to W6, in this order. They are named W to keep them apart from the design milestones M0 to M10 below, which describe the architecture and its history. A work milestone has natural size: it is not one review unit but a set of units that together deliver one thing. Units are the review and merge steps inside it; the units of W0 are described in W0, and the goals, deliverables and success definitions of the others are in [Unit details](#unit-details-of-the-work-milestones).
+
+Status marks: done (merged to `main`), remaining. The marks were taken from the merged changes and the code on `main`.
+
+| Milestone | Delivers | Units (done / remaining) | Depends on |
+|---|---|---|---|
+| W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | W0a, W0b, W0c, W0d: all remaining | nothing |
+| W1 Migration | an imported task keeps progressing, all tasks are imported and verified | done: MG1, MG2a, MG2b. Remaining: MG3, MG4 | W0 by order; no code dependency |
+| W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
+| W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2b-1. Remaining: CH2a, CH2b-2, CH3a, CH3 | none for CH2a and CH3a; CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a |
+| W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | SP1, SP1b, SP1c, SP1d: all remaining | SP1b needs CH2b-1 and CH2b-2 (W3); SP1c needs MG1 (done); SP1d needs SP1 and SP1b |
+| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1. Remaining: RG1b-2, RG1c, RG1d, RG1e | none outside the milestone |
+| W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
+
+### W0. Test infrastructure
+
+- Goal: a change is checked in minutes against fakes, and the slow end-to-end checks run once per milestone, so review and merge are not waiting for the full suite.
+- Deliverable:
+  - W0a Per-package fakes. Every slot a package depends on has a scripted fake in its own package or in the slot's `plugins` folder (the judgment fake exists), each passing the slot's conformance suite, so a package test names the fakes of its neighbors and nothing else. Missing fakes are added for the slots that tests still reach through real plugins.
+  - W0b Two test levels. `test:unit` runs package tests against fakes only (no child process, no server, no network, no shared database file); `test:integration` runs what starts processes, a server or a transport (end-to-end, command line against a server, golden contract tests over the three transports). `test` stays the union. A test that starts a process is not allowed in `test:unit`, and a check in the gate fails when one does.
+  - W0c Changed-package runs. `test:changed` runs the unit tests of the packages whose files changed against a base commit, plus the packages that depend on them.
+  - W0d Faster command-line tests. The command-line tests call the entry point in the same process (or share one host per test file) instead of starting a new process and database per case; the cases that must prove process behavior move to `test:integration`. The time of the command-line test files is measured before and after.
+  - A receipt writer: one command that runs the gate (type check, boundary check, public gate in tree, history and commit modes) and the tests it was told to run, and writes a receipt file that names the commit, the tree, the commands and their results.
+- Success definition: the whole `test:unit` suite passes on a clean checkout with no network; a test that starts a process in `test:unit` fails the gate; `test:changed` on a one-package change runs only that package and its dependents (shown by a test of the selection); the command-line test files run in at most half their previous time, with both numbers recorded in the receipt; the receipt of a commit is reproducible from the commit.
+- Depends on: nothing. It goes first because every later unit is reviewed with it.
+
+### W1. Migration
+
+- Goal: one real task from the legacy ledger, with its thread, state, result and report files, is imported and keeps progressing; then every task is imported and checked.
+- Deliverable: the import command and portable task schema (done), `kim import` (done), the run context of a migrated task (MG3), and the bulk import with a verification report (MG4).
+- Success definition: as the units MG3 and MG4 state; on a copy, every task is imported once, a second import changes nothing, and `verify` reports zero differences.
+- Units: MG1 done, MG2a done, MG2b done, MG3 remaining, MG4 remaining.
+- Depends on: nothing in code.
+
+### W2. Observation
+
+- Goal: the cutover is watched through structured events, not through reading logs.
+- Deliverable: the event contract (D0a), the observation events and their inputs (U1a), the dispatcher window events (U1b).
+- Success definition: as the units state; the events are recorded fail-open.
+- Units: D0a done, U1a done, U1b done. The follow-ups U1c (also landed), U1d and U1e are after cutover.
+- Depends on: nothing.
+
+### W3. Chat
+
+- Goal: the user can say what they want and get a task or an answer, from the command line and from a phone browser.
+- Deliverable: the judgment slot, persona and sites J1 and J2, the recent conversation window, complete `create` and `clarify` in the ledger (all done); the `kim chat` command (CH2a); the judgment batch with wake, minimum interval, daily cap and expiry (CH2b-2); the `http` transport (CH3a); the minimal web page (CH3).
+- Success definition: a sentence typed through `kim chat` and the same sentence typed on the web page make the same entry; "do X" creates one complete task with no question and an ambiguous sentence is asked once; the page loads on a phone through the private-network address.
+- Units: CH1a, CH1b, CH1c, CH2b-1 done; CH2a, CH2b-2, CH3a, CH3 remaining.
+- Depends on: CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a.
+
+### W4. Specification
+
+- Goal: a task carries a specification tier that code can judge, so that a light request never asks and a change is drafted and asked once.
+- Deliverable: schema, tier function and gate (SP1); elicitation by a judgment run (SP1b); drafts for imported tasks (SP1c); the gate at run start (SP1d).
+- Success definition: as the units state; an imported task gets a draft without a question to the user.
+- Units: SP1, SP1b, SP1c, SP1d, all remaining. SP2 to SP5 are after cutover.
+- Depends on: SP1b needs CH2b-1 and CH2b-2 (W3); SP1c needs MG1; SP1d needs SP1 and SP1b.
+
+### W5. Resource grants
+
+- Goal: the leases that the legacy system grants for machines and editors are granted by the resource manager.
+- Deliverable: the grant design (done), the pure decision functions with the new table rows and required resource properties (done), the module handlers (RG1b-2), the machine and editor-application plugins (RG1c), the session entrance (RG1d), the import of active and queued grants and lock state (RG1e).
+- Success definition: as the units state; on a copy, the import followed by one request granted and released by the resource manager.
+- Units: RG1a done, RG1b-1 done; RG1b-2, RG1c, RG1d, RG1e remaining.
+- Depends on: nothing outside the milestone.
+
+### W6. Cutover
+
+- Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
+- Deliverable: the cutover checklist and its walk on a copy (MG5).
+- Success definition: as MG5 states, including the chat gate, the specification gate and the grant gate.
+- Units: MG5 remaining.
+- Depends on: W1, W2, W3, W4 and W5.
+
+### Work rules
+
+- Sequential per repository. One repository is changed by one unit at a time, in the order W0 to W6; units of the same milestone follow the order of their dependencies. There is no parallel branch of the same repository, so no unit rebases onto a moving base.
+- Package tests run against fakes. A unit adds tests at package level with the fakes of W0a; the full integration runs once at the end of a milestone.
+- Sha-bound receipt. A unit is handed to review with a receipt of the gate and the tests, bound to the commit and tree. The reviewer checks the receipt and the diff, and reruns only the changed packages (`test:changed`), not the whole suite.
+- P3 findings never block a merge; they are recorded as remaining work.
+- A unit that changes shared contracts merges first.
+- The review of a unit is independent of its author.
+
+## Unit details of the work milestones
 
 Goal:
 - The legacy ledger is being retired. The shortest path is: one real task from it (fields, thread history, state, result and report files) is imported and keeps progressing in KimBiseo; then every task is imported and checked; then the legacy ledger is frozen and stopped. Everything not needed for that path moves after cutover.
@@ -54,7 +135,7 @@ What is missing to run a migrated task (verified by reading the contracts and th
 - A run's prompt is `body.prompt` or the title only (dispatcher), so a worker would not see the thread history or the report files of a migrated task.
 - No batch import, no verification report and no cutover procedure.
 
-Units on the path, in order (each one deliverable, one boundary, one independent review; merged after the local gate before the next starts):
+Units of the work milestones, in order (each one deliverable, one boundary, one independent review; merged after the local gate before the next starts):
 
 MG1. Ledger import command
 - Goal: the ledger can store one task exactly as it was in another system, through a defined transition.
@@ -250,7 +331,7 @@ MG5. Cutover (after U1b, CH2b-2, SP1b, SP1c, SP1d, CH3, RG1e)
 - Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the entrance gate above passes in a walk with a scripted plugin and once with the real provider; the grant gate passes on the copy (the RG1e import, then one request granted and released by the resource manager); every step of the checklist is recorded.
 - Decided, to be carried out by the checklist (no open question remains): (1) Decided: the legacy system's machine and editor lease grants stop at cutover and move to the resource manager; the M7 minimum and the RS decisions that grants need are a cutover prerequisite (units RG1a to RG1e, a gate of MG5); they are not kept on the legacy system and not handled by hand. (2) Decided: there is no per-session message box in KimBiseo and none is kept on the legacy system; what it carried (push to resident sessions, read and acknowledge with evidence) is replaced by thread entries, questions, waits and the run context of MG3. The checklist step is to list the legacy message-box users and point each to that replacement.
 
-After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and twenty-two more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, SP1, SP1b, SP1c, SP1d, CH3a, CH3, RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e, MG5) for the full cutover: twenty-six in all. They run in four lanes that do not depend on each other until MG5 (the one exception is SP1c, which needs MG1): migration (MG1 to MG4), observation (D0a, U1a, U1b), chat (CH1a to CH3, with SP1 and SP1b after CH2b-1 and CH2b-2, SP1c after MG1 and SP1d after SP1 and SP1b) and resource grants (RG1a to RG1e). U1c (sessions and server events) is not needed for the cutover and comes after it.
+After MG5 the legacy ledger is stopped. The units before it are grouped into the work milestones W0 to W6 above, and they run one after the other in that order (sequential per repository). U1c (sessions and server events) is not needed for the cutover and comes after it.
 
 U1c. Session and server events (after cutover)
 - Goal: run idleness and server load are recorded.
@@ -677,7 +758,7 @@ Goal:
 
 Review and integration units (each one deliverable and one boundary, in this order):
 
-D0b. Rest of the design in the core docs (D0a is on the critical path)
+D0b. Rest of the design in the core docs (D0a is done)
 - Goal: the whole auditor design is part of the core documents.
 - Deliverables: a new core section (the auditor), additions to the trace event names, the settings file `auditor.json`, the health signal `auditor.detect_p95`, the judgment site J4 and the front-desk rule, the `supervisor` pack row, and this roadmap.
 - Success definition: review agrees that the documents contain no contradiction with the existing sections. Docs only. D0a, the event part, has already merged before U1a.
