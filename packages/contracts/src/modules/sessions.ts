@@ -24,6 +24,8 @@ export const RunSpecSchema = z.object({
   context: ProfileContextSchema.optional(),
   schema: z.record(z.string(), z.unknown()).optional(),
   startBudget: z.number().int().min(1).optional(),
+  /** What the dispatcher added to the prompt from the task's thread and files (MG3): sizes only, recorded in `sessions.run.context`. */
+  taskContext: z.object({ entries: z.number().int(), artifacts: z.number().int(), bytes: z.number().int(), cap: z.number().int(), truncated: z.boolean() }).optional(),
 });
 
 /** Where a run starts: a workspace plugin id with the options of its `machines.json` entry (core 4.15.1). */

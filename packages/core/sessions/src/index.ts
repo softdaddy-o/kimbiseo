@@ -815,7 +815,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
             name: 'sessions.run.context',
             commandId,
             reason: 'start-context',
-            inputs: { profile: row.profile, role: spec.role ?? 'worker', instructions: spec.instructions ?? 'inherit', sources: instructionSources(spec), ...(spec.startBudget !== undefined ? { startBudget: spec.startBudget } : {}) },
+            inputs: { profile: row.profile, role: spec.role ?? 'worker', instructions: spec.instructions ?? 'inherit', sources: instructionSources(spec), ...(spec.startBudget !== undefined ? { startBudget: spec.startBudget } : {}), ...(spec.taskContext ? { taskContext: spec.taskContext } : {}) },
             outcome: 'recorded',
           }),
         ),
