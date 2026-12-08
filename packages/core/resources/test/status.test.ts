@@ -73,6 +73,41 @@ describe('R14-a: the waiter is told how its request ended', () => {
   });
 });
 
+describe('syncDefs: a list that comes back is applied again', () => {
+  const view = async (b: Booted) => (await b.c.resources({})).map((r) => [r.id, r.capacity, r.active]);
+  it('A, B, A applies the third list', async () => {
+    const b = await make();
+    await b.c.syncDefs({ commandId: 'host-sync', defs: [def('m1', { capacity: 1 })] });
+    await b.c.syncDefs({ commandId: 'host-sync', defs: [def('m1', { capacity: 2 })] });
+    expect(await view(b)).toEqual([['m1', 2, true]]);
+    await b.c.syncDefs({ commandId: 'host-sync', defs: [def('m1', { capacity: 1 })] });
+    expect(await view(b)).toEqual([['m1', 1, true]]);
+  });
+  it('turning a resource off and on again applies both', async () => {
+    const b = await make();
+    await sync(b, def('m1'));
+    await sync(b, def('m1', { enabled: false }));
+    expect(await view(b)).toEqual([['m1', 1, false]]);
+    await sync(b, def('m1'));
+    expect(await view(b)).toEqual([['m1', 1, true]]);
+  });
+});
+
+describe('G7: a resource plugin that does not answer does not hold the sweep', () => {
+  it('a hung observe counts as a failed observation after the time limit', async () => {
+    const b = await boot({ options: { observeTimeoutMs: 50 } });
+    open.push(b);
+    await sync(b, def('m'));
+    await ask(b, 'a', 'm');
+    await ask(b, 'b', 'm');
+    b.world.hang = new Set(['m']);
+    const t = Date.now();
+    const report = await b.c.sweep({});
+    expect(Date.now() - t).toBeLessThan(5000);
+    expect(report.observeFailures).toBeGreaterThanOrEqual(1);
+  });
+});
+
 describe('waiterView', () => {
   const l = (o: Partial<Pick<LeaseView, 'state' | 'endReason' | 'denyReason' | 'blockedReason'>>) => ({ state: 'released' as const, endReason: null, denyReason: null, blockedReason: null, ...o });
   it('maps every end of a lease to one event', () => {

@@ -11,6 +11,8 @@ export interface FakeWorld {
   obs: Map<string, ResourceObservation>;
   /** Resource ids whose observation throws. */
   failing: Set<string>;
+  /** Resource ids whose observation never answers. */
+  hang?: Set<string>;
   stopCalls: string[];
   bindCalls: string[];
 }
@@ -37,6 +39,7 @@ export async function boot(o: { db?: boolean; stop?: boolean; bind?: boolean; op
     kind: 'fake',
     async observe(d) {
       if (world.failing.has(d.id)) throw new Error(`cannot observe ${d.id}`);
+      if (world.hang?.has(d.id)) await new Promise(() => undefined);
       return world.obs.get(d.id) ?? { present: true };
     },
     ...(o.bind
