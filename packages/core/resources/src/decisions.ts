@@ -370,3 +370,10 @@ export const YIELD_IGNORED_MINUTES = 30;
 export function yieldIgnored(yieldAtMs: number, nowMs: number, released: boolean, yieldIgnoredMin: number = YIELD_IGNORED_MINUTES): boolean {
   return !released && nowMs - yieldAtMs >= yieldIgnoredMin * 60_000;
 }
+
+// ---- R10: holder and actors ---------------------------------------------------------------------------------------------
+
+/** R10: the caller is the owner or a registered actor. Ids are compared whole, never shortened (G8). */
+export function isHolderOrActor(sessionId: string, lease: { owner: string; actors: readonly string[] }): boolean {
+  return sessionId === lease.owner || lease.actors.some((a) => a === sessionId);
+}

@@ -76,13 +76,13 @@ export async function sync(b: Booted, ...defs: ResourceDef[]): Promise<void> {
   await b.c.syncDefs({ commandId: cid(), defs });
 }
 
-export async function ask(b: Booted, key: string, resource: string, extra: { mode?: 'exclusive' | 'shared'; priority?: number | null; kind?: 'run' | 'external'; ttlSec?: number } = {}) {
+export async function ask(b: Booted, key: string, resource: string, extra: { mode?: 'exclusive' | 'shared' | 'read' | 'write'; priority?: number; kind?: 'run' | 'external'; ttlSec?: number } = {}) {
   const r = await b.c.request({
     commandId: cid(),
     requestKey: key,
     holder: { key, taskId: `task-${key}`, kind: extra.kind ?? 'run', runId: null },
     needs: [{ resource, mode: extra.mode ?? 'exclusive' }],
-    priority: extra.priority === undefined ? 0 : extra.priority,
+    priority: extra.priority ?? 0,
     ...(extra.ttlSec ? { ttlSec: extra.ttlSec } : {}),
   });
   return r.leases[0]!;

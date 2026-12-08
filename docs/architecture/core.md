@@ -593,6 +593,9 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | `tracker.sync_lag` | tracker | synchronization lag of the most delayed link (how long its plugin has been failing or missing, from `tracker.status`), number of `conflict` links | > 15 min | > 2 h or `conflict` ≥ 1 | link and task ids | M5 |
 | `ledger.inbox_age` | ledger | age of the oldest unprocessed `inbox` entry | > 15 min | > 1 h | entry ids | M6 |
 | `resources.lease_overrun` | resources | number of leases past expiry, age of `escalated` release directives | leases ≥ 1 | directive > 1 h | lease and directive ids | M7 |
+| `resources.lease_leftover` | resources | released leases whose process still runs (grant-decisions.md R12) | leases ≥ 1 | none | lease ids and pids | M7 |
+| `resources.enum_check_pending` | resources | a storage enum check still NOT VALID because a row holds a value outside the list; such a row cannot be updated until it is rewritten | rows ≥ 1 | none | collection, field, row count | M7 |
+| `resources.yield_ignored` | resources | granted leases that did not release after a `yield` notice (R13) | leases ≥ 1 | none | lease ids | M7 |
 | `context.base_tokens` | sessions | per-profile p50 of first-turn input (24 hours) ÷ that profile's `startBudget` (4.2) | > 80% | > 100% | run ids | M4 |
 | `context.after_mandatory_reads` | sessions | (first-turn input + estimated size of `mandatoryReads`) ÷ provider compaction limit | > 50% | > 75% | run ids, files | M4 |
 | `context.compactions_per_run` | sessions | p50 of context compactions per run (24 hours). `unknown` for providers that emit no compaction event | ≥ 1 | ≥ 3 | run ids | M4 |
