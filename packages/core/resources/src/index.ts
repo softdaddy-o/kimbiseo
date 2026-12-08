@@ -25,6 +25,7 @@ import { createOutbox, iso, newId, nullLogger, systemClock, traceOutboxSchema } 
 import { DIRECTIVE_OPEN, directiveNext, escalationOptions, leaseNext } from './tables.js';
 import type { DirectiveEvent, LeaseEvent } from './tables.js';
 import { queueOrder } from './grant.js';
+import { waiterView } from './status.js';
 import {
   admit,
   approvalWaitOver,
@@ -1408,6 +1409,13 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       if (q.requestKey) where.requestKey = q.requestKey;
       const rows = await storage.transaction((tx) => tx.find('leases', { where, orderBy: [{ field: 'requestedAt' }, { field: 'id' }], limit: 1000 }));
       return rows.map(leaseView);
+    },
+
+    async requestStatus({ requestKey }) {
+      const leases = await handlers.leases({ requestKey });
+      const w = waiterView(leases);
+      if (!w) return { refusal: 'unknown-request', state: null, event: null, reason: null, reply: null, leases: [] };
+      return { refusal: null, state: w.state, event: w.event, reason: w.reason, reply: w.state === 'open' ? await replyFor(requestKey) : null, leases };
     },
 
     async resources() {
