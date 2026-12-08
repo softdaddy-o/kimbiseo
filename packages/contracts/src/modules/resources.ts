@@ -123,6 +123,24 @@ export const LeaseView = z.object({
 });
 export type LeaseView = z.infer<typeof LeaseView>;
 
+/** What a waiter of a request is told (R14-a). `null` while a lease of the request still waits. */
+export const WaiterEvent = z.enum(['granted', 'denied', 'withdrawn', 'expired', 'released', 'revoked']);
+export type WaiterEvent = z.infer<typeof WaiterEvent>;
+
+/** The state of a request id for its waiter (R14). `unknown-request`: no lease of this id exists, so there is nothing to wait for. */
+export const RequestStatus = z.object({
+  refusal: z.enum(['unknown-request']).nullable(),
+  /** `open`: a lease still waits; `held`: every lease is granted; `ended`: none waits or is held. */
+  state: z.enum(['open', 'held', 'ended']).nullable(),
+  event: WaiterEvent.nullable(),
+  /** The `denyReason` of a denied request, the `endReason` of an ended one, the hold reason of an open one. */
+  reason: z.string().nullable(),
+  /** Place in the queue while open; null otherwise. */
+  reply: RequestReply.nullable(),
+  leases: z.array(LeaseView),
+});
+export type RequestStatus = z.infer<typeof RequestStatus>;
+
 export const DirectiveView = z.object({
   id: z.string(),
   resourceId: z.string(),
@@ -353,6 +371,8 @@ export const resourcesContract = defineContract({
       req: z.object({ state: LeaseState.optional(), resourceId: z.string().optional(), holder: z.string().optional(), host: z.string().optional(), requestKey: z.string().optional() }).default({}),
       res: z.array(LeaseView),
     },
+    /** The waiter's view of one request id (R14): its leases, its place in the queue, and the event that ended the wait. */
+    requestStatus: { req: z.object({ requestKey: z.string().min(1) }), res: RequestStatus },
     resources: { req: z.object({}).default({}), res: z.array(ResourceView) },
     directives: { req: z.object({ state: DirectiveState.optional(), resourceId: z.string().optional() }).default({}), res: z.array(DirectiveView) },
     /** Escalated directives that have no user question yet. */

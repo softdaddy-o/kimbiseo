@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { ConfigError, StorageLockedError, sleep } from '@kimbiseo/contracts';
-import type { TransitionEvent } from '@kimbiseo/contracts';
+import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
@@ -641,6 +641,199 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
           }
         },
         { quiet: true },
+      );
+    });
+
+  // ---- grants ---------------------------------------------------------------------------------------------------------
+  // A session asks for, holds and gives back a grant of a machine or an editor. Everything here is read-only except the caller's own lease.
+  const grantCmd = program.command('grant').description('ask for, hold and give back a grant of a machine or an editor');
+  const sessionOf = (o: { session?: string }): string | null => o.session ?? process.env.KIM_SESSION_ID ?? null;
+  const grantId = (): string => `grant:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+  const showGrant = (status: RequestStatus): void => {
+    for (const l of status.leases) io.out(`${l.resourceId} ${l.mode}: ${l.state}${l.blockedReason ? ` (waits: ${l.blockedReason})` : ''}${l.endReason ? ` (${l.endReason})` : ''}`);
+    if (status.reply) io.out(`place in the queue: ${status.reply.rank}${status.reply.conflicts.length > 0 ? `; waits for ${status.reply.conflicts.join(', ')}` : ''}`);
+    if (status.event) io.out(`event: ${status.event}${status.reason ? ` (${status.reason})` : ''}`);
+  };
+  grantCmd
+    .command('request')
+    .argument('<resources...>', 'resource ids')
+    .option('--session <id>', 'the full id of the asking session (or KIM_SESSION_ID)')
+    .option('--mode <mode>', 'read, write or exclusive', 'exclusive')
+    .option('--eta <minutes>', 'minutes the session expects to hold it', '60')
+    .option('--priority <n>', 'higher goes first', '0')
+    .option('--key <id>', 'the request id; asking again with the same id returns the same grant')
+    .option('--task <id>', 'the work item')
+    .option('--note <text>', 'shown, never read by a decision')
+    .option('--json', 'print one JSON document')
+    .description('ask for a grant of one or more resources; all of them are granted together or none')
+    .action(async (resources: string[], o: { session?: string; mode: string; eta: string; priority: string; key?: string; task?: string; note?: string; json?: boolean }) => {
+      const session = sessionOf(o);
+      if (!session) {
+        io.err('error: give --session <id> (or set KIM_SESSION_ID)');
+        process.exitCode = 2;
+        return;
+      }
+      if (!['read', 'write', 'exclusive'].includes(o.mode)) {
+        io.err('error: --mode is read, write or exclusive');
+        process.exitCode = 2;
+        return;
+      }
+      const key = o.key ?? `${session}:${resources.join('+')}:${o.mode}`;
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.resources.request({
+            commandId: grantId(),
+            requestKey: key,
+            holder: { key: session, taskId: o.task ?? null, kind: 'external', runId: null },
+            needs: resources.map((resource) => ({ resource, mode: o.mode as 'read' | 'write' | 'exclusive' })),
+            priority: Number(o.priority),
+            etaMin: Number(o.eta),
+            note: o.note ?? '',
+          });
+          if (r.refusal || r.errors.length > 0 || r.rejected.length > 0) {
+            process.exitCode = 1;
+            emit(io, o.json, r, () => {
+              if (r.refusal) io.err(`refused: ${r.refusal}`);
+              for (const e of r.errors) io.err(`refused: ${JSON.stringify(e)}`);
+              for (const x of r.rejected) io.err(`refused: ${x.need}: ${x.reason}`);
+            });
+            return;
+          }
+          const status = await b.resources.requestStatus({ requestKey: key });
+          emit(io, o.json, { requestKey: key, ...status }, () => {
+            io.out(`request ${key}`);
+            showGrant(status);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  grantCmd
+    .command('status')
+    .argument('<key>', 'the request id')
+    .option('--json', 'print one JSON document')
+    .description('the leases of a request, its place in the queue, and how it ended')
+    .action(async (key: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const status = await b.resources.requestStatus({ requestKey: key });
+          if (status.refusal) process.exitCode = 2;
+          emit(io, o.json, { requestKey: key, ...status }, () => {
+            if (status.refusal) io.err(`no such request: ${key} (${status.refusal})`);
+            else showGrant(status);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  grantCmd
+    .command('wait')
+    .argument('<key>', 'the request id')
+    .option('--timeout <sec>', 'give up after this many seconds (exit 4)', '600')
+    .option('--json', 'print one JSON document')
+    .description('wait until the request is granted or ends; an id that no lease carries is refused')
+    .action(async (key: string, o: { timeout: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const until = Date.now() + Number(o.timeout) * 1000;
+          for (;;) {
+            const status = await b.resources.requestStatus({ requestKey: key });
+            if (status.refusal) {
+              process.exitCode = 2;
+              emit(io, o.json, { requestKey: key, ...status }, () => io.err(`no such request: ${key} (${status.refusal})`));
+              return;
+            }
+            if (status.event) {
+              if (status.event !== 'granted') process.exitCode = 1;
+              emit(io, o.json, { requestKey: key, ...status }, () => showGrant(status));
+              return;
+            }
+            if (Date.now() >= until) {
+              process.exitCode = 4;
+              emit(io, o.json, { requestKey: key, ...status, timedOut: true }, () => {
+                showGrant(status);
+                io.err('timed out; the request is still open');
+              });
+              return;
+            }
+            await sleep(1000);
+          }
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  grantCmd
+    .command('list')
+    .option('--resource <id>', 'only this resource')
+    .option('--json', 'print one JSON document')
+    .description('who holds and who waits (read-only)')
+    .action(async (o: { resource?: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const all = await b.resources.leases({ ...(o.resource ? { resourceId: o.resource } : {}) });
+          const live = all.filter((l) => l.state === 'granted' || l.state === 'requested');
+          emit(io, o.json, live, () => {
+            if (live.length === 0) io.out('no grant is held or waiting');
+            for (const l of live) io.out(`${l.resourceId} ${l.mode}: ${l.state} by ${l.holder} (request ${l.requestKey})`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  grantCmd
+    .command('release')
+    .argument('<key>', 'the request id')
+    .option('--session <id>', 'the full id of the releasing session (or KIM_SESSION_ID)')
+    .option('--contract-protection <state>', 'needed or free: the check that the session no longer needs the grant; without it the check counts as unreadable')
+    .option('--outcome <outcome>', 'ok, fail, invalid, aborted or partial')
+    .option('--json', 'print one JSON document')
+    .description('give back the grant of your own request; a lease that is not yours is refused and nothing changes')
+    .action(async (key: string, o: { session?: string; contractProtection?: string; outcome?: string; json?: boolean }) => {
+      const session = sessionOf(o);
+      if (!session) {
+        io.err('error: give --session <id> (or set KIM_SESSION_ID)');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.contractProtection && !['needed', 'free'].includes(o.contractProtection)) {
+        io.err('error: --contract-protection is needed or free');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted' || l.state === 'requested');
+          if (leases.length === 0) {
+            process.exitCode = 2;
+            emit(io, o.json, { requestKey: key, released: [], refusals: ['unknown-request'] }, () => io.err(`no open request: ${key}`));
+            return;
+          }
+          const released: string[] = [];
+          const refusals: Array<{ leaseId: string; refusal: string }> = [];
+          for (const l of leases) {
+            const r = await b.resources.release({
+              commandId: grantId(),
+              leaseId: l.id,
+              reason: 'returned',
+              caller: { sessionId: session },
+              ...(o.contractProtection ? { contractProtection: o.contractProtection as 'needed' | 'free' } : {}),
+              ...(o.outcome ? { outcome: o.outcome as 'ok' } : {}),
+            });
+            if (r.refusal) refusals.push({ leaseId: l.id, refusal: r.refusal });
+            else released.push(l.id);
+          }
+          if (refusals.length > 0) process.exitCode = 1;
+          emit(io, o.json, { requestKey: key, released, refusals }, () => {
+            for (const id of released) io.out(`released ${id}`);
+            for (const r of refusals) io.err(`refused ${r.leaseId}: ${r.refusal}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
       );
     });
 

@@ -3,6 +3,7 @@
     "apps/cli/test/config-backup.test.ts",
     "apps/cli/test/data-location.test.ts",
     "apps/cli/test/e2e.test.ts",
+    "apps/cli/test/grant.test.ts",
     "apps/cli/test/import.test.ts",
     "apps/cli/test/ops.test.ts",
     "apps/cli/test/plugins.test.ts",
