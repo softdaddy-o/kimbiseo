@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nullLogger, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
+import { nullLogger, pidExists, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { Handlers, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
 import { client, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
@@ -14,8 +14,19 @@ type Assignment = ReturnType<typeof assignment>;
 const dirs: string[] = [];
 const storages: Storage[] = [];
 const runners: Runner[] = [];
+const sessionClients: Array<{ active(req: object): Promise<RunView[]> }> = [];
 afterEach(async () => {
   for (const r of runners.splice(0)) await r.stop();
+  // No run process may outlive its test: a child that is still alive holds its folder (the EBUSY of the folder removal below on Windows).
+  // A run that is finishing is waited for; one that never ends is a leak and fails the test.
+  const alive: number[] = [];
+  for (const c of sessionClients.splice(0)) {
+    const pids = (await c.active({})).map((r) => r.pid).filter((p): p is number => p !== null);
+    const deadline = Date.now() + 30_000;
+    while (pids.some((p) => pidExists(p)) && Date.now() < deadline) await sleep(100);
+    alive.push(...pids.filter((p) => pidExists(p)));
+  }
+  expect(alive, 'run processes still alive after the test and the runner stop').toEqual([]);
   for (const s of storages.splice(0)) await s.close();
   // A run that was stopped may still hold its folder for a moment (Windows); wait for it instead of a fixed short retry.
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
@@ -117,6 +128,7 @@ async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?:
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   const sessions = client(sessionsContract, t);
+  sessionClients.push(sessions);
   const server = fakeServer();
   const make = () => {
     const r = createRunner({ runnerId: 'runner-a', machineId: 'pc-render', link: server.link, sessions, logger: nullLogger, ...opts });
@@ -179,7 +191,8 @@ describe('remote runner', () => {
     const { dir, server, make, sessions } = await setup();
     const runner = make();
     server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
-    await runner.step(); // claim + start while the link is up
+    // claim + start while the link is up (a step that finds nothing claimed yet is repeated, so runId is never undefined)
+    await until(async () => (await runner.step(), runner.tracking().length > 0), 'run claimed and started');
     const [runId] = runner.tracking();
     expect(server.state.results).toHaveLength(0);
     server.state.down = true;
@@ -252,7 +265,7 @@ describe('remote runner', () => {
     const { dir, server, make, sessions } = await setup({ stateFile });
     const first = make();
     server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
-    await first.step();
+    await until(async () => (await first.step(), first.tracking().length > 0), 'run claimed and started');
     const [runId] = first.tracking();
     server.state.down = true;
     await first.step();
