@@ -156,8 +156,8 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
   it('kim import grants: dry run writes nothing, the import keeps held grants and the queue order, a second run changes nothing', async () => {
     const home = fresh();
     const file = join(home.home, 'grants.json');
-    const e = (requestKey: string, extra: Record<string, unknown> = {}) => ({ requestKey, resource: 'm1', mode: 'write', holder: `session-${requestKey}`, requestedAt: '2029-12-31T10:00:00.000Z', ...extra });
-    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e('a', { grantedAt: '2029-12-31T10:05:00.000Z' }), e('b'), e('c', { requestedAt: '2029-12-31T10:00:00.000Z' })] }));
+    const e = (requestKey: string, extra: Record<string, unknown> = {}) => ({ requestKey, resource: 'm1', mode: 'write', holder: `session-${requestKey}`, requestedAt: '2020-12-31T10:00:00.000Z', ...extra });
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e('a', { grantedAt: '2020-12-31T10:05:00.000Z' }), e('b'), e('c', { requestedAt: '2020-12-31T10:00:00.000Z' })] }));
     const dry = await kim(home, ['import', 'grants', file, '--dry-run', '--json']);
     expect(dry.code, dry.stderr).toBe(0);
     expect(json(dry.stdout)).toMatchObject({ dryRun: true, imported: { held: 1, waiting: 2 } });
