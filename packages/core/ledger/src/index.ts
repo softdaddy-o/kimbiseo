@@ -1,7 +1,7 @@
 import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, ProjectSettings, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
-import type { TaskView } from '@kimbiseo/contracts';
+import { ContractError, ProjectSettings, importProfileOf, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import type { ImportProfile, TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, assertTask, externalFieldViolations } from './invariants.js';
@@ -29,7 +29,19 @@ export type { TaskView } from '@kimbiseo/contracts';
 
 /** Version of the ledger collections. 0 -> 1 adopts data written before versions (the `v` column is added by `define`). */
 export const LEDGER_SCHEMA_VERSION = SCHEMA_VERSIONS.ledger!;
-const MIGRATIONS = [{ from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} }];
+const MIGRATIONS = [
+  { from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} },
+  {
+    // MG2c: an import record written before the profile existed is `full` (every import then was a V1 file). The new `thread.kind`
+    // values need the storage layer to bring the column's enum CHECK up to the current list when the collection is defined.
+    from: 1,
+    to: 2,
+    name: 'import records get profile full',
+    run: async (tx: Tx) => {
+      for (const r of await tx.find('imports', {})) if (r.profile === undefined || r.profile === null) await tx.update('imports', r.id as string, { profile: 'full' });
+    },
+  },
+];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
 
@@ -64,7 +76,14 @@ class RevConflict extends Error {
 const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 /** `v` is a storage detail of the row; the contract's row shape does not carry it. */
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
-const view = (r: Rec): TaskView => r as unknown as TaskView;
+/** Rows written before MG2c have no `importOutcome`: it reads as null. */
+const view = (r: Rec): TaskView => ({ ...r, importOutcome: r.importOutcome ?? null }) as unknown as TaskView;
+/**
+ * The kind inside an import entry key. A V2 file may refine a legacy `comment` into `decision`, `question`, `answer` or `result`; those four
+ * count as `comment` here, so importing the same task again from a V2 file adds nothing the V1 import already stored. `note` and `system`
+ * keep their own value (an adapter does not move an entry between them and the others across versions).
+ */
+const keyKind = (k: string): string => (k === 'decision' || k === 'question' || k === 'answer' || k === 'result' ? 'comment' : k);
 const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
@@ -184,6 +203,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       origin: req.origin,
       heldFrom: null,
       heldAt: null,
+      importOutcome: null,
       holdUntil: null,
       runId: null,
       createdAt: at,
@@ -573,16 +593,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const times = [req.createdAt, req.updatedAt, ...(req.heldAt ? [req.heldAt] : []), ...req.thread.map((e) => e.at), ...req.artifacts.map((a) => a.at)];
         if (times.some((t) => !Number.isFinite(Date.parse(t)))) return { kind: 'rejected', reason: 'bad-time' };
         if (Date.parse(req.updatedAt) < Date.parse(req.createdAt)) return { kind: 'rejected', reason: 'time-order' };
+        if (req.importOutcome !== null && req.state !== 'done') return { kind: 'rejected', reason: 'import-outcome-needs-done' };
         if (req.project !== null && !(await tx.get('projects', req.project))) return { kind: 'rejected', reason: 'no-such-project' };
         const keyId = JSON.stringify([req.source, req.sourceId]);
         const known = await tx.get('imports', keyId);
         const env = mkEnv(tx);
         const at = stamp(env);
         const norm = (t: string): string => new Date(t).toISOString();
+        // The profile is derived once, at the first import, and read from the import record afterwards (MG2c); a record written before MG2c is `full`.
+        const profile: ImportProfile = known ? ((known.profile as ImportProfile | null | undefined) ?? 'full') : importProfileOf(req.portableVersion, req.state);
+        // `history` keeps the entries of the key-entry table only; the rest is never stored and never counted as seen.
+        const thread = profile === 'history' ? selectKeyEntries(req.thread) : req.thread;
         // An entry is identified by its content; identical entries are told apart by their count within the source.
         const seen = new Map<string, number>();
-        const entryKeys = req.thread.map((e) => {
-          const h = createHash('sha256').update(JSON.stringify([norm(e.at), e.by, e.kind, e.text])).digest('hex').slice(0, 24);
+        const entryKeys = thread.map((e) => {
+          const h = createHash('sha256').update(JSON.stringify([norm(e.at), e.by, keyKind(e.kind), e.text])).digest('hex').slice(0, 24);
           const n = (seen.get(h) ?? 0) + 1;
           seen.set(h, n);
           return `${h}#${n}`;
@@ -621,6 +646,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             origin: 'local',
             heldFrom: state === 'held' ? req.heldFrom : null,
             heldAt: state === 'held' ? norm(req.heldAt ?? req.updatedAt) : null,
+            importOutcome: req.importOutcome,
             holdUntil: null,
             runId: null,
             createdAt: norm(req.createdAt),
@@ -646,6 +672,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
               updatedAt: norm(req.updatedAt),
               heldFrom: to === 'held' ? req.heldFrom : null,
               heldAt: to === 'held' ? norm(req.heldAt ?? req.updatedAt) : null,
+              importOutcome: req.importOutcome,
               holdUntil: null,
             });
             await logTransition(tx, { taskId: id, from: state, to, rule: 'import', branch: 'import', event: 'import-sync', actor: `import:${req.source}`, rev, evidence: { source: req.source, sourceId: req.sourceId }, commandId: req.commandId, at });
@@ -657,26 +684,27 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
 
         // New thread entries go in the order of their original time.
-        const freshEntries = req.thread
+        const freshEntries = thread
           .map((e, i) => ({ e, key: entryKeys[i] as string }))
           .filter((x) => !knownEntries.has(x.key))
           .sort((a, b) => Date.parse(a.e.at) - Date.parse(b.e.at));
         for (const { e } of freshEntries) await tx.append('thread', { v: ROW_V, taskId: id, at: norm(e.at), by: e.by, kind: e.kind, text: e.text, runId: null, ref: e.ref });
         let artifactsAdded = 0;
-        for (const a of req.artifacts) {
+        // `history` keeps the result and report files only; evidence files are not stored.
+        for (const a of profile === 'history' ? req.artifacts.filter((x) => x.kind === 'result' || x.kind === 'report') : req.artifacts) {
           const k = artKey(a);
           if (knownArts.has(k)) continue;
           knownArts.add(k);
           await tx.insert('artifacts', { id: env.ids(), taskId: id, runId: null, kind: a.kind, path: a.path, hash: a.hash, meta: a.meta, registeredAt: norm(a.at) });
           artifactsAdded += 1;
         }
-        const record = { taskId: id, importedRev, entries: [...knownEntries, ...freshEntries.map((x) => x.key)], artifacts: [...knownArts], at };
+        const record = { taskId: id, importedRev, profile, entries: [...knownEntries, ...freshEntries.map((x) => x.key)], artifacts: [...knownArts], at };
         if (known) await tx.update('imports', keyId, record);
         else await tx.insert('imports', { id: keyId, ...record });
         if (created || freshEntries.length > 0 || artifactsAdded > 0 || stateApplied) {
           await tx.append('events', { v: ROW_V, type: 'task.imported', taskId: id, actor: `import:${req.source}`, payload: { source: req.source, sourceId: req.sourceId, created, threadAdded: freshEntries.length, artifactsAdded, stateApplied }, at });
         }
-        const result = { ok: true as const, id, created, state, stateApplied, threadAdded: freshEntries.length, artifactsAdded };
+        const result = { ok: true as const, id, created, state, stateApplied, threadAdded: freshEntries.length, artifactsAdded, profile };
         await remember(tx, req.commandId, result, at);
         return { kind: 'done', result };
       });
@@ -732,6 +760,18 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return result;
       });
       return out as never;
+    },
+
+    async healthSignals() {
+      const pending = (await storage.pendingChecks?.()) ?? [];
+      return [
+        {
+          name: 'ledger.enum_check_pending',
+          level: pending.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: pending.reduce((n, x) => n + x.rows, 0),
+          reason: pending.length === 0 ? 'every enum check is validated' : pending.map((x) => `${x.collection}.${x.field}: ${x.rows} row(s) hold a value outside the list`).join('; '),
+        },
+      ];
     },
 
     async get({ id }) {

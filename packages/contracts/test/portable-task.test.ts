@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ledgerContract, portableTaskToImportRequest, validatePortableTask } from '@kimbiseo/contracts';
+import { importProfileOf, ledgerContract, portableTaskToImportRequest, selectKeyEntries, validatePortableTask } from '@kimbiseo/contracts';
 
 const dir = new URL('./fixtures/portable-task/', import.meta.url);
 const load = (name: string): Record<string, unknown> => JSON.parse(readFileSync(new URL(name, dir), 'utf8'));
@@ -29,10 +29,10 @@ describe('portable-task schema', () => {
   });
 
   it('refuses an unknown schema version and names the field', () => {
-    const r = validatePortableTask(withChange('done-with-reports.json', (d) => (d.version = 2)));
+    const r = validatePortableTask(withChange('done-with-reports.json', (d) => (d.version = 3)));
     if (r.ok) throw new Error('expected refusal');
     expect(r.errors[0]).toMatchObject({ field: 'version' });
-    expect(r.errors[0]!.message).toMatch(/version 2/);
+    expect(r.errors[0]!.message).toMatch(/version 3/);
   });
 
   it('refuses a wrong schema name and a non-object', () => {
@@ -121,5 +121,70 @@ describe('portableTaskToImportRequest', () => {
     if (!r.ok) throw new Error('expected ok');
     const parsed = ledgerContract.commands.importTask.req.parse(portableTaskToImportRequest(r.value, { commandId: 'c2', artifactPath: (f) => f }));
     expect(parsed).toMatchObject({ state: 'held', heldFrom: 'ready', heldAt: '2029-06-03T12:00:00+09:00' });
+  });
+});
+
+describe('portable-task version 2 (MG2c)', () => {
+  const v2 = 'done-v2-history.json';
+  const ALL_KINDS = ['comment', 'note', 'system', 'decision', 'question', 'answer', 'result'] as const;
+  const SELECTED = ['decision', 'question', 'answer', 'result'];
+
+  it('reads a version 1 file as before: no importOutcome, profile rule gives full', () => {
+    const r = validatePortableTask(load('done-with-reports.json'));
+    if (!r.ok) throw new Error('expected ok');
+    expect(r.value).toMatchObject({ version: 1, importOutcome: null });
+    expect(importProfileOf(r.value.version, r.value.state)).toBe('full');
+    expect(portableTaskToImportRequest(r.value, { commandId: 'c', artifactPath: (f) => f })).toMatchObject({ portableVersion: 1, importOutcome: null });
+  });
+
+  it('refuses the new kinds and importOutcome in a version 1 file (the strict version 1 schema)', () => {
+    expect(fields(validatePortableTask(withChange('done-with-reports.json', (d) => ((d.thread as { kind: string }[])[0]!.kind = 'decision'))))).toContain('thread.0.kind');
+    expect(validatePortableTask(withChange('done-with-reports.json', (d) => (d.importOutcome = 'succeeded'))).ok).toBe(false);
+  });
+
+  it.each(ALL_KINDS)('accepts thread kind %s in a version 2 file', (kind) => {
+    const r = validatePortableTask(withChange(v2, (d) => ((d.thread as { kind: string }[])[0]!.kind = kind)));
+    expect(r.ok, kind).toBe(true);
+  });
+
+  it('refuses an unknown thread kind in a version 2 file', () => {
+    expect(fields(validatePortableTask(withChange(v2, (d) => ((d.thread as { kind: string }[])[0]!.kind = 'summary'))))).toContain('thread.0.kind');
+  });
+
+  it.each(['succeeded', 'failed', 'cancelled', 'abandoned', null])('accepts import outcome %s on a done task', (o) => {
+    const r = validatePortableTask(withChange(v2, (d) => (d.importOutcome = o)));
+    if (!r.ok) throw new Error(JSON.stringify(r.errors));
+    expect(r.value.importOutcome).toBe(o);
+    expect(portableTaskToImportRequest(r.value, { commandId: 'c', artifactPath: (f) => f })).toMatchObject({ portableVersion: 2, importOutcome: o });
+  });
+
+  it('defaults a missing import outcome to null, refuses an unknown one, and refuses one on an open task', () => {
+    const r = validatePortableTask(withChange(v2, (d) => delete d.importOutcome));
+    if (!r.ok) throw new Error('expected ok');
+    expect(r.value.importOutcome).toBeNull();
+    expect(fields(validatePortableTask(withChange(v2, (d) => (d.importOutcome = 'won'))))).toContain('importOutcome');
+    expect(fields(validatePortableTask(withChange(v2, (d) => (d.state = 'ready'))))).toContain('importOutcome');
+  });
+
+  it('refuses a file that declares a profile, in either version', () => {
+    for (const f of [v2, 'done-with-reports.json']) {
+      const r = validatePortableTask(withChange(f, (d) => (d.profile = 'history')));
+      if (r.ok) throw new Error(`expected refusal (${f})`);
+      expect(r.errors[0]!.message).toMatch(/profile/);
+    }
+  });
+
+  it('selectKeyEntries keeps exactly decision, question, answer and result in their original order', () => {
+    const entries = ALL_KINDS.map((kind, i) => ({ kind, i }));
+    expect(selectKeyEntries(entries).map((e) => e.kind)).toEqual(['decision', 'question', 'answer', 'result']);
+    const shuffled = [...entries].reverse().concat(entries);
+    expect(selectKeyEntries(shuffled).map((e) => e.kind)).toEqual(shuffled.filter((e) => SELECTED.includes(e.kind)).map((e) => e.kind));
+    expect(selectKeyEntries([])).toEqual([]);
+  });
+
+  it('the profile rule: history only for a version 2 file in state done', () => {
+    expect(importProfileOf(2, 'done')).toBe('history');
+    for (const s of ['backlog', 'ready', 'held']) expect(importProfileOf(2, s)).toBe('full');
+    for (const s of ['backlog', 'ready', 'held', 'done']) expect(importProfileOf(1, s)).toBe('full');
   });
 });

@@ -44,7 +44,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | Milestone | Delivers | Units (done / remaining) | Depends on |
 |---|---|---|---|
 | W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b, W0c. Remaining: W0d, W0e | nothing |
-| W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b. Remaining: MG2c, MG3, MG4 | W0 by order; no code dependency |
+| W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b, MG2c. Remaining: MG3, MG4 | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2b-1. Remaining: CH2a, CH2b-2, CH3a, CH3 | none for CH2a and CH3a; CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | SP1, SP1b, SP1c, SP1d: all remaining | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
@@ -70,7 +70,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Goal: one real open task from the legacy ledger, with its thread, state, result and report files, is imported and keeps progressing; then all open tasks are imported in full and the finished ones as history, and the import is checked. The legacy ledger is not ported one to one: finished tasks matter only as history, so only the content that the key-entry table of MG2c selects is kept.
 - Deliverable: the import command and portable task schema (done), `kim import` (done), the typed entry kinds and outcome of the portable schema with the key-entry table (MG2c), the run context of a migrated task (MG3), and the bulk import with a verification report (MG4). Scope: a task is finished when its legacy state maps to `done` (a cancelled task is finished with `importOutcome` `cancelled`); every other state is open. Open tasks are imported in full (every field, thread entry and file). Finished tasks are imported as history: title, outcome, the thread entries that the key-entry table of MG2c selects, and the result and report files. Noise is every entry the table does not select.
 - Success definition: as the units MG2c, MG3 and MG4 state; on a copy, every open task is imported in full and every finished task as a history entry, once; a second import changes nothing; and `verify` reports zero differences for the open tasks (checked in full) and for the history entries (checked against the reduced mapping, not a one-to-one field match).
-- Units: MG1 done, MG2a done, MG2b done, MG2c remaining, MG3 remaining, MG4 remaining.
+- Units: MG1 done, MG2a done, MG2b done, MG2c done, MG3 remaining, MG4 remaining.
 - Depends on: nothing in code.
 
 ### W2. Observation

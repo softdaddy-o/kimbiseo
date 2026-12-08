@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
+import { HealthSignal } from './resources.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
 export type TaskState = z.infer<typeof TaskState>;
@@ -21,6 +22,16 @@ export const Need = z
   .refine((n) => Boolean(n.resource) !== Boolean(n.kind), { message: 'give resource or kind, not both' });
 export type Need = z.infer<typeof Need>;
 
+/** The kinds of a thread entry. `decision`, `question`, `answer` and `result` are written by `ledger.importTask` only (MG2c); an imported `question` is a thread entry and creates no `asks` row. */
+export const ThreadKind = z.enum(['comment', 'note', 'system', 'decision', 'question', 'answer', 'result']);
+export type ThreadKind = z.infer<typeof ThreadKind>;
+/** How a finished task of another system ended (core-schema 5.1 `tasks.importOutcome`); not the outcome of a run. */
+export const ImportOutcome = z.enum(['succeeded', 'failed', 'cancelled', 'abandoned']);
+export type ImportOutcome = z.infer<typeof ImportOutcome>;
+/** What an import keeps: `full` keeps every entry, `history` keeps only the entries of the key-entry table (MG2c). */
+export const ImportProfile = z.enum(['full', 'history']);
+export type ImportProfile = z.infer<typeof ImportProfile>;
+
 export const TaskView = z.object({
   id: z.string(),
   state: TaskState,
@@ -39,6 +50,8 @@ export const TaskView = z.object({
   origin: z.string(),
   heldFrom: z.string().nullable(),
   heldAt: ts.nullable(),
+  /** How the source system ended a finished task; set only by `ledger.importTask`, null for every task KimBiseo ran itself (MG2c). */
+  importOutcome: ImportOutcome.nullable(),
   /** When a held task resumes by itself (`hold-expired`). Null: only an explicit resume ends the hold. */
   holdUntil: ts.nullable(),
   /** The run that currently holds the task: set by run-start, cleared when the run's result is applied. */
@@ -129,7 +142,7 @@ export const ThreadView = z.object({
   taskId: z.string(),
   at: ts,
   by: z.string(),
-  kind: z.enum(['comment', 'note', 'system']),
+  kind: ThreadKind,
   text: z.string(),
   runId: z.string().nullable(),
   ref: json.nullable(),
@@ -168,7 +181,7 @@ export type ProjectView = z.infer<typeof ProjectView>;
 export const ImportThreadEntry = z.object({
   at: z.string(),
   by: z.string().min(1),
-  kind: z.enum(['comment', 'note', 'system']).default('comment'),
+  kind: ThreadKind.default('comment'),
   text: z.string().min(1),
   ref: json.nullable().default(null),
 });
@@ -405,6 +418,9 @@ export const ledgerContract = defineContract({
         /** For `held`: the state the task resumes to. */
         heldFrom: z.enum(['backlog', 'ready']).default('ready'),
         heldAt: z.string().optional(),
+        /** The version of the portable file the request comes from. The import profile is derived from it and `state` at the first import (MG2c). */
+        portableVersion: z.union([z.literal(1), z.literal(2)]).default(1),
+        importOutcome: ImportOutcome.nullable().default(null),
         createdAt: z.string(),
         updatedAt: z.string(),
         thread: z.array(ImportThreadEntry).max(2000).default([]),
@@ -419,6 +435,8 @@ export const ledgerContract = defineContract({
           stateApplied: z.boolean(),
           threadAdded: z.number().int(),
           artifactsAdded: z.number().int(),
+          /** The profile recorded in the import record (never changes after the first import). */
+          profile: ImportProfile,
         }),
         Rejected,
       ]),
@@ -450,6 +468,8 @@ export const ledgerContract = defineContract({
   },
   queries: {
     get: { req: z.object({ id: z.string() }), res: TaskView.nullable() },
+    /** Health signals this module owns (core 4.9): `ledger.enum_check_pending`, the enum checks that are still NOT VALID. */
+    healthSignals: { req: z.object({}).default({}), res: z.array(HealthSignal) },
     find: {
       req: z.object({
         states: z.array(TaskState).optional(),
