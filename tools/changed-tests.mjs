@@ -2,7 +2,7 @@
 // Selects the tests to run for a change: the test files of the packages whose files changed against a base commit, plus the
 // test files of every package that depends on them (directly or through other packages). A dependency is any package
 // named in the manifest or in a source, test or fixture file of the package (import specifiers with sub paths and the
-// `package: '...'` strings that load plugins by name). When the selector cannot tell what a change touches (a path that is
+// `package: '...'` strings that load plugins by name, in code and in JSON, YAML or TOML configuration). When the selector cannot tell what a change touches (a path that is
 // neither inside a package nor a known document, or no usable base commit), it selects everything and says so.
 //
 //   node tools/changed-tests.mjs [--base <ref>] [--level unit|integration|all] [--list] [--root <dir>]
@@ -33,7 +33,8 @@ export const DOCUMENT_FILES = [/^docs\//, /^[^/]+\.md$/, /^LICENSE[^/]*$/, /^\.g
 /** The pseudo package that owns tools/ (its tests load every package, so it depends on all of them). */
 export const TOOLS = 'tools';
 
-const SOURCE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
+// Code and the configuration formats that name plugins (the shipped plugin list is JSON). Reading more only over-selects.
+const SOURCE_FILE = /\.(ts|mts|cts|js|mjs|cjs|json|jsonc|yml|yaml|toml|ini|cfg)$/;
 
 /** Every file under `rel` that is source text, without node_modules and dist. */
 function sourceFilesIn(root, rel) {

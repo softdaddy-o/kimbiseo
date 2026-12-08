@@ -156,6 +156,14 @@ describe('test selection regressions on this repository', () => {
     expect(sel.files).toContain('packages/contracts/test/version.test.ts');
   });
 
+  it('a change to a plugin named only in a shipped JSON list reaches the registry test that loads the list', () => {
+    const sel = selectTests({ packages: ws, changed: ['packages/plugins/provider/codex/src/index.ts'] });
+    expect(sel.files).toContain('packages/core/registry/test/registry.test.ts');
+    for (const pkg of ['provider-claude', 'usage-claude', 'judgment-llm', 'provider-codex', 'provider-gemini', 'workspace-none']) {
+      expect(ws['@kimbiseo/registry']?.deps, pkg).toContain(`@kimbiseo/${pkg}`);
+    }
+  });
+
   it('a change to a pack data file that a test reads selects everything', () => {
     const sel = selectTests({ packages: ws, changed: ['packs/content-policy/rules.example.json'] });
     expect(sel.all).toBe(true);
