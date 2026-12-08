@@ -44,7 +44,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | Milestone | Delivers | Units (done / remaining) | Depends on |
 |---|---|---|---|
 | W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | W0a, W0b, W0c, W0d, W0e: all remaining | nothing |
-| W1 Migration | an imported task keeps progressing, all tasks are imported and verified | done: MG1, MG2a, MG2b. Remaining: MG3, MG4 | W0 by order; no code dependency |
+| W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with their meaningful content only, and the import is verified | done: MG1, MG2a, MG2b. Remaining: MG3, MG4 | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2b-1. Remaining: CH2a, CH2b-2, CH3a, CH3 | none for CH2a and CH3a; CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | SP1, SP1b, SP1c, SP1d: all remaining | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
@@ -65,9 +65,9 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 
 ### W1. Migration
 
-- Goal: one real task from the legacy ledger, with its thread, state, result and report files, is imported and keeps progressing; then every task is imported and checked.
-- Deliverable: the import command and portable task schema (done), `kim import` (done), the run context of a migrated task (MG3), and the bulk import with a verification report (MG4).
-- Success definition: as the units MG3 and MG4 state; on a copy, every task is imported once, a second import changes nothing, and `verify` reports zero differences.
+- Goal: one real open task from the legacy ledger, with its thread, state, result and report files, is imported and keeps progressing; then all open tasks are imported in full and the finished ones as history, and the import is checked. The legacy ledger is not ported one to one: finished tasks matter only as history, so only their meaningful content is kept.
+- Deliverable: the import command and portable task schema (done), `kim import` (done), the run context of a migrated task (MG3), and the bulk import with a verification report (MG4). Scope: open and active tasks are imported in full (every field, thread entry and file); finished tasks are imported as history with title, outcome, the key thread entries and the result and report files, and noise (status chatter, duplicates, transient notices) is dropped.
+- Success definition: as the units MG3 and MG4 state; on a copy, every open task is imported in full and every finished task as a history entry, once; a second import changes nothing; and `verify` reports zero differences for the open tasks (checked in full) and for the history entries (checked against the reduced mapping, not a one-to-one field match).
 - Units: MG1 done, MG2a done, MG2b done, MG3 remaining, MG4 remaining.
 - Depends on: nothing in code.
 
@@ -124,7 +124,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 ## Unit details of the work milestones
 
 Goal:
-- The legacy ledger is being retired. The shortest path is: one real task from it (fields, thread history, state, result and report files) is imported and keeps progressing in KimBiseo; then every task is imported and checked; then the legacy ledger is frozen and stopped. Everything not needed for that path moves after cutover.
+- The legacy ledger is being retired. The shortest path is: one real task from it (fields, thread history, state, result and report files) is imported and keeps progressing in KimBiseo; then all open tasks are imported in full and the finished ones as history (title, outcome, key thread entries, result and report files) and checked; then the legacy ledger is frozen and stopped. Everything not needed for that path moves after cutover.
 
 What works end to end today (verified on `main`):
 - A task created through `ledger.create` is run by the dispatcher with one worker through a provider plugin, the result and usage are recorded, and `kim show` and `kim trace` display the chain. `kim run` runs the `ready` tasks, also after an interruption; the resident server runs rounds. (The first slice was proven with `kim do`, which is removed; the CLI tests now seed tasks through the ledger input.)
@@ -163,9 +163,10 @@ MG3. Run context for a migrated task
 First migrated task (an operation, not a review unit): import one real open task from the private adapter's file into the real home, run `kim run`, and confirm that a worker run starts with the context, the result is recorded as a thread entry and an artifact, and the thread keeps its original history. Success: the task reaches `done` or a question in KimBiseo with its history intact.
 
 MG4. Bulk import and verification
-- Goal: every legacy task and report is imported and the result is checked.
-- Deliverables: resumable batch state for `kim import dir` (`--resume`; the command itself belongs to MG2b), `kim import verify <folder>` comparing counts, per-task thread length, report hashes and states against the files, and a spot-check list (a random sample with the file and task ids).
-- Success definition: on a fixture of 200 tasks, `verify` reports zero differences after the import and names the differing task when one thread entry is removed; a second import changes nothing; an interrupted import resumes without duplicates.
+- Goal: every open legacy task is imported in full, every finished task is imported as history with only its meaningful content, and the result is checked.
+- Scope: open and active tasks keep every field, thread entry and file. A finished task keeps its title, outcome, key thread entries (the entries that state a decision, a question and its answer, or the result) and its result and report files; status chatter, duplicates and transient notices are dropped. The rule that picks the key entries is a table in the portable task document and is tested with a case for each kind of entry.
+- Deliverables: resumable batch state for `kim import dir` (`--resume`; the command itself belongs to MG2b), `kim import verify <folder>` that compares each open task in full (counts, thread length, report hashes and state against the files) and each history entry against the reduced mapping (title, outcome, the selected thread entries, report hashes), and a spot-check list (a random sample with the file and task ids).
+- Success definition: on a fixture of 200 tasks (open and finished), `verify` reports zero differences after the import and names the differing task when one thread entry of an open task, or one selected entry of a history entry, is removed; a dropped noise entry of a finished task is not a difference; a second import changes nothing; an interrupted import resumes without duplicates.
 - Run for real after SP1c and SP1d (the import drafts and the gate at run start of the task specification), so that imported tasks carry a drafted specification and are gated when they run; the unit itself does not depend on them.
 
 D0a. Event contract design
@@ -332,9 +333,9 @@ RG1e. Legacy grant import and mapping
 
 MG5. Cutover (after U1b, CH2b-2, SP1b, SP1c, SP1d, CH3, RG1e)
 - Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.
-- Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes, `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
+- Deliverables: a cutover checklist document (final export and dry run, freeze of the legacy ledger by the private adapter, final delta import that appends only new entries and state changes (an open task in full, a finished task as history), `verify`, switch of the entrances to `kim`, rollback), and the walk of that checklist once on a copy.
 - Gate: a minimal natural-language entrance works: user chat → `inbox` or `thread` event → judgment run → `create`, `answer` or `note` applied by code (CH1a to CH2b-2, with the specification tiers of SP1, SP1b, SP1c and SP1d, so that a sentence such as "read X" creates a task with no question and a sentence that starts a change is drafted and asked once) and it is usable from a phone browser (CH3): the page loads on a phone through the private-network address, a sentence typed there is interpreted, and an open question is answered with its button. Without it the legacy system is not stopped. A second gate: machine and editor grants are given by the resource manager (RG1a to RG1e); without it the legacy system is not stopped either.
-- Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the entrance gate above passes in a walk with a scripted plugin and once with the real provider; the grant gate passes on the copy (the RG1e import, then one request granted and released by the resource manager); every step of the checklist is recorded.
+- Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import (open tasks in full, newly finished tasks as history) and `verify` reports zero differences under the same rules as MG4; a write to the frozen source is refused; the entrance gate above passes in a walk with a scripted plugin and once with the real provider; the grant gate passes on the copy (the RG1e import, then one request granted and released by the resource manager); every step of the checklist is recorded.
 - Decided, to be carried out by the checklist (no open question remains): (1) Decided: the legacy system's machine and editor lease grants stop at cutover and move to the resource manager; the M7 minimum and the RS decisions that grants need are a cutover prerequisite (units RG1a to RG1e, a gate of MG5); they are not kept on the legacy system and not handled by hand. (2) Decided: there is no per-session message box in KimBiseo and none is kept on the legacy system; what it carried (push to resident sessions, read and acknowledge with evidence) is replaced by thread entries, questions, waits and the run context of MG3. The checklist step is to list the legacy message-box users and point each to that replacement.
 
 After MG5 the legacy ledger is stopped. The units before it are grouped into the work milestones W0 to W6 above, and they run one after the other in that order (sequential per repository). U1c (sessions and server events) is not needed for the cutover and comes after it.
