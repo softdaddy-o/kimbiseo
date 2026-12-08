@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { VersionError, nullLogger, readSchemaVersion, systemClock } from '@kimbiseo/contracts';
-import { createTestStorage } from '@kimbiseo/sdk/testing';
+import { createDatabaseStorage } from '@kimbiseo/sdk/testing';
 import { createResources } from '@kimbiseo/resources';
 import { boot, cid, def, sync, ask } from './helpers.js';
 
 describe('resources data version', () => {
   it('fresh data is stamped; missing is adopted; newer is refused', async () => {
-    const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+    const storage = await createDatabaseStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
     const ns = storage.namespace('resources');
     const plugins = { get: () => undefined };
     await createResources({ storage: ns, plugins });

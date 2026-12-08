@@ -129,14 +129,15 @@ export const storageCases: ConformanceCase<MakeStorage>[] = [
       }),
   },
   {
-    name: 'a nullable field added to a collection that has rows reads as null in the old rows',
+    name: 'a field added to a collection that has rows reads as null in the old rows, whether the field is nullable or not',
     run: (make) =>
       withStorage(make, async (s) => {
         await s.define([{ name: 'old', fields: { a: { type: 'int' } } }]);
         await s.transaction((tx) => tx.insert('old', { id: 'x', a: 1 }));
-        await s.define([{ name: 'old', fields: { a: { type: 'int' }, b: { type: 'timestamp', nullable: true } } }]);
+        await s.define([{ name: 'old', fields: { a: { type: 'int' }, b: { type: 'timestamp', nullable: true }, c: { type: 'string' } } }]);
         const row = await s.transaction((tx) => tx.get('old', 'x'));
         assert.equal(row?.b, null);
+        assert.equal(row?.c, null);
         const found = await s.transaction((tx) => tx.find('old', { where: { b: null } }));
         assert.equal(found.length, 1);
       }),

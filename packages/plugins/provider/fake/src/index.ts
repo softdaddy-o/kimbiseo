@@ -80,23 +80,17 @@ function classifyError(p: ParsedRun, exitCode: number): { class: ErrorClass; ret
 /**
  * A provider that runs the scripted stand-in CLI (see fixtures/cli.mjs for the prompt markers).
  * The option `executable` names the program that runs it; it defaults to the current Node runtime.
- * The option `lenient: true` makes it accept guards and context items it does not enforce, like a provider that
- * cannot enforce a profile. It then fails the provider contract on purpose, so it is only for tests of what the core
- * does with a run that used something its profile forbids.
  */
 export function create(ctx: Pick<PluginContext, 'id' | 'options'>): Provider {
   const executable = typeof ctx.options.executable === 'string' ? ctx.options.executable : process.execPath;
-  const lenient = ctx.options.lenient === true;
   return {
     id: ctx.id,
     capabilities: manifest.capabilities,
     command(spec: RunSpec) {
       // The fake enforces no guard and honours no context item, so it refuses a spec that asks for one.
-      if (!lenient) {
-        const guarded = Object.entries(spec.guards).find(([, list]) => Array.isArray(list) && list.length > 0);
-        if (guarded) throw new Error(`the fake provider cannot enforce ${guarded[0]}`);
-        if (spec.instructions !== undefined || Object.values(spec.context ?? {}).some((v) => v !== undefined)) throw new Error('the fake provider does not shape context');
-      }
+      const guarded = Object.entries(spec.guards).find(([, list]) => Array.isArray(list) && list.length > 0);
+      if (guarded) throw new Error(`the fake provider cannot enforce ${guarded[0]}`);
+      if (spec.instructions !== undefined || Object.values(spec.context ?? {}).some((v) => v !== undefined)) throw new Error('the fake provider does not shape context');
       return { file: executable, args: [cliPath, '--model', spec.model], env: {}, stdin: spec.prompt };
     },
     parse,

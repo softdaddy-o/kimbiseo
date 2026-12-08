@@ -33,7 +33,10 @@ async function setup(extra: Record<string, Provider> = {}) {
       { id: 'ws-git', package: '@kimbiseo/workspace-git-worktree' },
     ],
   });
-  const fake = await loadFakeProvider({ id: 'p1', lenient: true });
+  // A provider that cannot enforce a profile: the strict fake with the guards and context taken off the spec before it builds the command.
+  // These tests check what the core does when a run used something its profile forbids, so the run must start.
+  const strict = await loadFakeProvider({ id: 'p1' });
+  const fake: Provider = { ...strict, command: (spec) => strict.command({ ...spec, guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, context: undefined, instructions: undefined }) };
   const all = new Map<string, Provider>([['p1', fake], ...Object.entries(extra)]);
   for (const id of ['cx', 'gm']) all.set(id, registry.providers.get(id) as Provider);
   const providers: ProviderLookup = { get: (id) => all.get(id), list: () => [...all.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })) };

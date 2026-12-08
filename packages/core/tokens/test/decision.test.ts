@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Storage } from '@kimbiseo/contracts';
-import { AccountConfig, nullLogger, systemClock, tokensContract } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createMemoryStorage, createTestStorage as createStorage, sequentialIds } from '@kimbiseo/sdk/testing';
+import { AccountConfig, tokensContract } from '@kimbiseo/contracts';
+import { client, createInprocTransport, createMemoryStorage, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createTokens, effectiveWindow, evaluateAccount, mergeVerdict } from '@kimbiseo/tokens';
 
 interface Step {
@@ -23,9 +23,8 @@ interface Row {
 const table = JSON.parse(readFileSync(fileURLToPath(new URL('./fixtures/decision-table.json', import.meta.url)), 'utf8')) as { start: string; rows: Row[] };
 
 let storage: Storage;
-let backend: 'pglite' | 'memory' = 'pglite';
 beforeEach(async () => {
-  storage = backend === 'memory' ? await createMemoryStorage() : await createStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  storage = await createMemoryStorage();
 });
 afterEach(() => storage.close());
 
@@ -43,11 +42,7 @@ async function boot(accounts: unknown[]) {
   return { c: client(tokensContract, transport), advance: (sec: number) => void (t += sec * 1000), now: () => new Date(t).toISOString() };
 }
 
-describe.each(['pglite', 'memory'] as const)('the decision table (core 4.15.16) on %s', (kind) => {
-  beforeEach(() => {
-    backend = kind;
-  });
-
+describe('the decision table (core 4.15.16) on memory', () => {
   it('has at least one row for every row id D1 to D9', () => {
     const ids = new Set(table.rows.map((r) => r.row));
     for (let n = 1; n <= 9; n++) expect(ids.has(`D${n}`), `D${n}`).toBe(true);

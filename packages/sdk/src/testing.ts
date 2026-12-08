@@ -1,10 +1,17 @@
 // Everything a module test needs, in one place. Plugins are reached only through the registry
 // (`createTestRegistry`), so no source or test file in this repository imports a plugin.
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import type { MountableTransport, PluginContext, Storage } from '@kimbiseo/contracts';
 import { createTestRegistry } from './test-registry.js';
 
 export * from './index.js';
 export { client } from '@kimbiseo/contracts';
+export { loadFakeProvider } from './fake-provider.js';
+export type { FakeProviderOptions } from './fake-provider.js';
+
+/** Absolute path of the scripted stand-in provider CLI that ships in `@kimbiseo/provider-fake`. Test entry only: the main entry needs no such package. */
+export const fakeProviderCliPath: string = join(createRequire(import.meta.url).resolve('@kimbiseo/provider-fake'), '..', '..', 'fixtures', 'cli.mjs');
 export { storageCases, readOnlyStorageCases, transportCases, runCases, runConformance, storageReadHandlers } from '@kimbiseo/registry';
 export type { MakeStorage } from '@kimbiseo/registry';
 export { FakeJiraWorld, para as jiraDoc, startFakeJira } from './fake-jira.js';

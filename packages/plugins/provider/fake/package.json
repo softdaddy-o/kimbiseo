@@ -10,8 +10,7 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./cli": "./fixtures/cli.mjs"
+    }
   },
   "files": [
     "dist",

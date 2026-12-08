@@ -31,15 +31,21 @@ Core tests get the provider fake through `loadFakeProvider` of `@kimbiseo/sdk/te
 
 | Command | What it runs | Rule |
 |---|---|---|
-| `npm run test:unit` | every test file except the ones listed in `integration.json`, with files in parallel in shared workers | no child process and no listening socket; storage is the memory plugin; the whole command takes at most 10 seconds wall-clock. It does not build: tests run against `dist`, so run `npm run build` (incremental, about 4 s) after a source change |
+| `npm run test:unit` | every test file except the ones listed in `integration.json`, with files in parallel in shared workers | no child process and no listening socket; storage is the memory plugin. It builds first (tests run against `dist`, so a clean checkout and a source change are both covered); the 10 second bar is the test run itself, measured by `vitest` and by running `node node_modules/vitest/vitest.mjs run -c vitest.unit.config.ts` on a built tree. The incremental build adds a few seconds |
 | `npm run test:integration` | the files listed in `integration.json`: command line against a real server, transports, the database engine, real plugin loading, git | run once at the end of a milestone, not on every change |
 | `npm test` | both | the union |
 
-The unit level is enforced at run time. `tools/vitest/no-process.ts` is loaded before every unit file and makes `child_process` calls (`spawn`, `exec`, `execFile`, `fork` and their sync forms) and `net` listen and connect throw. A test that needs one of them fails the unit run with a message that names the call; the fix is to move the file to `integration.json` (kept sorted, checked by `tools/test/unit-guard.test.ts`) or to replace the call with a fake.
+The unit level is enforced at run time. `tools/vitest/no-process.ts` is loaded before every unit file and makes `child_process` calls (`spawn`, `exec`, `execFile`, `fork` and their sync forms) and `net` listen and connect throw. A test that needs one of them fails with a message that names the call, even when the code under test caught the error (the guard records every refusal and an `afterEach` fails the test); the fix is to move the file to `integration.json` (kept sorted, checked by `tools/test/unit-guard.test.ts`) or to replace the call with a fake.
 
-`createTestStorage` returns the memory plugin, which passes the same storage contract suite as the database plugin. A test that needs the real engine (a data folder, locks, restart, index strictness) calls `createDatabaseStorage` and is an integration file. The database engine is loaded only on that call, because its WebAssembly start costs seconds.
+`createTestStorage` returns the memory plugin, which passes the same storage contract suite as the database plugin. A test that needs the real engine (a data folder, locks, restart, index strictness) calls `createDatabaseStorage` and is an integration file. The database engine is loaded only on that call, because its WebAssembly start costs seconds. A test file that is named for the database (`decision-db`, `tracker-db`, resources `versions`) uses it explicitly and is an integration file.
 
 Timer waits in a unit test use fake timers (`vi.useFakeTimers`), never a real sleep. A file that waits on real time, a real port or a real process belongs to the integration level.
 
 The tests that took more than one second before this change, with their causes, are listed in the W0b receipt.
 
+## Known limits of the unit guard
+
+- It does not stop disk use: unit tests may create temp folders and files of their own.
+- It does not cover `process.kill`, `worker_threads` or `dgram`; no unit file uses them today.
+- The memory plugin differs from the database engine in ways the storage contract suite does not test yet: the range of `int` (the database rejects values above 2147483647), the order of `find` without `orderBy` after an update, whether a rolled-back log append gives its `seq` back, a unique index added over existing duplicates, and `strictIndexes`. A behavior that depends on one of these needs a database-level test in an integration file.
+- `@kimbiseo/sdk/testing` resolves `@kimbiseo/provider-fake` and the other fake plugins through the workspace; the main `@kimbiseo/sdk` entry needs none of them. `createFakeProvider` is gone from the main entry; `loadFakeProvider` of the testing entry replaces it.

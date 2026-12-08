@@ -29,11 +29,9 @@ describe('provider-fake through the registry', () => {
     expect(cmd?.stdin).toBe('hi');
   });
 
-  it('refuses a guard it does not enforce, unless it is lenient', async () => {
+  it('refuses a guard it does not enforce', async () => {
     const spec = { prompt: 'hi', cwd: '/w', model: 'm', profile: 'p', guards: { hooks: ['h'], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec: 5, runId: 'r' };
-    const strict = (await loaded()).providers.get('fake');
-    expect(() => strict?.command(spec)).toThrow(/cannot enforce hooks/);
-    const registry = await createTestRegistry({ plugins: [{ id: 'fake', package: '@kimbiseo/provider-fake', options: { lenient: true } }] });
-    expect(() => registry.providers.get('fake')?.command(spec)).not.toThrow();
+    const provider = (await loaded()).providers.get('fake');
+    expect(() => provider?.command(spec)).toThrow(/cannot enforce hooks/);
   });
 });

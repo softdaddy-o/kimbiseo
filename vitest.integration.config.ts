@@ -7,8 +7,10 @@ export default defineConfig({
   test: {
     ...base.test,
     include: integration.files,
-    // Real databases and processes: a few files side by side, each with a generous limit.
+    // Real databases and processes: a few files side by side (each command-line case starts a process and a database, so more workers only slow each other), each with a generous limit.
     fileParallelism: true,
-    maxWorkers: 6,
+    maxWorkers: 4,
+    testTimeout: 120_000,
+    hookTimeout: 120_000,
   },
 });

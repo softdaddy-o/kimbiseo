@@ -1,6 +1,6 @@
 import { nullLogger, resourcesContract, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, ResourceDef, ResourceObservation, ResourcePlugin, Storage } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createMemoryStorage, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createInprocTransport, createDatabaseStorage, createMemoryStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createResources } from '@kimbiseo/resources';
 import type { ResourcesOptions } from '@kimbiseo/resources';
 
@@ -30,7 +30,7 @@ export interface Booted {
 let counter = 0;
 
 export async function boot(o: { db?: boolean; stop?: boolean; bind?: boolean; options?: Partial<ResourcesOptions> } = {}): Promise<Booted> {
-  const storage = o.db ? await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger }) : await createMemoryStorage();
+  const storage = o.db ? await createDatabaseStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger }) : await createMemoryStorage();
   const clock = fixedClock(START, 0);
   const world: FakeWorld = { obs: new Map(), failing: new Set(), stopCalls: [], bindCalls: [] };
   const plugin: ResourcePlugin = {

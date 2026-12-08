@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import integration from '../../integration.json' with { type: 'json' };
-import { GUARD_MESSAGE, installGuard } from '../vitest/no-process.js';
+import { GUARD_MESSAGE, installGuard, takeRefusals } from '../vitest/no-process.js';
 
 describe('the unit level guard', () => {
   it('refuses child processes and listening sockets while installed, and restores them after', async () => {
@@ -16,6 +16,18 @@ describe('the unit level guard', () => {
     } finally {
       undo();
     }
+    // The three refusals are recorded; clear them so this test's own afterEach does not fail it.
+    expect(takeRefusals()).toEqual(['child_process.execFileSync', 'child_process.spawn', 'net.Server.listen']);
+  });
+
+  it('records a refusal that the caller swallowed', async () => {
+    const cp = await import('node:child_process');
+    try {
+      cp.execFileSync(process.execPath, ['-v']);
+    } catch {
+      // swallowed on purpose, like the conformance run for git
+    }
+    expect(takeRefusals()).toEqual(['child_process.execFileSync']);
   });
 });
 

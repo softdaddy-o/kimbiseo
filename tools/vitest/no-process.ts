@@ -9,6 +9,13 @@ const require = createRequire(import.meta.url);
 
 const PROCESS_FUNCTIONS = ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork'] as const;
 
+const refusals: string[] = [];
+
+/** The calls the guard refused since the last call of this function. A test that swallowed the error still shows up here. */
+export function takeRefusals(): string[] {
+  return refusals.splice(0);
+}
+
 export const GUARD_MESSAGE = 'a unit test must not start a process or open a socket; move the test to the integration level';
 
 export function installGuard(): () => void {
@@ -16,6 +23,7 @@ export function installGuard(): () => void {
   const net = require('node:net') as { Server: { prototype: { listen: unknown } }; Socket: { prototype: { connect: unknown } } };
   const saved: Array<() => void> = [];
   const refuser = (what: string) => (): never => {
+    refusals.push(what);
     throw new Error(`${GUARD_MESSAGE} [${what}]`);
   };
   for (const name of PROCESS_FUNCTIONS) {
