@@ -26,6 +26,7 @@
     "@kimbiseo/storage-pglite": "*",
     "@kimbiseo/storage-memory": "*",
     "@kimbiseo/transport-inproc": "*",
+    "@kimbiseo/transport-http": "*",
     "@kimbiseo/transport-socket": "*"
   },
   "devDependencies": {

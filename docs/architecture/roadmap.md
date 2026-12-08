@@ -242,6 +242,7 @@ CH3. Minimal web chat page
 - Deliverables: one page served by the server through CH3a; the page posts a sentence into the same `inbox` or `thread` path as CH2a (the same contract call as `kim chat`, no web-only function), shows the replies and the results of applied actions, lists open questions with answer buttons that send V14 answers, and shows a task list by state. It works at phone width without horizontal scroll, with no external script or font.
 - Success definition: a sentence typed on the page and the same sentence typed with `kim "<text>"` create the same entry; an answer button writes one V14 answer and a second press writes nothing; the page passes a phone-width layout check (no horizontal scroll at 360 px) and loads without any external request.
 - After CH2a (it uses the same entrance) and CH3a (the `http` transport); the full web front end of M8 later reuses this page as its chat screen.
+- Open item from CH3a: a test that the `http` transport accepts an address of the shared carrier-grade NAT block is needed; it needs a change to the public gate rule `cgnat-ip` that allows one documented test value.
 
 SP. Task specifications (SP1, SP1b, SP1c and SP1d before cutover; SP2 to SP5 after)
 

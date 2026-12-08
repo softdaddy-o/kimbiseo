@@ -2,7 +2,7 @@ import { dirname, join, resolve } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { ContractClient, Logger, Storage, Transport, TransportKit } from '@kimbiseo/contracts';
+import type { ContractClient, Logger, MountableTransport, Storage, Transport, TransportKit } from '@kimbiseo/contracts';
 import {
   client,
   dispatcherContract,
@@ -74,7 +74,7 @@ export interface Host {
   tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
   /** Reaches every module of this host (what the server serves on its local socket). */
-  transport: Transport;
+  transport: Transport & Pick<MountableTransport, 'mounted'>;
   /** Loads a transport plugin by id (the server needs the one that listens). */
   openTransport(id: string): Promise<TransportKit>;
   /** One dispatcher round, then the trace pull. */

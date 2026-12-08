@@ -1,0 +1,312 @@
+import { connect } from 'node:net';
+import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { ContractError, client, defineContract } from '@kimbiseo/contracts';
+import type { Transport } from '@kimbiseo/contracts';
+import { createInprocTransport, createTestRegistry, runCases, runGolden, transportCases } from '@kimbiseo/sdk/testing';
+import { checkBindAddress, dialHttp, listenHttp, parseHttpAddress } from '@kimbiseo/transport-http';
+
+const TOKEN = 'a-long-enough-test-token-0123456789';
+
+const echo = defineContract({
+  module: 'echo',
+  version: '1.0.0',
+  commands: { add: { req: z.object({ commandId: z.string(), n: z.number() }), res: z.object({ total: z.number() }) } },
+  queries: {
+    get: { req: z.object({}), res: z.object({ total: z.number() }) },
+    fail: { req: z.object({}), res: z.object({}) },
+  },
+});
+
+function service(): Transport {
+  const inproc = createInprocTransport({ validateResponses: true });
+  let total = 0;
+  inproc.mount(echo, {
+    add: async ({ n }) => ({ total: (total += n) }),
+    get: async () => ({ total }),
+    fail: async () => {
+      throw new Error('echo failed on purpose');
+    },
+  });
+  return inproc;
+}
+
+const env = { KIM_HTTP_TOKEN: TOKEN };
+/** The majors of the modules this test serves: echo is 1.x. */
+const contractMajor = (m: string) => (m === 'echo' ? 1 : m === 'wide' ? 2 : undefined);
+const listen = (bind = '127.0.0.1') => listenHttp({ bind, port: 0, env, contractMajor }, service());
+const dial = (endpoint: string, token = TOKEN) => dialHttp({ endpoint, token, contractMajor });
+const url = (endpoint: string, path: string) => `${endpoint}${path}`;
+
+async function withServer<T>(fn: (endpoint: string) => Promise<T>): Promise<T> {
+  const server = await listen();
+  try {
+    return await fn(server.endpoint);
+  } finally {
+    await server.close();
+  }
+}
+
+describe('http transport: the contract bundle', () => {
+  it('passes the shared transport conformance cases, and the case that needs listen and dial really runs', async () => {
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    const { kit } = await registry.openTransport('http');
+    const results = await runCases('transport', transportCases, kit);
+    expect(results.filter((r) => r.status !== 'pass')).toEqual([]);
+    expect(results.map((r) => r.name).join('|')).toMatch(/listen and dial/);
+  });
+
+  it('a kit that offers nothing to check fails the bundle instead of passing it', async () => {
+    const results = await runCases('transport', transportCases, {});
+    expect(results.filter((r) => r.status === 'fail').length).toBeGreaterThan(0);
+  });
+
+  it('replays a golden fixture over http with the same result as the same-process transport', async () => {
+    const fixture = {
+      module: 'echo',
+      steps: [
+        { op: 'add', req: { commandId: 'g1', n: 2 }, res: { total: 2 } },
+        { op: 'add', req: { commandId: 'g2', n: 5 }, res: { total: 7 } },
+        { op: 'get', req: {}, res: { total: 7 } },
+      ],
+    };
+    expect(await runGolden(service(), fixture)).toEqual([]);
+    await withServer(async (endpoint) => {
+      const remote = await dial(endpoint);
+      expect(await runGolden(remote, fixture)).toEqual([]);
+      await remote.close();
+    });
+  });
+
+  it('answers calls in flight, reports a failing handler and an invalid request, and refuses calls after close', async () => {
+    await withServer(async (endpoint) => {
+      const remote = await dial(endpoint);
+      const c = client(echo, remote);
+      await Promise.all(Array.from({ length: 20 }, (_, i) => c.add({ commandId: `c${i}`, n: 1 })));
+      expect((await c.get({})).total).toBe(20);
+      await expect(c.fail({})).rejects.toThrow(/the call failed on the server/);
+      await expect(remote.call('echo', 'add', { commandId: 'x', n: 'no' })).rejects.toBeInstanceOf(ContractError);
+      await expect(remote.call('nobody', 'get', {})).rejects.toThrow(/no contract is known/);
+      await remote.close();
+      await expect(remote.call('echo', 'get', {})).rejects.toThrow(/closed/);
+    });
+  });
+
+  it('serves only /api/<module>/v<major>/<op> with POST, and only the majors it was given', async () => {
+    await withServer(async (endpoint) => {
+      const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+      const ok = await fetch(url(endpoint, '/api/echo/v1/get'), { method: 'POST', headers, body: '{}' });
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({ ok: true, res: { total: 0 } });
+      expect((await fetch(url(endpoint, '/api/echo/v2/get'), { method: 'POST', headers, body: '{}' })).status).toBe(404);
+      expect((await fetch(url(endpoint, '/storage/x'), { method: 'POST', headers, body: '{}' })).status).toBe(404);
+      expect((await fetch(url(endpoint, '/api/echo/v1/get'), { method: 'GET', headers })).status).toBe(405);
+      expect((await fetch(url(endpoint, '/api/echo/v1/get'), { method: 'POST', headers, body: '{not json' })).status).toBe(400);
+      expect((await fetch(url(endpoint, '/api/echo/v1/add'), { method: 'POST', headers, body: JSON.stringify({ commandId: 'z', n: 'no' }) })).status).toBe(400);
+      expect((await fetch(url(endpoint, '/api/echo/v1/fail'), { method: 'POST', headers, body: '{}' })).status).toBe(500);
+      const big = await fetch(url(endpoint, '/api/echo/v1/add'), { method: 'POST', headers, body: 'x'.repeat(2 * 1024 * 1024) });
+      expect(big.status).toBe(413);
+    });
+  });
+});
+
+describe('http transport: refusals', () => {
+  it('refuses a request without the token, with a wrong token, and with a token in the wrong place, and says nothing about routes', async () => {
+    await withServer(async (endpoint) => {
+      const body = JSON.stringify({ commandId: 'a', n: 1 });
+      const bare = await fetch(url(endpoint, '/api/echo/v1/add'), { method: 'POST', body });
+      expect(bare.status).toBe(401);
+      const wrong = await fetch(url(endpoint, '/api/echo/v1/add'), { method: 'POST', headers: { authorization: 'Bearer nope' }, body });
+      expect(wrong.status).toBe(401);
+      const inUrl = await fetch(url(endpoint, `/api/echo/v1/add?token=${TOKEN}`), { method: 'POST', body });
+      expect(inUrl.status).toBe(401);
+      // an unknown route without the token is also 401, not 404
+      expect((await fetch(url(endpoint, '/api/nobody/v9/x'), { method: 'POST' })).status).toBe(401);
+      await expect(dial(endpoint, 'nope').then((r) => r.call('echo', 'get', {}))).rejects.toThrow(/bearer token/);
+      // nothing was written by any refused call
+      const remote = await dial(endpoint);
+      expect((await client(echo, remote).get({})).total).toBe(0);
+    });
+  });
+
+  it('refuses a request that names another host (DNS rebinding)', async () => {
+    await withServer(async (endpoint) => {
+      const port = new URL(endpoint).port;
+      const status = await new Promise<number>((resolve, reject) => {
+        const s = connect({ host: '127.0.0.1', port: Number(port) });
+        let text = '';
+        s.on('data', (d) => (text += String(d)));
+        s.on('error', reject);
+        s.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1])));
+        s.write(`POST /api/echo/v1/get HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`);
+      });
+      expect(status).toBe(403);
+    });
+  });
+
+  it('is not reachable on any address other than the bound one', async () => {
+    const server = await listen('127.0.0.1');
+    try {
+      const port = new URL(server.endpoint).port;
+      // 127.0.0.2 is a loopback address too, but it is not the bound one: nothing answers there.
+      await expect(fetch(`http://127.0.0.2:${port}/api/echo/v1/get`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}', signal: AbortSignal.timeout(3000) })).rejects.toThrow();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it.each(['0.0.0.0', '::', '0:0:0:0:0:0:0:0', '0', 'localhost', '', '8.8.8.8', '::ffff:0.0.0.0', '169.254.1.1', '172.32.0.1', '100.63.255.255', '100.128.0.1', 'fe80::1%1'])('refuses the bind address "%s" at start, before anything listens', async (bind) => {
+    await expect(listenHttp({ bind, port: 0, env, contractMajor }, service())).rejects.toThrow(ContractError);
+    await expect(listenHttp({ bind, port: 0, env, contractMajor }, service())).rejects.toThrow(/wildcard|literal|private|bind address|zone/);
+  });
+
+  it.each(['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.0.9', '::1', 'fd00::1'])('accepts the loopback or private address %s', (addr) => {
+    expect(checkBindAddress(addr)).toBe(addr);
+  });
+
+  it('refuses to start without a token, with a short token, and never reads one from the settings', async () => {
+    await expect(listenHttp({ bind: '127.0.0.1', port: 0, env: {}, contractMajor }, service())).rejects.toThrow(/without a token/);
+    await expect(listenHttp({ bind: '127.0.0.1', port: 0, env: { KIM_HTTP_TOKEN: '' }, contractMajor }, service())).rejects.toThrow(/without a token/);
+    await expect(listenHttp({ bind: '127.0.0.1', port: 0, env: { KIM_HTTP_TOKEN: 'short' }, contractMajor }, service())).rejects.toThrow(/shorter/);
+    // the token comes from the variable the settings name (a reference), not from a value in them
+    const server = await listenHttp({ bind: '127.0.0.1', port: 0, tokenEnv: 'MY_TOKEN', env: { MY_TOKEN: TOKEN }, contractMajor }, service());
+    try {
+      const remote = await dial(server.endpoint);
+      expect((await client(echo, remote).get({})).total).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('refuses a second listener on a port in use, and dial refuses a non-http endpoint', async () => {
+    const server = await listen();
+    try {
+      const port = Number(new URL(server.endpoint).port);
+      await expect(listenHttp({ bind: '127.0.0.1', port, env, contractMajor }, service())).rejects.toThrow(/already listening/);
+    } finally {
+      await server.close();
+    }
+    await expect(dialHttp({ endpoint: 'file:///x', token: TOKEN, contractMajor })).rejects.toThrow(/http:/);
+    await expect(dialHttp({ endpoint: 'http://127.0.0.1:1', token: '', contractMajor })).rejects.toThrow(/token/);
+  });
+
+  it('parses the placement address form and refuses a wildcard in it', () => {
+    expect(parseHttpAddress('127.0.0.1:8787')).toEqual({ bind: '127.0.0.1', port: 8787 });
+    expect(parseHttpAddress('[::1]:8787')).toEqual({ bind: '::1', port: 8787 });
+    expect(() => parseHttpAddress('0.0.0.0:8787')).toThrow(/wildcard/);
+    expect(() => parseHttpAddress('[::]:8787')).toThrow(/wildcard/);
+    expect(() => parseHttpAddress('8787')).toThrow(/not an http listen address/);
+    expect(() => parseHttpAddress('127.0.0.1:70000')).toThrow(/out of range/);
+  });
+});
+
+describe('http transport: off means nothing listens', () => {
+  it('loading the plugin and creating its kit opens no port', async () => {
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    await registry.openTransport('http');
+    // the kit exists, but no server was started: a fresh port picked by the system is free and nothing answers on the default one
+    await expect(fetch('http://127.0.0.1:1/api/echo/v1/get', { method: 'POST', signal: AbortSignal.timeout(2000) })).rejects.toThrow();
+    const server = await listen();
+    await server.close();
+    await expect(fetch(`${server.endpoint}/api/echo/v1/get`, { method: 'POST', signal: AbortSignal.timeout(2000) })).rejects.toThrow();
+  });
+});
+
+describe('http transport: the path major is the contract major', () => {
+  const wide = defineContract({ module: 'wide', version: '2.1.0', commands: {}, queries: { ping: { req: z.object({}), res: z.object({ pong: z.boolean() }) } } });
+
+  it('serves a 2.x contract only under /v2/ and a 1.x contract only under /v1/; any other major is 404', async () => {
+    const inproc = createInprocTransport();
+    inproc.mount(wide, { ping: async () => ({ pong: true }) });
+    inproc.mount(echo, { add: async () => ({ total: 1 }), get: async () => ({ total: 0 }), fail: async () => ({}) });
+    const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor }, inproc);
+    try {
+      const post = (path: string) => fetch(url(server.endpoint, path), { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' }).then((r) => r.status);
+      expect(await post('/api/wide/v2/ping')).toBe(200);
+      expect(await post('/api/wide/v1/ping')).toBe(404);
+      expect(await post('/api/wide/v3/ping')).toBe(404);
+      expect(await post('/api/echo/v1/get')).toBe(200);
+      expect(await post('/api/echo/v2/get')).toBe(404);
+      const remote = await dial(server.endpoint);
+      expect(await client(wide, remote).ping({})).toEqual({ pong: true });
+      await expect(remote.call('unknown', 'x', {})).rejects.toThrow(/no contract is known/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('will not listen or dial without a way to know the contract major', async () => {
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    const kit = (await registry.openTransport('http')).kit;
+    await expect(kit.listen!({ endpoint: 'http://127.0.0.1:0', token: TOKEN }, service())).rejects.toThrow(/contractMajor/);
+    await expect(kit.dial!({ endpoint: 'http://127.0.0.1:1', token: TOKEN })).rejects.toThrow(/contractMajor/);
+  });
+});
+
+describe('http transport: hardening details', () => {
+  const raw = (endpoint: string, path: string) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const port = Number(new URL(endpoint).port);
+      const s = connect({ host: '127.0.0.1', port });
+      let text = '';
+      s.on('data', (d) => (text += String(d)));
+      s.on('error', reject);
+      s.on('close', () => resolve({ status: Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1]), body: text.slice(text.indexOf('\r\n\r\n') + 4) }));
+      s.write(`POST ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`);
+    });
+
+  it('answers 400 for a path with a broken percent encoding', async () => {
+    await withServer(async (endpoint) => {
+      expect((await raw(endpoint, '/api/%E0/v1/get')).status).toBe(400);
+    });
+  });
+
+  it('hides what failed inside a module: the caller gets a fixed message and the log gets the cause', async () => {
+    const logged: string[] = [];
+    const inproc = createInprocTransport();
+    inproc.mount(echo, {
+      add: async () => ({ total: 0 }),
+      get: async () => ({ total: 0 }),
+      fail: async () => {
+        throw new Error('ENOENT: no such file, open secret/path/db.sqlite');
+      },
+    });
+    const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, logger: { warn: (m, f) => void logged.push(`${m} ${JSON.stringify(f)}`) } }, inproc);
+    try {
+      const res = await fetch(url(server.endpoint, '/api/echo/v1/fail'), { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' });
+      expect(res.status).toBe(500);
+      expect(JSON.stringify(await res.json())).not.toMatch(/secret|ENOENT/);
+      expect(logged.join('\n')).toMatch(/ENOENT/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('stop does not wait for ever for a call that never ends', async () => {
+    const inproc = createInprocTransport();
+    inproc.mount(echo, { add: async () => ({ total: 0 }), get: () => new Promise(() => {}), fail: async () => ({}) });
+    const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor }, inproc);
+    void fetch(url(server.endpoint, '/api/echo/v1/get'), { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' }).catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 200));
+    const t0 = Date.now();
+    await server.close();
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  }, 30_000);
+
+  it('compares an IPv6 bind address in canonical form: a long form of the loopback address still serves', async () => {
+    let server;
+    try {
+      server = await listenHttp({ bind: '0:0:0:0:0:0:0:1', port: 0, env, contractMajor }, service());
+    } catch (e) {
+      if (/EADDRNOTAVAIL|cannot listen/.test((e as Error).message)) return; // no IPv6 loopback on this machine
+      throw e;
+    }
+    try {
+      expect(server.endpoint).toMatch(/^http:\/\/\[::1\]:\d+$/);
+      const remote = await dial(server.endpoint);
+      expect((await client(echo, remote).get({})).total).toBe(0);
+    } finally {
+      await server.close();
+    }
+  });
+});
