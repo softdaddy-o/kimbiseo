@@ -186,6 +186,39 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(r.stderr).toContain('refused');
   });
 
+  it('heartbeat: the owner keeps the grant alive with a phase; another session is refused; a request that is not granted has nothing to beat', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    const ok = await kim(home, ['grant', 'heartbeat', 'ka', '--session', 'sess-a', '--phase', 'working', '--job-open', '--json']);
+    expect(ok.code, ok.stderr).toBe(0);
+    expect(json(ok.stdout).beaten).toHaveLength(1);
+    const lease = json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout).leases[0];
+    expect(lease).toMatchObject({ phase: 'working', jobOpen: true });
+    expect(lease.heartbeatAt).not.toBeNull();
+    const other = await kim(home, ['grant', 'heartbeat', 'ka', '--session', 'sess-other', '--json']);
+    expect(other.code).toBe(1);
+    expect(json(other.stdout).refusals[0].refusal).toBe('not-holder');
+    const waiting = await kim(home, ['grant', 'heartbeat', 'kb', '--session', 'sess-b', '--json']);
+    expect(waiting.code).toBe(2);
+    expect((await kim(home, ['grant', 'heartbeat', 'ka', '--session', 'sess-a', '--phase', 'nope'])).code).toBe(2);
+  });
+
+  it('extend: the owner raises the estimate; a lower one, another session and a bad number are refused', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka', '--eta', '30']);
+    const ok = await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-a', '--eta', '90', '--json']);
+    expect(ok.code, ok.stderr).toBe(0);
+    expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout).leases[0].etaMin).toBe(90);
+    const lower = await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-a', '--eta', '60', '--json']);
+    expect(lower.code).toBe(1);
+    expect(json(lower.stdout).refusals[0].refusal).toBe('not-raised');
+    const other = await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-other', '--eta', '200', '--json']);
+    expect(json(other.stdout).refusals[0].refusal).toBe('not-holder');
+    expect((await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-a', '--eta', 'x'])).code).toBe(2);
+    expect((await kim(home, ['grant', 'extend', 'nothing', '--session', 'sess-a', '--eta', '5'])).code).toBe(2);
+  });
+
   it('needs a session id', async () => {
     const home = fresh();
     const r = await kim(home, ['grant', 'request', 'm1']);

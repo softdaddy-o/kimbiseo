@@ -886,6 +886,97 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
       );
     });
   grantCmd
+    .command('heartbeat')
+    .argument('<key>', 'the request id')
+    .option('--session <id>', 'the full id of the owner or a registered actor (or KIM_SESSION_ID)')
+    .option('--phase <phase>', 'idle, working or critical (a critical phase is never reclaimed)')
+    .option('--job-open', 'a job of the session is still running (an open job is never reclaimed)')
+    .option('--no-job-open', 'no job is running')
+    .option('--json', 'print one JSON document')
+    .description('tell the manager that the holder is alive; the newest sign of life keeps a grant that is past its estimate from being reclaimed')
+    .action(async (key: string, o: { session?: string; phase?: string; jobOpen?: boolean; json?: boolean }) => {
+      const session = sessionOf(o);
+      if (!session) {
+        io.err('error: give --session <id> (or set KIM_SESSION_ID)');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.phase && !['idle', 'working', 'critical'].includes(o.phase)) {
+        io.err('error: --phase is idle, working or critical');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted');
+          if (leases.length === 0) {
+            process.exitCode = 2;
+            emit(io, o.json, { requestKey: key, beaten: [], refusals: ['no-granted-lease'] }, () => io.err(`no granted lease for request ${key}`));
+            return;
+          }
+          const beaten: string[] = [];
+          const refusals: Array<{ leaseId: string; refusal: string }> = [];
+          for (const l of leases) {
+            const r = await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: session }, ...(o.phase ? { phase: o.phase as 'idle' | 'working' | 'critical' } : {}), ...(o.jobOpen !== undefined ? { jobOpen: o.jobOpen } : {}) });
+            if (r.ok) beaten.push(l.id);
+            else refusals.push({ leaseId: l.id, refusal: r.refusal ?? `not-${r.state ?? 'found'}` });
+          }
+          if (refusals.length > 0) process.exitCode = 1;
+          emit(io, o.json, { requestKey: key, beaten, refusals }, () => {
+            for (const id of beaten) io.out(`alive ${id}`);
+            for (const r of refusals) io.err(`refused ${r.leaseId}: ${r.refusal}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  grantCmd
+    .command('extend')
+    .argument('<key>', 'the request id')
+    .requiredOption('--eta <minutes>', 'the new estimate in minutes; it must be higher than the current one')
+    .option('--session <id>', 'the full id of the owner (or KIM_SESSION_ID)')
+    .option('--json', 'print one JSON document')
+    .description('raise the estimated time of your own grant (the estimate is information for the queue and for reclaim)')
+    .action(async (key: string, o: { eta: string; session?: string; json?: boolean }) => {
+      const session = sessionOf(o);
+      if (!session) {
+        io.err('error: give --session <id> (or set KIM_SESSION_ID)');
+        process.exitCode = 2;
+        return;
+      }
+      const eta = Number(o.eta);
+      if (!Number.isInteger(eta) || eta < 1) {
+        io.err('error: --eta is a whole number of minutes, at least 1');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted');
+          if (leases.length === 0) {
+            process.exitCode = 2;
+            emit(io, o.json, { requestKey: key, extended: [], refusals: ['no-granted-lease'] }, () => io.err(`no granted lease for request ${key}`));
+            return;
+          }
+          const extended: string[] = [];
+          const refusals: Array<{ leaseId: string; refusal: string }> = [];
+          for (const l of leases) {
+            const r = await b.resources.extend({ commandId: grantId(), leaseId: l.id, caller: { sessionId: session }, etaMin: eta });
+            if (r.refusal) refusals.push({ leaseId: l.id, refusal: r.refusal });
+            else extended.push(l.id);
+          }
+          if (refusals.length > 0) process.exitCode = 1;
+          emit(io, o.json, { requestKey: key, extended, refusals }, () => {
+            for (const id of extended) io.out(`extended ${id} to ${eta} minutes`);
+            for (const r of refusals) io.err(`refused ${r.leaseId}: ${r.refusal}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  grantCmd
     .command('release')
     .argument('<key>', 'the request id')
     .option('--session <id>', 'the full id of the releasing session (or KIM_SESSION_ID)')
