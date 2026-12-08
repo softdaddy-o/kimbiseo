@@ -536,6 +536,177 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
     expect(reserved).toHaveLength(0);
     expect((await w.events()).some((e) => e.name === 'dispatcher.judgment.deferred' && e.reason === 'budget-window-full')).toBe(true);
   });
+
+  it('R2-b: with maxRunFailures 1 an entry that arrives during an outage that began after a success is not stopped by it', async () => {
+    const reserved: string[] = [];
+    const state = { outage: false };
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions(state, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], maxRunFailures: 1 });
+    await w.c.addInbox({ commandId: 'a', by: 'u0', text: 'first' });
+    await w.round();
+    w.advance(60 * 1000);
+    state.outage = true;
+    await w.c.addInbox({ commandId: 'b', by: 'u1', text: 'during' });
+    for (let n = 0; n < 24; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(0);
+    state.outage = false;
+    for (let n = 0; n < 8; n++) {
+      await w.round();
+      w.advance(31 * 60 * 1000);
+    }
+    expect((await w.c.inbox({ status: 'new' })).length).toBe(0);
+  });
+
+  it('R2-a: one entry that fails with no proof against it is asked at most once per 30 minutes, 48 runs a day at most', async () => {
+    const reserved: string[] = [];
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions({ outage: true }, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }] });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'x' });
+    for (let n = 0; n < 24 * 12; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    const first = reserved.length;
+    for (let n = 0; n < 24 * 12; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    expect(reserved.length - first).toBeLessThanOrEqual(49);
+  }, 60_000);
+
+  it('R2-a: several poison entries together use no more than one run per 30 minutes while nothing succeeds', async () => {
+    const reserved: string[] = [];
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions({ outage: true }, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], dailyMax: 5000 });
+    for (let n = 0; n < 6; n++) await w.c.addInbox({ commandId: 'a' + n, by: 'u' + n, text: 'x' });
+    for (let n = 0; n < 24 * 12; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    const tail = reserved.length;
+    for (let n = 0; n < 24 * 12; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    expect(reserved.length - tail).toBeLessThanOrEqual(49); // the second day, with every entry past its exponential backoff
+  }, 120_000);
+
+  const afterOutage = async (hours: number, otherAfter: boolean) => {
+    const reserved: string[] = [];
+    const state = { outage: true };
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions(state, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }] });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'do X' });
+    for (let n = 0; n < hours * 60; n++) {
+      await w.round();
+      w.advance(60 * 1000);
+    }
+    state.outage = false;
+    if (otherAfter) await w.c.addInbox({ commandId: 'b', by: 'other', text: 'quick' });
+    let minutes = 0;
+    while (minutes < 600 && (await w.c.inbox({ status: 'new' })).some((r) => r.text === 'do X')) {
+      await w.round();
+      w.advance(60 * 1000);
+      minutes++;
+    }
+    return minutes;
+  };
+
+  it('S1: a poison entry that is the oldest does not starve a good entry after an outage: the probes go round', async () => {
+    const reserved: string[] = [];
+    const state = { outage: true };
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions(state, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }] });
+    await w.c.addInbox({ commandId: 'p', by: 'u1', text: 'poison' });
+    w.advance(1000);
+    const good = (await w.c.addInbox({ commandId: 'g', by: 'u2', text: 'good' })).id;
+    for (let n = 0; n < 180; n++) {
+      await w.round();
+      w.advance(60 * 1000);
+    }
+    state.outage = false;
+    let mins = -1;
+    for (let n = 0; n < 4 * 60; n++) {
+      await w.round();
+      if ((await w.c.inbox({ status: 'dropped' })).some((r) => r.id === good)) {
+        mins = n;
+        break;
+      }
+      w.advance(60 * 1000);
+    }
+    expect(mins).toBeGreaterThanOrEqual(0);
+    expect(mins).toBeLessThanOrEqual(65); // two probes at most: the poison entry, then the good one
+  }, 120_000);
+
+  it('S2: four good entries after a 3 hour outage are all judged soon (the proof frees them together, not one per 30 minutes)', async () => {
+    const reserved: string[] = [];
+    const state = { outage: true };
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions(state, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }] });
+    for (let k = 0; k < 4; k++) {
+      await w.c.addInbox({ commandId: 'g' + k, by: 'u' + k, text: 'good' });
+      w.advance(1000);
+    }
+    for (let n = 0; n < 180; n++) {
+      await w.round();
+      w.advance(60 * 1000);
+    }
+    state.outage = false;
+    let mins = -1;
+    for (let n = 0; n < 6 * 60; n++) {
+      await w.round();
+      if ((await w.c.inbox({ status: 'dropped' })).length === 4) {
+        mins = n;
+        break;
+      }
+      w.advance(60 * 1000);
+    }
+    expect(mins).toBeGreaterThanOrEqual(0);
+    expect(mins).toBeLessThanOrEqual(45);
+  }, 120_000);
+
+  it('the last probe is read back after a restart: restarting every 5 minutes does not give a probe every time', async () => {
+    const reserved: string[] = [];
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions({ outage: true }, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], dailyMax: 5000 });
+    for (let k = 0; k < 6; k++) {
+      await w.c.addInbox({ commandId: 'p' + k, by: 'u' + k, text: 'poison' });
+      w.advance(1000);
+    }
+    let dd = w.d;
+    const day = async () => {
+      const b = reserved.length;
+      for (let n = 0; n < 24 * 12; n++) {
+        await w.round(dd);
+        w.advance(5 * 60 * 1000);
+        dd = await w.make();
+      }
+      return reserved.length - b;
+    };
+    await day();
+    expect(await day()).toBeLessThanOrEqual(49);
+  }, 200_000);
+
+  it('G1: after an outage of 3 hours the entry is judged within 30 minutes of the end (not 5 hours)', async () => {
+    expect(await afterOutage(3, false)).toBeLessThanOrEqual(31);
+  }, 120_000);
+
+  it('O3b: when another entry succeeds right after a long outage, the old entry is judged at once', async () => {
+    expect(await afterOutage(3, true)).toBeLessThanOrEqual(3);
+  }, 120_000);
+
+  it('R2-d: the proof of life is read back after a restart, and the give-up event carries the real counts', async () => {
+    const reserved: string[] = [];
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions({ outage: false }, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], maxRunFailures: 1 });
+    await w.c.addInbox({ commandId: 'p', by: 'user', text: 'poison' });
+    await w.round(); // fails with no proof: not counted
+    w.advance(10 * 1000);
+    await w.c.addInbox({ commandId: 'g', by: 'other', text: 'good' });
+    await w.round(); // the good entry succeeds: proof of life
+    expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(0);
+    const d2 = await w.make();
+    w.advance(5 * 60 * 1000);
+    await w.round(d2); // the poison entry fails again, and the proof (read back) is newer than its first try
+    const stop = (await w.events()).filter((e) => e.reason === 'attempts-used') as unknown as Array<{ inputs: { attempts: number; runFailures: number } }>;
+    expect(stop).toHaveLength(1);
+    expect(stop[0]!.inputs).toMatchObject({ attempts: 0, runFailures: 1 });
+  });
 });
 
 describe('judgment batch: long threads, single run, failed J2', () => {

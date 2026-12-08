@@ -17,7 +17,7 @@ export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor',
 export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
 
 /** Defaults. The documents give 10 minutes for the wait site J3 only; the user sites have no stated values, so these are the code defaults (settings `judgmentMinGapSec`, `judgmentDailyMax`). */
-export const JUDGMENT_DEFAULTS = { minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800, prepareTimeoutMs: 30_000 } as const;
+export const JUDGMENT_DEFAULTS = { minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800,  prepareTimeoutMs: 30_000 } as const;
 
 export interface JudgmentBatchOptions {
   /** The loaded judgment engines. Looked up at every wake, so a plugin that is switched off stops the batch and entries stay `new`. */
@@ -95,6 +95,10 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   const runFails = new Map<string, number[]>();
   /** When a judgment run (for any entry) last ended with a result: the proof that the provider works. A run that fails counts against its entry only if this is newer than the entry's previous try. */
   let lastRunOkMs = 0;
+  /** When a capped entry (see `isCapped`) was last asked: one probe per backoffMaxSec in all. */
+  let lastProbeMs = 0;
+  /** Per wake key: the tries in which a provider run was really started (they cost tokens; an engine that fails before that costs nothing). */
+  const heavy = new Map<string, number[]>();
   /** Inbox entries whose judgment was stopped (all attempts used). They stay `new` and visible; the marker keeps them out of the candidates. */
   const stopped = new Set<string>();
   let since: number | null = null;
@@ -116,12 +120,15 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         starts.push(t);
         if (key) runs.set(key, [...(runs.get(key) ?? []), t]);
       } else if (r.outcome === 'attempt' && key) content.set(key, [...(content.get(key) ?? []), t]);
+      else if (r.outcome === 'heavy' && key) heavy.set(key, [...(heavy.get(key) ?? []), t]);
+      else if (r.outcome === 'probe') lastProbeMs = Math.max(lastProbeMs, t);
       else if (r.outcome === 'runok') lastRunOkMs = Math.max(lastRunOkMs, t);
       else if (r.outcome === 'runfail' && key) runFails.set(key, [...(runFails.get(key) ?? []), t]);
       else if (r.outcome === 'reset' && key) {
         runs.delete(key);
         content.delete(key);
         runFails.delete(key);
+        heavy.delete(key);
       }
     }
     const cur = await storage.transaction((tx) => tx.find('judgment_cursor', {}));
@@ -155,9 +162,16 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     const tries = runs.get(key) ?? [];
     if (tries.length === 0) return 'ready';
     const wait = Math.min((opts.backoffMaxSec ?? JUDGMENT_DEFAULTS.backoffMaxSec) * 1000, (opts.backoffBaseSec ?? JUDGMENT_DEFAULTS.backoffBaseSec) * 1000 * 2 ** (tries.length - 1));
-    return nowMs - Math.max(...tries) >= wait ? 'ready' : 'backoff';
+    if (nowMs - Math.max(...tries) < wait) return 'backoff';
+    // An entry that keeps failing with no proof against it (no run has ended with a result since its last try) is a probe: only one such entry is asked per `backoffMaxSec` in all, however many there are, so a long outage or poison entries never use more than 48 runs a day. When a probe ends with a result, the proof is newer than the others' last tries and they go back to the normal backoff.
+    if (isCapped(key, nowMs) && nowMs - lastProbeMs < wait) return 'backoff';
+    return 'ready';
   }
-
+  function isCapped(key: string, nowMs: number): boolean {
+    const tries = runs.get(key) ?? [];
+    const many = (heavy.get(key)?.length ?? 0) > (opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts) + (opts.maxRunFailures ?? JUDGMENT_DEFAULTS.maxRunFailures);
+    return many && !(Math.min(lastRunOkMs, nowMs) > Math.max(0, ...tries));
+  }
   const givenUp = new Set<string>();
   async function giveUpTrace(c: Candidate): Promise<void> {
     if (givenUp.has(c.key)) return;
@@ -178,6 +192,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       runs.delete(`inbox:${inboxId}`);
       content.delete(`inbox:${inboxId}`);
       runFails.delete(`inbox:${inboxId}`);
+      heavy.delete(`inbox:${inboxId}`);
     }
   }
 
@@ -191,6 +206,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (rows.some((o) => o.status === 'new' && !stopped.has(o.id) && o.by === r.by && o.channel === r.channel && o.at > r.at)) await setStop(r.id, false);
     }
     const live = rows.filter((r) => !stopped.has(r.id));
+    let probe: Candidate | null = null;
     for (const first of live.filter((r) => r.status === 'new')) {
       const key = `inbox:${first.id}`;
       const st = standing(key, nowMs);
@@ -202,10 +218,19 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         await giveUpTrace(cand);
         continue;
       }
-      return cand;
+      if (!isCapped(key, nowMs)) return cand;
+      if (!probe || lastTryOf(key) < lastTryOf(probe.key)) probe = cand; // a capped entry is a probe: the one tried longest ago
     }
-    return null;
+    return probe;
   }
+  const lastTryOf = (key: string): number => Math.max(0, ...(runs.get(key) ?? []));
+  const betterThan = (a: Candidate, b: Candidate | null, nowMs: number): boolean => {
+    if (!b) return true;
+    const ca = isCapped(a.key, nowMs);
+    const cb = isCapped(b.key, nowMs);
+    if (ca !== cb) return !ca;
+    return ca ? lastTryOf(a.key) < lastTryOf(b.key) : false;
+  };
 
   async function threadCandidate(nowMs: number): Promise<Candidate | null> {
     if (nowMs - lastScanMs < scanMs) return null;
@@ -229,7 +254,12 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
             await giveUpTrace({ site: 'thread', key, taskId: task.id, entry: e });
             continue;
           }
-          if (st === 'ready' && (!best || e.at < best.entry.at)) best = { taskId: task.id, entry: e };
+          if (st === 'ready') {
+            const cand: Candidate = { site: 'thread', key, taskId: task.id, entry: e };
+            const cur: Candidate | null = best ? { site: 'thread', key: `thread:${best.entry.seq}`, taskId: best.taskId, entry: best.entry } : null;
+            const capped = isCapped(key, nowMs);
+            if (!cur || betterThan(cand, cur, nowMs) || (capped === isCapped(cur.key, nowMs) && !capped && e.at < best!.entry.at)) best = { taskId: task.id, entry: e };
+          }
           break scan; // the oldest comment still to be handled is enough; a task in backoff waits
         }
         if (rows.length < 50) break;
@@ -297,7 +327,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   type Budget = { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null };
 
-  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean }): RunJudgmentDeps['execute'] {
+  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean; started: () => Promise<void> }): RunJudgmentDeps['execute'] {
     return async (spec: RunSpec) => {
       const runKey = `judgment:${batchKey}:${++counter}:${spec.runId}`;
       let budget = first.budget;
@@ -325,6 +355,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         workspace: null,
         spec: { ...spec, model, runId: 'assigned-by-sessions' },
       });
+      await first.started();
       const started = await sessions.start({ commandId: `start:${runKey}`, runId: reserved.run.id });
       let run = started.run;
       if (!started.ok && run.status !== 'ended') {
@@ -358,12 +389,25 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   }
 
   async function runOne(c: Candidate, engine: JudgmentEngine, profile: ProfileBody, budget: Budget | null): Promise<void> {
-    const first = { budget, ranOk: false };
+    const first = {
+      budget,
+      ranOk: false,
+      started: async () => {
+        await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'heavy', detail: c.key }));
+        heavy.set(c.key, [...(heavy.get(c.key) ?? []), clock.now().getTime()]);
+      },
+    };
     const nowIso = iso(clock.now());
     const batchKey = `${c.key}:${nowIso}`;
     await storage.transaction((tx) => tx.append('judgment_log', { at: nowIso, site: c.site, outcome: 'started', detail: c.key }));
     starts.push(clock.now().getTime());
-    const previousTry = Math.max(0, ...(runs.get(c.key) ?? []));
+    // The proof must be newer than the previous try on this entry, or, for a first try, than the arrival of the entry.
+    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
+    if (isCapped(c.key, clock.now().getTime())) {
+      lastProbeMs = clock.now().getTime();
+      await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'probe', detail: c.key }));
+    }
+    const previousTry = Math.max(Number.isFinite(arrived) ? arrived : 0, ...(runs.get(c.key) ?? []));
     runs.set(c.key, [...(runs.get(c.key) ?? []), clock.now().getTime()]);
     /** A try counts against the attempts only when the answer could not be used (a content failure). An outage of the engine or the run only makes the entry wait (backoff). */
     const countAttempt = async (kind: 'attempt' | 'runfail' = 'attempt'): Promise<void> => {
@@ -402,7 +446,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         d.say(`judgment for ${c.key} failed (${out.reason}); the entry stays as it is`);
         if (out.reason === 'invalid-reply') await countAttempt();
         // A run that failed counts against its entry only when the provider has worked since the previous try on it (another entry's run ended with a result). Without that proof it is an outage: the entry only waits.
-        else if (out.reason === 'run-failed' && out.detail.startsWith('the judgment run') && lastRunOkMs > previousTry) await countAttempt('runfail');
+        else if (out.reason === 'run-failed' && out.detail.startsWith('the judgment run') && Math.min(lastRunOkMs, clock.now().getTime()) > previousTry) await countAttempt('runfail');
         return;
       }
       const results = await applySiteActions(ledger, { commandId: `judgment:${batchKey}`, site: c.site, runId: null, actions: out.result.actions as Array<Record<string, unknown> & { op: string }> });
@@ -428,7 +472,13 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         if (r.kind === 'judgment') await sessions.cancel({ commandId: `cancel:${r.id}`, runId: r.id, reason: 'orphan-judgment-run' });
       }
       const nowMs = clock.now().getTime();
-      const c = (await inboxCandidate(nowMs)) ?? (await threadCandidate(nowMs));
+      // An entry that is not a probe goes first; among probes the one tried longest ago, so a poison entry cannot starve the others.
+      const inbox = await inboxCandidate(nowMs);
+      let c: Candidate | null = inbox;
+      if (!inbox || isCapped(inbox.key, nowMs)) {
+        const thread = await threadCandidate(nowMs);
+        if (thread && betterThan(thread, inbox, nowMs)) c = thread;
+      }
       if (!c) return;
       const why = await gate(nowMs);
       if (why) {
