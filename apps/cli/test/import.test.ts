@@ -248,13 +248,26 @@ describe('kim import dir', { timeout: 180_000 }, () => {
     expect(listAll(home.home)).toEqual(before);
   });
 
-  it('a ledger refusal (no such project) is reported with its reason and removes the report files that run copied', async () => {
+  it('a folder with one file naming a missing project imports no file at all (the batch is all or nothing)', async () => {
+    const home = newHome();
+    const folder = newFolder();
+    writeSample(folder, 'a.json');
+    writeSample(folder, 'b.json', { sourceId: 'L-101', project: 'no-such-project' });
+    const r = await kim(home, ['import', 'dir', folder]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/refused .*b.json: project: no such project here: no-such-project/);
+    expect(r.stderr).toMatch(/nothing was imported: 1 of 2 files/);
+    expect(await taskCount(home)).toBe(0);
+    expect(existsSync(join(home.home, 'reports'))).toBe(false);
+  });
+
+  it('a single file naming a missing project is refused before any report file is copied', async () => {
     const home = newHome();
     const folder = newFolder();
     const file = writeSample(folder, 'p.json', { project: 'no-such-project' });
     const r = await kim(home, ['import', 'task', file]);
     expect(r.code).toBe(1);
-    expect(r.stderr).toMatch(/import refused .*p\.json: no-such-project/);
+    expect(r.stderr).toMatch(/refused .*p.json: project: no such project here: no-such-project/);
     const copied = existsSync(join(home.home, 'reports')) ? listAll(join(home.home, 'reports')).filter((p) => /\.(md|txt)$/.test(p)) : [];
     expect(copied).toEqual([]);
   });

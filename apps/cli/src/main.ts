@@ -409,6 +409,19 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
       async (b) => {
         const results: ImportOutcome[] = [];
         if (!o.json) for (const w of prepared.flatMap((p) => p.warnings)) io.err(`warning ${w.file}: ${w.field}: ${w.message}`);
+        // The only refusal the ledger can give that the file checks cannot see is a project that does not exist here (title, times and
+        // their order are already checked by the schema). Ask for it before anything is written, so a batch is all or nothing.
+        const known = new Set((await b.ledger.projects({})).map((x) => x.id));
+        const missing = prepared.filter((p) => p.task.project !== null && !known.has(p.task.project));
+        if (missing.length > 0) {
+          const problems = missing.map((p) => ({ file: p.file, field: 'project', message: `no such project here: ${p.task.project}` }));
+          emit(io, o.json, { ok: false, dryRun: false, imported: 0, problems }, () => {
+            for (const x of problems) io.err(line(x));
+            io.err(`nothing was imported: ${missing.length} of ${files.length} files name a project that does not exist`);
+          });
+          process.exitCode = 1;
+          return;
+        }
         for (const p of prepared) {
           const r = await importPrepared(b, p, newCommandId);
           results.push(r);
