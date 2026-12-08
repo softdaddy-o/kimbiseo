@@ -58,6 +58,8 @@ export interface RunSpec {
   schema?: Record<string, unknown>;
   /** Start-context budget in tokens (the profile's `startBudget`). Reported, never enforced. */
   startBudget?: number;
+  /** Sizes of the task history the dispatcher put into `prompt` (MG3). The provider ignores it; `sessions.run.context` records it. */
+  taskContext?: { entries: number; artifacts: number; bytes: number; cap: number; truncated: boolean };
 }
 
 export interface CommandSpec {
