@@ -94,6 +94,61 @@ describe('kim take and kim release without a server (in-process host)', { timeou
   });
 });
 
+describe('kim import issue and its hidden alias kim take (roadmap MG2b)', { timeout: 120_000 }, () => {
+  it('import issue does what take does: the same link and the same task; take prints the hint and gives the same result', async () => {
+    const viaIssue = homeWithTracker();
+    const viaTake = homeWithTracker();
+    const a = await kim(viaIssue, ['import', 'issue', 'fake-tracker:EXT-1', '--json']);
+    const b = await kim(viaTake, ['take', 'EXT-1', '--json']);
+    expect(a.code, a.stderr).toBe(0);
+    expect(b.code, b.stderr).toBe(0);
+    expect(b.stderr).toMatch(/hint: "kim take" is now "kim import issue <tracker>:<id>"/);
+    expect(a.stderr).not.toMatch(/hint:/);
+    const da = JSON.parse(a.stdout);
+    const db = JSON.parse(b.stdout);
+    for (const d of [da, db]) expect(d).toMatchObject({ ok: true, tracker: 'fake-tracker', externalId: 'EXT-1', linkId: 'fake-tracker:EXT-1' });
+    // The same request: both commands use the take command id form and name it in `via`.
+    expect(da.commandId).toMatch(/^take:/);
+    const ta = JSON.parse((await kim(viaIssue, ['show', da.taskId, '--json'])).stdout).task;
+    const tb = JSON.parse((await kim(viaTake, ['show', db.taskId, '--json'])).stdout).task;
+    const strip = (t: Record<string, unknown>) => ({ state: t.state, title: t.title, origin: t.origin, ack: t.ack, tier: t.tier, lane: t.lane });
+    expect(strip(ta)).toEqual(strip(tb));
+    expect(strip(ta)).toMatchObject({ state: 'ready', title: 'fix the build', origin: 'tracker:fake-tracker' });
+
+    // A second hand-over of the same issue is refused the same way through both names.
+    const again = await kim(viaIssue, ['import', 'issue', 'fake-tracker:EXT-1']);
+    expect(again.code).toBe(1);
+    expect(again.stderr).toMatch(/import refused: the issue is already linked/);
+    const released = await kim(viaIssue, ['release', 'EXT-1', '--json']);
+    expect(released.code).toBe(0);
+  });
+
+  it('the reference must be <tracker>:<id>; an unknown tracker lists the loaded ones; the id may contain colons', async () => {
+    const home = homeWithTracker([{ id: 'fake-tracker', issues: [{ id: 'EXT-1' }, { id: 'A:B', title: 'colon id' }] }]);
+    for (const bad of ['EXT-1', ':EXT-1', 'fake-tracker:']) {
+      const r = await kim(home, ['import', 'issue', bad]);
+      expect(r.code, bad).toBe(1);
+      expect(r.stderr).toMatch(/is not <tracker>:<id>/);
+    }
+    const unknown = await kim(home, ['import', 'issue', 'other:EXT-1']);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toMatch(/no tracker plugin "other" is loaded \(loaded: fake-tracker\)/);
+    const colon = await kim(home, ['import', 'issue', 'fake-tracker:A:B', '--json']);
+    expect(colon.code, colon.stderr).toBe(0);
+    expect(JSON.parse(colon.stdout)).toMatchObject({ externalId: 'A:B', linkId: 'fake-tracker:A:B' });
+  });
+
+  it('take is hidden from the help; import and its subcommands are listed', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const help = await kim(home, ['--help']);
+    expect(help.stdout).not.toMatch(/^\s+take\b/m);
+    expect(help.stdout).toMatch(/^\s+import\b/m);
+    const sub = await kim(home, ['import', '--help']);
+    for (const c of ['task', 'dir', 'issue']) expect(sub.stdout).toMatch(new RegExp('^\\s+' + c + '\\b', 'm'));
+  });
+});
+
 describe('kim take with a resident server', { timeout: 180_000 }, () => {
   it('a taken issue is run by the server at once (its result waits for the acceptance of the user), and the health report carries tracker.sync_lag', async () => {
     const home = homeWithTracker();

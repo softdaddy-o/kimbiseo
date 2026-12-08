@@ -4,6 +4,8 @@ import { ConfigError, StorageLockedError, sleep } from '@kimbiseo/contracts';
 import type { TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
+import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
+import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
 import { registerOps } from './ext.js';
 import type { Backend, OpenOptions } from './backend.js';
 
@@ -74,11 +76,20 @@ function emit(io: Io, json: boolean | undefined, value: unknown, human: () => vo
   else human();
 }
 
+/** The most thread entries `kim show` reads (the ledger's own query limit). */
+const THREAD_SHOWN = 1000;
+
 async function taskSnapshot(b: Backend, id: string) {
   const task = await b.ledger.get({ id });
   if (!task) return null;
-  const [runs, usage, asks] = await Promise.all([b.sessions.byTask({ taskId: id }), b.tokens.usage({ taskId: id }), b.ledger.asks({ taskId: id, status: 'open' })]);
-  return { task, runs, usage, openAsks: asks };
+  const [runs, usage, asks, thread, artifacts] = await Promise.all([
+    b.sessions.byTask({ taskId: id }),
+    b.tokens.usage({ taskId: id }),
+    b.ledger.asks({ taskId: id, status: 'open' }),
+    b.ledger.thread({ taskId: id, limit: THREAD_SHOWN }),
+    b.ledger.artifactsList({ taskId: id }),
+  ]);
+  return { task, runs, usage, openAsks: asks, thread, artifacts };
 }
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof taskSnapshot>>>;
@@ -99,6 +110,20 @@ function renderTask(s: Snapshot, io: Io): void {
   for (const u of usage) {
     io.out(`  usage run ${u.runId}: input ${u.input}, cached ${u.cachedInput}, output ${u.output}${u.costUsd !== null ? `, cost $${u.costUsd}` : ''} (${u.model})`);
   }
+  if (s.thread.length > 0) {
+    io.out(`  thread (${s.thread.length}${s.thread.length >= THREAD_SHOWN ? `, the first ${THREAD_SHOWN}` : ''}):`);
+    for (const e of s.thread) io.out(`    ${e.at}  ${e.by} [${e.kind}]  ${oneLine(e.text)}`);
+  }
+  if (s.artifacts.length > 0) {
+    io.out(`  artifacts (${s.artifacts.length}):`);
+    for (const a of s.artifacts) io.out(`    ${a.kind}  ${a.path}${a.hash ? `  ${a.hash}` : ''}`);
+  }
+}
+
+/** The first line of a text, cut to a length that fits one screen line. */
+function oneLine(text: string, max = 100): string {
+  const first = text.split(/\r?\n/, 1)[0] ?? '';
+  return first.length > max ? `${first.slice(0, max - 3)}...` : first;
 }
 
 async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise<boolean> {
@@ -284,35 +309,149 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     return { error: loaded.length === 0 ? 'no tracker plugin is loaded; install one with "kim plugin add"' : `several tracker plugins are loaded; choose one with --tracker (${loaded.join(', ')})` };
   }
 
+  /** The one hand-over path of `kim import issue` and its alias `kim take`: the same `tracker.assign` request, the same intent row and link. */
+  async function handOver(io: Io, o: { tracker: string | undefined; externalId: string; json: boolean | undefined; verb: string; refusal: string }): Promise<void> {
+    await withBackend(
+      io,
+      async (b) => {
+        const tracker = await chooseTracker(b, o.tracker);
+        if ('error' in tracker) {
+          emit(io, o.json, { ok: false, reason: tracker.error }, () => io.err(`error: ${tracker.error}`));
+          process.exitCode = 1;
+          return;
+        }
+        // The command is the user's entry (there is no chat before M6), so `via` names it.
+        const commandId = newCommandId('take');
+        const r = await b.tracker.assign({ commandId, tracker: tracker.id, externalId: o.externalId, via: `cli:${commandId}` });
+        emit(io, o.json, { ...r, tracker: tracker.id, externalId: o.externalId, commandId }, () => {
+          if (r.ok) io.out(`${o.verb} ${o.externalId} from ${tracker.id} as task ${r.taskId}`);
+          else io.err(`${o.refusal}: ${r.reason}`);
+        });
+        if (!r.ok) process.exitCode = 1;
+        else if (b.mode === 'local' && !o.json) io.err('note: no server is running, so the task waits; "kim run" works on it');
+      },
+      { quiet: true, json: o.json ?? false },
+    );
+  }
+
+  /** `<tracker>:<id>`: the tracker is everything before the first colon, the issue id everything after it. */
+  function parseIssueRef(ref: string): { tracker: string; externalId: string } | null {
+    const i = ref.indexOf(':');
+    if (i <= 0 || i === ref.length - 1) return null;
+    return { tracker: ref.slice(0, i), externalId: ref.slice(i + 1) };
+  }
+
+  const importCmd = program.command('import').description('import tasks with their history, or hand over an outside issue');
+
+  importCmd
+    .command('issue')
+    .argument('<ref>', 'the issue as <tracker>:<id>')
+    .description('hand an external issue over to KimBiseo: link it and create a task that runs here (replaces "kim take")')
+    .option('--json', 'print one JSON document')
+    .action(async (ref: string, o: { json?: boolean }) => {
+      const parsed = parseIssueRef(ref);
+      if (!parsed) {
+        emit(io, o.json, { ok: false, reason: 'bad-reference' }, () => io.err(`error: "${ref}" is not <tracker>:<id>, for example fake-tracker:EXT-1`));
+        process.exitCode = 1;
+        return;
+      }
+      await handOver(io, { tracker: parsed.tracker, externalId: parsed.externalId, json: o.json, verb: 'imported', refusal: 'import refused' });
+    });
+
+  // The old name stays as a hidden alias; the hint goes to stderr so --json output is unchanged.
   program
-    .command('take')
+    .command('take', { hidden: true })
     .argument('<externalId>', 'the issue in the external tracker')
-    .description('hand an external issue over to KimBiseo: link it and create a task that runs here')
+    .description('alias of "kim import issue"')
     .option('--tracker <id>', 'the tracker plugin (needed only when several are loaded)')
     .option('--json', 'print one JSON document')
     .action(async (externalId: string, o: { tracker?: string; json?: boolean }) => {
-      await withBackend(
-        io,
-        async (b) => {
-          const tracker = await chooseTracker(b, o.tracker);
-          if ('error' in tracker) {
-            emit(io, o.json, { ok: false, reason: tracker.error }, () => io.err(`error: ${tracker.error}`));
-            process.exitCode = 1;
-            return;
-          }
-          // The command is the user's entry (there is no chat before M6), so `via` names it.
-          const commandId = newCommandId('take');
-          const r = await b.tracker.assign({ commandId, tracker: tracker.id, externalId, via: `cli:${commandId}` });
-          emit(io, o.json, { ...r, tracker: tracker.id, externalId, commandId }, () => {
-            if (r.ok) io.out(`took ${externalId} from ${tracker.id} as task ${r.taskId}`);
-            else io.err(`take refused: ${r.reason}`);
-          });
-          if (!r.ok) process.exitCode = 1;
-          else if (b.mode === 'local' && !o.json) io.err('note: no server is running, so the task waits; "kim run" works on it');
-        },
-        { quiet: true, json: o.json ?? false },
-      );
+      io.err('hint: "kim take" is now "kim import issue <tracker>:<id>"');
+      await handOver(io, { tracker: o.tracker, externalId, json: o.json, verb: 'took', refusal: 'take refused' });
     });
+
+  // A task file or a folder of them. Everything is checked before anything is written; --dry-run stops after the checks.
+  const runImport = async (files: string[], o: { dryRun?: boolean; json?: boolean }): Promise<void> => {
+    const prepared: PreparedFile[] = [];
+    const problems: FileProblem[] = [];
+    for (const f of files) {
+      const r = prepareFile(f);
+      if (r.ok) prepared.push(r.value);
+      else problems.push(...r.problems);
+    }
+    const refused = new Set(problems.map((p) => p.file)).size;
+    const line = (p: FileProblem): string => `refused ${p.file}${p.field ? `: ${p.field}` : ''}: ${p.message}`;
+    if (o.dryRun) {
+      const ok = prepared.map(dryRunFile);
+      const unmapped = problems.filter(isUnmapped);
+      const totals = { files: files.length, valid: ok.length, refused, thread: ok.reduce((n, x) => n + x.thread, 0), reports: ok.reduce((n, x) => n + x.reports, 0), bytes: ok.reduce((n, x) => n + x.bytes, 0) };
+      const warnings = prepared.flatMap((p) => p.warnings);
+      emit(io, o.json, { ok: problems.length === 0, dryRun: true, totals, files: ok, problems, unmapped, warnings }, () => {
+        for (const w of warnings) io.err(`warning ${w.file}: ${w.field}: ${w.message}`);
+        for (const x of ok) io.out(`would import ${x.file}: ${x.source}:${x.sourceId} state ${x.state}, ${x.thread} thread entries, ${x.reports} report files (${x.bytes} bytes)`);
+        for (const p of problems) io.err(line(p));
+        if (unmapped.length > 0) io.out(`unmapped fields (not imported; the file is refused): ${unmapped.map((p) => `${p.file}${p.field ? `: ${p.field}` : ''}`).join(', ')}`);
+        io.out(`dry run: ${totals.valid} of ${totals.files} files would import, ${totals.thread} thread entries, ${totals.reports} report files; nothing was written`);
+      });
+      if (problems.length > 0) process.exitCode = 1;
+      return;
+    }
+    if (problems.length > 0) {
+      emit(io, o.json, { ok: false, dryRun: false, imported: 0, problems }, () => {
+        for (const p of problems) io.err(line(p));
+        io.err(`nothing was imported: ${refused} of ${files.length} files have problems`);
+      });
+      process.exitCode = 1;
+      return;
+    }
+    await withBackend(
+      io,
+      async (b) => {
+        const results: ImportOutcome[] = [];
+        if (!o.json) for (const w of prepared.flatMap((p) => p.warnings)) io.err(`warning ${w.file}: ${w.field}: ${w.message}`);
+        for (const p of prepared) {
+          const r = await importPrepared(b, p, newCommandId);
+          results.push(r);
+          if (!r.ok) break;
+        }
+        const failed = results.some((r) => !r.ok);
+        emit(io, o.json, { ok: !failed, dryRun: false, imported: results.filter((r) => r.ok).length, results, warnings: prepared.flatMap((p) => p.warnings) }, () => {
+          for (const r of results) {
+            if (r.ok) io.out(`imported ${r.file}: task ${r.taskId} ${r.created ? 'created' : 'known'}, state ${r.state}${r.stateApplied ? ' (moved)' : ''}, +${r.threadAdded} thread entries, +${r.artifactsAdded} artifacts`);
+            else io.err(`import refused ${r.file}: ${r.reason}`);
+          }
+          if (failed) io.err('the import stopped at the first refusal; running it again is safe (a task already imported only gets what is new)');
+        });
+        if (failed) process.exitCode = 1;
+      },
+      { quiet: true, json: o.json ?? false },
+    );
+  };
+
+  importCmd
+    .command('task')
+    .argument('<file>', 'a portable task file (JSON)')
+    .description('import one task file with its thread and report files')
+    .option('--dry-run', 'check the file and print counts and unmapped fields; write nothing')
+    .option('--json', 'print one JSON document')
+    .action(async (file: string, o: { dryRun?: boolean; json?: boolean }) => runImport([file], o));
+
+  importCmd
+    .command('dir')
+    .argument('<folder>', 'a folder with portable task files (*.json, not searched recursively)')
+    .description('import every task file of a folder')
+    .option('--dry-run', 'check the files and print counts and unmapped fields; write nothing')
+    .option('--json', 'print one JSON document')
+    .action(async (folder: string, o: { dryRun?: boolean; json?: boolean }) => {
+      const l = listTaskFiles(folder);
+      if ('error' in l) {
+        emit(io, o.json, { ok: false, reason: l.error }, () => io.err(`error: ${l.error}`));
+        process.exitCode = 1;
+        return;
+      }
+      await runImport(l.files, o);
+    });
+
 
   program
     .command('release')
