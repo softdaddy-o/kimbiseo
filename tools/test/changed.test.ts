@@ -69,10 +69,12 @@ describe('test selection for a change', () => {
   });
 
   it('a global file selects every test', () => {
+    const ws = readWorkspace(root);
+    const total = Object.values(ws).flatMap((p) => p.tests).length;
     for (const f of ['package.json', 'package-lock.json', 'tsconfig.base.json', 'vitest.unit.config.ts', 'integration.json', 'tools/vitest/no-process.ts']) {
-      const sel = pick(root, [f]);
+      const sel = selectTests({ packages: ws, changed: [f] });
       expect(sel.all, f).toBe(true);
-      expect(sel.files.length, f).toBe(Object.values(readWorkspace(root)).flatMap((p) => p.tests).length);
+      expect(sel.files.length, f).toBe(total);
     }
   });
 
