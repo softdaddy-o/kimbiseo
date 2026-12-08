@@ -155,6 +155,7 @@ export const GrantSnapshotEntry = z
     holder: z.string().min(1),
     taskId: z.string().nullable().default(null),
     priority: z.number().int().default(0),
+    /** ISO UTC with a trailing `Z` (an offset such as +09:00 is refused as invalid-time); the adapter writes every time this way. */
     requestedAt: z.string(),
     grantedAt: z.string().nullable().default(null),
     /** When the holder first showed use; absent: the grant time counts (the old system already accepted it). */
