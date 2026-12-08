@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nullLogger, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
+import { nullLogger, pidExists, processState, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { Handlers, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
 import { client, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
@@ -14,8 +14,38 @@ type Assignment = ReturnType<typeof assignment>;
 const dirs: string[] = [];
 const storages: Storage[] = [];
 const runners: Runner[] = [];
+const sessionClients: Array<{ active(req: object): Promise<RunView[]>; byTask(req: { taskId: string }): Promise<RunView[]> }> = [];
+const taskIds = new Set<string>();
 afterEach(async () => {
   for (const r of runners.splice(0)) await r.stop();
+  // No process of any run the test made may outlive it: a child that is still alive holds its folder (the EBUSY of the folder removal below on Windows).
+  // Every run of every task the test assigned is looked at, not only the active ones: the wrapper pid and the provider child pid, each checked against
+  // the start time that was recorded (a live pid born at another time is a different process that reuses the number). A run that is finishing is waited for.
+  const runs = new Map<string, RunView>();
+  const collect = async () => {
+    for (const c of sessionClients) {
+      for (const v of await c.active({})) runs.set(v.id, v);
+      for (const t of taskIds) for (const v of await c.byTask({ taskId: t })) runs.set(v.id, v);
+    }
+  };
+  await collect();
+  const stillAlive = async (): Promise<string[]> => {
+    const out: string[] = [];
+    for (const v of runs.values()) {
+      if (v.pid !== null && (await processState(v.pid, v.bornAt === null ? null : Date.parse(v.bornAt))) !== 'dead' && pidExists(v.pid)) out.push(`run ${v.id} wrapper pid ${v.pid}`);
+      if (v.childPid !== null && (await processState(v.childPid, v.childBornAt === null ? null : Date.parse(v.childBornAt))) !== 'dead' && pidExists(v.childPid)) out.push(`run ${v.id} child pid ${v.childPid}`);
+    }
+    return out;
+  };
+  const deadline = Date.now() + 30_000;
+  let alive = await stillAlive();
+  while (alive.length > 0 && Date.now() < deadline) {
+    await sleep(100);
+    alive = await stillAlive();
+  }
+  sessionClients.splice(0);
+  taskIds.clear();
+  expect(alive, 'processes of runs that are still alive after the test and the runner stop').toEqual([]);
   for (const s of storages.splice(0)) await s.close();
   // A run that was stopped may still hold its folder for a moment (Windows); wait for it instead of a fixed short retry.
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
@@ -24,6 +54,7 @@ afterEach(async () => {
 let n = 0;
 function assignment(dir: string, prompt: string, timeoutSec = 30) {
   n++;
+  taskIds.add(`task${n}`);
   return {
     runKey: `task${n}:1:0`,
     taskId: `task${n}`,
@@ -117,6 +148,7 @@ async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?:
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   const sessions = client(sessionsContract, t);
+  sessionClients.push(sessions);
   const server = fakeServer();
   const make = () => {
     const r = createRunner({ runnerId: 'runner-a', machineId: 'pc-render', link: server.link, sessions, logger: nullLogger, ...opts });
@@ -132,6 +164,13 @@ async function until(pred: () => boolean | Promise<boolean>, what: string, ms = 
     if (Date.now() > end) throw new Error(`timed out: ${what}`);
     await sleep(60);
   }
+}
+
+/** Ends the runs a runner tracks, on the machine, when the test says so. A run is made long (sleep=20000) so that how slowly the start is answered under load never decides the outcome. */
+async function endTracked(runner: Runner, sessions: { cancel(req: { commandId: string; runId: string; reason: string }): Promise<unknown> }): Promise<string[]> {
+  const ids = runner.tracking();
+  for (const runId of ids) await sessions.cancel({ commandId: `test-end:${runId}`, runId, reason: 'the test ends the run' });
+  return ids;
 }
 
 describe('remote runner', () => {
@@ -156,44 +195,48 @@ describe('remote runner', () => {
   it('decides liveness locally: a run with a fresh heartbeat file is alive, one with an old file is unknown, never dead', async () => {
     const fresh = await setup({ staleSec: 3600 });
     const r1 = fresh.make();
-    fresh.server.state.queue.push(assignment(fresh.dir, '[sleep=5000] hi'));
+    fresh.server.state.queue.push(assignment(fresh.dir, '[sleep=20000] hi'));
     await until(async () => {
       await r1.step();
       return fresh.server.state.heartbeats.length > 0;
     }, 'heartbeat of a fresh run');
     expect(fresh.server.state.heartbeats[0]?.liveness).toBe('alive');
+    await endTracked(r1, fresh.sessions);
     await until(async () => (await r1.step(), fresh.server.state.results.length > 0), 'result');
 
     const stale = await setup({ staleSec: 0 });
     const r2 = stale.make();
-    stale.server.state.queue.push(assignment(stale.dir, '[sleep=5000] hi'));
+    stale.server.state.queue.push(assignment(stale.dir, '[sleep=20000] hi'));
     await until(async () => {
       await r2.step();
       return stale.server.state.heartbeats.length > 0;
     }, 'heartbeat of a stale run');
     expect(stale.server.state.heartbeats.every((h) => h.liveness === 'unknown')).toBe(true);
+    await endTracked(r2, stale.sessions);
     await until(async () => (await r2.step(), stale.server.state.results.length > 0), 'result');
   });
 
   it('keeps local runs going when the link is down and delivers the result once it is back', async () => {
     const { dir, server, make, sessions } = await setup();
     const runner = make();
-    server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
-    await runner.step(); // claim + start while the link is up
+    server.state.queue.push(assignment(dir, '[sleep=20000] hi'));
+    await runner.step(); // claim + start while the link is up; the run lives for 20 s, so it is still there however long the start took
     const [runId] = runner.tracking();
+    expect(runId).toBeDefined();
     expect(server.state.results).toHaveLength(0);
     server.state.down = true;
     let report = await runner.step();
     expect(report.linked).toBe(false);
     // The run ends while nobody can be told.
-    await until(async () => (await sessions.refresh({ runId: runId! })).run?.status === 'ended', 'local run ended');
+    await endTracked(runner, sessions);
+    await until(async () => (await sessions.refresh({ runId: runId! })).run?.status === 'cancelled', 'local run ended');
     for (let i = 0; i < 3; i++) report = await runner.step();
     expect(report.linked).toBe(false);
     expect(server.state.results).toHaveLength(0);
     expect(runner.tracking()).toHaveLength(1);
     server.state.down = false;
     await until(async () => (await runner.step(), server.state.results.length > 0), 'result after link is back');
-    expect(server.state.results[0]).toMatchObject({ status: 'ended', outcome: 'result' });
+    expect(server.state.results[0]).toMatchObject({ id: runId, status: 'cancelled' });
     expect(runner.tracking()).toEqual([]);
   });
 
@@ -209,28 +252,32 @@ describe('remote runner', () => {
   });
 
   it('asks for no more than it has room for', async () => {
-    const { dir, server, make } = await setup({ maxConcurrent: 1 });
+    const { dir, server, make, sessions } = await setup({ maxConcurrent: 1 });
     const runner = make();
-    server.state.queue.push(assignment(dir, '[sleep=6000] one'), assignment(dir, 'two'));
+    server.state.queue.push(assignment(dir, '[sleep=20000] one'), assignment(dir, 'two'));
     await runner.step();
     expect(server.state.claims[0]).toBe(1);
     await runner.step();
     expect(server.state.claims[1]).toBe(0);
     expect(server.state.queue).toHaveLength(1);
+    await endTracked(runner, sessions);
     await until(async () => (await runner.step(), server.state.results.length > 0), 'first result');
     await until(async () => (await runner.step(), server.state.results.length > 1), 'second result');
     expect(server.state.queue).toHaveLength(0);
   });
 
   it('a restarted runner takes back the runs the machine already has and reports their results', async () => {
-    const { dir, server, make } = await setup();
+    const { dir, server, make, sessions } = await setup();
     const first = make();
-    server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
+    server.state.queue.push(assignment(dir, '[sleep=20000] hi'));
     await first.step();
     expect(first.tracking()).toHaveLength(1);
     await first.stop();
     const second = make(); // no memory of the first one
     expect(second.tracking()).toEqual([]);
+    await second.step();
+    expect(second.tracking()).toHaveLength(1); // adopted: the run is still on the machine
+    await endTracked(second, sessions);
     await until(async () => (await second.step(), server.state.results.length > 0), 'result from the adopted run');
     expect(server.state.results).toHaveLength(1);
   });
@@ -251,12 +298,14 @@ describe('remote runner', () => {
     dirs.push(join(stateFile, '..'));
     const { dir, server, make, sessions } = await setup({ stateFile });
     const first = make();
-    server.state.queue.push(assignment(dir, '[sleep=2500] hi'));
+    server.state.queue.push(assignment(dir, '[sleep=20000] hi'));
     await first.step();
     const [runId] = first.tracking();
+    expect(runId).toBeDefined();
     server.state.down = true;
     await first.step();
-    await until(async () => (await sessions.refresh({ runId: runId! })).run?.status === 'ended', 'local run ended');
+    await endTracked(first, sessions);
+    await until(async () => (await sessions.refresh({ runId: runId! })).run?.status === 'cancelled', 'local run ended');
     await first.step(); // result report fails
     expect(server.state.results).toHaveLength(0);
     await first.stop();
@@ -264,7 +313,7 @@ describe('remote runner', () => {
     expect((await sessions.active({})).length).toBe(0);
     server.state.down = false;
     await until(async () => (await second.step(), server.state.results.length > 0), 'result after restart');
-    expect(server.state.results[0]).toMatchObject({ id: runId, status: 'ended' });
+    expect(server.state.results[0]).toMatchObject({ id: runId, status: 'cancelled' });
     expect(second.tracking()).toEqual([]);
     expect(JSON.parse(readFileSync(stateFile, 'utf8'))).toEqual({ formatVersion: 1, runs: [] });
   });
