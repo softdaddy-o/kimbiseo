@@ -22,10 +22,16 @@ describe('the unit level guard', () => {
 
   it('records a refusal that the caller swallowed', async () => {
     const cp = await import('node:child_process');
+    // Installed here, as in the first test: the default configuration (what CI runs) has no guard, only the unit configuration does.
+    const undo = installGuard();
     try {
-      cp.execFileSync(process.execPath, ['-v']);
-    } catch {
-      // swallowed on purpose, like the conformance run for git
+      try {
+        cp.execFileSync(process.execPath, ['-v']);
+      } catch {
+        // swallowed on purpose, like the conformance run for git
+      }
+    } finally {
+      undo();
     }
     expect(takeRefusals()).toEqual(['child_process.execFileSync']);
   });
