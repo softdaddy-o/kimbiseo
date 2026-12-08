@@ -24,7 +24,7 @@ describe('one line in resources.d', () => {
     mkdirSync(join(home, 'config', 'resources.d'), { recursive: true });
     const token = `kb-e2e-${process.pid}-${Date.now()}`;
     // This is the whole registration of the new resource: one line, no code.
-    writeFileSync(join(home, 'config', 'resources.d', 'editor-main.json'), JSON.stringify({ schemaVersion: 1, id: 'editor-main', plugin: 'process', match: { commandLine: token }, capacity: 1, userProtected: true }));
+    writeFileSync(join(home, 'config', 'resources.d', 'editor-main.json'), JSON.stringify({ schemaVersion: 1, id: 'editor-main', plugin: 'process', match: { commandLine: token }, capacity: 1, readCapacity: 1, startWithinMin: null, userProtected: true }));
 
     const cfg = loadConfig({ home });
     expect(cfg.resources.map((r) => r.id)).toEqual(['editor-main']);

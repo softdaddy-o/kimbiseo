@@ -15,6 +15,8 @@ export function probeDef(kind: string): ResourceDef {
     enabled: true,
     match: { name: 'kimbiseo-conformance-probe-does-not-exist' },
     capacity: 1,
+    readCapacity: 1,
+    startWithinMin: null,
     userProtected: false,
     exclusiveWith: [],
     gatedBy: [],

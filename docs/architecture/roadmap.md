@@ -213,15 +213,20 @@ RG1. Grant migration (before MG5): units RG1a to RG1e
 - Goal: the machine and editor leases that the legacy system grants today are granted by the resource manager, so the legacy system can be stopped. User direction: they are neither kept on the legacy system nor handled by hand.
 - On the path because: the legacy system cannot be stopped while it is the only grantor of these resources. The `resources` module (`request`, `release`, `heartbeat`, `sweep`, directives and the grant decision with queue order in `grant.ts`) and the `resource-process` plugin already exist; RG1 extends them and fills the real gaps. Five review units, one boundary each; RG1a merges first and RG1e last.
 
-RG1a. Grant decisions in the core documents
-- Goal: the design questions that grants depend on are decided and written before any code.
-- Deliverables: docs only, taken from the RS work: RS1 (request life cycle and queue), RS2 (admission and capacity: concurrent access, several instances of one application), RS3 Q12 (preemption: allowed or not, and if allowed the transition rows), RS4 (holders, reclaim and release); the schema and transition-table changes they need; the mapping of the legacy orchestrator messages: REQ to request, GRANT to grant, DONE to release, HOLD to the hold rule of RS4, YIELD to the Q12 decision (a release request when preemption is allowed, otherwise a refusal with a reason).
-- Success definition: review finds no contradiction with core 4.6 and core-schema 5.5; every legacy message has exactly one mapped meaning; each decided question has a test case written as a table of input and expected result for RG1b.
+RG1a. Grant design in the core documents
+- Goal: a new design of grants, built from the resource specification and the problem types reported against the existing grant system, is written before any code.
+- Deliverables: docs only: the invariants (one owner of state, capacity as a required resource property, separate read and write modes, no decision reads plain text), the typed request and lease properties, the closed set of hold reasons, the rules with case tables (entry, queue, access, admission, unknown inputs, approvals, first use, amend, holders, reclaim, release, notices, waiters), the changes to the lease table, a map from each reported problem type to the rule that prevents it, and, as import notes only, the mapping of the existing system's messages and keys.
+- Success definition: review finds no contradiction with core 4.6 and core-schema 5.5; no rule rests on the old behavior; every problem type of the map has a rule; each rule has a case table for RG1b.
 
-RG1b. Resources extension
-- Goal: the existing resources module follows the RG1a decisions.
-- Deliverables: in `resources` only: the changes to the request queue, admission limits (one at a time, instance limit) and holder and release rules that RG1a decided, with their transitions and traces.
-- Success definition: with fake plugins, a request is granted when free and queued in order when held; a one-at-a-time resource makes a second request wait; an instance-limited resource grants up to its limit; a lease is released on `release` or on holder death; the RG1a case tables pass.
+RG1b-1. Resources decisions as pure functions
+- Goal: the RG1a decisions exist as tested pure functions in the existing resources module.
+- Deliverables: in `resources` and the resource contract: access, admission, hold-class, unknown-input, reclaim, release and request-repeat decisions as pure functions; the new lease transition rows and end reasons; the required resource properties `capacity`, `readCapacity` and `startWithinMin`; the RG1a case tables as tests, and a test that the decision files match no text.
+- Success definition: every pure-decision row of the RG1a case tables passes; the lease table lists the new rows exactly.
+
+RG1b-2. Resources handlers
+- Goal: the module acts on the RG1b-1 decisions.
+- Deliverables: in `resources` only: handlers for amend, requeue, supersede, extend, reclaim, deny and the release notices, with traces; the queue, admission limits and holder rules wired to the decision functions, which replace the old grant function (hold reasons become codes with typed detail, the stored `endReason` values and the start limit follow the resource's properties); the text-matching scan then covers `grant.ts` too, and a module test sends the same request with different `note` values and requires identical results.
+- Success definition: with fake plugins, a request is granted when free and queued in order when held; a one-at-a-time resource makes a second request wait; an instance-limited resource grants up to its limit; a lease is released on `release` or on holder death; the remaining RG1a case rows pass.
 
 RG1c. Machine and editor-application plugins
 - Goal: the two resource kinds the legacy system grants exist as plugins.
@@ -245,7 +250,7 @@ MG5. Cutover (after U1b, CH2b-2, SP1b, SP1c, SP1d, CH3, RG1e)
 - Success definition: on a copy, the delta import after the freeze adds exactly the entries created after the first import and `verify` reports zero differences; a write to the frozen source is refused; the entrance gate above passes in a walk with a scripted plugin and once with the real provider; the grant gate passes on the copy (the RG1e import, then one request granted and released by the resource manager); every step of the checklist is recorded.
 - Decided, to be carried out by the checklist (no open question remains): (1) Decided: the legacy system's machine and editor lease grants stop at cutover and move to the resource manager; the M7 minimum and the RS decisions that grants need are a cutover prerequisite (units RG1a to RG1e, a gate of MG5); they are not kept on the legacy system and not handled by hand. (2) Decided: there is no per-session message box in KimBiseo and none is kept on the legacy system; what it carried (push to resident sessions, read and acknowledge with evidence) is replaced by thread entries, questions, waits and the run context of MG3. The checklist step is to list the legacy message-box users and point each to that replacement.
 
-After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and twenty-one more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, SP1, SP1b, SP1c, SP1d, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5) for the full cutover: twenty-five in all. They run in four lanes that do not depend on each other until MG5 (the one exception is SP1c, which needs MG1): migration (MG1 to MG4), observation (D0a, U1a, U1b), chat (CH1a to CH3, with SP1 and SP1b after CH2b-1 and CH2b-2, SP1c after MG1 and SP1d after SP1 and SP1b) and resource grants (RG1a to RG1e). U1c (sessions and server events) is not needed for the cutover and comes after it.
+After MG5 the legacy ledger is stopped. The path needs four review units (MG1, MG2a, MG2b, MG3) before the first migrated task runs, and twenty-two more (MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, SP1, SP1b, SP1c, SP1d, CH3a, CH3, RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e, MG5) for the full cutover: twenty-six in all. They run in four lanes that do not depend on each other until MG5 (the one exception is SP1c, which needs MG1): migration (MG1 to MG4), observation (D0a, U1a, U1b), chat (CH1a to CH3, with SP1 and SP1b after CH2b-1 and CH2b-2, SP1c after MG1 and SP1d after SP1 and SP1b) and resource grants (RG1a to RG1e). U1c (sessions and server events) is not needed for the cutover and comes after it.
 
 U1c. Session and server events (after cutover)
 - Goal: run idleness and server load are recorded.
@@ -276,7 +281,7 @@ Which units stay on the path and which move:
 
 | Unit | Position | Why |
 |---|---|---|
-| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, SP1, SP1b, SP1c, SP1d, CH3a, CH3, RG1a, RG1b, RG1c, RG1d, RG1e, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
+| MG1, MG2a, MG2b, MG3, MG4, D0a, U1a, U1b, CH1a, CH1b, CH2a, CH2b-1, CH2b-2, SP1, SP1b, SP1c, SP1d, CH3a, CH3, RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e, MG5 | on the path | each is needed to import with history, run, verify, observe, talk to KimBiseo in natural language, or switch |
 | U1c (sessions and server events) | moves after cutover | the cutover is observed from the dispatcher events |
 | CW1 (`kim wait`), TS1 (schema tests) | moves after cutover | follow-ups; scripts can poll `kim show --json` meanwhile |
 | U1d (trace input check signal) | moves after cutover | a run-time check of what U1a defined; the record path stays fail-open |

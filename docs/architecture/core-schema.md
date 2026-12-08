@@ -305,17 +305,18 @@ A `micro` task asks zero questions. A `light` task asks zero questions: if the m
 | From | Event | Condition | To |
 |---|---|---|---|
 | (none) | `request` | — | `requested` |
-| `requested` | grant | capacity available, `exclusiveWith` empty, first in order (priority + waiting-time correction) | `granted` (`startBy = now + 2 minutes`, `expiresAt = now + ttl`) |
-| `granted` | not started | no first heartbeat (`heartbeatAt`) of the holder by `startBy`. `resources` does not know run states | `revoked` (`endReason=not-started`), next candidate |
+| `requested` | grant | capacity of the mode available (`capacity` for write, `readCapacity` for read; both required properties of the resource), no incompatible overlapping lease, `exclusiveWith` empty, first in order among the requests that are not `non-reserving` on the resource (priority only, no waiting-time correction), admission and observation rules of grant-decisions.md R2 to R7 | `granted` (`startBy = grantedAt + startWithinMin` of the resource, none when `null`; `expiresAt = now + ttl` only for a run-bound lease with a ttl) |
+| `granted` | not started | `startBy` is set and there is no first heartbeat (`heartbeatAt`) of the holder by `startBy`. `resources` does not know run states | `revoked` (`endReason=not-started`), next candidate |
 | `granted` | heartbeat | the holding run is alive | `granted` (`expiresAt` extended) |
-| `granted` | expiry | `now > expiresAt` | `expired` + a reclaim event. The process that a run (`runs`) started is killed by pid by `sessions`. A resource process outside a run (an editor and so on) gets a release directive (4.6). A user-protected resource is not terminated |
-| `granted` | return | the holding run ended | `released` |
+| `granted` | expiry | `expiresAt` is set and `now > expiresAt` (a lease with an `eta` has none; it is only reclaimed, grant-decisions.md R11) | `expired` + a reclaim event. The process that a run (`runs`) started is killed by pid by `sessions`. A resource process outside a run (an editor and so on) gets a release directive (4.6). a user-protected resource is not terminated. `resources` itself kills no process |
+| `granted` | return | the holding run of a run-bound lease ended (a session grant ends with `release`, grant-decisions.md R12) | `released` |
 | `requested` | withdraw | the requester gives up a lease that was never granted (saga compensation, S1 failure after the lease step) | `released` (`endReason=withdrawn`) |
 
 - In the sort-key computation, a value whose lookup failed has the lowest priority (it does not block the head of the queue).
 - Lease authority per machine: a resource that has a `machine` can be leased only while this server holds the authority of that machine (`claimAuthority`: one row per machine, so only one authority can exist). A request for such a resource is refused with `no-authority` or `authority-elsewhere`. Moving a machine to KimBiseo is claiming its authority.
 - Observation and grant: a lease is granted only when `observe` says `available` (and every resource named in `gatedBy` says so). The resources that others name in `gatedBy` read the user's presence. If that reading fails, or a `gatedBy` names a resource that is not registered or is switched off, the lease is not granted (`blockedReason=presence-unknown`, fail-closed, a `resources.observe.failed` trace is written; the config loader also warns about the unknown name), because a lease on a PC the user is using breaks the rule that `available=false` means no lease. A failed observation of any other resource does not stop the grant (fail-open).
 - Every process that holds a resource is recorded in `runs` with pid and bornAt. Ownership is decided by looking up this record, and no text is parsed.
+- Grant design (unit RG1a, [grant-decisions.md](grant-decisions.md)): the rows `amend`, `requeue`, `supersede`, `extend`, `hold` and `yield` notices, `reclaim`, `release` with a leftover record and `deny`, the three modes `read`, `write` and `exclusive`, the required resource properties `capacity`, `readCapacity` and `startWithinMin`, and the closed set of hold reasons are specified there and land in the contract in units RG1b-1 (decision functions, table rows, contract values) and RG1b-2 (handlers).
 
 ### 5.6 Dispatcher round (`tick`)
 

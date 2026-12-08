@@ -33,11 +33,11 @@ const problemsOf = (fn: () => unknown) => {
 
 describe('configuration files', () => {
   it('warns about a gatedBy that names no registered resource', () => {
-    const c = loadConfig({ home: home({ 'resources.d/e.json': { schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'x' }, gatedBy: ['presence-x'] } }) });
+    const c = loadConfig({ home: home({ 'resources.d/e.json': { schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'x' }, capacity: 1, readCapacity: 1, startWithinMin: null, gatedBy: ['presence-x'] } }) });
     expect(c.warnings).toHaveLength(1);
     expect(c.warnings[0]).toMatchObject({ field: 'editor.gatedBy' });
     expect(c.warnings[0]!.reason).toContain('presence-x');
-    const ok = loadConfig({ home: home({ 'resources.d/e.json': { schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'x' }, gatedBy: ['p'] }, 'resources.d/p.json': { schemaVersion: 1, id: 'p', plugin: 'presence' } }) });
+    const ok = loadConfig({ home: home({ 'resources.d/e.json': { schemaVersion: 1, id: 'editor', plugin: 'process', match: { name: 'x' }, capacity: 1, readCapacity: 1, startWithinMin: null, gatedBy: ['p'] }, 'resources.d/p.json': { schemaVersion: 1, id: 'p', plugin: 'presence', capacity: 1, readCapacity: 1, startWithinMin: null } }) });
     expect(ok.warnings).toEqual([]);
   });
 
@@ -54,13 +54,13 @@ describe('configuration files', () => {
       home: home({
         'kimbiseo.json': { retry: { baseSec: 1, capSec: 2, maxAttempts: 5 }, backup: { target: 'backups/off-site' }, server: { address: 'http://127.0.0.1:7420', bind: '127.0.0.1' } },
         'profiles/review.json': { model: 'm', timeoutSec: 60, prefer: ['p'] },
-        'resources.d/editor.json': { id: 'editor', plugin: 'process', options: { name: 'editor.exe' } },
+        'resources.d/editor.json': { id: 'editor', plugin: 'process', capacity: 1, readCapacity: 1, startWithinMin: null, options: { name: 'editor.exe' } },
       }),
     });
     expect(c.config.retry.maxAttempts).toBe(5);
     expect(c.config.backup?.target).toBe('backups/off-site');
     expect(Object.keys(c.profiles).sort()).toEqual(['judgment', 'review', 'worker-large', 'worker-small']);
-    expect(c.resources).toEqual([{ id: 'editor', plugin: 'process', enabled: true, capacity: 1, userProtected: false, exclusiveWith: [], gatedBy: [], options: { name: 'editor.exe' } }]);
+    expect(c.resources).toEqual([{ id: 'editor', plugin: 'process', enabled: true, capacity: 1, readCapacity: 1, startWithinMin: null, userProtected: false, exclusiveWith: [], gatedBy: [], options: { name: 'editor.exe' } }]);
   });
 
   it('reports a file that is not JSON with its path and the position', () => {
@@ -76,8 +76,8 @@ describe('configuration files', () => {
     const h = home({
       'kimbiseo.json': { retry: { baseSec: 'soon' }, pollIntervalMs: 1, typo: true },
       'profiles/bad.json': { model: 'm', timeoutSec: 60 },
-      'resources.d/a.json': { id: 'same', plugin: 'p' },
-      'resources.d/b.json': { id: 'same', plugin: 'p' },
+      'resources.d/a.json': { id: 'same', plugin: 'p', capacity: 1, readCapacity: 1, startWithinMin: null },
+      'resources.d/b.json': { id: 'same', plugin: 'p', capacity: 1, readCapacity: 1, startWithinMin: null },
       'plugins.json': { plugins: [{ id: 'x', path: './a' }, { id: 'x', path: './b' }] },
     });
     const problems = problemsOf(() => loadConfig({ home: h }));
@@ -94,7 +94,7 @@ describe('configuration files', () => {
   it('refuses a secret written into a file and accepts a reference to the environment', () => {
     const h = home({
       'plugins.json': { plugins: [{ id: 'x', path: './a', options: { apiToken: 'abc123', nested: { password: 'p' }, fine: { token: { env: 'MY_TOKEN' } } } }] },
-      'resources.d/r.json': { id: 'r', plugin: 'p', options: { secret: 'shh', estimateTokens: 5 } },
+      'resources.d/r.json': { id: 'r', plugin: 'p', capacity: 1, readCapacity: 1, startWithinMin: null, options: { secret: 'shh', estimateTokens: 5 } },
     });
     const problems = problemsOf(() => loadConfig({ home: h }));
     expect(problems.map((p) => p.field).sort()).toEqual(['options.secret', 'plugins.0.options.apiToken', 'plugins.0.options.nested.password']);

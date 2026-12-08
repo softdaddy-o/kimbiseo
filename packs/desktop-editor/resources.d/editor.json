@@ -6,6 +6,8 @@
   "machine": "${values.machine}",
   "match": { "name": "${values.processName}" },
   "capacity": 1,
+  "readCapacity": 4,
+  "startWithinMin": 10,
   "userProtected": true,
   "gatedBy": ["presence-${values.machine}"],
   "options": { "projectPath": "${values.projectPath}", "toolPortMin": "${values.toolPortMin}", "toolPortMax": "${values.toolPortMax}" }

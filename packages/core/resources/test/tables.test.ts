@@ -34,7 +34,7 @@ describe('lease transition table (core 5.5)', () => {
     expect(leaseNext(row.from, row.event)?.to).toBe(row.to);
   });
 
-  it('has the rows of core 5.5 and nothing else but the withdraw row', () => {
+  it('has the rows of core 5.5, the withdraw row and the rows of the grant decisions', () => {
     expect(LEASE_TRANSITIONS.map((r) => `${r.from}:${r.event}:${r.to}`).sort()).toEqual(
       [
         'null:request:requested',
@@ -44,6 +44,12 @@ describe('lease transition table (core 5.5)', () => {
         'granted:heartbeat:granted',
         'granted:expire:expired',
         'granted:return:released',
+        'requested:amend:requested',
+        'granted:requeue:requested',
+        'requested:supersede:released',
+        'granted:extend:granted',
+        'granted:reclaim:released',
+        'requested:deny:released',
       ].sort(),
     );
   });

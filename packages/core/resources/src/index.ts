@@ -25,6 +25,7 @@ import { decideGrant, queueOrder } from './grant.js';
 
 export * from './tables.js';
 export * from './grant.js';
+export * from './decisions.js';
 
 export const resourcesSchema: CollectionSchema[] = [
   {

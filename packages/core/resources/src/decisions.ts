@@ -1,0 +1,372 @@
+// The grant design of grant-decisions.md (unit RG1a) as pure functions, so each case-table row is a test.
+// Nothing here reads a store, a clock or a plugin: the caller passes what it observed (G7). Nothing here reads text (G4):
+// every input is a code, a number, a boolean, an id or a timestamp, and the decision files are scanned for text matching in the tests.
+
+// ---- R3: access ---------------------------------------------------------------------------------------------------
+
+/** The three modes of a lease (G3). The contract's `shared` is `read`. */
+export type AccessMode = 'read' | 'write' | 'exclusive';
+
+/** Two dotted resource paths overlap when they are equal or one is an ancestor of the other, compared by whole segments. */
+export function pathsOverlap(a: string, b: string): boolean {
+  const x = a.split('.');
+  const y = b.split('.');
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+
+/** `exclusive` conflicts with every overlapping lease; `read` and `write` never conflict with each other. Counts are limited in `decideAccess`. */
+export function modesCompatible(a: AccessMode, b: AccessMode): boolean {
+  return a !== 'exclusive' && b !== 'exclusive';
+}
+
+export interface HeldLease {
+  path: string;
+  mode: AccessMode;
+}
+
+export interface AccessInput {
+  path: string;
+  mode: AccessMode;
+  /** Leases granted now (any path). Only those that overlap `path` count. */
+  held: readonly HeldLease[];
+  /** Maximum number of overlapping `write` leases (a required property of the resource, G2). */
+  capacity: number;
+  /** Maximum number of overlapping `read` leases (a required property of the resource, G2). */
+  readCapacity: number;
+}
+
+export type AccessDecision = { ok: true } | { ok: false; reason: 'resource-lock' | 'capacity' };
+
+/** R3: may a lease of `mode` on `path` be added. `resource-lock` when an exclusive lease is involved, `capacity` when a count limit is reached. */
+export function decideAccess(i: AccessInput): AccessDecision {
+  const overlapping = i.held.filter((h) => pathsOverlap(h.path, i.path));
+  if (i.mode === 'exclusive') return overlapping.length > 0 ? { ok: false, reason: 'resource-lock' } : { ok: true };
+  if (overlapping.some((h) => !modesCompatible(h.mode, i.mode))) return { ok: false, reason: 'resource-lock' };
+  const same = overlapping.filter((h) => h.mode === i.mode).length;
+  const limit = i.mode === 'write' ? i.capacity : i.readCapacity;
+  return same >= limit ? { ok: false, reason: 'capacity' } : { ok: true };
+}
+
+// ---- Requests: entry validation (R1) and repeats (R9) ---------------------------------------------------------------
+
+export interface RequestFields {
+  requestId: string;
+  workItem: string;
+  sessionId: string;
+  kind: string;
+  resources: ReadonlyArray<{ path: string; mode: string }>;
+  etaMin: number;
+  priority: number;
+  need: { memGiB: number; diskGiB: number };
+}
+
+export interface FieldError {
+  field: string;
+  code: 'required' | 'not-integer' | 'below-minimum' | 'bad-mode' | 'empty';
+}
+
+const MODES: ReadonlySet<string> = new Set(['read', 'write', 'exclusive']);
+
+/** R1: the typed check of a request at entry. The list is empty when the request is valid; it never looks at the `note`. */
+export function validateRequest(r: RequestFields, kinds: ReadonlySet<string>): FieldError[] {
+  const errors: FieldError[] = [];
+  for (const field of ['requestId', 'workItem', 'sessionId'] as const) if (r[field].length === 0) errors.push({ field, code: 'required' });
+  if (!kinds.has(r.kind) && r.resources.length === 0) errors.push({ field: 'kind', code: 'required' });
+  if (!Number.isInteger(r.etaMin)) errors.push({ field: 'etaMin', code: 'not-integer' });
+  else if (r.etaMin < 1) errors.push({ field: 'etaMin', code: 'below-minimum' });
+  if (!Number.isInteger(r.priority)) errors.push({ field: 'priority', code: 'not-integer' });
+  if (!(r.need.memGiB >= 0)) errors.push({ field: 'need.memGiB', code: 'below-minimum' });
+  if (!(r.need.diskGiB >= 0)) errors.push({ field: 'need.diskGiB', code: 'below-minimum' });
+  r.resources.forEach((x, n) => {
+    if (x.path.length === 0) errors.push({ field: `resources.${n}.path`, code: 'empty' });
+    if (!MODES.has(x.mode)) errors.push({ field: `resources.${n}.mode`, code: 'bad-mode' });
+  });
+  return errors;
+}
+
+export type RepeatDecision = { ok: true; noop: true } | { ok: false; reason: 'request-conflict' | 'request-closed' };
+
+/** R9: a request id that was seen before. Same `kind` and `resources` is a no-op; another `kind` or `resources` is a conflict; a closed id is never reused. */
+export function decideRepeat(existing: { open: boolean; kind: string; resources: ReadonlyArray<{ path: string; mode: string }> }, incoming: { kind: string; resources: ReadonlyArray<{ path: string; mode: string }> }): RepeatDecision {
+  if (!existing.open) return { ok: false, reason: 'request-closed' };
+  const key = (l: ReadonlyArray<{ path: string; mode: string }>) => l.map((x) => `${x.path}\u0000${x.mode}`).sort().join('\u0001');
+  if (existing.kind !== incoming.kind || key(existing.resources) !== key(incoming.resources)) return { ok: false, reason: 'request-conflict' };
+  return { ok: true, noop: true };
+}
+
+// ---- Hold reasons, classes and the head of the queue (R2) -------------------------------------------------------------
+
+export type HoldReason =
+  | 'resource-lock'
+  | 'capacity'
+  | 'window-closed'
+  | 'capacity-memory'
+  | 'capacity-disk'
+  | 'workspace-behind'
+  | 'prepare-pending'
+  | 'presence-unknown'
+  | 'needs-approval'
+  | 'queue';
+
+export type HoldClass = 'reserving' | 'non-reserving' | 'behind';
+
+/** The closed set of hold reasons and their class (grant-decisions.md section 3). */
+export const HOLD_CLASS: Readonly<Record<HoldReason, HoldClass>> = {
+  'resource-lock': 'reserving',
+  capacity: 'reserving',
+  'window-closed': 'reserving',
+  'capacity-memory': 'reserving',
+  'capacity-disk': 'reserving',
+  'workspace-behind': 'reserving',
+  'prepare-pending': 'reserving',
+  'presence-unknown': 'reserving',
+  'needs-approval': 'non-reserving',
+  queue: 'behind',
+};
+
+export function holdClass(reason: HoldReason): HoldClass {
+  return HOLD_CLASS[reason];
+}
+
+/** Default of the manager setting `reserveCapMin`; the manager passes its configured value. */
+export const RESERVE_CAP_MINUTES = 30;
+
+export interface HeadHold {
+  reason: HoldReason;
+  /** Minutes the head has been held for consecutively. */
+  heldMinutes: number;
+}
+
+/** R2: does a held head keep a follower back. Only a reserving hold within the cap, and only for a follower that wants the same resources. */
+export function headBlocksFollower(head: HeadHold, followerWantsSame: boolean, reserveCapMin: number = RESERVE_CAP_MINUTES): boolean {
+  if (!followerWantsSame) return false;
+  if (holdClass(head.reason) !== 'reserving') return false;
+  return head.heldMinutes < reserveCapMin;
+}
+
+/** R7: a `needs-approval` hold that has lasted `approvalWaitMin` minutes ends with a `deny`. */
+export function approvalWaitOver(heldMinutes: number, approvalWaitMin: number): boolean {
+  return heldMinutes >= approvalWaitMin;
+}
+
+/** R14: a hold event is written only when the reason code changes; numbers of the detail are updated in place. */
+export function holdEventNeeded(previous: HoldReason | null, next: HoldReason | null): boolean {
+  return previous !== next;
+}
+
+/** R7: whether a request must hold for an approval record. */
+export function needsApproval(r: { irreversible: boolean; touchesOrphan: boolean; approvalScopes: ReadonlyArray<'irreversible' | 'touchesOrphan'> }): boolean {
+  if (r.irreversible && !r.approvalScopes.some((s) => s === 'irreversible')) return true;
+  if (r.touchesOrphan && !r.approvalScopes.some((s) => s === 'touchesOrphan')) return true;
+  return false;
+}
+
+// ---- G9: one evaluation of a request ----------------------------------------------------------------------------------
+
+export type Evaluation = { grant: true } | { grant: false; reason: HoldReason; detail?: { unknown: true } };
+
+/** The order in which hold reasons win when several hold at once (grant-decisions.md, G9). The first one that applies is the only one reported. */
+export const HOLD_PRIORITY: readonly HoldReason[] = [
+  'needs-approval',
+  'window-closed',
+  'presence-unknown',
+  'workspace-behind',
+  'prepare-pending',
+  'resource-lock',
+  'capacity',
+  'capacity-disk',
+  'capacity-memory',
+  'queue',
+];
+
+export interface EvaluationInput {
+  needsApproval: boolean;
+  /** The registered time window of the resource is open now. */
+  windowOpen: boolean;
+  /** The presence of the user on a gated machine could not be read. */
+  presenceUnknown: boolean;
+  /** `ok` also when the request has no reference to compare with. */
+  workspace: 'ok' | 'behind' | 'unknown';
+  prepare: 'done' | 'pending' | 'unknown';
+  access: AccessDecision;
+  admission: AdmissionDecision;
+  /** A reserving request ahead wants the same resources and is within its cap (R2). */
+  reservedByHead: boolean;
+}
+
+/**
+ * G9: one evaluation of a request is a grant or exactly one hold reason, chosen by `HOLD_PRIORITY`. A request whose resources are free,
+ * that needs no approval, whose reads are fine, whose admission passes and that no reserving head holds back is always granted.
+ */
+export function evaluateRequest(i: EvaluationInput): Evaluation {
+  if (i.needsApproval) return { grant: false, reason: 'needs-approval' };
+  if (!i.windowOpen) return { grant: false, reason: 'window-closed' };
+  if (i.presenceUnknown) return { grant: false, reason: 'presence-unknown', detail: { unknown: true } };
+  if (i.workspace === 'behind') return { grant: false, reason: 'workspace-behind' };
+  if (i.workspace === 'unknown') return { grant: false, reason: 'workspace-behind', detail: { unknown: true } };
+  if (i.prepare === 'pending') return { grant: false, reason: 'prepare-pending' };
+  if (i.prepare === 'unknown') return { grant: false, reason: 'prepare-pending', detail: { unknown: true } };
+  if (!i.access.ok) return { grant: false, reason: i.access.reason };
+  if (!i.admission.ok) return i.admission.detail ? { grant: false, reason: i.admission.reason, detail: i.admission.detail } : { grant: false, reason: i.admission.reason };
+  if (i.reservedByHead) return { grant: false, reason: 'queue' };
+  return { grant: true };
+}
+
+// ---- R4: admission against the declared need ------------------------------------------------------------------------
+
+export interface AdmissionInput {
+  /** True when every access of the request is `read`: it uses no memory and no disk. */
+  readOnly: boolean;
+  need: { memGiB: number; diskGiB: number };
+  /** Free memory and free disk now, null when they could not be read. */
+  free: { memGiB: number | null; diskGiB: number | null };
+  /** The registered minimums of the machine. */
+  minimum: { memGiB: number; diskGiB: number };
+}
+
+export type AdmissionDecision = { ok: true } | { ok: false; reason: 'capacity-memory' | 'capacity-disk'; detail?: { unknown: true } };
+
+/** R4 and R5: `free - need >= minimum`. A read-only request passes. Memory that cannot be read holds only a request that declared a memory need. */
+export function admit(i: AdmissionInput): AdmissionDecision {
+  if (i.readOnly) return { ok: true };
+  if (i.free.diskGiB === null) return { ok: false, reason: 'capacity-disk', detail: { unknown: true } };
+  if (i.free.diskGiB - i.need.diskGiB < i.minimum.diskGiB) return { ok: false, reason: 'capacity-disk' };
+  if (i.free.memGiB === null) return i.need.memGiB > 0 ? { ok: false, reason: 'capacity-memory', detail: { unknown: true } } : { ok: true };
+  if (i.free.memGiB - i.need.memGiB < i.minimum.memGiB) return { ok: false, reason: 'capacity-memory' };
+  return { ok: true };
+}
+
+// ---- R5: inputs that cannot be read ----------------------------------------------------------------------------------
+
+export type ReadKind =
+  | 'workspace-revision'
+  | 'prepare'
+  | 'presence'
+  | 'memory'
+  | 'disk'
+  | 'liveness'
+  | 'activity'
+  | 'ownership'
+  | 'occupancy'
+  | 'resource-observe';
+
+export type ReadRole = 'grant' | 'act' | 'advisory';
+
+/** The role of every read (R5). */
+export const READ_ROLE: Readonly<Record<ReadKind, { role: ReadRole; reason?: HoldReason }>> = {
+  'workspace-revision': { role: 'grant', reason: 'workspace-behind' },
+  prepare: { role: 'grant', reason: 'prepare-pending' },
+  presence: { role: 'grant', reason: 'presence-unknown' },
+  memory: { role: 'grant', reason: 'capacity-memory' },
+  disk: { role: 'grant', reason: 'capacity-disk' },
+  liveness: { role: 'act' },
+  activity: { role: 'act' },
+  ownership: { role: 'act' },
+  occupancy: { role: 'act' },
+  'resource-observe': { role: 'advisory' },
+};
+
+export type UnknownEffect = { effect: 'hold'; reason: HoldReason; detail: { unknown: true } } | { effect: 'grant' } | { effect: 'no-act' } | { effect: 'grant-with-trace' };
+
+/**
+ * R5: what an unreadable input means. A grant read holds when the request depends on it (`dependsOn`), an act read causes no act,
+ * an advisory read is traced and the grant goes on. `unknown` is never read as `busy` or `available`.
+ */
+export function unknownInput(kind: ReadKind, dependsOn: boolean): UnknownEffect {
+  const r = READ_ROLE[kind];
+  if (r.role === 'act') return { effect: 'no-act' };
+  if (r.role === 'advisory') return { effect: 'grant-with-trace' };
+  return dependsOn && r.reason ? { effect: 'hold', reason: r.reason, detail: { unknown: true } } : { effect: 'grant' };
+}
+
+// ---- R8: from grant to first use --------------------------------------------------------------------------------------
+
+/** R8: `startBy` of a grant; null when the resource has no limit. */
+export function startByMs(grantedAtMs: number, startWithinMin: number | null): number | null {
+  return startWithinMin === null ? null : grantedAtMs + startWithinMin * 60_000;
+}
+
+/** R8: a granted lease that was never started at its `startBy` is revoked as `not-started`. */
+export function notStarted(i: { nowMs: number; startByMs: number | null; startedAtMs: number | null }): boolean {
+  return i.startByMs !== null && i.startedAtMs === null && i.nowMs >= i.startByMs;
+}
+
+// ---- R11: reclaim ---------------------------------------------------------------------------------------------------
+
+export type LeaseKind = 'normal' | 'user' | 'fasttrack' | 'service';
+export type LeasePhase = 'idle' | 'working' | 'critical';
+
+export interface ReclaimInput {
+  nowMs: number;
+  grantedAtMs: number;
+  etaMin: number;
+  /** The newest evidence of use (the holder's heartbeat or activity of the lease's own processes); null when it cannot be read. */
+  lastEvidenceMs: number | null;
+  /** Minutes without evidence after which an overdue lease is a candidate (a manager setting). */
+  inactiveMin: number;
+  kind: LeaseKind;
+  /** A property of the resource: false for a resource that is never reclaimed. */
+  reclaimable: boolean;
+  phase: LeasePhase;
+  jobOpen: boolean;
+  machineHasUserLease: boolean;
+}
+
+export type ReclaimDecision = { action: 'reclaim'; endReason: 'inactive' } | { action: 'none'; why: 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active' };
+
+/** R11: all conditions of a reclaim, in a fixed order so the answer says the first thing that stops it. */
+export function reclaimDecision(i: ReclaimInput): ReclaimDecision {
+  if (i.kind !== 'normal' || !i.reclaimable) return { action: 'none', why: 'exempt' };
+  if (i.machineHasUserLease) return { action: 'none', why: 'user-lease' };
+  if (i.nowMs <= i.grantedAtMs + i.etaMin * 60_000) return { action: 'none', why: 'not-overdue' };
+  if (i.lastEvidenceMs === null) return { action: 'none', why: 'unknown' };
+  if (i.phase === 'critical' || i.jobOpen) return { action: 'none', why: 'protected' };
+  if (i.nowMs - i.lastEvidenceMs <= i.inactiveMin * 60_000) return { action: 'none', why: 'active' };
+  return { action: 'reclaim', endReason: 'inactive' };
+}
+
+// ---- R12: release ---------------------------------------------------------------------------------------------------
+
+export interface ReleaseInput {
+  /** The request id and session id of the caller. */
+  caller: { requestId: string; sessionId: string };
+  lease: { requestId: string; owner: string; actors: readonly string[] };
+  /** The result of the contract protection check: `needed`, `free` or `unreadable`. */
+  contractProtection: 'needed' | 'free' | 'unreadable';
+  /** The lease is already released (a second release call). */
+  alreadyReleased?: boolean;
+}
+
+export type ReleaseDecision = { ok: true; alreadyReleased?: true } | { ok: false; reason: 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' };
+
+/** R12: the caller must be owner or actor of that request; a lease the session contract needs is not released, and an unreadable check counts as needed. */
+export function decideRelease(i: ReleaseInput): ReleaseDecision {
+  if (i.caller.requestId !== i.lease.requestId) return { ok: false, reason: 'tuple-mismatch' };
+  if (i.caller.sessionId !== i.lease.owner && !i.lease.actors.some((a) => a === i.caller.sessionId)) return { ok: false, reason: 'not-holder' };
+  if (i.alreadyReleased) return { ok: true, alreadyReleased: true };
+  if (i.contractProtection !== 'free') return { ok: false, reason: 'contract-needs-lease' };
+  return { ok: true };
+}
+
+// ---- R9 and R13: replies and notices ------------------------------------------------------------------------------------
+
+/** The reply of a request or amend (R9). `rank` is 1 for the next lease to be granted. */
+export interface RequestReply {
+  waitReason: HoldReason | 'none';
+  rank: number;
+  nextEvaluationAt: string;
+}
+
+export function requestReply(i: { holdReason: HoldReason | null; rank: number; nowMs: number; roundSec: number }): RequestReply {
+  return { waitReason: i.holdReason ?? 'none', rank: i.rank, nextEvaluationAt: new Date(i.nowMs + i.roundSec * 1000).toISOString() };
+}
+
+/** Default of the manager setting `yieldIgnoredMin`. */
+export const YIELD_IGNORED_MINUTES = 30;
+
+/** R13: a `yield` that was not followed by a release raises `lease.yield_ignored` after `yieldIgnoredMin` minutes. */
+export function yieldIgnored(yieldAtMs: number, nowMs: number, released: boolean, yieldIgnoredMin: number = YIELD_IGNORED_MINUTES): boolean {
+  return !released && nowMs - yieldAtMs >= yieldIgnoredMin * 60_000;
+}

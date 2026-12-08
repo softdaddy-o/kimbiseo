@@ -3,7 +3,7 @@
 // every pair that is not a row.
 import type { DirectiveState, LeaseState } from '@kimbiseo/contracts';
 
-export type LeaseEvent = 'request' | 'grant' | 'withdraw' | 'not-started' | 'heartbeat' | 'expire' | 'return';
+export type LeaseEvent = 'request' | 'grant' | 'withdraw' | 'not-started' | 'heartbeat' | 'expire' | 'return' | 'amend' | 'requeue' | 'supersede' | 'extend' | 'reclaim' | 'deny';
 
 export interface LeaseRow {
   from: LeaseState | null;
@@ -12,22 +12,29 @@ export interface LeaseRow {
   /** What must hold, in words. The tests name the same condition. */
   when: string;
   /** Set on the lease when this row is applied. */
-  endReason?: 'not-started' | 'expired' | 'returned' | 'withdrawn';
+  endReason?: 'not-started' | 'expired' | 'returned' | 'withdrawn' | 'superseded' | 'denied' | 'inactive';
 }
 
 export const LEASE_TRANSITIONS: readonly LeaseRow[] = [
   { from: null, event: 'request', to: 'requested', when: 'always' },
-  { from: 'requested', event: 'grant', to: 'granted', when: 'capacity free, no exclusive conflict, resource available, first in order, no open directive' },
+  { from: 'requested', event: 'grant', to: 'granted', when: 'capacity of the mode free, no incompatible overlapping lease, resource available, first in order among the requests that are not non-reserving, no open directive' },
   // Added: the caller no longer wants a lease that was never granted (saga compensation). Core 5.5 lists no row for it.
   { from: 'requested', event: 'withdraw', to: 'released', when: 'the requester gives it up', endReason: 'withdrawn' },
   { from: 'granted', event: 'not-started', to: 'revoked', when: 'no first heartbeat by startBy', endReason: 'not-started' },
   { from: 'granted', event: 'heartbeat', to: 'granted', when: 'the holder is alive' },
   { from: 'granted', event: 'expire', to: 'expired', when: 'now > expiresAt', endReason: 'expired' },
   { from: 'granted', event: 'return', to: 'released', when: 'the holding run ended', endReason: 'returned' },
+  // Grant decisions (grant-decisions.md, unit RG1a). Hold and yield notices change no state, so they are events of the lease, not rows.
+  { from: 'requested', event: 'amend', to: 'requested', when: 'only reference, resources, etaMin, need, priority or note change; same id and queue position' },
+  { from: 'granted', event: 'requeue', to: 'requested', when: 'the lease was never started and the holder asks; the original queue position is kept' },
+  { from: 'requested', event: 'supersede', to: 'released', when: 'the same work item and session send a new request id', endReason: 'superseded' },
+  { from: 'granted', event: 'extend', to: 'granted', when: 'the owner raises etaMin' },
+  { from: 'granted', event: 'reclaim', to: 'released', when: 'overdue, no evidence of use for inactiveMin minutes and the conditions of reclaimDecision hold', endReason: 'inactive' },
+  { from: 'requested', event: 'deny', to: 'released', when: 'the manager refuses: invalid request at entry, unknown resource, approval wait over', endReason: 'denied' },
 ];
 
 export const LEASE_STATES: readonly LeaseState[] = ['requested', 'granted', 'revoked', 'expired', 'released'];
-export const LEASE_EVENTS: readonly LeaseEvent[] = ['request', 'grant', 'withdraw', 'not-started', 'heartbeat', 'expire', 'return'];
+export const LEASE_EVENTS: readonly LeaseEvent[] = ['request', 'grant', 'withdraw', 'not-started', 'heartbeat', 'expire', 'return', 'amend', 'requeue', 'supersede', 'extend', 'reclaim', 'deny'];
 /** States no event leaves. */
 export const LEASE_FINAL: readonly LeaseState[] = ['revoked', 'expired', 'released'];
 

@@ -9,6 +9,7 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [core-schema.md](core-schema.md) | The data model, release decisions for waits, the task transition table (V1 to V22) and invariants (I1 to I9), run and lease transitions, the dispatcher round, dependencies, reuse policy, fast track, coexistence with another ledger, risks |
 | [packs.md](packs.md) | The pack format: manifest, installation overlay, lifecycle commands, distribution, bundle packs, personas, and the list of public packs |
 | [roadmap.md](roadmap.md) | Milestones M0 to M10 with status, deliverables and success criteria, and the token goals and measurement plan |
+| [grant-decisions.md](grant-decisions.md) | The grant design (unit RG1a): invariants, typed properties, rules with case tables, lease-table changes, a map from reported problem types to rules, and import notes |
 | [resource-cases.md](resource-cases.md) | Field cases, requirements and a gap table for the resource manager design (input to the RS milestone) |
 | [portable-task.md](portable-task.md) | The versioned task file that the one-way import reads, and what an adapter maps before writing it |
 

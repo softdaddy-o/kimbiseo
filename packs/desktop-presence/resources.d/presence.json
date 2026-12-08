@@ -3,5 +3,8 @@
   "id": "presence-${values.machine}",
   "plugin": "${values.plugin}",
   "machine": "${values.machine}",
+  "capacity": 1,
+  "readCapacity": 8,
+  "startWithinMin": null,
   "options": { "idleSeconds": "${values.idleSeconds}" }
 }

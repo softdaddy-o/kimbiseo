@@ -4,7 +4,7 @@ import { FORMAT_VERSIONS } from './version.js';
 
 /**
  * One resource as written in `resources.d/*.json`: one file, one resource. Only `id` and `plugin` are needed;
- * everything else has a default, so a new process resource is one small file and no code.
+ * the capacity properties are required (G2); everything else has a default, so a new process resource is one small file and no code.
  */
 export const ResourceDefSchema = z
   .object({
@@ -16,8 +16,12 @@ export const ResourceDefSchema = z
     enabled: z.boolean().default(true),
     /** What the plugin looks for. Its shape belongs to the plugin (the process plugin reads `name` and `commandLine`). */
     match: z.record(z.string(), z.unknown()).optional(),
-    /** How many shared leases may be held at once. An exclusive lease takes all of it. */
-    capacity: z.number().int().min(1).default(1),
+    /** How many write leases may be held at once on this resource: the instance limit. Required: it is set when the resource is added, there is no default (grant-decisions.md G2). */
+    capacity: z.number().int().min(1),
+    /** How many read leases may be held at once. Required, no default. */
+    readCapacity: z.number().int().min(1),
+    /** Minutes a grant may stay unused before it is revoked as `not-started`; `null` means no limit and is written out. Required, no default. */
+    startWithinMin: z.number().int().min(1).nullable(),
     /** True for a resource the system must never bring down (an editor with unsaved work). */
     userProtected: z.boolean().default(false),
     /** Machine that owns the resource. When set, this server must hold the lease authority of that machine. */

@@ -7,7 +7,7 @@ import type { ProcessInfo } from '@kimbiseo/resource-process';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
 
 const def = (match: Record<string, unknown> | undefined): ResourceDef => {
-  const { schemaVersion: _v, ...rest } = ResourceDefSchema.parse({ schemaVersion: 1, id: 'editor-main', plugin: 'process', ...(match ? { match } : {}) });
+  const { schemaVersion: _v, ...rest } = ResourceDefSchema.parse({ schemaVersion: 1, id: 'editor-main', plugin: 'process', capacity: 1, readCapacity: 1, startWithinMin: null, ...(match ? { match } : {}) });
   return rest;
 };
 
@@ -65,7 +65,7 @@ describe('resource-process', () => {
   });
 
   it('a one-line resource file is valid and needs no code', () => {
-    const parsed = ResourceDefSchema.parse({ schemaVersion: 1, id: 'editor-main', plugin: 'process', match: { name: 'Editor.exe' }, capacity: 1, userProtected: true });
+    const parsed = ResourceDefSchema.parse({ schemaVersion: 1, id: 'editor-main', plugin: 'process', match: { name: 'Editor.exe' }, capacity: 1, readCapacity: 1, startWithinMin: null, userProtected: true });
     expect(parsed).toMatchObject({ id: 'editor-main', capacity: 1, userProtected: true, enabled: true, exclusiveWith: [], gatedBy: [] });
   });
 

@@ -43,7 +43,7 @@ export const LeaseView = z.object({
   heartbeatAt: z.string().nullable(),
   ttlSec: z.number().int(),
   endedAt: z.string().nullable(),
-  endReason: z.enum(['not-started', 'expired', 'returned', 'withdrawn']).nullable(),
+  endReason: z.enum(['not-started', 'expired', 'returned', 'withdrawn', 'superseded', 'denied', 'inactive']).nullable(),
   /** Why the lease was not granted at the last decision. */
   blockedReason: z.string().nullable(),
   /** Reclaim of an expired lease: `pending` until the owner of the process confirms. */

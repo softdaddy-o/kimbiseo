@@ -496,7 +496,7 @@ interface ResourcePlugin {
 - Minimal plugin (`resource-process`): registered with one line in a settings file. It only checks that the process is up (`ps-list` name and command-line match).
 
 ```json
-{ "id": "editor-main", "plugin": "process", "match": { "name": "Editor.exe" }, "capacity": 1, "userProtected": true }
+{ "id": "editor-main", "plugin": "process", "match": { "name": "Editor.exe" }, "capacity": 1, "readCapacity": 4, "startWithinMin": 10, "userProtected": true }
 ```
 
 - Release-directive protocol (the system only instructs "please bring it down". What actually brings it down is an external actor or a plugin that has `stop`):

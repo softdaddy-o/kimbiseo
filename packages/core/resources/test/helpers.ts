@@ -16,7 +16,7 @@ export interface FakeWorld {
 }
 
 export function def(id: string, extra: Partial<ResourceDef> = {}): ResourceDef {
-  return { id, plugin: 'fake', enabled: true, capacity: 1, userProtected: false, exclusiveWith: [], gatedBy: [], options: {}, ...extra };
+  return { id, plugin: 'fake', enabled: true, capacity: 1, readCapacity: 1, startWithinMin: null, userProtected: false, exclusiveWith: [], gatedBy: [], options: {}, ...extra };
 }
 
 export interface Booted {

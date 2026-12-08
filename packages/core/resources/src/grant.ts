@@ -13,7 +13,9 @@ export interface Ranked {
  * looked up sorts after every known one, so it never blocks the head of the queue (core 5.5).
  */
 export function queueOrder<T extends Ranked>(waiting: readonly T[], nowMs: number, agingMs: number): T[] {
-  const score = (r: T): number | null => (r.priority === null ? null : r.priority + Math.floor(Math.max(0, nowMs - Date.parse(r.requestedAt)) / agingMs));
+  // agingMs <= 0 turns aging off (the legacy behavior, grant-decisions.md Q2): only priority, request time and id order the queue.
+  const score = (r: T): number | null =>
+    r.priority === null ? null : agingMs > 0 ? r.priority + Math.floor(Math.max(0, nowMs - Date.parse(r.requestedAt)) / agingMs) : r.priority;
   return [...waiting].sort((a, b) => {
     const sa = score(a);
     const sb = score(b);

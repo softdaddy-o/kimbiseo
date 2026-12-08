@@ -32,7 +32,7 @@ const reasons = (fn: () => unknown): string[] => {
 };
 
 const profile = { model: 'm', timeoutSec: 5, prefer: ['a'] };
-const resource = { id: 'r1', plugin: 'p' };
+const resource = { id: 'r1', plugin: 'p', capacity: 1, readCapacity: 1, startWithinMin: null };
 
 describe('configuration file versions', () => {
   it('current version loads', () => {
