@@ -1,9 +1,10 @@
 // Decides one task transition from the table in model.ts. It reads the ledger's own rows through the
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
-import type { IdFactory, Rec, Tx } from '@kimbiseo/contracts';
+import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
+import { evaluateTaskGate } from './specs.js';
 
 export interface Env {
   tx: Tx;
@@ -11,6 +12,8 @@ export interface Env {
   now: number;
   cfg: LedgerConfig;
   ids: IdFactory;
+  /** The specification templates (core-schema 5.3b); the shipped ones when absent. */
+  templates: SpecTemplates;
 }
 
 export interface Reject {
@@ -58,7 +61,7 @@ export async function openWaitOf(tx: Tx, taskId: string): Promise<WaitView | nul
 }
 
 export async function openAskOf(tx: Tx, taskId: string): Promise<AskView | null> {
-  const rows = await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 5 });
+  const rows = (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 5 })).filter((a) => a.kind !== 'spec_gap');
   return (rows[0] as unknown as AskView | undefined) ?? null;
 }
 
@@ -214,7 +217,12 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
   switch (event) {
     case 'promote': // V2
       if (task.state !== 'backlog') return reject('not-backlog');
-      return plan('V2', 'V2', 'ready', {});
+      {
+        // SV9: the specification gate of the task's tier. A refusal leaves the task in `backlog`.
+        const g = await evaluateTaskGate(tx, env.templates, task);
+        if (g.refuse) return reject(g.refuse);
+        return plan('V2', 'V2', 'ready', g.patch ?? {}, { events: g.events });
+      }
 
     case 'demote': // V3
       if (task.state !== 'ready') return reject('not-ready');

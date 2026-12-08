@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
+import { Spec, SpecDefaultsList, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
 export type TaskState = z.infer<typeof TaskState>;
@@ -56,6 +57,16 @@ export const TaskView = z.object({
   holdUntil: ts.nullable(),
   /** The run that currently holds the task: set by run-start, cleared when the run's result is applied. */
   runId: z.string().nullable(),
+  /** A key into the template file (core-schema 5.3b). Code never branches on its name. */
+  kind: z.string(),
+  /** The milestone whose specification the task inherits, or null. */
+  milestone: z.string().nullable(),
+  /** The task's own specification: `{goal, check}` for a light task, a full one for a full task, null for a micro task (the template applies). */
+  spec: Spec.nullable(),
+  specRev: z.number().int(),
+  specState: SpecState,
+  /** The revision of the project defaults and of the templates the task was created against. */
+  pin: SpecPin.nullable(),
   createdAt: ts,
   updatedAt: ts,
 });
@@ -84,11 +95,14 @@ export const WaitView = z.object({
 });
 export type WaitView = z.infer<typeof WaitView>;
 
-export const AskKind = z.enum(['direction', 'decision', 'user_action', 'result_review']);
+export const AskKind = z.enum(['direction', 'decision', 'user_action', 'result_review', 'spec_gap']);
 export const AskView = z.object({
   id: z.string(),
-  taskId: z.string(),
+  /** Null for a question owned by a milestone (`ownerKind` is then `milestone`). */
+  taskId: z.string().nullable(),
   kind: AskKind,
+  ownerKind: z.enum(['task', 'milestone']).nullable().default(null),
+  ownerId: z.string().nullable().default(null),
   subject: z.string(),
   question: z.string(),
   options: z.array(z.string()),
@@ -162,6 +176,10 @@ export const ProjectSettings = z
     queuePolicy: z.enum(['gate', 'exempt']),
     onDone: z.array(FollowUp).max(20),
     onResult: z.array(FollowUp).max(20),
+    /** Append-only revisions of what milestones and tasks inherit when their own value is absent (core-schema 5.3b). */
+    specDefaults: SpecDefaultsList,
+    /** `off`: no gate; `warn`: a failing task passes with a decision event; `strict` (default): the gate refuses. */
+    specGate: SpecGateMode,
   })
   .partial()
   .strict();
@@ -200,6 +218,11 @@ export const MilestoneView = z.object({
   status: z.enum(['pending', 'active', 'done', 'dropped']),
   goal: json,
   dependsOn: z.array(z.string()),
+  /** The full specification that its tasks inherit, or null. */
+  spec: Spec.nullable(),
+  specRev: z.number().int(),
+  specState: SpecState,
+  pin: SpecPin.nullable(),
 });
 export type MilestoneView = z.infer<typeof MilestoneView>;
 
@@ -285,6 +308,10 @@ export const CreateReq = z.object({
   state: z.enum(['backlog', 'ready']).optional(),
   /** Evidence for V1 (for example the user post a judgment run turned into this task). */
   via: z.string().optional(),
+  /** Specification (core-schema 5.3b): the template key, the milestone it belongs to, and its own specification (null: a micro task). */
+  kind: z.string().min(1).default('default'),
+  milestone: z.string().nullable().default(null),
+  spec: Spec.nullable().default(null),
 });
 export const CreateRes = z.union([
   z.object({ ok: z.literal(true), id: z.string(), state: TaskState, rev: z.number().int() }),
@@ -315,6 +342,26 @@ export const TransitionRes = z.union([
   }),
   Rejected,
 ]);
+
+/** `ledger.setSpec` (SV1): the owner is a task or a milestone; `expectSpecRev` guards a stale write. */
+export const SetSpecReq = z.object({
+  commandId: z.string(),
+  ownerKind: z.enum(['task', 'milestone']),
+  ownerId: z.string().min(1),
+  spec: Spec,
+  expectSpecRev: z.number().int().min(0),
+  actor: z.string(),
+  /** The user approves the specification (SV7): only for `actor=user`, and only when the gate passes. */
+  approve: z.boolean().default(false),
+  /** The run that sends the request, when a worker does. A run that holds the task cannot rewrite its own brief. */
+  runId: z.string().nullable().default(null),
+});
+export const SetSpecRes = z.union([
+  z.object({ ok: z.literal(true), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string(), specRev: z.number().int(), specState: SpecState, changed: z.boolean() }),
+  Rejected,
+]);
+export const SetMilestoneReq = z.object({ commandId: z.string(), taskId: z.string(), rev: z.number().int(), actor: z.string(), milestone: z.string().nullable() });
+export const SetMilestoneRes = z.union([z.object({ ok: z.literal(true), taskId: z.string(), rev: z.number().int(), specTier: SpecTier }), Rejected]);
 
 export const SetBlockedByReq = z.object({
   commandId: z.string(),
@@ -387,6 +434,10 @@ export const ledgerContract = defineContract({
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
     setBlockedBy: { req: SetBlockedByReq, res: TransitionRes },
+    /** SV1: writes the specification of a task or a milestone; `specRev` +1 when it changes, `specState` kept for a compatible change and `draft` otherwise. Refused while the task runs and for the run that holds it. */
+    setSpec: { req: SetSpecReq, res: SetSpecRes },
+    /** Sets or clears the milestone of a task (`rev` +1). */
+    setMilestone: { req: SetMilestoneReq, res: SetMilestoneRes },
     syncUpdate: { req: SyncUpdateReq, res: TransitionRes },
     /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */
     applyJudgment: {
@@ -455,7 +506,7 @@ export const ledgerContract = defineContract({
         goal: json.default({}),
         settings: ProjectSettings.default({}),
       }),
-      res: z.object({ ok: z.literal(true), id: z.string() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
     },
     putMilestone: {
       req: z.object({
@@ -515,6 +566,17 @@ export const ledgerContract = defineContract({
     /** `artifacts.get` of 09 4.15.11. */
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },
     projects: { req: z.object({ id: z.string().optional() }), res: z.array(ProjectView) },
+    /** The specification tier of a task, what a worker is to follow (inherited, merged) and whether the gate passes (core-schema 5.3b). Computed, never stored. */
+    spec: {
+      req: z.object({ taskId: z.string() }),
+      res: z
+        .object({
+          tier: SpecTier,
+          effective: Spec,
+          gate: z.object({ pass: z.boolean(), missing: z.array(z.object({ path: z.string(), reason: z.string() })) }),
+        })
+        .nullable(),
+    },
     milestones: { req: z.object({ projectId: z.string() }), res: z.array(MilestoneView) },
     /**
      * Compares one task of another system, given as an import request, with what the ledger stored for it (MG4 `verify`). Reads only.

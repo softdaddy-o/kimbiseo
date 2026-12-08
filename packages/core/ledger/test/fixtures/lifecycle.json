@@ -83,6 +83,15 @@
         "importOutcome": null,
         "holdUntil": null,
         "runId": null,
+        "kind": "default",
+        "milestone": null,
+        "spec": null,
+        "specRev": 0,
+        "specState": "draft",
+        "pin": {
+          "defaultsRev": 0,
+          "templateRev": 1
+        },
         "createdAt": "2030-01-01T00:00:00.000Z",
         "updatedAt": "2030-01-01T00:00:00.000Z"
       }
@@ -176,6 +185,15 @@
         "importOutcome": null,
         "holdUntil": null,
         "runId": null,
+        "kind": "default",
+        "milestone": null,
+        "spec": null,
+        "specRev": 0,
+        "specState": "draft",
+        "pin": {
+          "defaultsRev": 0,
+          "templateRev": 1
+        },
         "createdAt": "2030-01-01T00:00:00.000Z",
         "updatedAt": "2030-01-01T00:00:00.000Z"
       }
@@ -312,8 +330,8 @@
           "rev": 5,
           "evidence": {
             "runId": "run-3",
-            "summary": "hello",
-            "artifactId": "task-0002"
+            "artifactId": "task-0002",
+            "summary": "hello"
           },
           "commandId": "t5",
           "at": "2030-01-01T00:00:00.000Z"
@@ -351,6 +369,15 @@
           "importOutcome": null,
           "holdUntil": null,
           "runId": null,
+          "kind": "default",
+          "milestone": null,
+          "spec": null,
+          "specRev": 0,
+          "specState": "draft",
+          "pin": {
+            "defaultsRev": 0,
+            "templateRev": 1
+          },
           "createdAt": "2030-01-01T00:00:00.000Z",
           "updatedAt": "2030-01-01T00:00:00.000Z"
         }

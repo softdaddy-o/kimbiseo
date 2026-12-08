@@ -37,27 +37,42 @@ describe('create is complete or refused', () => {
     expect(await h.c.inbox({ status: 'created' })).toMatchObject([{ id: p.id, taskId: t.id }]);
   });
 
-  it.each([
-    'title',
-    'project',
-    'purpose',
-    'successDefinition',
-    'detail',
-  ])('a create without %s is refused as create-incomplete naming the field, and writes nothing', async (field) => {
+  it.each(['title', 'project'])('a create without %s is refused as create-incomplete naming the field, and writes nothing', async (field) => {
     const h = await world();
     const p = await post(h, 'do it');
-    const without = (k: string, blank: boolean): Record<string, unknown> => {
-      const a = full(p.id) as Record<string, unknown> & { body: Record<string, unknown> };
-      const body = { ...a.body };
-      if (k in body) (blank ? (body[k] = '   ') : delete body[k]);
-      else (blank ? (a[k] = '   ') : delete a[k]);
-      return { ...a, body };
-    };
     for (const blank of [false, true]) {
-      expect((await judge(h, [without(field, blank)])).results[0]).toMatchObject({ ok: false, reason: `create-incomplete:${field}` });
+      const a = full(p.id) as Record<string, unknown>;
+      if (blank) a[field] = '   ';
+      else delete a[field];
+      expect((await judge(h, [a])).results[0]).toMatchObject({ ok: false, reason: `create-incomplete:${field}` });
     }
     expect(await h.c.inbox({ status: 'new' })).toMatchObject([{ id: p.id }]);
     expect(await h.c.find({ states: ['backlog', 'ready'] })).toEqual([]);
+  });
+
+  it('a micro task is created from the request text alone: title and project, no purpose, success definition or detail (SP1)', async () => {
+    const h = await world();
+    const p = await post(h, 'read the sync job and tell me how it retries');
+    const r = (await judge(h, [{ op: 'create', via: p.id, title: 'Read the sync job', project: 'alpha' }])).results[0]!;
+    expect(r).toMatchObject({ op: 'create', ok: true });
+    const t = await get(h, r.taskId!);
+    expect(t).toMatchObject({ kind: 'default', milestone: null, spec: null, specRev: 0, specState: 'draft' });
+    expect(String(t.body.prompt)).toContain('Request: read the sync job and tell me how it retries');
+    expect(await h.c.asks({ status: 'open' })).toEqual([]);
+  });
+
+  it('a task that declares a change, or that names a milestone, needs a goal; a micro task does not', async () => {
+    const h = await world();
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1 }));
+    const p = await post(h, 'change the retry');
+    expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { output: { artifactKind: 'change' } } }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:spec.goal' });
+    expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', milestone: 'm1', spec: {} }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:spec.goal' });
+    expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { goal: 1 } }])).results[0]).toMatchObject({ ok: false, reason: 'create-spec-invalid' });
+    const done = (await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { goal: 'retry three times', output: { artifactKind: 'change' } } }])).results[0]!;
+    expect(done.ok).toBe(true);
+    const t = await get(h, done.taskId!);
+    expect(t).toMatchObject({ specState: 'draft', spec: { goal: 'retry three times' } });
+    expect(String(t.body.prompt)).toContain('Goal: retry three times');
   });
 
   it('an unknown project is refused', async () => {
@@ -70,7 +85,7 @@ describe('create is complete or refused', () => {
   it('every missing field is named, in one refusal', async () => {
     const h = await world();
     const p = await post(h, 'do it');
-    expect((await judge(h, [{ op: 'create', via: p.id }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:title,project,purpose,successDefinition,detail' });
+    expect((await judge(h, [{ op: 'create', via: p.id }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:title,project' });
   });
 
   it('a repeat of an open task of the same project is refused, a closed one is not, and another project is not', async () => {

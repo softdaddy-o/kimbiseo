@@ -122,6 +122,7 @@ export function answerFor(ask: Pick<AskView, 'options'>, typed: string): { ok: t
 async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<string> {
   const a = answerFor(ask, typed);
   if (!a.ok) return a.reason;
+  if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
   const task = await b.ledger.get({ id: ask.taskId });
   if (!task) return `no such task ${ask.taskId}`;
   const r = await b.ledger.transition({ commandId: `chat-answer:${ask.id}`, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
@@ -177,6 +178,8 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
   /** Shows what is new since the last look: open questions, and the assistant's replies to the entries of this user. */
   const look = async (first: boolean): Promise<void> => {
     for (const ask of await b.ledger.asks({ status: 'open', limit: 200 })) {
+      // A question owned by a milestone has no task to answer through (the specification questions come with SP1b).
+      if (ask.taskId === null) continue;
       if (shownAsks.has(ask.id)) continue;
       shownAsks.add(ask.id);
       const n = nextNumber++;

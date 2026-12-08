@@ -72,6 +72,13 @@ export const ledgerSchema: CollectionSchema[] = [
       importOutcome: { type: 'string', enum: ['succeeded', 'failed', 'cancelled', 'abandoned'], nullable: true },
       holdUntil: { type: 'timestamp', nullable: true },
       runId: { type: 'string', nullable: true },
+      // Specification (core-schema 5.3b). Nullable in the table so that a column added to rows written before SP1 reads as null; `view()` gives the defaults.
+      kind: { type: 'string', nullable: true },
+      milestone: { type: 'string', nullable: true },
+      spec: { type: 'json', nullable: true },
+      specRev: { type: 'int', nullable: true },
+      specState: { type: 'string', enum: ['draft', 'proposed', 'approved'], nullable: true },
+      pin: { type: 'json', nullable: true },
       createdAt: { type: 'timestamp' },
       updatedAt: { type: 'timestamp' },
     },
@@ -100,8 +107,11 @@ export const ledgerSchema: CollectionSchema[] = [
   {
     name: 'asks',
     fields: {
-      taskId: { type: 'string' },
-      kind: { type: 'string', enum: ['direction', 'decision', 'user_action', 'result_review'] },
+      // Null for a question owned by a milestone (`ownerKind='milestone'`).
+      taskId: { type: 'string', nullable: true },
+      kind: { type: 'string', enum: ['direction', 'decision', 'user_action', 'result_review', 'spec_gap'] },
+      ownerKind: { type: 'string', enum: ['task', 'milestone'], nullable: true },
+      ownerId: { type: 'string', nullable: true },
       subject: { type: 'string' },
       question: { type: 'string' },
       options: { type: 'json' },
@@ -163,6 +173,10 @@ export const ledgerSchema: CollectionSchema[] = [
       status: { type: 'string', enum: ['pending', 'active', 'done', 'dropped'] },
       goal: { type: 'json' },
       dependsOn: { type: 'json' },
+      spec: { type: 'json', nullable: true },
+      specRev: { type: 'int', nullable: true },
+      specState: { type: 'string', enum: ['draft', 'proposed', 'approved'], nullable: true },
+      pin: { type: 'json', nullable: true },
     },
     indexes: [['projectId']],
   },
@@ -426,7 +440,7 @@ export const ESCALATION_OPTIONS = ['keep-waiting', 'hold', 'close', 'proceed'] a
 
 export const JudgmentOps = {
   // `title` and `project` default to empty text, and the fields of `body` are read by the code, so a missing one is refused as `create-incomplete` with the field names, not as an invalid action.
-  create: z.object({ op: z.literal('create'), via: z.string().min(1), reply: z.string().default(''), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]) }),
+  create: z.object({ op: z.literal('create'), via: z.string().min(1), reply: z.string().default(''), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]), kind: z.string().min(1).default('default'), milestone: z.string().nullable().default(null), spec: z.record(z.string(), z.unknown()).nullable().default(null) }),
   clarify: z.object({ op: z.literal('clarify'), via: z.string().min(1), reply: z.string().default('') }),
   promote: z.object({ op: z.literal('promote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
   demote: z.object({ op: z.literal('demote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),

@@ -203,6 +203,11 @@ class PgStorage implements BackupableStorage {
       for (const [name, f] of Object.entries(s.fields)) {
         await db.exec(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS ${ident(name)} ${colType(f)}`);
       }
+      // A column that a later version allows to be null (a question owned by a milestone has no task) loses its NOT NULL.
+      const notNull = new Set(
+        (await db.query<{ attname: string }>(`SELECT attname FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull`, [tbl])).rows.map((r) => r.attname),
+      );
+      for (const [name, f] of Object.entries(s.fields)) if (f.nullable && notNull.has(name)) await db.exec(`ALTER TABLE ${tbl} ALTER COLUMN ${ident(name)} DROP NOT NULL`);
       // A table made by an earlier version keeps its old value list in the CHECK of a column. Bring a column whose list differs to the
       // current list, so a module that adds a value can write it. The new check is NOT VALID: a row that holds an old value stays readable
       // until the module's migration has rewritten it; `revalidate` (called by `ensureSchema` after the migrations, and by the next `define`)

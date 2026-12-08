@@ -1,0 +1,107 @@
+// The ledger's side of task specifications (core-schema 5.3b, SP1): pins, the gate of a task, the template check of a light task.
+// The pure rules (tier, effective specification, gate) are in `@kimbiseo/contracts` (`spec.ts`); this file reads the rows they need.
+import type { Rec, Tx } from '@kimbiseo/contracts';
+import { defaultsAt, effectiveSpec, latestTemplateRev, specGate, specTierOf, templateFor } from '@kimbiseo/contracts';
+import type { GateMissing, Spec, SpecDefaultsRevision, SpecGateMode, SpecPin, SpecState, SpecTemplates, SpecTier } from '@kimbiseo/contracts';
+
+const settingsOf = async (tx: Tx, projectId: string | null): Promise<Rec> => {
+  const p = projectId ? await tx.get('projects', projectId) : null;
+  return (p?.settings as Rec | undefined) ?? {};
+};
+
+/** The revision of the project defaults and of the templates a new owner is pinned to. */
+export async function pinFor(tx: Tx, templates: SpecTemplates, projectId: string | null): Promise<SpecPin> {
+  const list = (await settingsOf(tx, projectId)).specDefaults as SpecDefaultsRevision[] | undefined;
+  return { defaultsRev: defaultsAt(list)?.rev ?? 0, templateRev: latestTemplateRev(templates) };
+}
+
+export async function gateModeOf(tx: Tx, projectId: string | null): Promise<SpecGateMode> {
+  return ((await settingsOf(tx, projectId)).specGate as SpecGateMode | undefined) ?? 'strict';
+}
+
+/** The fields of a task row that the specification functions read. */
+export interface SpecSubject {
+  id: string | null;
+  project: string | null;
+  kind: string;
+  milestone: string | null;
+  spec: Spec | null;
+  specState: SpecState;
+  pin: SpecPin | null;
+}
+
+export interface TaskGate {
+  tier: SpecTier;
+  /** The reason a promote or a ready creation is refused (`spec-missing:<path>` or `spec-not-approved`), when the gate is `strict`. */
+  refuse?: string;
+  /** Changes to the task row (the template check of a light task). */
+  patch?: Rec;
+  /** Ledger event rows to append: the decision events of the gate (`spec.gate_warned`, `spec.template_check`). */
+  events: Array<{ type: string; payload: Rec }>;
+  missing: GateMissing[];
+}
+
+export const sameSpec = (a: unknown, b: unknown): boolean => {
+  const canon = (v: unknown): unknown =>
+    Array.isArray(v) ? v.map(canon) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1)).map(([k, x]) => [k, canon(x)])) : v;
+  return JSON.stringify(canon(a ?? null)) === JSON.stringify(canon(b ?? null));
+};
+
+/** The tier of a task: its stored attributes, plus whether a `change` artifact is registered for it. */
+export async function tierOfTask(tx: Tx, t: Pick<SpecSubject, 'id' | 'milestone' | 'spec'>): Promise<SpecTier> {
+  const hasChange = t.id ? (await tx.find('artifacts', { where: { taskId: t.id, kind: 'change' }, limit: 1 })).length > 0 : false;
+  return specTierOf({ milestone: t.milestone, spec: t.spec, hasChangeArtifact: hasChange });
+}
+
+/** A light task that has a goal and no check gets the check of its kind's template (core-schema 5.3b); the caller writes the event. */
+export function withTemplateCheck(templates: SpecTemplates, kind: string, pin: SpecPin | null, spec: Spec): { spec: Spec; event: { type: string; payload: Rec } } {
+  const t = templateFor(templates, kind, pin?.templateRev);
+  const check = t.spec.successCriteria?.[0]?.check ?? { kind: 'none' as const };
+  return {
+    spec: { ...spec, check, basis: { ...(spec.basis ?? {}), check: { source: 'ledger' as const, ref: `template:${kind}@${t.rev}` } } },
+    event: { type: 'spec.template_check', payload: { kind, templateRev: t.rev } },
+  };
+}
+
+/** What a worker is to follow, for a task row (computed, never stored). */
+export async function effectiveOf(tx: Tx, templates: SpecTemplates, t: SpecSubject, tier: SpecTier, requestText?: string): Promise<Spec> {
+  const ms = t.milestone ? await tx.get('milestones', t.milestone) : null;
+  const list = (await settingsOf(tx, t.project)).specDefaults as SpecDefaultsRevision[] | undefined;
+  const defaults = defaultsAt(list, t.pin?.defaultsRev || undefined)?.spec ?? null;
+  const template = templateFor(templates, t.kind, t.pin?.templateRev).spec;
+  return effectiveSpec({ tier, task: t.spec, milestone: (ms?.spec as Spec | null | undefined) ?? null, defaults, template, requestText });
+}
+
+/**
+ * SV9 for one task (V2, and V1 with `ready`): `micro` always passes; `light` needs a goal and a check with its arguments (a missing check is
+ * the template check, with a decision event); `full` needs its effective specification to pass the gate and `specState=approved`. The
+ * project's `specGate` decides what a failure does: `strict` refuses, `warn` lets the task through with one decision event, `off` skips it.
+ */
+export async function evaluateTaskGate(tx: Tx, templates: SpecTemplates, t: SpecSubject): Promise<TaskGate> {
+  const tier = await tierOfTask(tx, t);
+  const out: TaskGate = { tier, events: [], missing: [] };
+  if (tier === 'micro') return out;
+  let spec = t.spec;
+  if (tier === 'light' && spec?.goal && !spec.check) {
+    const w = withTemplateCheck(templates, t.kind, t.pin, spec);
+    spec = w.spec;
+    out.patch = { spec };
+    out.events.push(w.event);
+  }
+  const mode = await gateModeOf(tx, t.project);
+  if (mode === 'off') return out;
+  if (tier === 'light') out.missing = specGate(spec, 'light').missing;
+  else {
+    const eff = await effectiveOf(tx, templates, { ...t, spec }, 'full');
+    out.missing = specGate(eff, 'full').missing;
+    if (out.missing.length === 0 && t.specState !== 'approved') out.missing = [{ path: 'specState', reason: 'not-approved' }];
+  }
+  if (out.missing.length === 0) return out;
+  if (mode === 'warn') {
+    out.events.push({ type: 'spec.gate_warned', payload: { tier, missing: out.missing } });
+    return out;
+  }
+  const first = out.missing[0] as GateMissing;
+  out.refuse = first.reason === 'not-approved' ? 'spec-not-approved' : `spec-missing:${first.path}`;
+  return out;
+}

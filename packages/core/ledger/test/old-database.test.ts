@@ -34,7 +34,51 @@ const open2 = async (space: Storage) => {
   return client(ledgerContract, t);
 };
 
+const NEW_TASK_FIELDS = ['kind', 'milestone', 'spec', 'specRev', 'specState', 'pin'];
+
+/** A ledger namespace as the program before SP1 left it: no specification columns, `asks.taskId` NOT NULL, and no `spec_gap` in the `asks.kind` list. */
+async function preSpecDatabase() {
+  const storage = await createDatabaseStorage({ options: {}, clock: systemClock, logger: nullLogger });
+  open.push(storage);
+  const space = storage.namespace('ledger');
+  const without = (fields: Record<string, unknown>, names: string[]) => Object.fromEntries(Object.entries(fields).filter(([k]) => !names.includes(k)));
+  await space.define(
+    ledgerSchema.map((c) => {
+      if (c.name === 'tasks') return { ...c, fields: without(c.fields, NEW_TASK_FIELDS) } as typeof c;
+      if (c.name === 'milestones') return { ...c, fields: without(c.fields, ['spec', 'specRev', 'specState', 'pin']) } as typeof c;
+      if (c.name === 'asks') return { ...c, fields: { ...without(c.fields, ['ownerKind', 'ownerId']), taskId: { type: 'string' as const }, kind: { type: 'string' as const, enum: ['direction', 'decision', 'user_action', 'result_review'] } } } as typeof c;
+      return c;
+    }),
+  );
+  await space.define([schemaCollection]);
+  await space.transaction(async (tx) => {
+    await tx.insert('_schema', { id: 'ledger', version: 2, appliedAt: AT, appVersion: '0.0.0' });
+    await tx.insert('projects', { id: 'alpha', title: 'Alpha', status: 'active', goal: {}, settings: {} });
+    await tx.insert('milestones', { id: 'm1', projectId: 'alpha', order: 1, status: 'active', goal: {}, dependsOn: [] });
+    await tx.insert('tasks', { id: 'old-1', state: 'ready', rev: 1, lane: 'normal', priority: 500, title: 'old task', body: {}, ack: 'auto', tier: 'small', nextStep: null, nextRunAt: null, blockedBy: [], needs: [], project: 'alpha', origin: 'local', heldFrom: null, heldAt: null, importOutcome: null, holdUntil: null, runId: null, createdAt: AT, updatedAt: AT });
+  });
+  return space;
+}
+
 describe('a database made by an older program', () => {
+  it('is migrated to version 3: an old task reads as micro, a milestone can own a spec_gap question, and the specification can be written', async () => {
+    const space = await preSpecDatabase();
+    const c = await open2(space);
+    expect(await c.get({ id: 'old-1' })).toMatchObject({ kind: 'default', milestone: null, spec: null, specRev: 0, specState: 'draft', pin: null });
+    expect((await c.milestones({ projectId: 'alpha' }))[0]).toMatchObject({ spec: null, specRev: 0, specState: 'draft' });
+    // `spec_gap` is in the CHECK of `asks.kind` now, and `asks.taskId` may be null.
+    await space.transaction((tx) =>
+      tx.insert('asks', { id: 'g1', taskId: null, kind: 'spec_gap', ownerKind: 'milestone', ownerId: 'm1', subject: 'spec-gap:1', question: 'q', options: [], recommend: null, reversible: true, status: 'open', createdAt: AT, answeredAt: null, answer: null, answeredBy: null, fromWait: null }),
+    );
+    expect((await c.asks({ status: 'open' }))[0]).toMatchObject({ id: 'g1', taskId: null, kind: 'spec_gap', ownerKind: 'milestone', ownerId: 'm1' });
+    expect(await c.setSpec({ commandId: 'c1', ownerKind: 'task', ownerId: 'old-1', spec: { goal: 'now it has one' }, expectSpecRev: 0, actor: 'user' })).toMatchObject({ ok: true, specRev: 1 });
+    expect((await c.healthSignals({}))[0]).toMatchObject({ level: 'ok', value: 0 });
+    // The old question kinds still work for a task.
+    expect(await c.putMilestone({ commandId: 'c2', id: 'm1', projectId: 'alpha', order: 1, status: 'done' })).toMatchObject({ ok: true });
+    expect((await c.asks({}))[0]).toMatchObject({ id: 'g1', status: 'cancelled' });
+  });
+
+
   it('is migrated to version 2 and accepts a V2 history import with the new thread kinds', async () => {
     const space = await oldDatabase(['comment', 'note', 'system']);
     const c = await open2(space);

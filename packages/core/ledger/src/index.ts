@@ -1,16 +1,18 @@
 import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, ProjectSettings, importProfileOf, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
-import type { ImportProfile, TaskView } from '@kimbiseo/contracts';
+import { ContractError, ProjectSettings, SHIPPED_SPEC_TEMPLATES, Spec, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import type { Env, Plan } from './decide.js';
-import { InvariantError, assertTask, externalFieldViolations } from './invariants.js';
+import { InvariantError, assertMilestone, assertTask, externalFieldViolations } from './invariants.js';
+import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
 import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, ledgerSchema } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
 export type { Env, Plan, Reject } from './decide.js';
-export { checkTask, violations, assertTask, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
+export { checkTask, checkMilestone, violations, assertTask, assertMilestone, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
+export { evaluateTaskGate, pinFor, tierOfTask, withTemplateCheck } from './specs.js';
 export {
   DEFAULT_CONFIG,
   DEFAULT_ON_EXPIRE,
@@ -41,6 +43,15 @@ const MIGRATIONS = [
       for (const r of await tx.find('imports', {})) if (r.profile === undefined || r.profile === null) await tx.update('imports', r.id as string, { profile: 'full' });
     },
   },
+  {
+    // SP1: the specification columns of tasks and milestones, and `asks.taskId` that may be null, are added by `define`. A row written before
+    // reads as a micro task with no milestone (`view()` gives the defaults), and `spec_gap` needs the enum CHECK of `asks.kind` to be replaced
+    // (the storage layer does that when the collection is defined). No row needs rewriting.
+    from: 2,
+    to: 3,
+    name: 'specification fields',
+    run: async () => {},
+  },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -53,6 +64,8 @@ export interface LedgerOptions {
   retry?: Partial<RetryPolicy>;
   waits?: Partial<WaitPolicy>;
   exhaustion?: Exhaustion;
+  /** The specification templates (`spec-templates.json`, core-schema 5.3b); the shipped ones when absent. */
+  templates?: SpecTemplates;
   /**
    * Test seam. Runs inside the write transaction after a transition is applied and before the invariants are checked,
    * so a test can corrupt the state and watch the write roll back. Never set in production.
@@ -77,7 +90,11 @@ const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 /** `v` is a storage detail of the row; the contract's row shape does not carry it. */
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 /** Rows written before MG2c have no `importOutcome`: it reads as null. */
-const view = (r: Rec): TaskView => ({ ...r, importOutcome: r.importOutcome ?? null }) as unknown as TaskView;
+const view = (r: Rec): TaskView =>
+  ({ ...r, importOutcome: r.importOutcome ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
+/** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
+const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null });
+const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null });
 /**
  * The kind inside an import entry key. A V2 file may refine a legacy `comment` into `decision`, `question`, `answer` or `result`; those four
  * count as `comment` here, so importing the same task again from a V2 file adds nothing the V1 import already stored. `note` and `system`
@@ -109,8 +126,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   await storage.define(ledgerSchema);
   await ensureSchema({ storage, namespace: 'ledger', migrations: MIGRATIONS, current: LEDGER_SCHEMA_VERSION, appVersion: ledgerContract.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
+  const templates = opts.templates ?? SHIPPED_SPEC_TEMPLATES;
 
-  const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids });
+  const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates });
   const stamp = (env: Env): string => iso(new Date(env.now));
 
   async function replayed(tx: Tx, commandId: string): Promise<unknown | undefined> {
@@ -180,6 +198,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     needs: unknown[];
     state?: 'backlog' | 'ready';
     via?: string;
+    kind?: string;
+    milestone?: string | null;
+    spec?: Spec | null;
   }
 
   /** Creates a task inside the caller's transaction (V1). Returns the reason when the row is refused. */
@@ -195,6 +216,30 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     for (const b of blockedBy) if (!(await tx.get('tasks', b))) return { ok: false, reason: 'blockedBy-unknown' };
     const at = stamp(env);
     const state: TaskView['state'] = req.lane === 'fast' ? 'ready' : (req.state ?? 'backlog');
+    // Specification (core-schema 5.3b): the milestone must exist in the task's project, a light task without a check gets the template check,
+    // and a task that starts `ready` passes the gate of its tier (SV9, V1 with `ready`).
+    const kind = req.kind ?? 'default';
+    const milestone = req.milestone ?? null;
+    // A model's `basis.source='user'` is not a person's (only a user's create keeps it).
+    let spec: Spec | null = req.spec ? claimBasis(req.spec, null, cls === 'user') : null;
+    if (milestone !== null) {
+      const m = await tx.get('milestones', milestone);
+      if (!m) return { ok: false, reason: 'milestone-unknown' };
+      if (req.project !== null && m.projectId !== req.project) return { ok: false, reason: 'milestone-project-mismatch' };
+    }
+    const pin = await pinFor(tx, templates, req.project);
+    const specEvents: Array<{ type: string; payload: Rec }> = [];
+    const subject = { id: null, project: req.project, kind, milestone, spec, specState: 'draft' as const, pin };
+    if ((await tierOfTask(tx, subject)) === 'light' && spec?.goal && !spec.check) {
+      const w = withTemplateCheck(templates, kind, pin, spec);
+      spec = w.spec;
+      specEvents.push(w.event);
+    }
+    if (state === 'ready') {
+      const g = await evaluateTaskGate(tx, templates, { ...subject, spec });
+      if (g.refuse) return { ok: false, reason: g.refuse };
+      specEvents.push(...g.events);
+    }
     const id = env.ids();
     await tx.insert('tasks', {
       id,
@@ -217,6 +262,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       importOutcome: null,
       holdUntil: null,
       runId: null,
+      kind,
+      milestone,
+      spec,
+      specRev: 0,
+      specState: 'draft',
+      pin,
       createdAt: at,
       updatedAt: at,
     });
@@ -233,6 +284,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       commandId: req.commandId,
       at,
     });
+    for (const e of specEvents) await tx.append('events', { v: ROW_V, type: e.type, taskId: id, actor: req.actor, payload: e.payload, at });
     await assertTask(tx, id);
     return { ok: true, id, state, rev: 1 };
   }
@@ -266,6 +318,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       at,
       events: p.events,
     });
+    // A task that is done has no open `spec_gap` question (I10): it is cancelled in the same transaction.
+    if (p.to === 'done') for (const a of await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 20 })) if (a.kind === 'spec_gap') await tx.update('asks', a.id as string, { status: 'cancelled' });
     if (opts.unsafeTestAfterApply) await opts.unsafeTestAfterApply(tx, task.id);
     await assertTask(tx, task.id);
     const out: Applied = { ok: true, taskId: task.id, state: p.to, rev, transitionSeq: seq };
@@ -444,12 +498,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (post.status !== 'new') return { reason: 'post-not-new' };
           const said = sentenceOf(a.reply);
           if (said === undefined) return { reason: 'reply-invalid' };
-          // The task must be complete: the code refuses a missing field, an unknown project and a repeat of an open task (4.3).
+          // The task must be complete for its specification tier: the code refuses a missing field, an unknown project and a repeat of an open task (4.3, core-schema 5.3b).
+          // A micro task needs only the title and the project (the request text is its brief); a light or full task needs a goal.
           const title = (a.title as string).trim();
           const project = (a.project as string).trim();
           const given = a.body as Rec;
           const field = (k: string): string => (typeof given[k] === 'string' ? (given[k] as string).trim() : '');
-          const missing = [['title', title], ['project', project], ['purpose', field('purpose')], ['successDefinition', field('successDefinition')], ['detail', field('detail')]].filter(([, v]) => !v).map(([k]) => k);
+          let spec: Spec | null = null;
+          if (a.spec !== null) {
+            const parsedSpec = Spec.safeParse(a.spec);
+            if (!parsedSpec.success) return { reason: 'create-spec-invalid' };
+            spec = claimBasis(parsedSpec.data, null, false);
+          }
+          const milestone = a.milestone as string | null;
+          const tier = await tierOfTask(tx, { id: null, milestone, spec });
+          const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']])].filter(([, v]) => !v).map(([k]) => k);
           if (missing.length > 0) return { reason: `create-incomplete:${missing.join(',')}` };
           if (!(await tx.get('projects', project))) return { reason: 'create-project-unknown' };
           const same = normalizeTitle(title);
@@ -462,10 +525,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const purpose = field('purpose');
           const successDefinition = field('successDefinition');
           const detail = field('detail');
+          const goalLines = spec?.goal ? `\n\nGoal: ${spec.goal}${spec.detail ? `\nDetail: ${spec.detail}` : ''}` : '';
+          const prompt =
+            typeof given.prompt === 'string' && given.prompt
+              ? given.prompt
+              : purpose && successDefinition && detail
+                ? `${title}\n\nPurpose: ${purpose}\nSuccess definition: ${successDefinition}\nDetail: ${detail}`
+                : `${title}${goalLines}\n\nRequest: ${userWords}`;
           const made = await createTask(tx, env, {
             commandId: subId,
             title,
-            body: { ...given, purpose, successDefinition, detail, userWords, prompt: typeof given.prompt === 'string' && given.prompt ? given.prompt : `${title}\n\nPurpose: ${purpose}\nSuccess definition: ${successDefinition}\nDetail: ${detail}` },
+            body: { ...given, userWords, prompt },
             lane: 'normal',
             actor: 'judgment',
             ack: 'user',
@@ -476,6 +546,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             blockedBy: a.blockedBy as string[],
             needs: [],
             via: `inbox:${post.id as string}`,
+            kind: a.kind as string,
+            milestone,
+            spec,
           });
           if (!made.ok) return { reason: made.reason };
           await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId, reply: said });
@@ -539,6 +612,119 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     setBlockedBy: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev: req.rev, actor: req.actor, evidence: { blockedBy: req.blockedBy } }) as never,
 
     syncUpdate: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'sync-update', rev: 0, actor: req.actor, evidence: { fields: req.fields, version: req.version } }) as never,
+
+    async setSpec(req) {
+      // SV1. Only a user or a judgment run writes a specification (a model drafts, code gates); the run that holds a task never rewrites its own brief.
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const bad = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
+        const cls = actorClass(req.actor);
+        if (cls !== 'user' && cls !== 'judgment') return bad('actor-not-allowed');
+        if (req.approve && cls !== 'user') return bad('approve-needs-user');
+        const parsed = Spec.safeParse(req.spec);
+        if (!parsed.success) return bad('spec-invalid');
+        const coll = req.ownerKind === 'task' ? 'tasks' : 'milestones';
+        const row = await tx.get(coll, req.ownerId);
+        if (!row) return bad(req.ownerKind === 'task' ? 'no-such-task' : 'no-such-milestone');
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        let task: TaskView | null = null;
+        if (req.ownerKind === 'task') {
+          task = view(row);
+          if (req.runId !== null && task.runId === req.runId) return bad('spec-set-by-runner', task.state, task.rev);
+          if (task.state === 'running') return bad('task-running', task.state, task.rev);
+        }
+        const cur = milestoneView(row) as { spec: Spec | null; specRev: number; specState: 'draft' | 'proposed' | 'approved' };
+        // Only a user writes `basis.source='user'` (a model's mark becomes `inferred`).
+        const next = claimBasis(parsed.data, (req.ownerKind === 'task' ? (task as TaskView).spec : cur.spec), cls === 'user');
+        const have = req.ownerKind === 'task' ? { spec: (task as TaskView).spec, specRev: (task as TaskView).specRev, specState: (task as TaskView).specState } : cur;
+        if (have.specRev !== req.expectSpecRev) return bad('spec-rev-mismatch');
+        const changed = !sameSpec(have.spec, next);
+        let spec: Spec = next;
+        let specState = have.specState;
+        const events: Array<{ type: string; payload: Rec }> = [];
+        if (changed) specState = have.spec !== null && keepsApproval(have.spec, next) ? have.specState : 'draft';
+        if (task) {
+          const subject = { id: task.id, project: task.project, kind: task.kind, milestone: task.milestone, spec, specState, pin: task.pin };
+          if ((await tierOfTask(tx, subject)) === 'light' && spec.goal && !spec.check) {
+            const w = withTemplateCheck(templates, task.kind, task.pin, spec);
+            spec = w.spec;
+            events.push(w.event);
+          }
+        }
+        if (changed && specState === 'approved' && (!task || (await tierOfTask(tx, { id: task.id, milestone: task.milestone, spec })) === 'full')) {
+          // An approval survives only a change that adds no risk and leaves the gate passing (SV1, SV10, decision 8 of 5.3b).
+          const g = task ? await effectiveOf(tx, templates, { ...task, spec, specState }, 'full') : spec;
+          if (!specGate(g, 'full').pass) specState = 'draft';
+        }
+        if (req.approve) {
+          // SV7: the only way into `approved`. A full task or a milestone whose gate passes; anything lighter needs no approval.
+          if (task) {
+            const tier = await tierOfTask(tx, { id: task.id, milestone: task.milestone, spec });
+            if (tier !== 'full') return bad('approve-not-needed');
+          }
+          const subject = task ? { ...task, spec, specState } : null;
+          const eff = subject ? await effectiveOf(tx, templates, subject, 'full') : spec;
+          const gate = specGate(eff, 'full');
+          if (!gate.pass) return bad(`spec-missing:${(gate.missing[0] as { path: string }).path}`);
+          specState = 'approved';
+        }
+        const specRev = changed ? have.specRev + 1 : have.specRev;
+        if (!changed && specState === have.specState) {
+          const result = { ok: true as const, ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed: false };
+          await remember(tx, req.commandId, result, at);
+          return result;
+        }
+        await tx.update(coll, req.ownerId, { spec, specRev, specState, ...(task ? { updatedAt: at } : {}) });
+        const subjectId = req.ownerKind === 'task' ? req.ownerId : `milestone:${req.ownerId}`;
+        await tx.append('events', { v: ROW_V, type: 'spec.set', taskId: subjectId, actor: req.actor, payload: { ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed, approve: req.approve }, at });
+        for (const e of events) await tx.append('events', { v: ROW_V, type: e.type, taskId: subjectId, actor: req.actor, payload: e.payload, at });
+        const result = { ok: true as const, ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+      return out as never;
+    },
+
+    async setMilestone(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const bad = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
+        const cls = actorClass(req.actor);
+        if (cls !== 'user' && cls !== 'judgment') return bad('actor-not-allowed');
+        const row = await tx.get('tasks', req.taskId);
+        if (!row) return bad('no-such-task');
+        const task = view(row);
+        if (task.rev !== req.rev) return bad('rev-mismatch', task.state, task.rev);
+        if (task.state === 'running') return bad('task-running', task.state, task.rev);
+        if (req.milestone !== null) {
+          const m = await tx.get('milestones', req.milestone);
+          if (!m) return bad('milestone-unknown', task.state, task.rev);
+          if (task.project !== null && m.projectId !== task.project) return bad('milestone-project-mismatch', task.state, task.rev);
+        }
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        let spec = task.spec;
+        const events: Array<{ type: string; payload: Rec }> = [{ type: 'task.milestone_set', payload: { milestone: req.milestone, from: task.milestone } }];
+        const tier = await tierOfTask(tx, { id: task.id, milestone: req.milestone, spec });
+        if (tier === 'light' && spec?.goal && !spec.check) {
+          const w = withTemplateCheck(templates, task.kind, task.pin, spec);
+          spec = w.spec;
+          events.push(w.event);
+        }
+        const rev = task.rev + 1;
+        const ok = await tx.update('tasks', task.id, { milestone: req.milestone, spec, rev, updatedAt: at }, { rev: task.rev });
+        if (!ok) return bad('rev-mismatch', task.state, task.rev);
+        for (const e of events) await tx.append('events', { v: ROW_V, type: e.type, taskId: task.id, actor: req.actor, payload: e.payload, at });
+        await assertTask(tx, task.id);
+        const result = { ok: true as const, taskId: task.id, rev, specTier: tier };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+      return out as never;
+    },
 
     async applyJudgment(req) {
       const results: JResult[] = [];
@@ -657,6 +843,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             importOutcome: req.importOutcome,
             holdUntil: null,
             runId: null,
+            kind: 'default',
+            milestone: null,
+            spec: null,
+            specRev: 0,
+            specState: 'draft',
+            pin: await pinFor(tx, templates, req.project),
             createdAt: norm(req.createdAt),
             updatedAt: norm(req.updatedAt),
           });
@@ -769,7 +961,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;
         const row = { title: req.title, status: req.status, goal: req.goal, settings };
-        if (await tx.get('projects', req.id)) await tx.update('projects', req.id, row);
+        const stored = await tx.get('projects', req.id);
+        // The revisions of `specDefaults` only grow at the end (SV12): an owner is pinned to a revision number, so a stored revision never changes or goes away.
+        const old = ((stored?.settings as Rec | undefined)?.specDefaults as unknown[] | undefined) ?? [];
+        const now = (settings.specDefaults as unknown[] | undefined) ?? [];
+        if (old.length > 0 && !old.every((r, i) => sameSpec(r, now[i]))) return { ok: false as const, reason: 'spec-defaults-not-append-only', state: null, rev: null } as never;
+        if (stored) await tx.update('projects', req.id, row);
         else await tx.insert('projects', { id: req.id, ...row });
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
@@ -802,7 +999,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
         const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps };
         if (await tx.get('milestones', req.id)) await tx.update('milestones', req.id, row);
-        else await tx.insert('milestones', { id: req.id, ...row });
+        else await tx.insert('milestones', { id: req.id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
+        // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
+        if (req.status === 'done' || req.status === 'dropped') for (const a of await tx.find('asks', { where: { ownerId: req.id, status: 'open' }, limit: 20 })) if (a.ownerKind === 'milestone') await tx.update('asks', a.id as string, { status: 'cancelled' });
+        await assertMilestone(tx, req.id);
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
         return result;
@@ -871,7 +1071,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
       if (status) where.status = status;
-      return (await storage.transaction((tx) => tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit }))) as never;
+      return (await storage.transaction((tx) => tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit }))).map(askView) as never;
     },
 
     async inbox({ status, statuses, limit }) {
@@ -912,7 +1112,20 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async milestones({ projectId }) {
-      return (await storage.transaction((tx) => tx.find('milestones', { where: { projectId }, orderBy: [{ field: 'order' }] }))) as never;
+      return (await storage.transaction((tx) => tx.find('milestones', { where: { projectId }, orderBy: [{ field: 'order' }] }))).map(milestoneView) as never;
+    },
+
+    async spec({ taskId }) {
+      return storage.transaction(async (tx) => {
+        const row = await tx.get('tasks', taskId);
+        if (!row) return null as never;
+        const task = view(row);
+        const tier = await tierOfTask(tx, task);
+        const effective = await effectiveOf(tx, templates, task, tier, typeof task.body.userWords === 'string' ? task.body.userWords : task.title);
+        const owner = tier === 'full' ? 'full' : tier;
+        const gate = specGate(tier === 'light' ? task.spec : effective, owner);
+        return { tier, effective, gate: { pass: gate.pass, missing: gate.missing } } as never;
+      });
     },
 
     async traceOutbox({ afterSeq, limit }) {

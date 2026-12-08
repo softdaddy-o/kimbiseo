@@ -1,0 +1,451 @@
+// Task specifications (core-schema 5.3b, unit SP1): the specification object, the tier function, the inherited view and the gate.
+// Everything here is a pure function over stored attributes. The ledger stores the fields and applies the transitions; it asks these
+// functions what a specification is worth, so one place decides.
+import { z } from 'zod';
+
+// ---------------------------------------------------------------------------------------------
+// The specification object
+
+export const SpecBasisSource = z.enum(['ledger', 'repo', 'import', 'user', 'inferred']);
+export type SpecBasisSource = z.infer<typeof SpecBasisSource>;
+/** Where a path of the specification came from. A path that is not in `basis` counts as `inferred` (the safe reading). */
+export const SpecBasis = z.object({ source: SpecBasisSource, ref: z.string().optional(), risk: z.boolean().optional() }).strict();
+export type SpecBasis = z.infer<typeof SpecBasis>;
+
+export const CheckKind = z.enum(['command', 'file', 'artifact-field', 'review', 'user-ack', 'none']);
+export type CheckKind = z.infer<typeof CheckKind>;
+/**
+ * One check. The arguments depend on the kind (`command`: `cmd`, `expectExit`; `file`: `path` and `exists` or `hash`; `artifact-field`:
+ * `artifactKind`, `jsonPath`, `op`, `value`; `review`: `profile`). They are optional here so that a check with a missing argument can be read,
+ * and the gate names the path; a check is not run by code before SP4a.
+ */
+export const SpecCheck = z
+  .object({
+    kind: CheckKind,
+    cmd: z.string().optional(),
+    expectExit: z.number().int().optional(),
+    path: z.string().optional(),
+    exists: z.boolean().optional(),
+    hash: z.string().optional(),
+    artifactKind: z.string().optional(),
+    jsonPath: z.string().optional(),
+    op: z.enum(['eq', 'ne', 'gt', 'lt', 'contains', 'exists']).optional(),
+    value: z.unknown().optional(),
+    profile: z.string().optional(),
+  })
+  .strict();
+export type SpecCheck = z.infer<typeof SpecCheck>;
+
+export const SpecCriterion = z.object({ id: z.string().min(1), text: z.string(), required: z.boolean(), check: SpecCheck }).strict();
+export type SpecCriterion = z.infer<typeof SpecCriterion>;
+
+export const ExceptionKind = z.enum(['tool-fail', 'timeout', 'missing-input', 'out-of-scope', 'budget', 'conflict', 'other']);
+export const ExceptionAction = z.enum(['retry', 'fallback', 'skip-record', 'hold', 'fail', 'ask']);
+export const SpecException = z
+  .object({
+    id: z.string().min(1),
+    when: z.object({ kind: ExceptionKind, match: z.string().optional() }).strict(),
+    action: ExceptionAction,
+    params: z.record(z.string(), z.unknown()).optional(),
+    reversible: z.boolean(),
+    /** For an `ask` row that is reversible: why no default can decide it. */
+    note: z.string().optional(),
+  })
+  .strict();
+export type SpecException = z.infer<typeof SpecException>;
+
+export const SpecScope = z.object({ allow: z.array(z.string()), forbid: z.array(z.string()) }).strict();
+export const SpecDefault = z.object({ key: z.string().min(1), value: z.unknown(), reason: z.string() }).strict();
+export const ArtifactKindOfSpec = z.enum(['result', 'report', 'change']);
+/** `target` (paths a `change` writes) is what the risk test compares with `scope.allow`. */
+export const SpecOutput = z.object({ artifactKind: ArtifactKindOfSpec, format: z.string().optional(), target: z.array(z.string()).optional() }).strict();
+export const SpecBudget = z.object({ maxTurns: z.number().int().min(1), maxMinutes: z.number().min(1), maxTokens: z.number().int().min(1).optional() }).strict();
+
+/** A row is found by its id (a path is `exceptions.<id>`), so a second row with the same id could hide behind the first: ids and keys are unique. */
+function uniqueRows(sp: { successCriteria?: Array<{ id: string }>; exceptions?: Array<{ id: string }>; defaults?: Array<{ key: string }> }, ctx: z.RefinementCtx): void {
+  const dup = (path: string, ids: string[]): void => {
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (seen.has(id)) ctx.addIssue({ code: 'custom', path: [path], message: `duplicate ${path} id "${id}"` });
+      seen.add(id);
+    }
+  };
+  dup('successCriteria', (sp.successCriteria ?? []).map((c) => c.id));
+  dup('exceptions', (sp.exceptions ?? []).map((r) => r.id));
+  dup('defaults', (sp.defaults ?? []).map((d) => d.key));
+}
+
+/** The fields that a milestone, the project defaults and a template can supply to a task that does not have its own. */
+export const SpecInherited = z
+  .object({ exceptions: z.array(SpecException), scope: SpecScope, defaults: z.array(SpecDefault), budget: SpecBudget })
+  .partial()
+  .strict()
+  .superRefine(uniqueRows);
+export type SpecInherited = z.infer<typeof SpecInherited>;
+
+export const Spec = z
+  .object({
+    goal: z.string(),
+    detail: z.string(),
+    successCriteria: z.array(SpecCriterion),
+    /** `light` task: the single check of the task (the implicit criterion id `task`). */
+    check: SpecCheck,
+    exceptions: z.array(SpecException),
+    scope: SpecScope,
+    defaults: z.array(SpecDefault),
+    output: SpecOutput,
+    budget: SpecBudget,
+    /** Dotted path to where it came from, for example `goal`, `check`, `scope.forbid`, `successCriteria.<id>.check`, `exceptions.<id>`. */
+    basis: z.record(z.string(), SpecBasis),
+  })
+  .partial()
+  .strict()
+  .superRefine(uniqueRows);
+export type Spec = z.infer<typeof Spec>;
+
+export const SpecTier = z.enum(['micro', 'light', 'full']);
+export type SpecTier = z.infer<typeof SpecTier>;
+export const SpecState = z.enum(['draft', 'proposed', 'approved']);
+export type SpecState = z.infer<typeof SpecState>;
+export const SpecGateMode = z.enum(['off', 'warn', 'strict']);
+export type SpecGateMode = z.infer<typeof SpecGateMode>;
+
+/** The revision of the project `specDefaults` and of the template that an owner was created or last re-pinned against (0: none yet). */
+export const SpecPin = z.object({ defaultsRev: z.number().int().min(0), templateRev: z.number().int().min(0) }).strict();
+export type SpecPin = z.infer<typeof SpecPin>;
+
+/** One revision of the project `specDefaults` (an append-only list in the project settings). */
+export const SpecDefaultsRevision = z.object({ rev: z.number().int().min(1), spec: SpecInherited }).strict();
+export type SpecDefaultsRevision = z.infer<typeof SpecDefaultsRevision>;
+/** Revisions are numbered 1, 2, 3 ... in order, so that a list can only grow at its end. */
+export const SpecDefaultsList = z.array(SpecDefaultsRevision).max(200).superRefine((l, ctx) => {
+  l.forEach((r, i) => {
+    if (r.rev !== i + 1) ctx.addIssue({ code: 'custom', message: `revision ${r.rev} at position ${i + 1}: revisions are numbered 1, 2, 3 in order` });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Templates (spec-templates.json): an append-only list of revisions, a skeleton specification per kind
+
+export const SpecTemplateRevision = z.object({ rev: z.number().int().min(1), kinds: z.record(z.string().min(1), Spec) }).strict();
+export const SpecTemplates = z
+  .object({ revisions: z.array(SpecTemplateRevision).min(1) })
+  .strict()
+  .superRefine((t, ctx) => {
+    t.revisions.forEach((r, i) => {
+      if (r.rev !== i + 1) ctx.addIssue({ code: 'custom', message: `revision ${r.rev} at position ${i + 1}: revisions are numbered 1, 2, 3 in order` });
+    });
+    const last = t.revisions[t.revisions.length - 1];
+    for (const k of ['quick', 'work', 'default']) if (last && !(k in last.kinds)) ctx.addIssue({ code: 'custom', message: `the newest revision has no template for the kind "${k}"` });
+  });
+export type SpecTemplates = z.infer<typeof SpecTemplates>;
+
+const skeleton = (artifactKind: 'result' | 'report'): Spec => ({
+  goal: '',
+  successCriteria: [{ id: 'task', text: '', required: true, check: { kind: 'none' } }],
+  output: { artifactKind },
+});
+
+/** The templates shipped with the code; a settings file (`spec-templates.json`) replaces them when present. */
+export const SHIPPED_SPEC_TEMPLATES: SpecTemplates = {
+  revisions: [{ rev: 1, kinds: { quick: skeleton('result'), work: skeleton('report'), default: skeleton('result') } }],
+};
+
+/** The template of `kind` at `rev` (the newest when `rev` is absent). An unknown kind uses `default`; an unknown revision uses the newest. */
+export function templateFor(templates: SpecTemplates, kind: string, rev?: number): { rev: number; spec: Spec } {
+  const found = rev === undefined ? undefined : templates.revisions.find((r) => r.rev === rev);
+  const r = found ?? (templates.revisions[templates.revisions.length - 1] as (typeof templates.revisions)[number]);
+  return { rev: r.rev, spec: r.kinds[kind] ?? (r.kinds.default as Spec) };
+}
+
+export const latestTemplateRev = (templates: SpecTemplates): number => (templates.revisions[templates.revisions.length - 1] as { rev: number }).rev;
+
+/** The newest `specDefaults` revision of a project (or the one named by `rev`), or null when it has none. */
+export function defaultsAt(list: readonly SpecDefaultsRevision[] | undefined, rev?: number): SpecDefaultsRevision | null {
+  if (!list || list.length === 0) return null;
+  if (rev === undefined) return list[list.length - 1] as SpecDefaultsRevision;
+  return list.find((r) => r.rev === rev) ?? null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The tier function (core-schema 5.3b)
+
+export interface TierInput {
+  milestone: string | null;
+  spec: Spec | null;
+  /** A `change` artifact is registered for the task (SV18's fallback). */
+  hasChangeArtifact?: boolean;
+}
+
+const basisOf = (spec: Spec | null | undefined, path: string): SpecBasisSource => spec?.basis?.[path]?.source ?? 'inferred';
+
+/** The task's own check is a `command` that a user did not write: the task needs a full specification (row 1b). */
+export function hasUnownedCommandCheck(spec: Spec | null): boolean {
+  return spec?.check?.kind === 'command' && basisOf(spec, 'check') !== 'user';
+}
+
+/** `micro`, `light` or `full`, computed from stored attributes only; never stored. */
+export function specTierOf(t: TierInput): SpecTier {
+  if (t.milestone !== null) return hasUnownedCommandCheck(t.spec) ? 'full' : 'light';
+  if (t.spec?.output?.artifactKind === 'change' || t.hasChangeArtifact === true) return 'full';
+  return 'micro';
+}
+
+// ---------------------------------------------------------------------------------------------
+// The effective specification (computed, never stored)
+
+export interface EffectiveInput {
+  tier: SpecTier;
+  task: Spec | null;
+  milestone: Spec | null;
+  /** The project's `specDefaults` at the owner's pinned revision. */
+  defaults: SpecInherited | null;
+  /** The template of the task's kind at the pinned revision. */
+  template: Spec | null;
+  /** The text of the request, used as the goal of a `micro` task. */
+  requestText?: string;
+}
+
+const pick = (from: SpecInherited | Spec | null | undefined, into: Spec, keys: readonly (keyof SpecInherited)[]): void => {
+  if (!from) return;
+  for (const k of keys) if (into[k] === undefined && from[k] !== undefined) (into as Record<string, unknown>)[k] = from[k];
+};
+
+const INHERITED: readonly (keyof SpecInherited)[] = ['exceptions', 'scope', 'defaults', 'budget'];
+
+/**
+ * What a worker is to follow. `light`: the task's goal and its one check; the rest from the milestone, then the project defaults.
+ * `full`: its own fields, then the milestone's, then the defaults. `micro`: the template, then the defaults.
+ */
+export function effectiveSpec(i: EffectiveInput): Spec {
+  const out: Spec = {};
+  if (i.tier === 'micro') {
+    const t = i.template ?? {};
+    Object.assign(out, structuredClone(t));
+    if (!out.goal && i.requestText) out.goal = i.requestText;
+    if (out.successCriteria && i.requestText) out.successCriteria = out.successCriteria.map((c) => (c.text ? c : { ...c, text: i.requestText as string }));
+    pick(i.defaults, out, INHERITED);
+    return out;
+  }
+  const own = i.task ?? {};
+  if (i.tier === 'light') {
+    if (own.goal) out.goal = own.goal;
+    const check = own.check ?? i.template?.successCriteria?.[0]?.check ?? { kind: 'none' as const };
+    out.successCriteria = [{ id: 'task', text: own.goal ?? '', required: true, check }];
+    if (own.output) out.output = own.output;
+    pick(i.milestone, out, INHERITED);
+    if (!out.output && i.milestone?.output) out.output = i.milestone.output;
+    pick(i.defaults, out, INHERITED);
+    if (!out.output && i.template?.output) out.output = i.template.output;
+    if (own.basis) out.basis = { ...own.basis };
+    return out;
+  }
+  // full
+  Object.assign(out, structuredClone(own));
+  pick(i.milestone, out, INHERITED);
+  pick(i.defaults, out, INHERITED);
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The gate
+
+export type GateOwner = 'milestone' | 'full' | 'light' | 'micro';
+export interface GateMissing {
+  path: string;
+  reason: string;
+}
+export type GateResult = { pass: true; missing: [] } | { pass: false; missing: GateMissing[] };
+
+const nonEmpty = (v: unknown): boolean => typeof v === 'string' && v.trim().length > 0;
+
+/** A check with its arguments (the kind decides which). `none` has none and is refused by the gate of a full specification. */
+function checkArgsMissing(c: SpecCheck | undefined): string | null {
+  if (!c) return 'missing';
+  switch (c.kind) {
+    case 'command':
+      return nonEmpty(c.cmd) ? null : 'cmd';
+    case 'file':
+      return nonEmpty(c.path) && (c.exists !== undefined || nonEmpty(c.hash)) ? null : 'path-or-exists';
+    case 'artifact-field':
+      return nonEmpty(c.artifactKind) && nonEmpty(c.jsonPath) && c.op !== undefined ? null : 'artifactKind-jsonPath-op';
+    case 'review':
+      return nonEmpty(c.profile) ? null : 'profile';
+    case 'user-ack':
+    case 'none':
+      return null;
+  }
+}
+
+const TBD = /\bTBD\b/i;
+function tbdPaths(v: unknown, path: string, out: string[]): void {
+  if (typeof v === 'string') {
+    if (TBD.test(v)) out.push(path);
+  } else if (Array.isArray(v)) v.forEach((x, i) => tbdPaths(x, `${path}.${(x as { id?: string } | null)?.id ?? i}`, out));
+  else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (k !== 'basis') tbdPaths(x, path ? `${path}.${k}` : k, out);
+}
+
+/**
+ * Whether a specification is complete enough to be approved. `milestone` and `full`: goal, detail, output and budget non-empty, a required
+ * criterion, every required check a real check with its arguments, a mandatory `other` exception row that does not continue silently, every
+ * `ask` row irreversible or with a note, no TBD. `light`: a goal, and a check with its arguments when it has one (the caller substitutes the template check
+ * when it has none). `micro` always passes.
+ */
+export function specGate(spec: Spec | null | undefined, owner: GateOwner): GateResult {
+  if (owner === 'micro') return { pass: true, missing: [] };
+  const s = spec ?? {};
+  const missing: GateMissing[] = [];
+  if (owner === 'light') {
+    if (!nonEmpty(s.goal)) missing.push({ path: 'goal', reason: 'empty' });
+    // No check at all is not a gap: the template check of the task's kind is used. `none` is allowed in a light task (V5 or V6 decides as before).
+    const m = s.check ? checkArgsMissing(s.check) : null;
+    if (m) missing.push({ path: 'check', reason: `check-argument:${m}` });
+    return missing.length ? { pass: false, missing } : { pass: true, missing: [] };
+  }
+  if (!nonEmpty(s.goal)) missing.push({ path: 'goal', reason: 'empty' });
+  if (!nonEmpty(s.detail)) missing.push({ path: 'detail', reason: 'empty' });
+  if (!s.output) missing.push({ path: 'output', reason: 'empty' });
+  if (!s.budget) missing.push({ path: 'budget', reason: 'empty' });
+  const crit = s.successCriteria ?? [];
+  if (!crit.some((c) => c.required)) missing.push({ path: 'successCriteria', reason: 'no-required-criterion' });
+  for (const c of crit) {
+    if (!c.required) continue;
+    const p = `successCriteria.${c.id}.check`;
+    if (c.check.kind === 'none') missing.push({ path: p, reason: 'check-none' });
+    else {
+      const m = checkArgsMissing(c.check);
+      if (m) missing.push({ path: p, reason: `check-argument:${m}` });
+    }
+  }
+  const rows = s.exceptions ?? [];
+  const other = rows.find((r) => r.when.kind === 'other');
+  if (!other) missing.push({ path: 'exceptions.other', reason: 'no-other-row' });
+  else if (!['fail', 'hold', 'ask'].includes(other.action)) missing.push({ path: `exceptions.${other.id}`, reason: 'other-row-continues' });
+  for (const r of rows) if (r.action === 'ask' && r.reversible && !nonEmpty(r.note)) missing.push({ path: `exceptions.${r.id}`, reason: 'ask-reversible-without-note' });
+  const tbd: string[] = [];
+  tbdPaths(s, '', tbd);
+  for (const p of tbd) missing.push({ path: p, reason: 'tbd' });
+  return missing.length ? { pass: false, missing } : { pass: true, missing: [] };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Risk (SV3): the paths a person must approve even when nothing is missing
+
+export interface RiskOptions {
+  /** Commands the run profile allows without approval (SP4a); a model-written `command` check that is not on it is a risk. */
+  allowCommands?: readonly string[];
+}
+
+const inside = (target: string, allow: readonly string[]): boolean =>
+  allow.some((a) => target === a || target.startsWith(a.endsWith('/') ? a : `${a}/`));
+
+/**
+ * The paths whose value did not come from a user and that are risky: `scope.forbid`, `budget`, an irreversible exception row, a `command`
+ * check that is not on the allow-list, and a `change` output whose target is not inside `scope.allow` (a write outside the scope; no declared
+ * target or no allowed scope counts as outside). A path a user wrote is not listed.
+ */
+export function specRiskPaths(spec: Spec | null | undefined, opts: RiskOptions = {}): string[] {
+  const s = spec ?? {};
+  const out: string[] = [];
+  const mine = (p: string): boolean => basisOf(s, p) !== 'user';
+  if (s.scope && s.scope.forbid.length > 0 && mine('scope.forbid')) out.push('scope.forbid');
+  if (s.budget && mine('budget')) out.push('budget');
+  for (const r of s.exceptions ?? []) if (!r.reversible && mine(`exceptions.${r.id}`)) out.push(`exceptions.${r.id}`);
+  const allow = opts.allowCommands ?? [];
+  for (const c of s.successCriteria ?? []) {
+    const p = `successCriteria.${c.id}.check`;
+    if (c.check.kind === 'command' && mine(p) && !allow.includes(c.check.cmd ?? '')) out.push(p);
+  }
+  if (s.check?.kind === 'command' && mine('check') && !allow.includes(s.check.cmd ?? '')) out.push('check');
+  if (s.output?.artifactKind === 'change' && mine('output')) {
+    const targets = s.output.target ?? [];
+    const allowed = s.scope?.allow ?? [];
+    if (targets.length === 0 || allowed.length === 0 || targets.some((t) => !inside(t, allowed))) out.push('output');
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Compatible change (the superset rule of SV10)
+
+/** JSON with the keys of every object in sorted order, so that two values with the same content compare equal whatever order a store gave the keys. */
+export function canonicalJson(v: unknown): string {
+  const canon = (x: unknown): unknown =>
+    Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0)).map(([k, y]) => [k, canon(y)])) : x;
+  return JSON.stringify(canon(v ?? null));
+}
+const sameJson = (a: unknown, b: unknown): boolean => canonicalJson(a) === canonicalJson(b);
+
+/** A compatible change may raise a budget limit to at most this many times its old value; beyond it a person looks again (SV1, SV10). */
+export const BUDGET_GROWTH_LIMIT = 2;
+
+/**
+ * A change that keeps the approval: the new specification has the old one's exception rows and defaults (more may be added), the same
+ * everything else, and a budget that is the same or larger. Anything else is breaking and puts the owner back to `draft`.
+ */
+export function isCompatibleSpecChange(before: Spec | null, after: Spec | null): boolean {
+  if (before === null) return after === null;
+  if (after === null) return false;
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  for (const k of keys) {
+    if (k === 'basis') continue;
+    const b = (before as Record<string, unknown>)[k];
+    const a = (after as Record<string, unknown>)[k];
+    if (sameJson(a, b)) continue;
+    if (k === 'exceptions' || k === 'defaults') {
+      const ids = (x: unknown): string[] => ((x as unknown[] | undefined) ?? []).map((r) => canonicalJson(r));
+      const have = new Set(ids(a));
+      if (ids(b).every((r) => have.has(r))) continue;
+      return false;
+    }
+    if (k === 'budget') {
+      const bb = before.budget;
+      const ab = after.budget;
+      const grows = (o: number, n: number): boolean => n >= o && n <= o * BUDGET_GROWTH_LIMIT;
+      if (bb && ab && grows(bb.maxTurns, ab.maxTurns) && grows(bb.maxMinutes, ab.maxMinutes) && (bb.maxTokens === undefined || grows(bb.maxTokens, ab.maxTokens ?? Infinity))) continue;
+      return false;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Whether an approval survives a change (SV1, SV10): the change is compatible, and it adds no risky path (`specRiskPaths`: a command check,
+ * an irreversible exception row, a write outside the scope, a forbid list, a budget a person did not write). The gate is checked by the caller
+ * on the effective specification, because the inherited fields are read from rows this function does not see.
+ */
+export function keepsApproval(before: Spec | null, after: Spec | null, opts: RiskOptions = {}): boolean {
+  if (!isCompatibleSpecChange(before, after)) return false;
+  const old = new Set(specRiskPaths(before, opts));
+  return specRiskPaths(after, opts).every((p) => old.has(p));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Who wrote a path (`basis`)
+
+/** The value of a dotted path of a specification (`check`, `scope.forbid`, `successCriteria.<id>.check`, `exceptions.<id>`); undefined when absent. */
+export function specValueAt(spec: Spec | null | undefined, path: string): unknown {
+  let cur: unknown = spec ?? undefined;
+  for (const seg of path.split('.')) {
+    if (cur === undefined || cur === null) return undefined;
+    if (Array.isArray(cur)) cur = cur.find((x) => (x as { id?: string } | null)?.id === seg);
+    else cur = (cur as Record<string, unknown>)[seg];
+  }
+  return cur;
+}
+
+/**
+ * Only a user writes `basis.<path>.source='user'`. For anyone else the mark is kept only where the path already held it with the same value
+ * in the stored specification; any other `user` mark becomes `inferred`, so a model cannot make its own text count as a person's (tier row 1b,
+ * the risk test and the gate read this mark).
+ */
+export function claimBasis(next: Spec, stored: Spec | null | undefined, isUser: boolean): Spec {
+  if (isUser || !next.basis) return next;
+  const basis: Record<string, SpecBasis> = {};
+  for (const [path, b] of Object.entries(next.basis)) {
+    const keeps = b.source !== 'user' || (stored?.basis?.[path]?.source === 'user' && sameJson(specValueAt(stored, path), specValueAt(next, path)));
+    basis[path] = keeps ? b : { ...b, source: 'inferred' };
+  }
+  return { ...next, basis };
+}
