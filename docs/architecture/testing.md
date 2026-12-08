@@ -43,6 +43,14 @@ Timer waits in a unit test use fake timers (`vi.useFakeTimers`), never a real sl
 
 The tests that took more than one second before this change, with their causes, are listed in the W0b receipt.
 
+## Changed-package runs
+
+`npm run test:changed` runs the unit tests of the packages whose files changed against a base commit (`--base`, default `origin/main`; committed, staged, unstaged and untracked files all count) and of every package that depends on them, directly or through others. It builds first, then runs vitest with the unit configuration on exactly those files. `--level integration` or `--level all` select the other levels, and `--list` prints the selection without running it.
+
+Dependencies come from each package's `dependencies` and `devDependencies` on `@kimbiseo/*` packages, plus the plugins that `@kimbiseo/sdk/testing` loads by name (read from the `package:` entries in the sdk sources), because every package that tests through the sdk depends on them at run time. The `tools` folder counts as a package that depends on all the others, because its tests load them.
+
+A change to a file that changes how every test runs selects everything: the root `package.json` and lock file, `tsconfig*.json`, `vitest*.config.ts`, `integration.json`, `tools/vitest/` and the selector itself. A change to files outside every package that are not in that list (documents, for example) selects nothing. `tools/test/changed.test.ts` checks the selection on a small fake workspace and on this repository.
+
 ## Known limits of the unit guard
 
 - It does not stop disk use: unit tests may create temp folders and files of their own.

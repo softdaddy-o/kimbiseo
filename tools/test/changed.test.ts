@@ -1,0 +1,124 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { TOOLS, atLevel, ownerOf, readWorkspace, selectTests } from '../changed-tests.mjs';
+
+/** A small workspace: a depends on nothing, b on a, c on b (through devDependencies), d stands alone; sdk loads plugin p by name. */
+function fakeRepo(): string {
+  const root = mkdtempSync(join(tmpdir(), 'kb-changed-'));
+  const put = (rel: string, body: string) => {
+    mkdirSync(dirname(join(root, rel)), { recursive: true });
+    writeFileSync(join(root, rel), body);
+  };
+  put('package.json', JSON.stringify({ name: 'root', workspaces: ['packages/*', 'packages/plugins/*/*'] }));
+  const pkg = (name: string, deps: string[] = [], dev: string[] = []) =>
+    JSON.stringify({ name: `@kimbiseo/${name}`, dependencies: Object.fromEntries(deps.map((d) => [`@kimbiseo/${d}`, '*'])), devDependencies: Object.fromEntries(dev.map((d) => [`@kimbiseo/${d}`, '*'])) });
+  put('packages/a/package.json', pkg('a'));
+  put('packages/a/test/a.test.ts', '');
+  put('packages/b/package.json', pkg('b', ['a']));
+  put('packages/b/test/b.test.ts', '');
+  put('packages/c/package.json', pkg('c', [], ['b']));
+  put('packages/c/test/c.test.ts', '');
+  put('packages/d/package.json', pkg('d'));
+  put('packages/d/test/d.test.ts', '');
+  put('packages/sdk/package.json', pkg('sdk', ['a']));
+  put('packages/sdk/src/testing.ts', "const plugins = [{ id: 'x', package: '@kimbiseo/p' }];\n");
+  put('packages/sdk/test/sdk.test.ts', '');
+  put('packages/plugins/slot/p/package.json', pkg('p', ['a']));
+  put('packages/plugins/slot/p/test/p.test.ts', '');
+  put('packages/e/package.json', pkg('e', [], ['sdk']));
+  put('packages/e/test/e.test.ts', '');
+  put('tools/test/t.test.ts', '');
+  return root;
+}
+
+const pick = (root: string, changed: string[]) => selectTests({ packages: readWorkspace(root), changed });
+
+describe('test selection for a change', () => {
+  const root = fakeRepo();
+
+  it('reads packages with their declared dependencies and the plugins the sdk loads by name', () => {
+    const ws = readWorkspace(root);
+    expect(Object.keys(ws).sort()).toEqual(['@kimbiseo/a', '@kimbiseo/b', '@kimbiseo/c', '@kimbiseo/d', '@kimbiseo/e', '@kimbiseo/p', '@kimbiseo/sdk', TOOLS].sort());
+    expect(ws['@kimbiseo/sdk']?.deps.sort()).toEqual(['@kimbiseo/a', '@kimbiseo/p']);
+    expect(ws['@kimbiseo/p']?.dir).toBe('packages/plugins/slot/p');
+  });
+
+  it('a change in a leaf package selects only that package and the tools tests', () => {
+    expect(pick(root, ['packages/d/src/x.ts']).packages).toEqual(['@kimbiseo/d', TOOLS].sort());
+  });
+
+  it('a change in one package selects it and everything that depends on it, directly or through others', () => {
+    expect(pick(root, ['packages/b/src/x.ts']).packages).toEqual(['@kimbiseo/b', '@kimbiseo/c', TOOLS].sort());
+    const fromA = pick(root, ['packages/a/src/x.ts']);
+    expect(fromA.packages).toEqual(['@kimbiseo/a', '@kimbiseo/b', '@kimbiseo/c', '@kimbiseo/e', '@kimbiseo/p', '@kimbiseo/sdk', TOOLS].sort());
+    expect(fromA.packages).not.toContain('@kimbiseo/d');
+  });
+
+  it('a change in a plugin the sdk loads by name reaches the sdk and the packages that use the sdk', () => {
+    expect(pick(root, ['packages/plugins/slot/p/src/index.ts']).packages).toEqual(['@kimbiseo/e', '@kimbiseo/p', '@kimbiseo/sdk', TOOLS].sort());
+  });
+
+  it('a change under tools selects only the tools tests', () => {
+    expect(pick(root, ['tools/public-gate.mjs']).packages).toEqual([TOOLS]);
+  });
+
+  it('files outside every package and not global (documents) select nothing', () => {
+    expect(pick(root, ['docs/architecture/roadmap.md', 'README.md'])).toEqual({ all: false, packages: [], files: [] });
+  });
+
+  it('a global file selects every test', () => {
+    for (const f of ['package.json', 'package-lock.json', 'tsconfig.base.json', 'vitest.unit.config.ts', 'integration.json', 'tools/vitest/no-process.ts']) {
+      const sel = pick(root, [f]);
+      expect(sel.all, f).toBe(true);
+      expect(sel.files.length, f).toBe(Object.values(readWorkspace(root)).flatMap((p) => p.tests).length);
+    }
+  });
+
+  it('lists the test files of the selected packages, sorted, and narrows them to a level', () => {
+    const sel = pick(root, ['packages/b/src/x.ts']);
+    expect(sel.files).toEqual(['packages/b/test/b.test.ts', 'packages/c/test/c.test.ts', 'tools/test/t.test.ts']);
+    expect(atLevel(sel.files, ['packages/c/test/c.test.ts'], 'unit')).toEqual(['packages/b/test/b.test.ts', 'tools/test/t.test.ts']);
+    expect(atLevel(sel.files, ['packages/c/test/c.test.ts'], 'integration')).toEqual(['packages/c/test/c.test.ts']);
+    expect(atLevel(sel.files, ['packages/c/test/c.test.ts'], 'all')).toEqual(sel.files);
+  });
+
+  it('gives a file to the package with the longest matching folder', () => {
+    const ws = readWorkspace(root);
+    expect(ownerOf('packages/plugins/slot/p/src/a.ts', ws)).toBe('@kimbiseo/p');
+    expect(ownerOf('packages/a/test/a.test.ts', ws)).toBe('@kimbiseo/a');
+    expect(ownerOf('docs/x.md', ws)).toBeUndefined();
+  });
+});
+
+describe('test selection on this repository', () => {
+  const root = resolve(import.meta.dirname, '../..');
+  const ws = readWorkspace(root);
+
+  it('every workspace package with a test folder has its tests listed', () => {
+    const withTests = Object.values(ws).filter((p) => p.tests.length > 0).length;
+    expect(withTests).toBeGreaterThan(20);
+  });
+
+  it('a change in the tokens package selects tokens and its dependents but not unrelated packages', () => {
+    const sel = selectTests({ packages: ws, changed: ['packages/core/tokens/src/index.ts'] });
+    expect(sel.packages).toContain('@kimbiseo/tokens');
+    expect(sel.packages).toContain(TOOLS);
+    expect(sel.packages).not.toContain('@kimbiseo/ledger');
+    expect(sel.files).toContain('packages/core/tokens/test/decision.test.ts');
+    expect(sel.files).not.toContain('packages/core/ledger/test/ledger.test.ts');
+  });
+
+  it('a change in the contracts package selects every package that depends on it', () => {
+    const sel = selectTests({ packages: ws, changed: ['packages/contracts/src/util.ts'] });
+    expect(sel.packages).toContain('@kimbiseo/ledger');
+    expect(sel.packages).toContain('@kimbiseo/tokens');
+  });
+
+  it('a change to a plugin the sdk loads reaches the packages that test through the sdk', () => {
+    const sel = selectTests({ packages: ws, changed: ['packages/plugins/storage/memory/src/index.ts'] });
+    expect(sel.packages).toContain('@kimbiseo/sdk');
+    expect(sel.packages).toContain('@kimbiseo/tokens');
+  });
+});
