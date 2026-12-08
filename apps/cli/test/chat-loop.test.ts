@@ -1,0 +1,211 @@
+import { PassThrough } from 'node:stream';
+import { describe, expect, it } from 'vitest';
+import type { AskView, InboxView, RecentExchange } from '@kimbiseo/contracts';
+import { answerFor, bareChatArgv, chatLoop } from '../src/chat.js';
+import type { Backend } from '../src/backend.js';
+
+// The conversation loop and the argument rules against a stand-in ledger: no process, no socket, no database.
+
+const COMMANDS = new Set(['run', 'show', 'status', 'chat', 'help', 'take']);
+
+describe('bareChatArgv: `kim "<text>"` is `kim chat "<text>"`', () => {
+  it('turns one word or one sentence that is not a command into chat, keeping the options', () => {
+    expect(bareChatArgv(['fix the build'], COMMANDS)).toEqual(['chat', 'fix the build']);
+    expect(bareChatArgv(['fix the build', '--task', 'task-1'], COMMANDS)).toEqual(['chat', 'fix the build', '--task', 'task-1']);
+    expect(bareChatArgv(['--task', 'task-1', 'fix it'], COMMANDS)).toEqual(['chat', '--task', 'task-1', 'fix it']);
+    expect(bareChatArgv(['hello', '--json'], COMMANDS)).toEqual(['chat', 'hello', '--json']);
+  });
+
+  it('leaves a command name, several words, help and version alone, so `kim do x` is still an unknown command', () => {
+    expect(bareChatArgv(['show', 'task-1'], COMMANDS)).toEqual(['show', 'task-1']);
+    expect(bareChatArgv(['status'], COMMANDS)).toEqual(['status']);
+    expect(bareChatArgv(['do', 'x'], COMMANDS)).toEqual(['do', 'x']);
+    expect(bareChatArgv(['chat', 'hi'], COMMANDS)).toEqual(['chat', 'hi']);
+    expect(bareChatArgv(['--help'], COMMANDS)).toEqual(['--help']);
+    expect(bareChatArgv(['-V'], COMMANDS)).toEqual(['-V']);
+    expect(bareChatArgv([], COMMANDS)).toEqual([]);
+    expect(bareChatArgv(['--task', 'task-1'], COMMANDS)).toEqual(['--task', 'task-1']);
+  });
+});
+
+describe('answerFor: a typed answer is chosen, not interpreted', () => {
+  const ask = { options: ['a', 'b'] };
+  it('takes an option by its number or its words, and refuses anything else', () => {
+    expect(answerFor(ask, '2')).toEqual({ ok: true, answer: { choice: 'b' } });
+    expect(answerFor(ask, 'A')).toEqual({ ok: true, answer: { choice: 'a' } });
+    expect(answerFor(ask, '3')).toMatchObject({ ok: false });
+    expect(answerFor(ask, 'go with a please')).toMatchObject({ ok: false });
+    expect(answerFor(ask, '  ')).toMatchObject({ ok: false });
+  });
+  it('takes free words for a question with no options', () => {
+    expect(answerFor({ options: [] }, ' use the staging server ')).toEqual({ ok: true, answer: { text: 'use the staging server' } });
+  });
+});
+
+const ask = (id: string, over: Partial<AskView> = {}): AskView => ({
+  id,
+  taskId: 'task-1',
+  kind: 'direction',
+  subject: 's',
+  question: 'Which way?',
+  options: ['a', 'b'],
+  recommend: 'a',
+  reversible: true,
+  status: 'open',
+  createdAt: '2026-01-01T00:00:00.000Z',
+  answeredAt: null,
+  answer: null,
+  answeredBy: null,
+  fromWait: null,
+  ...over,
+});
+
+/** A ledger that keeps what the loop writes and lets the test add replies and questions while the loop runs. */
+function stub() {
+  const state = {
+    asks: [] as AskView[],
+    inbox: [] as InboxView[],
+    exchanges: [] as RecentExchange[],
+    written: [] as Array<{ kind: 'inbox' | 'thread'; commandId: string; text: string; taskId?: string }>,
+    transitions: [] as Array<{ commandId: string; evidence: Record<string, unknown>; taskId: string; rev: number }>,
+    answered: new Set<string>(),
+  };
+  const ledger = {
+    async asks() {
+      return state.asks.filter((a) => a.status === 'open');
+    },
+    async inbox() {
+      return state.inbox;
+    },
+    async recentExchanges() {
+      return state.exchanges;
+    },
+    async addInbox(r: { commandId: string; text: string }) {
+      if (!state.written.some((w) => w.commandId === r.commandId)) state.written.push({ kind: 'inbox', commandId: r.commandId, text: r.text });
+      return { ok: true as const, id: `inbox-${state.written.length}` };
+    },
+    async addThread(r: { commandId: string; text: string; taskId: string }) {
+      if (!state.written.some((w) => w.commandId === r.commandId)) state.written.push({ kind: 'thread', commandId: r.commandId, text: r.text, taskId: r.taskId });
+      return { ok: true as const, seq: state.written.length };
+    },
+    async get() {
+      return { id: 'task-1', rev: 7 };
+    },
+    async transition(r: { commandId: string; evidence: Record<string, unknown>; taskId: string; rev: number }) {
+      if (state.answered.has(r.commandId)) return { ok: true as const, taskId: r.taskId, state: 'ready' };
+      state.answered.add(r.commandId);
+      state.transitions.push(r);
+      const a = state.asks.find((x) => x.id === r.evidence.askId);
+      if (a) a.status = 'answered';
+      return { ok: true as const, taskId: r.taskId, state: 'ready' };
+    },
+  };
+  return { state, backend: { ledger } as unknown as Backend };
+}
+
+function run(backend: Backend, o: { task?: string; hasJudgment?: boolean } = {}) {
+  const input = new PassThrough();
+  const lines: string[] = [];
+  const done = chatLoop(backend, { out: (l) => lines.push(l), err: (l) => lines.push(`ERR ${l}`), input }, { ...(o.task ? { task: o.task } : {}), pollMs: 20, hasJudgment: async () => o.hasJudgment ?? true });
+  const until = async (what: string, pred: () => boolean) => {
+    const end = Date.now() + 5000;
+    while (!pred()) {
+      if (Date.now() > end) throw new Error(`timed out: ${what}\n${lines.join('\n')}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  return { input, lines, done, until, type: (t: string) => input.write(`${t}\n`), end: () => input.end() };
+}
+
+describe('kim chat conversation loop', () => {
+  it('shows a new reply and a new open question without a restart, and an answer typed there is one V14 answer', async () => {
+    const { state, backend } = stub();
+    const c = run(backend);
+    c.type('please fix the build');
+    await c.until('sent', () => c.lines.some((l) => /sent: inbox entry/.test(l)));
+    expect(state.written).toMatchObject([{ kind: 'inbox', text: 'please fix the build' }]);
+    const entryId = 'inbox-1';
+
+    // while the loop runs: the assistant replies, and a question appears
+    state.exchanges.push({ at: 'now', entryId, text: 'please fix the build', outcome: { status: 'created', taskId: 'task-1', reason: null }, assistant: 'I made a task for it.' });
+    state.asks.push(ask('ask-1'));
+    await c.until('reply', () => c.lines.some((l) => l === 'assistant: I made a task for it.'));
+    await c.until('question', () => c.lines.some((l) => /^question \[1\] on task task-1/.test(l)));
+    expect(c.lines.some((l) => /options: 1\) a {2}2\) b/.test(l))).toBe(true);
+    expect(c.lines.filter((l) => l === 'assistant: I made a task for it.')).toHaveLength(1); // shown once
+
+    c.type('/answer 1 2');
+    await c.until('answered', () => c.lines.some((l) => /^answered: task task-1 is now ready/.test(l)));
+    expect(state.transitions).toHaveLength(1);
+    expect(state.transitions[0]).toMatchObject({ commandId: 'chat-answer:ask-1', taskId: 'task-1', rev: 7, evidence: { askId: 'ask-1', answer: { choice: 'b' }, answeredBy: 'user' } });
+
+    // the same answer typed again writes nothing new (the command id is the question)
+    c.type('/answer 1 2');
+    await c.until('second answer', () => c.lines.filter((l) => /^answered:/.test(l)).length === 2);
+    expect(state.transitions).toHaveLength(1);
+    c.end();
+    await c.done;
+  });
+
+  it('after a question or a reply names a task, the next lines are comments on it; /inbox goes back to new requests', async () => {
+    const { state, backend } = stub();
+    state.asks.push(ask('ask-9', { taskId: 'task-9' }));
+    const c = run(backend);
+    await c.until('question at start', () => c.lines.some((l) => /^question \[1\] on task task-9/.test(l)));
+    c.type('use the cheaper one');
+    c.type('/inbox');
+    c.type('something else');
+    c.type('/task task-2');
+    c.type('and this');
+    c.end();
+    await c.done;
+    expect(state.written.map((w) => [w.kind, w.taskId ?? null, w.text])).toEqual([
+      ['thread', 'task-9', 'use the cheaper one'],
+      ['inbox', null, 'something else'],
+      ['thread', 'task-2', 'and this'],
+    ]);
+  });
+
+  it('a question with no options takes free words; a wrong choice and an unknown number are refused and write nothing', async () => {
+    const { state, backend } = stub();
+    state.asks.push(ask('ask-1'), ask('ask-2', { options: [], question: 'Which server?' }));
+    const c = run(backend);
+    await c.until('questions', () => c.lines.some((l) => /^question \[2\]/.test(l)));
+    c.type('/answer 1 maybe');
+    c.type('/answer 5 a');
+    c.type('/answer 2 the staging one');
+    c.end();
+    await c.done;
+    expect(c.lines.some((l) => /pick one of the options/.test(l))).toBe(true);
+    expect(c.lines.some((l) => /no open question \[5\]/.test(l))).toBe(true);
+    expect(state.transitions).toHaveLength(1);
+    expect(state.transitions[0]).toMatchObject({ evidence: { askId: 'ask-2', answer: { text: 'the staging one' } } });
+  });
+
+  it('with no judgment plugin the first entry says that it stays new; an old reply from before the session is not shown again', async () => {
+    const { state, backend } = stub();
+    state.exchanges.push({ at: 'old', entryId: 'old-1', text: 'old words', outcome: { status: 'dropped', taskId: null, reason: 'noise' }, assistant: 'an old reply' });
+    const c = run(backend, { hasJudgment: false });
+    c.type('hello');
+    c.type('hello again');
+    await c.until('both sent', () => c.lines.filter((l) => /^sent:/.test(l)).length === 2);
+    c.end();
+    await c.done;
+    expect(c.lines.filter((l) => /stays new/.test(l))).toHaveLength(1);
+    expect(c.lines.some((l) => /an old reply/.test(l))).toBe(false);
+    expect(state.written).toHaveLength(2);
+  });
+
+  it('ends on /quit, on end of input, and ignores empty lines and unknown slash commands', async () => {
+    const { backend } = stub();
+    const a = run(backend);
+    a.type('');
+    a.type('/nope');
+    a.type('/quit');
+    await a.done;
+    expect(a.lines.some((l) => /unknown command \/nope/.test(l))).toBe(true);
+    const b = run(backend);
+    b.end();
+    await b.done;
+  });
+});

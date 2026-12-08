@@ -6,12 +6,15 @@ import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOu
 import { openBackend } from './backend.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
+import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
   out: (line: string) => void;
   err: (line: string) => void;
+  /** Where `kim chat` reads typed lines from (tests give a stream). Default: standard input. */
+  input?: NodeJS.ReadableStream;
 }
 
 const stdio: Io = { out: (l) => process.stdout.write(l + '\n'), err: (l) => process.stderr.write(l + '\n') };
@@ -733,7 +736,10 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
       }
     });
 
+  registerChat(program, io, { withBackend, emit, newCommandId });
   registerOps(program, io, { reportFailure, emit });
 
-  await program.parseAsync(argv, { from: 'user' });
+  // `kim "<text>"` is `kim chat "<text>"` when the one word is not a command name.
+  const commandNames = new Set([...program.commands.flatMap((c) => [c.name(), ...c.aliases()]), 'help']);
+  await program.parseAsync(bareChatArgv(argv, commandNames), { from: 'user' });
 }

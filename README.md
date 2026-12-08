@@ -100,8 +100,8 @@ One entry for the user, a few commands around it. There is no shortcut that crea
 
 | Command | What it does |
 |---|---|
-| `kim chat` (*planned*) | an interactive console loop in the same terminal (no window, browser or server): replies, open questions and their answers are shown in place, and every line you type is one entry |
-| `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` (*planned*) | one-shot, then exits: sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
+| `kim chat` | an interactive console loop in the same terminal (no window, browser or server): replies, open questions and their answers are shown in place, and every line you type is one entry |
+| `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` | one-shot, then exits: sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result (with no judgment plugin installed the entry stays `new` and the command says so); `--json` prints the result |
 | `kim import task\|dir\|issue` (`issue` replaces `kim take`, which stays as a hidden alias) | imports a task file or a folder of them with their history, or hands over an outside tracker issue |
 | `kim show`, `kim trace`, `kim status`, `kim events`, `kim run`, `kim release` | read state, follow events, finish ready tasks, give an issue back |
 
