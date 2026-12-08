@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 // Selects the tests to run for a change: the test files of the packages whose files changed against a base commit, plus the
-// test files of every package that depends on them (directly or through other packages).
+// test files of every package that depends on them (directly or through other packages). A dependency is any package
+// named in the manifest or in a source, test or fixture file of the package (import specifiers with sub paths and the
+// `package: '...'` strings that load plugins by name). When the selector cannot tell what a change touches (a path that is
+// neither inside a package nor a known document, or no usable base commit), it selects everything and says so.
 //
 //   node tools/changed-tests.mjs [--base <ref>] [--level unit|integration|all] [--list] [--root <dir>]
 //
@@ -24,10 +27,34 @@ export const GLOBAL_FILES = [
   /^tools\/changed-tests\.mjs$/,
 ];
 
+/** Paths that no test reads: a change to only these selects nothing. Everything else outside a package selects everything. */
+export const DOCUMENT_FILES = [/^docs\//, /^[^/]+\.md$/, /^LICENSE[^/]*$/, /^\.gitignore$/, /^images\//];
+
 /** The pseudo package that owns tools/ (its tests load every package, so it depends on all of them). */
 export const TOOLS = 'tools';
 
-/** Reads the workspace: packages with their folder, declared dependencies and test files. */
+const SOURCE_FILE = /\.(ts|mts|cts|js|mjs|cjs)$/;
+
+/** Every file under `rel` that is source text, without node_modules and dist. */
+function sourceFilesIn(root, rel) {
+  const out = [];
+  const walk = (r) => {
+    const abs = join(root, r);
+    if (!existsSync(abs)) return;
+    for (const e of readdirSync(abs, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === 'dist') continue;
+      const next = `${r}/${e.name}`;
+      if (e.isDirectory()) walk(next);
+      else if (SOURCE_FILE.test(e.name)) out.push(next);
+    }
+  };
+  walk(toSlash(rel));
+  return out;
+}
+
+const textOf = (root, files) => files.map((f) => readFileSync(join(root, f), 'utf8')).join('\n');
+
+/** Reads the workspace: packages with their folder, dependencies (manifest and actual use) and test files. */
 export function readWorkspace(root) {
   const rootPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   const dirs = [];
@@ -50,17 +77,25 @@ export function readWorkspace(root) {
   const packages = {};
   for (const dir of dirs) {
     const pkg = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
-    packages[pkg.name] = { name: pkg.name, dir, deps: [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})].filter((d) => d.startsWith('@kimbiseo/')), tests: testFilesIn(root, join(dir, 'test')) };
+    packages[pkg.name] = {
+      name: pkg.name,
+      dir,
+      deps: [...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})].filter((d) => d.startsWith('@kimbiseo/')),
+      text: textOf(root, sourceFilesIn(root, dir)),
+      tests: testFilesIn(root, join(dir, 'test')),
+    };
   }
-  // The SDK's testing entry loads plugins by name through the registry; those names are dependencies the manifest cannot show.
-  const sdk = packages['@kimbiseo/sdk'];
-  if (sdk) {
-    const src = join(root, sdk.dir, 'src');
-    const found = new Set();
-    if (existsSync(src)) for (const f of readdirSync(src)) if (f.endsWith('.ts')) for (const m of readFileSync(join(src, f), 'utf8').matchAll(/package:\s*'(@kimbiseo\/[a-z0-9-]+)'/g)) found.add(m[1]);
-    sdk.deps = [...new Set([...sdk.deps, ...found])];
+  // Actual use: a package named anywhere in a package's sources, tests or fixtures is a dependency, declared or not.
+  // This covers `@kimbiseo/sdk/testing` and plugins loaded by name through the registry.
+  for (const p of Object.values(packages)) {
+    const found = new Set(p.deps);
+    for (const m of p.text.matchAll(/@kimbiseo\/([a-z0-9][a-z0-9-]*)/g)) {
+      const name = `@kimbiseo/${m[1]}`;
+      if (name !== p.name && packages[name]) found.add(name);
+    }
+    p.deps = [...found].sort();
   }
-  packages[TOOLS] = { name: TOOLS, dir: 'tools', deps: Object.keys(packages), tests: testFilesIn(root, 'tools/test') };
+  packages[TOOLS] = { name: TOOLS, dir: 'tools', deps: Object.keys(packages), text: textOf(root, sourceFilesIn(root, 'tools')), tests: testFilesIn(root, 'tools/test') };
   return packages;
 }
 
@@ -90,34 +125,49 @@ export function ownerOf(file, packages) {
 }
 
 /**
- * The selection. `changed` is a list of repository-relative files with forward slashes.
- * Returns `{ all, packages, files }`: `all` is true when a global file changed.
+ * The selection. `changed` is a list of repository-relative files with forward slashes, or null when the changes are unknown.
+ * Returns `{ all, reason, packages, files }`: `all` is true when everything is selected, and `reason` says why.
  */
 export function selectTests({ packages, changed }) {
-  const all = changed.some((f) => GLOBAL_FILES.some((re) => re.test(f)));
+  let reason = null;
+  if (changed === null) reason = 'the changed files are unknown';
+  else {
+    const global = changed.find((f) => GLOBAL_FILES.some((re) => re.test(f)));
+    if (global) reason = `a global file changed: ${global}`;
+    else {
+      const unknown = changed.find((f) => !ownerOf(f, packages) && !DOCUMENT_FILES.some((re) => re.test(f)));
+      if (unknown) reason = `a file outside every package and not a known document changed: ${unknown}`;
+    }
+  }
+  const all = reason !== null;
   const dependents = new Map(Object.keys(packages).map((n) => [n, new Set()]));
   for (const p of Object.values(packages)) for (const d of p.deps) dependents.get(d)?.add(p.name);
   const hit = new Set();
   if (all) for (const n of Object.keys(packages)) hit.add(n);
   else {
     const queue = [];
+    const add = (n) => {
+      if (n && !hit.has(n)) {
+        hit.add(n);
+        queue.push(n);
+      }
+    };
     for (const f of changed) {
       const owner = ownerOf(f, packages);
-      if (owner && !hit.has(owner)) {
-        hit.add(owner);
-        queue.push(owner);
+      add(owner);
+      // A data file of tools (a script a test reads) also selects the packages whose files name it.
+      if (owner === TOOLS && !f.startsWith('tools/test/')) {
+        const base = f.split('/').pop();
+        for (const p of Object.values(packages)) if (p.name !== TOOLS && p.text.includes(base)) add(p.name);
       }
     }
     while (queue.length) {
       const n = queue.pop();
-      for (const d of dependents.get(n) ?? []) if (!hit.has(d)) {
-        hit.add(d);
-        queue.push(d);
-      }
+      for (const d of dependents.get(n) ?? []) add(d);
     }
   }
   const files = [...hit].flatMap((n) => packages[n].tests).sort();
-  return { all, packages: [...hit].sort(), files };
+  return { all, reason, packages: [...hit].sort(), files };
 }
 
 /** Narrows the selected files to one level, by the integration list. */
@@ -141,14 +191,21 @@ function parseArgs(argv) {
   return o;
 }
 
-const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true }).split(/\r?\n/).filter(Boolean).map(toSlash);
+const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 256 * 1024 * 1024 }).split('\0').filter(Boolean).map(toSlash);
 
-/** Files changed against the base commit (committed, staged and unstaged) plus files git does not track yet. */
+/**
+ * Files changed against the base commit (committed, staged and unstaged, with a rename counted as a delete plus an add so
+ * the source folder is seen too) plus files git does not track yet. Returns null when there is no usable base.
+ */
 export function changedFiles(root, base) {
-  const mergeBase = git(root, 'merge-base', base, 'HEAD')[0] ?? base;
-  const tracked = git(root, 'diff', '--name-only', mergeBase);
-  const untracked = git(root, 'ls-files', '--others', '--exclude-standard');
-  return [...new Set([...tracked, ...untracked])].sort();
+  try {
+    const mergeBase = execFileSync('git', ['merge-base', base, 'HEAD'], { cwd: root, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const tracked = git(root, 'diff', '--name-only', '--no-renames', '-z', mergeBase);
+    const untracked = git(root, 'ls-files', '-z', '--others', '--exclude-standard');
+    return [...new Set([...tracked, ...untracked])].sort();
+  } catch {
+    return null;
+  }
 }
 
 function main() {
@@ -158,7 +215,7 @@ function main() {
   const integration = JSON.parse(readFileSync(join(o.root, 'integration.json'), 'utf8')).files;
   const sel = selectTests({ packages, changed });
   const files = atLevel(sel.files, integration, o.level);
-  console.log(`changed files: ${changed.length}; packages to test: ${sel.packages.length}${sel.all ? ' (a global file changed)' : ''}; ${o.level} test files: ${files.length}`);
+  console.log(`changed files: ${changed === null ? 'unknown' : changed.length}; packages to test: ${sel.packages.length}${sel.all ? ` (everything: ${sel.reason})` : ''}; ${o.level} test files: ${files.length}`);
   if (o.list) {
     for (const f of files) console.log(f);
     return;

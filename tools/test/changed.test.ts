@@ -22,6 +22,9 @@ function fakeRepo(): string {
   put('packages/c/test/c.test.ts', '');
   put('packages/d/package.json', pkg('d'));
   put('packages/d/test/d.test.ts', '');
+  put('packages/f/package.json', pkg('f'));
+  put('packages/f/test/f.test.ts', "import { x } from '@kimbiseo/a/testing';\nconst script = 'win-script.ps1';\n");
+  put('tools/win-script.ps1', '');
   put('packages/sdk/package.json', pkg('sdk', ['a']));
   put('packages/sdk/src/testing.ts', "const plugins = [{ id: 'x', package: '@kimbiseo/p' }];\n");
   put('packages/sdk/test/sdk.test.ts', '');
@@ -40,7 +43,7 @@ describe('test selection for a change', () => {
 
   it('reads packages with their declared dependencies and the plugins the sdk loads by name', () => {
     const ws = readWorkspace(root);
-    expect(Object.keys(ws).sort()).toEqual(['@kimbiseo/a', '@kimbiseo/b', '@kimbiseo/c', '@kimbiseo/d', '@kimbiseo/e', '@kimbiseo/p', '@kimbiseo/sdk', TOOLS].sort());
+    expect(Object.keys(ws).sort()).toEqual(['@kimbiseo/a', '@kimbiseo/b', '@kimbiseo/c', '@kimbiseo/d', '@kimbiseo/e', '@kimbiseo/f', '@kimbiseo/p', '@kimbiseo/sdk', TOOLS].sort());
     expect(ws['@kimbiseo/sdk']?.deps.sort()).toEqual(['@kimbiseo/a', '@kimbiseo/p']);
     expect(ws['@kimbiseo/p']?.dir).toBe('packages/plugins/slot/p');
   });
@@ -52,7 +55,7 @@ describe('test selection for a change', () => {
   it('a change in one package selects it and everything that depends on it, directly or through others', () => {
     expect(pick(root, ['packages/b/src/x.ts']).packages).toEqual(['@kimbiseo/b', '@kimbiseo/c', TOOLS].sort());
     const fromA = pick(root, ['packages/a/src/x.ts']);
-    expect(fromA.packages).toEqual(['@kimbiseo/a', '@kimbiseo/b', '@kimbiseo/c', '@kimbiseo/e', '@kimbiseo/p', '@kimbiseo/sdk', TOOLS].sort());
+    expect(fromA.packages).toEqual(['@kimbiseo/a', '@kimbiseo/b', '@kimbiseo/c', '@kimbiseo/e', '@kimbiseo/f', '@kimbiseo/p', '@kimbiseo/sdk', TOOLS].sort());
     expect(fromA.packages).not.toContain('@kimbiseo/d');
   });
 
@@ -64,8 +67,26 @@ describe('test selection for a change', () => {
     expect(pick(root, ['tools/public-gate.mjs']).packages).toEqual([TOOLS]);
   });
 
-  it('files outside every package and not global (documents) select nothing', () => {
-    expect(pick(root, ['docs/architecture/roadmap.md', 'README.md'])).toEqual({ all: false, packages: [], files: [] });
+  it('known documents select nothing', () => {
+    expect(pick(root, ['docs/architecture/roadmap.md', 'README.md'])).toEqual({ all: false, reason: null, packages: [], files: [] });
+  });
+
+  it('a file outside every package that is not a known document selects everything and says why', () => {
+    const sel = pick(root, ['packs/content-policy/rules.example.json']);
+    expect(sel.all).toBe(true);
+    expect(sel.reason).toMatch(/packs\/content-policy\/rules\.example\.json/);
+    expect(sel.files.length).toBe(Object.values(readWorkspace(root)).flatMap((p) => p.tests).length);
+  });
+
+  it('unknown changes (no usable base) select everything and say so', () => {
+    const sel = selectTests({ packages: readWorkspace(root), changed: null });
+    expect(sel).toMatchObject({ all: true, reason: expect.stringMatching(/unknown/) });
+  });
+
+  it('a package that names another package only in its tests still depends on it', () => {
+    const ws = readWorkspace(root);
+    expect(ws['@kimbiseo/d']?.deps).toEqual([]);
+    expect(ws['@kimbiseo/e']?.deps).toContain('@kimbiseo/sdk');
   });
 
   it('a global file selects every test', () => {
@@ -122,5 +143,42 @@ describe('test selection on this repository', () => {
     const sel = selectTests({ packages: ws, changed: ['packages/plugins/storage/memory/src/index.ts'] });
     expect(sel.packages).toContain('@kimbiseo/sdk');
     expect(sel.packages).toContain('@kimbiseo/tokens');
+  });
+});
+
+describe('test selection regressions on this repository', () => {
+  const root = resolve(import.meta.dirname, '../..');
+  const ws = readWorkspace(root);
+
+  it('a change to the sdk testing entry reaches the plugin and contract tests that import it without declaring it', () => {
+    const sel = selectTests({ packages: ws, changed: ['packages/sdk/src/testing.ts'] });
+    expect(sel.files).toContain('packages/plugins/storage/memory/test/storage.test.ts');
+    expect(sel.files).toContain('packages/contracts/test/version.test.ts');
+  });
+
+  it('a change to a pack data file that a test reads selects everything', () => {
+    const sel = selectTests({ packages: ws, changed: ['packs/content-policy/rules.example.json'] });
+    expect(sel.all).toBe(true);
+    expect(sel.files).toContain('packages/plugins/policy/content/test/content.test.ts');
+  });
+
+  it('a change to a script under tools that a package test reads selects that package', () => {
+    const sel = selectTests({ packages: ws, changed: ['tools/win-windows.ps1'] });
+    expect(sel.all).toBe(false);
+    expect(sel.files).toContain('packages/core/sessions/test/m2.test.ts');
+  });
+
+  it('a change to a package folder moved between packages selects both sides (fake workspace)', () => {
+    const fake = fakeRepo();
+    const sel = pick(fake, ['packages/a/src/x.ts', 'packages/d/src/x.ts']);
+    expect(sel.packages).toContain('@kimbiseo/a');
+    expect(sel.packages).toContain('@kimbiseo/d');
+  });
+
+  it('a script under tools that a fake package test names selects that package and not unrelated ones', () => {
+    const fake = fakeRepo();
+    const sel = pick(fake, ['tools/win-script.ps1']);
+    expect(sel.packages).toContain('@kimbiseo/f');
+    expect(sel.packages).not.toContain('@kimbiseo/d');
   });
 });

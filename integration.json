@@ -48,6 +48,7 @@
     "packages/plugins/transport/socket/test/socket.test.ts",
     "packages/plugins/transport/stdio/test/stdio.test.ts",
     "tools/test/boundaries.test.ts",
+    "tools/test/changed-git.test.ts",
     "tools/test/gate.test.ts",
     "tools/test/install.test.ts",
     "tools/test/packs.test.ts",
