@@ -43,7 +43,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 
 | Milestone | Delivers | Units (done / remaining) | Depends on |
 |---|---|---|---|
-| W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | W0a, W0b, W0c, W0d, W0e: all remaining | nothing |
+| W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a. Remaining: W0b, W0c, W0d, W0e | nothing |
 | W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b. Remaining: MG2c, MG3, MG4 | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2b-1. Remaining: CH2a, CH2b-2, CH3a, CH3 | none for CH2a and CH3a; CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a |

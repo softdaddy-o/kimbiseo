@@ -47,6 +47,15 @@
       "path": "./packages/plugins/usage/claude"
     },
     {
+      "path": "./packages/plugins/resource/fake"
+    },
+    {
+      "path": "./packages/plugins/usage/fake"
+    },
+    {
+      "path": "./packages/plugins/provider/fake"
+    },
+    {
       "path": "./packages/plugins/judgment/fake"
     },
     {
