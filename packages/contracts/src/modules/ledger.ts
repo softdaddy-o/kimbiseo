@@ -500,7 +500,8 @@ export const ledgerContract = defineContract({
     inbox: { req: z.object({ status: InboxView.shape.status.optional(), statuses: z.array(InboxView.shape.status).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(InboxView) },
     /** The entries of one author on one channel that were answered (`created`, `routed`, `dropped`), newest `limit`, oldest first, with what became of each and what the assistant said back. Read from the entries themselves, nothing is copied. */
     recentExchanges: { req: z.object({ by: z.string().min(1), channel: z.string().default('cli'), limit: z.number().int().min(1).max(50).default(12) }), res: z.array(RecentExchange) },
-    thread: { req: z.object({ taskId: z.string(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
+    /** `order: 'desc'` returns the newest `limit` entries (newest first), for a reader that wants the tail of a long thread. */
+    thread: { req: z.object({ taskId: z.string(), limit: z.number().int().min(1).max(1000).default(200), order: z.enum(['asc', 'desc']).default('asc') }), res: z.array(ThreadView) },
     /** `artifacts.list` of 09 4.15.11. */
     artifactsList: {
       req: z.object({ taskId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),

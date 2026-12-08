@@ -839,8 +839,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         .map((r) => ({ at: r.at as string, entryId: r.id as string, text: r.text as string, outcome: { status: r.status as 'created' | 'routed' | 'dropped', taskId: (r.taskId as string | null) ?? null, reason: (r.reason as string | null) ?? null }, assistant: (r.reply as string | null) ?? null })) as never;
     },
 
-    async thread({ taskId, limit }) {
-      return (await storage.transaction((tx) => tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq' }], limit }))).filter(readable).map(external) as never;
+    async thread({ taskId, limit, order }) {
+      return (await storage.transaction((tx) => tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq', dir: order === 'desc' ? 'desc' : 'asc' }], limit }))).filter(readable).map(external) as never;
     },
 
     async artifactsList({ taskId, kind, since, limit }) {
