@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +11,7 @@ import {
   monotonicClock,
   newId,
   sessionsContract,
+  resourcesContract,
   tokensContract,
   traceContract,
   trackerContract,
@@ -23,6 +25,7 @@ import { loadConfig } from './config.js';
 import { makeLogger } from './logger.js';
 import type { Config } from './config.js';
 import { createLedger } from '@kimbiseo/ledger';
+import { createResources } from '@kimbiseo/resources';
 import { createTokens, defaultPrices, overlayPrices } from '@kimbiseo/tokens';
 import { createSessions } from '@kimbiseo/sessions';
 import { createTrace } from '@kimbiseo/trace';
@@ -69,6 +72,8 @@ export interface Host {
   ledger: ContractClient<typeof ledgerContract>;
   sessions: ContractClient<typeof sessionsContract>;
   tokens: ContractClient<typeof tokensContract>;
+  /** Leases of machines and editors: the grant entrance reaches it. */
+  resources: ContractClient<typeof resourcesContract>;
   trace: ContractClient<typeof traceContract>;
   /** The tracker module: chat assignment (`kim take`), release, links and the input of `tracker.sync_lag`. */
   tracker: ContractClient<typeof trackerContract>;
@@ -137,6 +142,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },
     });
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });
+    const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase() });
     const sessions = await createSessions({
       storage: scoped('sessions'),
       providers: registry.providers,
@@ -151,6 +157,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     const transport = (inproc.local as NonNullable<typeof inproc.local>)({ validateResponses: env.KIM_VALIDATE_RESPONSES === '1' });
     transport.mount(ledgerContract, ledger.handlers);
     transport.mount(tokensContract, tokens.handlers);
+    transport.mount(resourcesContract, resources.handlers);
     transport.mount(sessionsContract, sessions.handlers);
 
     const ledgerC = client(ledgerContract, transport);
@@ -159,6 +166,9 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     transport.mount(trackerContract, tracker.handlers);
     const trackerC = client(trackerContract, transport);
     const tokensC = client(tokensContract, transport);
+    const resourcesC = client(resourcesContract, transport);
+    // The resource files are the list of what can be granted. The command id follows the content, so a changed file is applied and an unchanged one is not repeated.
+    await resourcesC.syncDefs({ commandId: `host-sync:${createHash('sha1').update(JSON.stringify(loaded.resources)).digest('hex')}`, defs: loaded.resources });
     const sessionsC = client(sessionsContract, transport);
 
     const holder: { pull: () => Promise<number> } = { pull: async () => 0 };
@@ -177,7 +187,15 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
       schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
       pollIntervalMs: config.pollIntervalMs,
-      afterTick: async () => void (await holder.pull()),
+      afterTick: async () => {
+        // One round of lease cleanup (grants, expiry, reclaim). A failure here must not stop the dispatcher round.
+        try {
+          await resourcesC.sweep({});
+        } catch (e) {
+          logger.warn('resources sweep failed', { error: (e as Error).message });
+        }
+        await holder.pull();
+      },
       ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
       ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
       ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
@@ -196,6 +214,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       server: serverSource,
       ledger: ledgerC as unknown as OutboxSource,
       tokens: tokensC as unknown as OutboxSource,
+      resources: resourcesC as unknown as OutboxSource,
       sessions: sessionsC as unknown as OutboxSource,
       dispatcher: dispatcherC as unknown as OutboxSource,
       tracker: trackerC as unknown as OutboxSource,
@@ -213,6 +232,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ledger: ledgerC,
       sessions: sessionsC,
       tokens: tokensC,
+      resources: resourcesC,
       trace: client(traceContract, transport),
       tracker: trackerC,
       dispatcher: dispatcherC,

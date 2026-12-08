@@ -22,6 +22,7 @@
     "@kimbiseo/ledger": "*",
     "@kimbiseo/packs": "*",
     "@kimbiseo/registry": "*",
+    "@kimbiseo/resources": "*",
     "@kimbiseo/sessions": "*",
     "@kimbiseo/tokens": "*",
     "@kimbiseo/trace": "*",
