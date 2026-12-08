@@ -84,6 +84,17 @@ const view = (r: Rec): TaskView => ({ ...r, importOutcome: r.importOutcome ?? nu
  * keep their own value (an adapter does not move an entry between them and the others across versions).
  */
 const keyKind = (k: string): string => (k === 'decision' || k === 'question' || k === 'answer' || k === 'result' ? 'comment' : k);
+const normTime = (t: string): string => new Date(t).toISOString();
+/** An entry is identified by its content; identical entries are told apart by their count within the list. */
+function entryKeysOf(entries: ReadonlyArray<{ at: string; by: string; kind: string; text: string }>): string[] {
+  const seen = new Map<string, number>();
+  return entries.map((e) => {
+    const h = createHash('sha256').update(JSON.stringify([normTime(e.at), e.by, keyKind(e.kind), e.text])).digest('hex').slice(0, 24);
+    const n = (seen.get(h) ?? 0) + 1;
+    seen.set(h, n);
+    return `${h}#${n}`;
+  });
+}
 const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
@@ -604,14 +615,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const profile: ImportProfile = known ? ((known.profile as ImportProfile | null | undefined) ?? 'full') : importProfileOf(req.portableVersion, req.state);
         // `history` keeps the entries of the key-entry table only; the rest is never stored and never counted as seen.
         const thread = profile === 'history' ? selectKeyEntries(req.thread) : req.thread;
-        // An entry is identified by its content; identical entries are told apart by their count within the source.
-        const seen = new Map<string, number>();
-        const entryKeys = thread.map((e) => {
-          const h = createHash('sha256').update(JSON.stringify([norm(e.at), e.by, keyKind(e.kind), e.text])).digest('hex').slice(0, 24);
-          const n = (seen.get(h) ?? 0) + 1;
-          seen.set(h, n);
-          return `${h}#${n}`;
-        });
+        const entryKeys = entryKeysOf(thread);
         const artKey = (a: { kind: string; path: string; hash: string }): string => JSON.stringify([a.kind, a.path, a.hash]);
         const knownEntries = new Set<string>((known?.entries as string[] | undefined) ?? []);
         const knownArts = new Set<string>((known?.artifacts as string[] | undefined) ?? []);
@@ -710,6 +714,46 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       });
       if (out.kind === 'rejected') return reject(`import:${req.source}`, null, req.commandId, out.reason, null, null, 'import');
       return out.result as never;
+    },
+
+    async verifyImport(req) {
+      return storage.transaction(async (tx) => {
+        const rec = await tx.get('imports', JSON.stringify([req.source, req.sourceId]));
+        const none = { entriesExpected: 0, entriesStored: 0, artifactsExpected: 0, artifactsStored: 0 };
+        if (!rec) return { found: false, taskId: null, profile: null, moved: false, counts: none, differences: [{ code: 'not-imported' as const, ref: null }] };
+        const task = await tx.get('tasks', rec.taskId as string);
+        if (!task) return { found: false, taskId: rec.taskId as string, profile: null, moved: false, counts: none, differences: [{ code: 'not-imported' as const, ref: 'task-missing' }] };
+        const profile: ImportProfile = (rec.profile as ImportProfile | null | undefined) ?? 'full';
+        const differences: Array<{ code: 'title' | 'state' | 'outcome' | 'entry-not-imported' | 'entry-missing-row' | 'entry-not-in-file' | 'artifact-missing'; ref: string | null }> = [];
+        const moved = (task.rev as number) !== (rec.importedRev as number);
+        if (task.title !== req.title) differences.push({ code: 'title', ref: null });
+        if (!moved && task.state !== req.state) differences.push({ code: 'state', ref: `file=${req.state} stored=${String(task.state)}` });
+        if (req.state === 'done' && (task.importOutcome ?? null) !== req.importOutcome) differences.push({ code: 'outcome', ref: `file=${String(req.importOutcome)} stored=${String(task.importOutcome ?? null)}` });
+
+        const expected = profile === 'history' ? selectKeyEntries(req.thread) : req.thread;
+        const expectedKeys = entryKeysOf(expected);
+        const recorded = new Set<string>((rec.entries as string[] | undefined) ?? []);
+        const rows = (await tx.find('thread', { where: { taskId: task.id }, orderBy: [{ field: 'seq' }] })).filter(readable);
+        const rowKeys = new Set(entryKeysOf(rows as unknown as Array<{ at: string; by: string; kind: string; text: string }>));
+        expectedKeys.forEach((k, i) => {
+          const at = normTime(expected[i]!.at);
+          if (!recorded.has(k)) differences.push({ code: 'entry-not-imported', ref: at });
+          else if (!rowKeys.has(k)) differences.push({ code: 'entry-missing-row', ref: at });
+        });
+        const expectedSet = new Set(expectedKeys);
+        for (const k of recorded) if (!expectedSet.has(k)) differences.push({ code: 'entry-not-in-file', ref: k });
+
+        const expectedArts = (profile === 'history' ? req.artifacts.filter((a) => a.kind === 'result' || a.kind === 'report') : req.artifacts).map((a) => `${a.kind}|${a.hash !== '' ? a.hash : a.path}`);
+        const stored = (await tx.find('artifacts', { where: { taskId: task.id } })).map((a) => `${a.kind as string}|${(a.hash as string) !== '' ? (a.hash as string) : (a.path as string)}`);
+        const pool = new Map<string, number>();
+        for (const k of stored) pool.set(k, (pool.get(k) ?? 0) + 1);
+        for (const k of expectedArts) {
+          const n = pool.get(k) ?? 0;
+          if (n === 0) differences.push({ code: 'artifact-missing', ref: k });
+          else pool.set(k, n - 1);
+        }
+        return { found: true, taskId: task.id as string, profile, moved, counts: { entriesExpected: expectedKeys.length, entriesStored: rows.length, artifactsExpected: expectedArts.length, artifactsStored: stored.length }, differences };
+      }) as never;
     },
 
     async putProject(req) {

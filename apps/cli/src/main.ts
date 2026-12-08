@@ -7,6 +7,8 @@ import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOu
 import { openBackend } from './backend.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
+import { importBatch } from './import-batch.js';
+import { verifyFiles } from './import-verify.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import type { Backend, OpenOptions } from './backend.js';
@@ -375,7 +377,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     });
 
   // A task file or a folder of them. Everything is checked before anything is written; --dry-run stops after the checks.
-  const runImport = async (files: string[], o: { dryRun?: boolean; json?: boolean }): Promise<void> => {
+  const runImport = async (files: string[], o: { dryRun?: boolean; json?: boolean; resume?: boolean; folder?: string }): Promise<void> => {
     const prepared: PreparedFile[] = [];
     const problems: FileProblem[] = [];
     for (const f of files) {
@@ -426,13 +428,22 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
           process.exitCode = 1;
           return;
         }
-        for (const p of prepared) {
-          const r = await importPrepared(b, p, newCommandId);
-          results.push(r);
-          if (!r.ok) break;
+        let skipped: string[] = [];
+        if (o.folder !== undefined) {
+          // `import dir`: the progress is kept so that `--resume` skips the files that were finished (a cache; the ledger holds the truth).
+          const batch = await importBatch(b, prepared, { folder: o.folder, resume: o.resume ?? false, newCommandId });
+          results.push(...batch.results);
+          skipped = batch.skipped;
+        } else {
+          for (const p of prepared) {
+            const r = await importPrepared(b, p, newCommandId);
+            results.push(r);
+            if (!r.ok) break;
+          }
         }
         const failed = results.some((r) => !r.ok);
-        emit(io, o.json, { ok: !failed, dryRun: false, imported: results.filter((r) => r.ok).length, results, warnings: prepared.flatMap((p) => p.warnings) }, () => {
+        emit(io, o.json, { ok: !failed, dryRun: false, imported: results.filter((r) => r.ok).length, skipped: skipped.length, results, warnings: prepared.flatMap((p) => p.warnings) }, () => {
+          if (skipped.length > 0) io.out(`resumed: ${skipped.length} file(s) were already imported and were skipped`);
           for (const r of results) {
             if (r.ok) io.out(`imported ${r.file}: task ${r.taskId} ${r.created ? 'created' : 'known'}, state ${r.state}${r.stateApplied ? ' (moved)' : ''}, +${r.threadAdded} thread entries, +${r.artifactsAdded} artifacts`);
             else io.err(`import refused ${r.file}: ${r.reason}`);
@@ -458,15 +469,51 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .argument('<folder>', 'a folder with portable task files (*.json, not searched recursively)')
     .description('import every task file of a folder')
     .option('--dry-run', 'check the files and print counts and unmapped fields; write nothing')
+    .option('--resume', 'skip the files that an earlier run of this folder already imported (their content is unchanged)')
     .option('--json', 'print one JSON document')
-    .action(async (folder: string, o: { dryRun?: boolean; json?: boolean }) => {
+    .action(async (folder: string, o: { dryRun?: boolean; json?: boolean; resume?: boolean }) => {
       const l = listTaskFiles(folder);
       if ('error' in l) {
         emit(io, o.json, { ok: false, reason: l.error }, () => io.err(`error: ${l.error}`));
         process.exitCode = 1;
         return;
       }
-      await runImport(l.files, o);
+      await runImport(l.files, { ...o, folder });
+    });
+
+  importCmd
+    .command('verify')
+    .argument('<folder>', 'the folder of portable task files that was imported')
+    .description('compare every task file of a folder with what was stored: open tasks in full, finished tasks on the reduced mapping; prints a spot-check list')
+    .option('--sample <n>', 'how many tasks of each group (open, finished) the spot-check list names', '5')
+    .option('--seed <text>', 'seed of the random spot-check sample (the same seed gives the same list); default: random, printed')
+    .option('--json', 'print one JSON document')
+    .action(async (folder: string, o: { sample: string; seed?: string; json?: boolean }) => {
+      const l = listTaskFiles(folder);
+      if ('error' in l) {
+        emit(io, o.json, { ok: false, reason: l.error }, () => io.err(`error: ${l.error}`));
+        process.exitCode = 1;
+        return;
+      }
+      const sample = Math.max(0, Number.parseInt(o.sample, 10) || 0);
+      const seed = o.seed ?? Math.random().toString(36).slice(2, 10);
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await verifyFiles(b, l.files, { sample, seed });
+          emit(io, o.json, r, () => {
+            for (const x of r.results) for (const d of x.differences) io.err(`difference ${x.file}${x.taskId ? ` (task ${x.taskId})` : ''}: ${d.code}${d.ref ? ` ${d.ref}` : ''}`);
+            io.out(`verified ${r.totals.files} files (${r.totals.open} open, ${r.totals.history} finished): ${r.totals.withDifferences} with differences, ${r.totals.differences} differences in all`);
+            const line = (s: { file: string; taskId: string | null; title: string }): string => `  ${s.file} -> task ${s.taskId ?? '-'} "${s.title}"`;
+            io.out(`spot-check list (seed ${r.spotCheck.seed}); open tasks:`);
+            for (const s of r.spotCheck.open) io.out(line(s));
+            io.out('finished tasks:');
+            for (const s of r.spotCheck.history) io.out(line(s));
+          });
+          if (!r.ok) process.exitCode = 1;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
     });
 
 

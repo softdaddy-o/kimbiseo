@@ -357,6 +357,29 @@ export const JudgmentResult = z.object({
   taskId: z.string().optional(),
 });
 
+/** The fields of one imported task: the request of `ledger.importTask` (with a `commandId`) and of `ledger.verifyImport` (without). */
+const importTaskFields = {
+  source: z.string().min(1).max(64),
+  sourceId: z.string().min(1).max(200),
+  title: z.string(),
+  body: json.default({}),
+  state: z.enum(['backlog', 'ready', 'held', 'done']),
+  priority: z.number().int().min(0).max(1000).default(500),
+  tier: z.enum(['small', 'large']).default('small'),
+  ack: z.enum(['auto', 'user']).default('user'),
+  project: z.string().nullable().default(null),
+  /** For `held`: the state the task resumes to. */
+  heldFrom: z.enum(['backlog', 'ready']).default('ready'),
+  heldAt: z.string().optional(),
+  /** The version of the portable file the request comes from. The import profile is derived from it and `state` at the first import (MG2c). */
+  portableVersion: z.union([z.literal(1), z.literal(2)]).default(1),
+  importOutcome: ImportOutcome.nullable().default(null),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  thread: z.array(ImportThreadEntry).max(2000).default([]),
+  artifacts: z.array(ImportArtifact).max(500).default([]),
+};
+
 export const ledgerContract = defineContract({
   module: 'ledger',
   version: '2.0.0',
@@ -406,25 +429,7 @@ export const ledgerContract = defineContract({
     importTask: {
       req: z.object({
         commandId: z.string(),
-        source: z.string().min(1).max(64),
-        sourceId: z.string().min(1).max(200),
-        title: z.string(),
-        body: json.default({}),
-        state: z.enum(['backlog', 'ready', 'held', 'done']),
-        priority: z.number().int().min(0).max(1000).default(500),
-        tier: z.enum(['small', 'large']).default('small'),
-        ack: z.enum(['auto', 'user']).default('user'),
-        project: z.string().nullable().default(null),
-        /** For `held`: the state the task resumes to. */
-        heldFrom: z.enum(['backlog', 'ready']).default('ready'),
-        heldAt: z.string().optional(),
-        /** The version of the portable file the request comes from. The import profile is derived from it and `state` at the first import (MG2c). */
-        portableVersion: z.union([z.literal(1), z.literal(2)]).default(1),
-        importOutcome: ImportOutcome.nullable().default(null),
-        createdAt: z.string(),
-        updatedAt: z.string(),
-        thread: z.array(ImportThreadEntry).max(2000).default([]),
-        artifacts: z.array(ImportArtifact).max(500).default([]),
+        ...importTaskFields,
       }),
       res: z.union([
         z.object({
@@ -511,6 +516,24 @@ export const ledgerContract = defineContract({
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },
     projects: { req: z.object({ id: z.string().optional() }), res: z.array(ProjectView) },
     milestones: { req: z.object({ projectId: z.string() }), res: z.array(MilestoneView) },
+    /**
+     * Compares one task of another system, given as an import request, with what the ledger stored for it (MG4 `verify`). Reads only.
+     * The recorded profile decides what is expected: `history` expects the entries of the key-entry table and the result and report files.
+     * Differences are typed (`code`, and `ref` naming the entry time, the file hash or the two values); the state is compared only while the
+     * task has had no local change (`rev == importedRev`), because a task that went on in KimBiseo is no longer the source's state. The title and the import outcome are compared whether or not the task moved: nothing here changes them locally; a path that does must put them under the same `moved` rule.
+     */
+    verifyImport: {
+      req: z.object(importTaskFields),
+      res: z.object({
+        found: z.boolean(),
+        taskId: z.string().nullable(),
+        profile: ImportProfile.nullable(),
+        /** The task changed here after the import (its `rev` moved), so its state was not compared. */
+        moved: z.boolean(),
+        counts: z.object({ entriesExpected: z.number().int(), entriesStored: z.number().int(), artifactsExpected: z.number().int(), artifactsStored: z.number().int() }),
+        differences: z.array(z.object({ code: z.enum(['not-imported', 'title', 'state', 'outcome', 'entry-not-imported', 'entry-missing-row', 'entry-not-in-file', 'artifact-missing']), ref: z.string().nullable() })),
+      }),
+    },
     ...traceOutboxOps.queries,
   },
 });
