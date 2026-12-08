@@ -48,7 +48,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2b-1. Remaining: CH2a, CH2b-2, CH3a, CH3 | none for CH2a and CH3a; CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | SP1, SP1b, SP1c, SP1d: all remaining | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
-| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1. Remaining: RG1b-2, RG1c, RG1d, RG1e | none outside the milestone |
+| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2. Remaining: RG1c, RG1d, RG1e, RG1f | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
 
 ### W0. Test infrastructure
@@ -100,9 +100,9 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 ### W5. Resource grants
 
 - Goal: the leases that the legacy system grants for machines and editors are granted by the resource manager.
-- Deliverable: the grant design (done), the pure decision functions with the new table rows and required resource properties (done), the module handlers (RG1b-2), the machine and editor-application plugins (RG1c), the session entrance (RG1d), the import of active and queued grants and lock state (RG1e).
+- Deliverable: the grant design (done), the pure decision functions with the new table rows and required resource properties (done), the module handlers (done), the machine and editor-application plugins (RG1c), the session entrance (RG1d), the import of active and queued grants and lock state (RG1e).
 - Success definition: as the units state; on a copy, the import followed by one request granted and released by the resource manager.
-- Units: RG1a done, RG1b-1 done; RG1b-2, RG1c, RG1d, RG1e remaining.
+- Units: RG1a, RG1b-1, RG1b-2 done; RG1c, RG1d, RG1e, RG1f remaining.
 - Depends on: nothing outside the milestone.
 
 ### W6. Cutover
@@ -327,18 +327,31 @@ RG1b-2. Resources handlers
 
 RG1c. Machine and editor-application plugins
 - Goal: the two resource kinds the legacy system grants exist as plugins.
-- Deliverables: a machine plugin (beyond the existence check of `resource-process`: state, availability) and an editor-application plugin, behind the `resource` slot, with the contract test bundle; no code in `resources`.
+- Deliverables: a machine plugin (beyond the existence check of `resource-process`: state, availability) and an editor-application plugin, behind the `resource` slot, with the contract test bundle; no code in `resources`. Also the process identity of a lease's evidence: a recycled pid is not taken for the lease's process (`bornAt` is compared with the process record; review finding M-3 of RG1b-2).
 - Success definition: both pass the bundle; an editor-application lease reports whether the application is running without killing it; a resource that is not available is not granted.
 
 RG1d. Session grant entrance
 - Goal: a session asks for, holds and gives back a grant.
-- Deliverables: one `kim` command group and the contract call for request, status and release of a grant, read-only for everything but the caller's own lease.
+- Deliverables: one `kim` command group and the contract call for request, status and release of a grant, read-only for everything but the caller's own lease; also the rows of grant-decisions.md that RG1b-2 does not cover because they need a waiter or a reader outside the module: R14-a and R14-b (a waiter is notified when its request is denied, withdrawn, expired, released, granted or revoked; a wait on a request id that is not open is refused `unknown-request`), and R14-e (a request for a free resource is granted with no read of a work-item mirror: the module reads none, so the test is the entrance's). R15 (the grant review values) goes to RG1f.
 - Success definition: with fake plugins, a session requests a grant, sees its place in the queue, receives it, and releases it; releasing a lease the caller does not hold is refused and changes nothing.
 
 RG1e. Legacy grant import and mapping
 - Goal: the grants and the lock state of the legacy system move to the resource manager at the freeze.
 - Deliverables: an import of the active and queued grants and the lock state read through the private adapter and written as leases and queued requests, and a reader for requests sent in the legacy REQ form, using the RG1a mapping; the mapping and the import step are recorded in the MG5 checklist.
 - Success definition: on a copy, an import at the freeze leaves each active grant held and each queued request queued in the same order by the resource manager; a request sent in the legacy REQ form is answered with a GRANT; none is left on the legacy system; running the import twice changes nothing.
+
+RG1f. Grant review values
+- Goal: the grant review and report side gets the values R15 defines from the lease record.
+- Deliverables: the review note values `delayMs` (request to grant), `usedMs` (first to last evidence, null when unknown) and `used`, with the rows R15-a and R15-b, computed from the lease's own times and evidence by the reader that writes the review note, not by a `resources` handler.
+- Success definition: a lease with evidence and a lease without evidence give the R15 values; a review without a decision gives null with data quality `unknown`.
+
+Follow-up (priority P3, not on the path): a storage conformance check that every Storage implementation (memory, pglite, remote) answers `revalidate` and `pendingChecks` the same way (found in the RG1b-2 review).
+
+Follow-up (priority P3, not on the path): a ledger health signal for a NOT VALID enum check, like `resources.enum_check_pending` (found in the RG1b-2 review).
+
+Follow-up (priority P3, not on the path): a plugin logger for the storage plugin, so the NOT VALID warning does not use `console.warn` (found in the RG1b-2 review).
+
+Follow-up (priority P3, not on the path): the pglite `ident` refuses a table or constraint name longer than 63 bytes instead of letting two long names collide (found in the RG1b-2 review).
 
 MG5. Cutover (after U1b, CH2b-2, SP1b, SP1c, SP1d, CH3, RG1e)
 - Goal: switch from the legacy ledger to KimBiseo with a record, a final delta and a freeze.

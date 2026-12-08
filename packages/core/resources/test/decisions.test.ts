@@ -34,8 +34,7 @@ const access = (path: string, mode: AccessMode, held: Array<{ path: string; mode
 
 describe('G4: no decision reads text', () => {
   const root = new URL('../src/', import.meta.url);
-  // `grant.ts` (the grant function of the existing path) joins this list in RG1b-2, when the handlers use `decisions.ts` instead of it.
-  for (const file of ['decisions.ts']) {
+  for (const file of ['decisions.ts', 'grant.ts']) {
     it(`${file} matches no text`, () => {
       const code = readFileSync(new URL(file, root), 'utf8')
         .split('\n')
@@ -71,11 +70,11 @@ describe('R1 entry validation', () => {
 describe('R2 queue order and head-of-line policy', () => {
   const q = (id: string, priority: number, requestedAt: string) => ({ id, priority, requestedAt });
   it('R2-d: equal priority orders by the earlier request, then by id', () => {
-    const order = queueOrder([q('b', 1, '2030-01-01T00:00:00Z'), q('a', 1, '2030-01-01T00:00:00Z'), q('c', 1, '2029-12-31T00:00:00Z')], Date.parse('2030-01-02T00:00:00Z'), 0).map((x) => x.id);
+    const order = queueOrder([q('b', 1, '2030-01-01T00:00:00Z'), q('a', 1, '2030-01-01T00:00:00Z'), q('c', 1, '2029-12-31T00:00:00Z')]).map((x) => x.id);
     expect(order).toEqual(['c', 'a', 'b']);
   });
   it('R2-e: priority decides before time, and a long wait changes nothing', () => {
-    const order = queueOrder([q('low', 0, '2020-01-01T00:00:00Z'), q('high', 5, '2030-01-01T00:00:00Z')], Date.parse('2030-01-02T00:00:00Z'), 0).map((x) => x.id);
+    const order = queueOrder([q('low', 0, '2020-01-01T00:00:00Z'), q('high', 5, '2030-01-01T00:00:00Z')]).map((x) => x.id);
     expect(order).toEqual(['high', 'low']);
   });
   it('R2-a: a head held for workspace-behind does not block a request that wants other resources', () => {

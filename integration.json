@@ -41,6 +41,7 @@
     "packages/core/sessions/test/sessions.test.ts",
     "packages/core/tokens/test/decision-db.test.ts",
     "packages/plugins/resource/process/test/process.test.ts",
+    "packages/plugins/storage/pglite/test/enum-migration.test.ts",
     "packages/plugins/storage/pglite/test/perf.test.ts",
     "packages/plugins/storage/pglite/test/process.test.ts",
     "packages/plugins/storage/pglite/test/storage.test.ts",
@@ -54,6 +55,7 @@
     "tools/test/gate.test.ts",
     "tools/test/install.test.ts",
     "tools/test/packs.test.ts",
-    "tools/test/resources-e2e.test.ts"
+    "tools/test/resources-e2e.test.ts",
+    "tools/test/resources-migrate-v1.test.ts"
   ]
 }

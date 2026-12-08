@@ -81,7 +81,9 @@ G4 is checked in three ways: the decision functions take no free string (their t
 | 9 | `capacity-memory` | the declared memory need does not fit |
 | 10 | `queue` | held only because a reserving request ahead wants the same resources; reported only when nothing else holds |
 
-- Prevents: a request that cannot run blocking runnable ones without a time limit; a priority that cannot be read becoming the highest.
+- Paths and modes: "the resources the head wants" are its paths and every path that overlaps them (R3 dot ancestry), so a request for an ancestor path is not held back for ever by a stream of requests for its descendants (G9). A read and a write do not contend (G3, R3-b: readers must not be stopped by writers' limits): a head wanting `write` does not hold back a `read` follower, and a head wanting `read` does not hold back a `write` follower; an `exclusive` head, and an `exclusive` follower, contend with every mode. A requester that needs a consistent snapshot asks for `exclusive`.
+- Atomic acquisition (decided by the coordination session, review of RG1b-2): a request with several resources is granted as a unit: every lease of it in one transaction, or none. While one of them cannot be granted, none is; every lease of the request shows the hold reason of the one that stops it (the first of the priority list), and each of its paths is reserved as a head (above), so a free resource of the request is not taken by a follower and two requests that want the same resources in opposite order cannot each take one and wait for the other. A request with one need that cannot be leased at entry (unknown resource, inactive, no authority) is refused as a whole; a waiting request whose resource is removed is denied as a whole.
+- Prevents: a request that cannot run blocking runnable ones without a time limit; a priority that cannot be read becoming the highest; a partial grant that deadlocks.
 
 | Case | Input | Expected |
 |---|---|---|

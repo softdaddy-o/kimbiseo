@@ -9,10 +9,59 @@ export type LeaseState = z.infer<typeof LeaseState>;
 export const DirectiveState = z.enum(['requested', 'acked', 'done', 'failed', 'expired', 'escalated', 'cancelled']);
 export type DirectiveState = z.infer<typeof DirectiveState>;
 
+/** The access a request asks for (grant-decisions.md G3). `shared` is the old name of `read`; it is stored as `read`. */
+export const AccessModeInput = z.enum(['exclusive', 'shared', 'read', 'write']);
+export const StoredMode = z.enum(['exclusive', 'read', 'write']);
+export type StoredMode = z.infer<typeof StoredMode>;
+
+export const LeaseKind = z.enum(['normal', 'user', 'fasttrack', 'service']);
+export type LeaseKind = z.infer<typeof LeaseKind>;
+
+/** The closed set of hold reasons (grant-decisions.md section 3). */
+export const HoldReason = z.enum(['resource-lock', 'capacity', 'window-closed', 'capacity-memory', 'capacity-disk', 'workspace-behind', 'prepare-pending', 'presence-unknown', 'needs-approval', 'queue']);
+export type HoldReason = z.infer<typeof HoldReason>;
+
+/** The typed detail of a hold: never text, never numbers inside a string (G4). */
+export const HoldDetail = z.union([
+  z.object({ unknown: z.literal(true) }).strict(),
+  z.object({ freeGiB: z.number(), minimumGiB: z.number() }).strict(),
+  z.object({ cause: z.enum(['busy', 'directive-open', 'exclusive-with', 'user-lease']), with: z.string().optional() }).strict(),
+]);
+export type HoldDetail = z.infer<typeof HoldDetail>;
+
+export const Reference = z.union([z.object({ type: z.literal('head') }).strict(), z.object({ type: z.literal('revision'), revision: z.number().int() }).strict()]);
+export type Reference = z.infer<typeof Reference>;
+
+export const NeedAmount = z.object({ memGiB: z.number().default(0), diskGiB: z.number().default(0) }).strict();
+
+export const FieldError = z.object({ field: z.string(), code: z.enum(['required', 'not-integer', 'below-minimum', 'bad-mode', 'empty']) });
+
+export const DenyReason = z.enum(['invalid-request', 'unknown-resource', 'approval-expired']);
+export type DenyReason = z.infer<typeof DenyReason>;
+
+export const Outcome = z.enum(['ok', 'fail', 'invalid', 'aborted', 'partial']);
+export type Outcome = z.infer<typeof Outcome>;
+
+export const Phase = z.enum(['idle', 'working', 'critical']);
+
+/** The caller of a holder command: the full session id (G8). */
+export const Caller = z.object({ sessionId: z.string().min(1), requestId: z.string().min(1).optional() });
+
+/** The reply of a request or an amend (R9). `rank` is 1 for the next lease to be granted, 0 when nothing of the request waits. */
+export const RequestReply = z.object({
+  waitReason: z.union([HoldReason, z.literal('none')]),
+  rank: z.number().int(),
+  nextEvaluationAt: z.string(),
+  resources: z.array(z.string()),
+  /** Ids of the granted leases the request waits for. */
+  conflicts: z.array(z.string()),
+});
+export type RequestReply = z.infer<typeof RequestReply>;
+
 /** A lease asks for one resource by id, or for any resource of a kind. */
 export const ResourceNeed = z
-  .object({ resource: z.string().min(1).optional(), kind: z.string().min(1).optional(), mode: z.enum(['exclusive', 'shared']).default('exclusive') })
-  .refine((n) => Boolean(n.resource) !== Boolean(n.kind), { message: 'give resource or kind, not both' });
+  .object({ resource: z.string().min(1).optional(), kind: z.string().min(1).optional(), mode: AccessModeInput.default('exclusive') })
+  .refine((n) => !(n.resource && n.kind), { message: 'give resource or kind, not both' });
 
 export const LeaseHolder = z.object({
   /** The run key (or another stable name) of the holder. */
@@ -27,7 +76,7 @@ export const LeaseView = z.object({
   id: z.string(),
   requestKey: z.string(),
   resourceId: z.string(),
-  mode: z.enum(['exclusive', 'shared']),
+  mode: StoredMode,
   state: LeaseState,
   holder: z.string(),
   holderKind: z.enum(['run', 'external']),
@@ -41,11 +90,34 @@ export const LeaseView = z.object({
   startBy: z.string().nullable(),
   expiresAt: z.string().nullable(),
   heartbeatAt: z.string().nullable(),
-  ttlSec: z.number().int(),
+  /** Null for a lease that has no time limit of its own (a session grant): it ends by release or reclaim only. */
+  ttlSec: z.number().int().nullable(),
   endedAt: z.string().nullable(),
   endReason: z.enum(['not-started', 'expired', 'returned', 'withdrawn', 'superseded', 'denied', 'inactive']).nullable(),
-  /** Why the lease was not granted at the last decision. */
-  blockedReason: z.string().nullable(),
+  /** The hold reason of the last decision, a code of the closed set; null when the lease is not held. */
+  blockedReason: HoldReason.nullable(),
+  holdDetail: HoldDetail.nullable(),
+  workItem: z.string().nullable(),
+  /** Session ids that the owner registered besides the owner `holder` (R10). */
+  actors: z.array(z.string()),
+  leaseKind: LeaseKind,
+  etaMin: z.number().nullable(),
+  startedAt: z.string().nullable(),
+  phase: Phase.nullable(),
+  jobOpen: z.boolean(),
+  outcome: Outcome.nullable(),
+  denyReason: DenyReason.nullable(),
+  reference: Reference.nullable(),
+  need: NeedAmount,
+  irreversible: z.boolean(),
+  touchesOrphan: z.boolean(),
+  approvalRef: z.string().nullable(),
+  /** Free text, stored and shown, never read by a decision (G4). */
+  note: z.string(),
+  /** Notices recorded on the lease (R13). */
+  notices: z.array(z.object({ kind: z.enum(['hold', 'yield']), at: z.string(), ignoredAt: z.string().nullable() })),
+  /** A process that was still running at release; it keeps counting an instance until it ends (R12). */
+  leftover: z.object({ pids: z.array(z.number().int()), at: z.string() }).nullable(),
   /** Reclaim of an expired lease: `pending` until the owner of the process confirms. */
   reclaim: z.enum(['none', 'pending', 'confirmed']),
 });
@@ -72,6 +144,8 @@ export const ResourceView = z.object({
   kind: z.string(),
   machine: z.string().nullable(),
   capacity: z.number().int(),
+  readCapacity: z.number().int(),
+  startWithinMin: z.number().int().nullable(),
   userProtected: z.boolean(),
   active: z.boolean(),
   exclusiveWith: z.array(z.string()),
@@ -99,6 +173,10 @@ export const SweepReport = z.object({
   directivesDone: z.number().int(),
   directivesEscalated: z.number().int(),
   observeFailures: z.number().int(),
+  reclaimed: z.number().int().default(0),
+  /** Overdue leases whose evidence of use could not be read: no reclaim, the round is unknown (R5). */
+  reclaimUnknown: z.number().int().default(0),
+  denied: z.number().int().default(0),
 });
 
 export const HealthSignal = z.object({
@@ -110,7 +188,7 @@ export const HealthSignal = z.object({
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '1.0.0',
+  version: '2.0.0',
   commands: {
     /** Loads the resource list (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -119,27 +197,144 @@ export const resourcesContract = defineContract({
     request: {
       req: z.object({
         commandId: z.string(),
-        /** One request key per run; asking again with the same key and need returns the same lease. */
+        /** The request id (G8). Asking again with the same id and the same needs returns the same leases; another need set is refused `request-conflict`, a closed id `request-closed` (R9). */
         requestKey: z.string().min(1),
+        /** `key` is the full id of the owner session; `taskId` is the work item. */
         holder: LeaseHolder,
-        needs: z.array(ResourceNeed).min(1),
-        /** Null when the priority lookup failed: it counts as the lowest and never blocks the head of the queue. */
-        priority: z.number().nullable().default(0),
-        ttlSec: z.number().int().min(1).optional(),
+        /** A request with no need, or a need with neither resource nor kind, is denied at entry with a typed error on `kind` (R1). */
+        needs: z.array(ResourceNeed),
+        /** Higher first (R2). A whole number (R1). */
+        priority: z.number().default(0),
+        /** Time limit of a run-bound lease. A request that gives `etaMin` and no `ttlSec` is a session grant: it has no time limit of its own. */
+        ttlSec: z.number().optional(),
+        /** Minutes the holder expects to use the lease (R1: a whole number of at least 1). */
+        etaMin: z.number().optional(),
+        need: NeedAmount.default({ memGiB: 0, diskGiB: 0 }),
+        reference: Reference.nullable().default(null),
+        irreversible: z.boolean().default(false),
+        touchesOrphan: z.boolean().default(false),
+        approvalRef: z.string().nullable().default(null),
+        leaseKind: LeaseKind.default('normal'),
+        /** True: a second request of the same work item and session that does not replace the first (R9). */
+        additional: z.boolean().default(false),
+        /** Display only (G4). */
+        note: z.string().default(''),
       }),
       res: z.object({
         leases: z.array(LeaseView),
         rejected: z.array(z.object({ need: z.string(), reason: z.string() })),
+        /** Typed errors of an invalid request (R1): the request is denied at entry and nothing is stored. */
+        errors: z.array(FieldError).default([]),
+        /** Set when a repeat of the id was refused (R9). */
+        refusal: z.enum(['request-conflict', 'request-closed']).nullable().default(null),
+        reply: RequestReply.nullable().default(null),
       }),
     },
-    /** The holder is alive. Extends `expiresAt`. A lease that is not `granted` answers `ok: false`. */
-    heartbeat: { req: z.object({ leaseId: z.string() }), res: z.object({ ok: z.boolean(), state: LeaseState.nullable() }), naturallyIdempotent: true },
-    /** The holder is finished (granted) or no longer wants it (requested). */
-    release: { req: z.object({ commandId: z.string(), leaseId: z.string(), reason: z.string().default('returned') }), res: z.object({ lease: LeaseView.nullable() }) },
+    /** The holder is alive. The first heartbeat sets `startedAt` (R8); it extends `expiresAt` of a lease that has one. A lease that is not `granted` answers `ok: false`. */
+    heartbeat: {
+      /** The caller must be the owner or an actor (R10). Needed for a session grant; a run-bound lease may be beaten by the module that started the run. */
+      req: z.object({ leaseId: z.string(), caller: Caller.optional(), phase: Phase.optional(), jobOpen: z.boolean().optional() }),
+      res: z.object({ ok: z.boolean(), state: LeaseState.nullable(), refusal: z.enum(['not-holder']).nullable().default(null) }),
+      naturallyIdempotent: true,
+    },
+    /** The holder is finished (granted) or no longer wants it (requested). With a `caller`, the holder rule and the contract protection of R12 apply; without one it is the module's own return of a run-bound lease. */
+    release: {
+      req: z.object({
+        commandId: z.string(),
+        leaseId: z.string(),
+        reason: z.string().default('returned'),
+        caller: Caller.optional(),
+        outcome: Outcome.optional(),
+        /** The protection check of the session contract: `needed`, `free` or `unreadable`. An unreadable check, and a call that did not send one, count as needed (R12). */
+        contractProtection: z.enum(['needed', 'free', 'unreadable']).optional(),
+      }),
+      res: z.object({
+        lease: LeaseView.nullable(),
+        refusal: z.enum(['tuple-mismatch', 'not-holder', 'contract-needs-lease', 'caller-required']).nullable().default(null),
+        alreadyReleased: z.boolean().default(false),
+      }),
+    },
+    /** Changes a `requested` lease in place, keeping id and queue position (R9). */
+    amend: {
+      req: z.object({
+        commandId: z.string(),
+        leaseId: z.string(),
+        caller: Caller,
+        changes: z.object({
+          /** Moves the lease to another resource, keeping id and queue position (R9). */
+          resource: z.string().min(1).optional(),
+          mode: AccessModeInput.optional(),
+          reference: Reference.nullable().optional(),
+          etaMin: z.number().optional(),
+          need: NeedAmount.optional(),
+          priority: z.number().optional(),
+          note: z.string().optional(),
+        }),
+      }),
+      res: z.object({
+        lease: LeaseView.nullable(),
+        refusal: z.enum(['unknown-lease', 'not-holder', 'not-requested', 'invalid-request', 'unknown-resource', 'request-conflict']).nullable(),
+        errors: z.array(FieldError).default([]),
+        reply: RequestReply.nullable().default(null),
+      }),
+    },
+    /** A granted lease that was never started goes back to `requested` at its original position (R8). */
+    requeue: {
+      req: z.object({ commandId: z.string(), leaseId: z.string(), caller: Caller }),
+      res: z.object({ lease: LeaseView.nullable(), refusal: z.enum(['unknown-lease', 'not-holder', 'not-granted', 'already-started']).nullable() }),
+    },
+    /** The owner raises `etaMin` of a granted lease (R11). */
+    extend: {
+      req: z.object({ commandId: z.string(), leaseId: z.string(), caller: Caller, etaMin: z.number() }),
+      res: z.object({ lease: LeaseView.nullable(), refusal: z.enum(['unknown-lease', 'not-holder', 'not-granted', 'invalid-request', 'not-raised']).nullable() }),
+    },
+    /** Reclaim of one lease when every condition of R11 holds; the check runs in the transaction of the event. A sweep does this for every granted session lease. */
+    reclaim: {
+      req: z.object({ commandId: z.string(), leaseId: z.string() }),
+      res: z.object({
+        lease: LeaseView.nullable(),
+        reclaimed: z.boolean(),
+        why: z.enum(['reclaimed', 'unknown-lease', 'not-granted', 'exempt', 'user-lease', 'not-overdue', 'unknown', 'protected', 'active']),
+      }),
+    },
+    /** The manager refuses a `requested` lease (R1, R7). A sweep denies a request whose approval wait is over. */
+    deny: {
+      req: z.object({ commandId: z.string(), leaseId: z.string(), reason: DenyReason }),
+      res: z.object({ lease: LeaseView.nullable(), refusal: z.enum(['unknown-lease', 'not-requested']).nullable() }),
+    },
+    /** A `hold` (pause) or `yield` (stop and release) notice is recorded on a granted lease; it revokes nothing (R13). */
+    notice: {
+      req: z.object({ commandId: z.string(), leaseId: z.string(), kind: z.enum(['hold', 'yield']) }),
+      res: z.object({ lease: LeaseView.nullable(), refusal: z.enum(['unknown-lease', 'not-granted']).nullable() }),
+    },
+    /** The owner registers a session that may release and amend the lease (R10). */
+    registerActor: {
+      req: z.object({ commandId: z.string(), leaseId: z.string(), caller: Caller, actor: z.string().min(1) }),
+      res: z.object({ lease: LeaseView.nullable(), refusal: z.enum(['unknown-lease', 'not-holder', 'not-open']).nullable() }),
+    },
+    /** The owner hands the lease to a registered actor (R10). */
+    transferOwner: {
+      req: z.object({ commandId: z.string(), leaseId: z.string(), caller: Caller, target: z.string().min(1) }),
+      res: z.object({ lease: LeaseView.nullable(), refusal: z.enum(['unknown-lease', 'not-holder', 'not-open', 'target-not-registered']).nullable() }),
+    },
+    /** A typed approval record for one request (R7). It is the only thing that ends a hold `needs-approval`; the `note` of a request never does. */
+    approve: {
+      req: z.object({ commandId: z.string(), requestKey: z.string().min(1), scope: z.enum(['irreversible', 'touchesOrphan']), approver: z.string().min(1) }),
+      /** The approver is never the owner of the request, and the request must be open (R7: one author for the record). */
+      res: z.object({ approvalId: z.string().nullable(), refusal: z.enum(['unknown-request', 'not-open', 'self-approval']).nullable().default(null) }),
+    },
     /** Produces the connection details of a granted lease through the resource plugin (core 4.15.2). */
     bind: { req: z.object({ commandId: z.string(), leaseId: z.string() }), res: z.object({ env: z.record(z.string(), z.string()), contextLines: z.array(z.string()) }) },
     /** Remote run attribution: which run and which machine hold the lease. */
-    attribute: { req: z.object({ commandId: z.string(), leaseId: z.string(), runId: z.string().nullable().default(null), host: z.string().nullable().default(null) }), res: z.object({ lease: LeaseView.nullable() }) },
+    attribute: {
+      req: z.object({
+        commandId: z.string(),
+        leaseId: z.string(),
+        runId: z.string().nullable().default(null),
+        host: z.string().nullable().default(null),
+        /** The process record of the lease: who started which process (R11, R12). Reclaim evidence and the leftover of a release read only these pids. */
+        processes: z.array(z.object({ pid: z.number().int(), bornAt: z.string() })).optional(),
+      }), res: z.object({ lease: LeaseView.nullable() }) },
     /** The owner of the process (sessions) confirms it ended the process of an expired lease. */
     confirmReclaim: { req: z.object({ commandId: z.string(), leaseId: z.string() }), res: z.object({ lease: LeaseView.nullable() }) },
     /** One round of lease cleanup (tick step 3): grant, not-started, expiry, directive follow-up. Safe to repeat. */
@@ -162,6 +357,8 @@ export const resourcesContract = defineContract({
     directives: { req: z.object({ state: DirectiveState.optional(), resourceId: z.string().optional() }).default({}), res: z.array(DirectiveView) },
     /** Escalated directives that have no user question yet. */
     escalations: { req: z.object({}).default({}), res: z.array(EscalationView) },
+    /** Leases whose `yield` notice was not followed by a release for `yieldIgnoredMin` minutes: the user is asked (R13). */
+    leaseEscalations: { req: z.object({}).default({}), res: z.array(z.object({ leaseId: z.string(), resourceId: z.string(), owner: z.string(), subject: z.string() })) },
     /** Health signals this module owns (core 4.9): `resources.lease_overrun`. */
     healthSignals: { req: z.object({ now: z.string().optional() }).default({}), res: z.array(HealthSignal) },
     ...traceOutboxOps.queries,

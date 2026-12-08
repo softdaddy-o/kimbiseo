@@ -33,7 +33,7 @@ export const SCHEMA_VERSIONS: Record<string, number> = {
   tokens: 2,
   trace: 1,
   tracker: 1,
-  resources: 1,
+  resources: 2,
   dispatcher: 2,
 };
 
@@ -148,6 +148,8 @@ export async function ensureSchema(o: EnsureSchemaOptions): Promise<{ from: numb
     });
     at = step.to;
   }
+  // A storage that held an enum check NOT VALID until the migration rewrote old rows validates it now.
+  await o.storage.revalidate?.();
   return { from: found, to: at };
 }
 

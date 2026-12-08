@@ -56,11 +56,25 @@ export interface Tx {
 
 export interface Storage {
   define(schema: CollectionSchema[]): Promise<void>;
-  /** All or nothing. No nesting. Do not call other modules or do I/O inside `fn`. */
+  /** All or nothing. No nesting. Do not call other modules, do I/O or `define` inside `fn`: a `define` inside a transaction can wait forever on the define queue. */
   transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T>;
   /** A handle that can only see collections under a module-specific prefix. */
   namespace(name: string): Storage;
   close(): Promise<void>;
+  /**
+   * Optional. A storage that keeps enum checks NOT VALID (pglite, after a module removed a value) validates them again here;
+   * `ensureSchema` calls it after the module's migrations, so a module does not have to call `define` twice.
+   */
+  revalidate?(): Promise<void>;
+  /** Optional. The enum checks of this namespace that are still NOT VALID because a row holds a value outside the list. */
+  pendingChecks?(): Promise<PendingCheck[]>;
+}
+
+export interface PendingCheck {
+  collection: string;
+  field: string;
+  /** Rows that hold a value outside the current list; none of them can be updated until they are rewritten. */
+  rows: number;
 }
 
 export class ConflictError extends Error {
@@ -105,7 +119,6 @@ export function checkField(field: string, f: FieldDef, v: unknown): unknown {
   }
 }
 
-/** A storage that can dump its whole data directory (what `kim backup` needs). */
 /** What kind of files a dump holds. Two dumps are readable by the same engine only when `format` is equal. */
 export interface EngineInfo {
   name: string;
@@ -113,6 +126,7 @@ export interface EngineInfo {
   format: string;
 }
 
+/** A storage that can dump its whole data directory (what `kim backup` needs). */
 export interface BackupableStorage extends Storage {
   /** The engine and data format of the dump `dumpDataDir` makes. */
   engineInfo(): Promise<EngineInfo>;

@@ -10,11 +10,11 @@ describe('resources data version', () => {
     const ns = storage.namespace('resources');
     const plugins = { get: () => undefined };
     await createResources({ storage: ns, plugins });
-    expect(await readSchemaVersion(ns, 'resources')).toBe(1);
+    expect(await readSchemaVersion(ns, 'resources')).toBe(2);
     await ns.transaction((tx) => tx.update('_schema', 'resources', { version: 0 }));
     await createResources({ storage: ns, plugins });
-    expect(await readSchemaVersion(ns, 'resources')).toBe(1);
-    await ns.transaction((tx) => tx.update('_schema', 'resources', { version: 2 }));
+    expect(await readSchemaVersion(ns, 'resources')).toBe(2);
+    await ns.transaction((tx) => tx.update('_schema', 'resources', { version: 3 }));
     await expect(createResources({ storage: ns, plugins })).rejects.toBeInstanceOf(VersionError);
     await storage.close();
   });

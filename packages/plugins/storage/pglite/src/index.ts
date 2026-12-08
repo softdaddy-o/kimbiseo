@@ -13,7 +13,7 @@ import type {
   Tx,
 } from '@kimbiseo/contracts';
 import { ConflictError, FORMAT_VERSIONS, StorageLockedError, checkField, checkVersion, isOpObject, processState, selfBornAt } from '@kimbiseo/contracts';
-import type { BackupableStorage, EngineInfo } from '@kimbiseo/contracts';
+import type { BackupableStorage, EngineInfo, PendingCheck } from '@kimbiseo/contracts';
 
 export const manifest: StoragePlugin['manifest'] = {
   slot: 'storage',
@@ -34,6 +34,10 @@ interface Table {
 interface Core {
   db: PGlite;
   tables: Map<string, Table>;
+  /** Defines run one after another: two at once would race on the same CHECK. */
+  defining: Promise<unknown>;
+  /** Enum checks added NOT VALID that still wait for a migration to rewrite old rows; key `<table>:<field>`. */
+  pending: Map<string, { full: string; sql: string; field: string; ck: string; list: string[] }>;
   strictIndexes: boolean;
   release: () => void;
   closed: boolean;
@@ -133,12 +137,53 @@ class PgStorage implements BackupableStorage {
     return t;
   }
 
+  private owns(full: string): boolean {
+    return !this.prefix || full.startsWith(`${this.prefix}__`);
+  }
+
+  /** Try VALIDATE for the pending enum checks of the tables of this handle (all of them when `only` is not given). */
+  private async validatePending(only?: string): Promise<void> {
+    for (const [key, p] of [...this.core.pending]) {
+      if (only ? p.full !== only : !this.owns(p.full)) continue;
+      try {
+        await this.core.db.exec(`ALTER TABLE ${p.sql} VALIDATE CONSTRAINT ${ident(p.ck)}`);
+        this.core.pending.delete(key);
+      } catch {
+        // A row still holds a value outside the list: the module's migration has not rewritten it. It stays listed in pendingChecks.
+      }
+    }
+  }
+
+  async revalidate(): Promise<void> {
+    await this.validatePending();
+    const left = await this.pendingChecks();
+    for (const p of left) console.warn(`[storage-pglite] enum check of ${p.collection}.${p.field} is NOT VALID: ${p.rows} row(s) hold a value outside the list and cannot be updated`);
+  }
+
+  async pendingChecks(): Promise<PendingCheck[]> {
+    const out: PendingCheck[] = [];
+    for (const p of this.core.pending.values()) {
+      if (!this.owns(p.full)) continue;
+      const list = p.list.map((v) => `'${v.replace(/'/g, "''")}'`).join(',');
+      const r = await this.core.db.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${p.sql} WHERE ${ident(p.field)} IS NOT NULL AND ${ident(p.field)} NOT IN (${list})`);
+      const collection = this.prefix ? p.full.slice(this.prefix.length + 2) : p.full;
+      out.push({ collection, field: p.field, rows: r.rows[0]?.n ?? 0 });
+    }
+    return out;
+  }
+
   namespace(name: string): Storage {
     if (!IDENT.test(name)) throw new Error(`invalid namespace: ${name}`);
     return new PgStorage(this.core, this.qual(name));
   }
 
-  async define(schema: CollectionSchema[]): Promise<void> {
+  define(schema: CollectionSchema[]): Promise<void> {
+    const run = this.core.defining.then(() => this.defineNow(schema));
+    this.core.defining = run.catch(() => undefined);
+    return run;
+  }
+
+  private async defineNow(schema: CollectionSchema[]): Promise<void> {
     const { db, tables } = this.core;
     for (const s of schema) {
       const full = this.qual(s.name);
@@ -155,6 +200,37 @@ class PgStorage implements BackupableStorage {
       for (const [name, f] of Object.entries(s.fields)) {
         await db.exec(`ALTER TABLE ${tbl} ADD COLUMN IF NOT EXISTS ${ident(name)} ${colType(f)}`);
       }
+      // A table made by an earlier version keeps its old value list in the CHECK of a column. Bring a column whose list differs to the
+      // current list, so a module that adds a value can write it. The new check is NOT VALID: a row that holds an old value stays readable
+      // until the module's migration has rewritten it; `revalidate` (called by `ensureSchema` after the migrations, and by the next `define`)
+      // validates it. A column whose list is unchanged is not touched. A column that lost its enum loses the old check.
+      for (const [name, f] of Object.entries(s.fields)) {
+        const found = (
+          await db.query<{ conname: string; def: string; valid: boolean }>(
+            `SELECT conname, pg_get_constraintdef(oid) AS def, convalidated AS valid FROM pg_constraint WHERE conrelid = $1::regclass AND contype = 'c' AND conkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid = $1::regclass AND attname = $2)]::int2[]`,
+            [tbl, name],
+          )
+        ).rows;
+        if (!f.enum) {
+          // The only CHECK this storage puts on a column is an enum list.
+          for (const c of found) await db.exec(`ALTER TABLE ${tbl} DROP CONSTRAINT IF EXISTS ${ident(c.conname)}`);
+          this.core.pending.delete(`${full}:${name}`);
+          continue;
+        }
+        const listOf = (vals: readonly string[]): string => JSON.stringify([...vals].sort());
+        const same = found.length === 1 && listOf([...found[0]!.def.matchAll(/'((?:[^']|'')*)'::text/g)].map((m) => m[1]!.replace(/''/g, "'"))) === listOf(f.enum);
+        let ck = found[0]?.conname ?? '';
+        if (!same) {
+          for (const c of found) await db.exec(`ALTER TABLE ${tbl} DROP CONSTRAINT IF EXISTS ${ident(c.conname)}`);
+          ck = `ck_${createHash('sha1').update(`${full}:${name}`).digest('hex').slice(0, 16)}`;
+          await db.exec(`ALTER TABLE ${tbl} ADD CONSTRAINT ${ident(ck)} CHECK (${ident(name)} IS NULL OR ${ident(name)} IN (${f.enum.map((v) => `'${v.replace(/'/g, "''")}'`).join(',')})) NOT VALID`);
+        } else if (found[0]!.valid) {
+          this.core.pending.delete(`${full}:${name}`);
+          continue;
+        }
+        this.core.pending.set(`${full}:${name}`, { full, sql: tbl, field: name, ck, list: [...f.enum] });
+      }
+      await this.validatePending(full);
       const indexed = new Set<string>();
       const mk = async (cols2: string[], unique: boolean) => {
         const hash = createHash('sha1').update(`${full}:${cols2.join(',')}:${unique}`).digest('hex').slice(0, 16);
@@ -398,7 +474,7 @@ export async function create(ctx: PluginContext): Promise<BackupableStorage> {
       loadDataDir = new File([readFileSync(options.restoreFrom)], 'pgdata.tar.gz', { type: 'application/x-gtar' });
     }
     const db = await PGlite.create(dir ?? 'memory://', loadDataDir ? { loadDataDir } : {});
-    return new PgStorage({ db, tables: new Map(), strictIndexes: options.strictIndexes === true, release, closed: false }, '');
+    return new PgStorage({ db, tables: new Map(), pending: new Map(), defining: Promise.resolve(), strictIndexes: options.strictIndexes === true, release, closed: false }, '');
   } catch (e) {
     release();
     throw e;

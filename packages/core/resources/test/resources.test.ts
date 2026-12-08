@@ -13,9 +13,9 @@ afterEach(async () => {
 });
 
 describe('request and grant (5.5 rows request, grant)', () => {
-  it('grants a free resource at once, with startBy two minutes and expiresAt after the ttl', async () => {
+  it('grants a free resource at once, with startBy from the resource and expiresAt after the ttl', async () => {
     const b = await make();
-    await sync(b, def('editor'));
+    await sync(b, def('editor', { startWithinMin: 2 }));
     const l = await ask(b, 'run-1', 'editor', { ttlSec: 600 });
     expect(l).toMatchObject({ state: 'granted', resourceId: 'editor', mode: 'exclusive', holder: 'run-1', blockedReason: null });
     expect(l.grantedAt).toBe(b.at(0));
@@ -37,40 +37,53 @@ describe('request and grant (5.5 rows request, grant)', () => {
     await sync(b, def('editor'));
     const first = await ask(b, 'run-1', 'editor');
     const second = await ask(b, 'run-2', 'editor');
-    expect(second).toMatchObject({ state: 'requested', blockedReason: 'capacity' });
+    expect(second).toMatchObject({ state: 'requested', blockedReason: 'resource-lock' });
     const rel = await b.c.release({ commandId: cid(), leaseId: first.id, reason: 'run ended' });
     expect(rel.lease).toMatchObject({ state: 'released', endReason: 'returned' });
     expect(await b.c.lease({ leaseId: second.id })).toMatchObject({ state: 'granted', blockedReason: null });
   });
 
-  it('shared leases fill the capacity; an exclusive lease waits behind them and nobody overtakes it', async () => {
+  it('write leases fill the capacity; an exclusive lease waits behind them and nothing is granted past its count limit', async () => {
     const b = await make();
     await sync(b, def('build', { capacity: 2 }));
-    const s1 = await ask(b, 's1', 'build', { mode: 'shared' });
-    const s2 = await ask(b, 's2', 'build', { mode: 'shared' });
+    const w1 = await ask(b, 'w1', 'build', { mode: 'write' });
+    const w2 = await ask(b, 'w2', 'build', { mode: 'write' });
     const ex = await ask(b, 'ex', 'build', { mode: 'exclusive' });
-    const s3 = await ask(b, 's3', 'build', { mode: 'shared' });
-    expect([s1.state, s2.state, ex.state, s3.state]).toEqual(['granted', 'granted', 'requested', 'requested']);
-    expect((await b.c.lease({ leaseId: s3.id }))?.blockedReason).toBe('queue');
-    await b.c.release({ commandId: cid(), leaseId: s1.id, reason: 'done' });
-    await b.c.release({ commandId: cid(), leaseId: s2.id, reason: 'done' });
+    const w3 = await ask(b, 'w3', 'build', { mode: 'write' });
+    expect([w1.state, w2.state, ex.state, w3.state]).toEqual(['granted', 'granted', 'requested', 'requested']);
+    expect(ex.blockedReason).toBe('resource-lock');
+    expect((await b.c.lease({ leaseId: w3.id }))?.blockedReason).toBe('capacity');
+    await b.c.release({ commandId: cid(), leaseId: w1.id, reason: 'done' });
+    await b.c.release({ commandId: cid(), leaseId: w2.id, reason: 'done' });
     expect((await b.c.lease({ leaseId: ex.id }))?.state).toBe('granted');
-    expect((await b.c.lease({ leaseId: s3.id }))?.state).toBe('requested');
+    expect((await b.c.lease({ leaseId: w3.id }))?.state).toBe('requested');
   });
 
-  it('priority decides the order and an unknown priority goes last', async () => {
+  it('read and write leases are limited apart; `shared` is stored as `read`', async () => {
+    const b = await make();
+    await sync(b, def('build', { capacity: 1, readCapacity: 2 }));
+    const r1 = await ask(b, 'r1', 'build', { mode: 'shared' });
+    const r2 = await ask(b, 'r2', 'build', { mode: 'read' });
+    const r3 = await ask(b, 'r3', 'build', { mode: 'read' });
+    const w1 = await ask(b, 'w1', 'build', { mode: 'write' });
+    expect([r1.state, r2.state, r3.state, w1.state]).toEqual(['granted', 'granted', 'requested', 'granted']);
+    expect(r1.mode).toBe('read');
+    expect(r3.blockedReason).toBe('capacity');
+  });
+
+  it('priority decides the order, then the earlier request', async () => {
     const b = await make();
     await sync(b, def('editor'));
     const holder = await ask(b, 'holder', 'editor');
     const lowEarly = await ask(b, 'low', 'editor', { priority: 1 });
-    const unknown = await ask(b, 'unknown', 'editor', { priority: null });
+    const same = await ask(b, 'same', 'editor', { priority: 1 });
     const high = await ask(b, 'high', 'editor', { priority: 9 });
     await b.c.release({ commandId: cid(), leaseId: holder.id, reason: 'done' });
     expect((await b.c.lease({ leaseId: high.id }))?.state).toBe('granted');
     await b.c.release({ commandId: cid(), leaseId: high.id, reason: 'done' });
     expect((await b.c.lease({ leaseId: lowEarly.id }))?.state).toBe('granted');
     await b.c.release({ commandId: cid(), leaseId: lowEarly.id, reason: 'done' });
-    expect((await b.c.lease({ leaseId: unknown.id }))?.state).toBe('granted');
+    expect((await b.c.lease({ leaseId: same.id }))?.state).toBe('granted');
   });
 
   it('exclusiveWith blocks in both directions', async () => {
@@ -78,11 +91,11 @@ describe('request and grant (5.5 rows request, grant)', () => {
     await sync(b, def('editor-a', { exclusiveWith: ['editor-b'] }), def('editor-b'));
     const a = await ask(b, 'a', 'editor-a');
     const second = await ask(b, 'b', 'editor-b');
-    expect(second).toMatchObject({ state: 'requested', blockedReason: 'exclusive-with:editor-a' });
+    expect(second).toMatchObject({ state: 'requested', blockedReason: 'resource-lock', holdDetail: { cause: 'exclusive-with', with: 'editor-a' } });
     await b.c.release({ commandId: cid(), leaseId: a.id, reason: 'done' });
     expect((await b.c.lease({ leaseId: second.id }))?.state).toBe('granted');
     const third = await ask(b, 'c', 'editor-a');
-    expect(third).toMatchObject({ state: 'requested', blockedReason: 'exclusive-with:editor-b' });
+    expect(third).toMatchObject({ state: 'requested', blockedReason: 'resource-lock', holdDetail: { cause: 'exclusive-with', with: 'editor-b' } });
   });
 
   it('asking by kind picks the least loaded resource of that kind', async () => {
@@ -143,9 +156,9 @@ describe('machine authority', () => {
 });
 
 describe('not started and expiry (5.5 rows not started, heartbeat, expiry, return)', () => {
-  it('reclaims a lease whose holder never sent a heartbeat by startBy and grants the next candidate', async () => {
+  it('revokes a lease whose holder never sent a heartbeat by startBy and grants the next candidate', async () => {
     const b = await make();
-    await sync(b, def('editor'));
+    await sync(b, def('editor', { startWithinMin: 2 }));
     const first = await ask(b, 'a', 'editor');
     const next = await ask(b, 'b', 'editor');
     b.clock.advance(119_000);
@@ -162,7 +175,7 @@ describe('not started and expiry (5.5 rows not started, heartbeat, expiry, retur
     await sync(b, def('editor'));
     const l = await ask(b, 'a', 'editor', { ttlSec: 300 });
     b.clock.advance(100_000);
-    expect(await b.c.heartbeat({ leaseId: l.id })).toEqual({ ok: true, state: 'granted' });
+    expect(await b.c.heartbeat({ leaseId: l.id })).toEqual({ ok: true, state: 'granted', refusal: null });
     b.clock.advance(100_000);
     await b.c.sweep({});
     const now = await b.c.lease({ leaseId: l.id });
@@ -187,8 +200,8 @@ describe('not started and expiry (5.5 rows not started, heartbeat, expiry, retur
     await sync(b, def('editor'));
     const l = await ask(b, 'a', 'editor');
     await b.c.release({ commandId: cid(), leaseId: l.id, reason: 'done' });
-    expect(await b.c.heartbeat({ leaseId: l.id })).toEqual({ ok: false, state: 'released' });
-    expect(await b.c.heartbeat({ leaseId: 'nope' })).toEqual({ ok: false, state: null });
+    expect(await b.c.heartbeat({ leaseId: l.id })).toEqual({ ok: false, state: 'released', refusal: null });
+    expect(await b.c.heartbeat({ leaseId: 'nope' })).toEqual({ ok: false, state: null, refusal: null });
   });
 
   it('a sweep is idempotent: a second one changes nothing', async () => {
@@ -226,7 +239,7 @@ describe('observation: availability and busyReason (4.15.3)', () => {
     await sync(b, def('editor'));
     b.world.obs.set('editor', { present: true, available: false, busyReason: 'keyboard active' });
     const l = await ask(b, 'a', 'editor');
-    expect(l).toMatchObject({ state: 'requested', blockedReason: 'busy:keyboard active' });
+    expect(l).toMatchObject({ state: 'requested', blockedReason: 'resource-lock', holdDetail: { cause: 'busy' } });
     b.world.obs.set('editor', { present: true, available: true });
     expect((await b.c.sweep({})).granted).toBe(1);
     expect((await b.c.lease({ leaseId: l.id }))?.blockedReason).toBeNull();
@@ -236,7 +249,7 @@ describe('observation: availability and busyReason (4.15.3)', () => {
     const b = await make();
     await sync(b, def('presence-pc1'), def('editor', { gatedBy: ['presence-pc1'] }), def('free'));
     b.world.obs.set('presence-pc1', { present: true, available: false, busyReason: 'user is typing' });
-    expect(await ask(b, 'a', 'editor')).toMatchObject({ state: 'requested', blockedReason: 'busy:user is typing' });
+    expect(await ask(b, 'a', 'editor')).toMatchObject({ state: 'requested', blockedReason: 'resource-lock', holdDetail: { cause: 'busy' } });
     expect((await ask(b, 'b', 'free')).state).toBe('granted');
     b.world.obs.set('presence-pc1', { present: true, available: true });
     await b.c.sweep({});
@@ -341,7 +354,7 @@ describe('release directives (4.6)', () => {
     const r = await b.c.directRelease({ commandId: cid(), resourceId: 'editor', reason: 'user asked' });
     expect(r).toMatchObject({ reason: null, directive: { state: 'requested', resourceId: 'editor', ackBy: b.at(120) } });
     const later = await ask(b, 'later', 'editor');
-    expect(later).toMatchObject({ state: 'requested', blockedReason: 'directive-open' });
+    expect(later).toMatchObject({ state: 'requested', blockedReason: 'resource-lock', holdDetail: { cause: 'directive-open' } });
     b.world.obs.set('editor', { present: false });
     const report = await b.c.sweep({});
     expect(report).toMatchObject({ directivesDone: 1, granted: 1 });
@@ -392,7 +405,7 @@ describe('release directives (4.6)', () => {
     await b.c.markQuestion({ commandId: cid(), directiveId: esc!.directiveId, questionId: 'q-1' });
     expect(await b.c.escalations({})).toEqual([]);
     const l = await ask(b, 'a', 'editor');
-    expect(l).toMatchObject({ state: 'requested', blockedReason: 'directive-open' });
+    expect(l).toMatchObject({ state: 'requested', blockedReason: 'resource-lock', holdDetail: { cause: 'directive-open' } });
     await b.c.sweep({});
     expect((await b.c.lease({ leaseId: l.id }))?.state).toBe('requested');
     b.world.obs.set('editor', { present: false });
@@ -440,8 +453,8 @@ describe('release directives (4.6)', () => {
     await sync(b, def('up'), def('gone'));
     const a = await ask(b, 'a', 'up', { kind: 'external', ttlSec: 100 });
     const g = await ask(b, 'g', 'gone', { kind: 'external', ttlSec: 100 });
-    await b.c.heartbeat({ leaseId: a.id });
-    await b.c.heartbeat({ leaseId: g.id });
+    await b.c.heartbeat({ leaseId: a.id, caller: { sessionId: a.holder } });
+    await b.c.heartbeat({ leaseId: g.id, caller: { sessionId: g.holder } });
     b.world.obs.set('gone', { present: false });
     b.clock.advance(101_000);
     await b.c.sweep({});
@@ -455,7 +468,7 @@ describe('release directives (4.6)', () => {
     const b = await make({ stop: true });
     await sync(b, def('editor', { userProtected: true }));
     const l = await ask(b, 'a', 'editor', { kind: 'external', ttlSec: 60 });
-    await b.c.heartbeat({ leaseId: l.id });
+    await b.c.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } });
     b.clock.advance(61_000);
     await b.c.sweep({});
     b.clock.advance(130_000);
