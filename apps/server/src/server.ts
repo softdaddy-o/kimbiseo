@@ -1,7 +1,8 @@
-import { ContractError, StorageLockedError, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
-import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
-import { appVersion, createHost, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
+import { ContractError, StorageLockedError, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import type { ContractDef, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
+import { appVersion, createHost, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
+import { existsSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
@@ -18,6 +19,8 @@ export interface ServerOptions {
   minRoundGapMs?: number;
   /** Listening endpoint; default is derived from the state folder. */
   endpoint?: string;
+  /** Name of this host in kimbiseo.topology.json (its `listen.http` entry turns the http transport on). Default "main". */
+  hostId?: string;
   /** Test hooks for the backup duty (core 4.20). */
   /** How long the start waits for the database lock when a `kim` command holds it. Default 60 seconds. */
   lockWaitMs?: number;
@@ -32,6 +35,8 @@ export interface ServerOptions {
   /** Length of the window of `server.load.window` (default 5 minutes) and the time between load samples (default 5 seconds). */
   loadWindowMs?: number;
   loadSampleMs?: number;
+  /** @internal Test hook: called after every round has finished. A throw from it is ignored. */
+  onRoundDone?: () => void;
 }
 
 export interface RunningServer {
@@ -53,6 +58,39 @@ const DURATIONS_KEPT = 200;
 const WRITE_OPS = new Set(Object.keys(ledgerContract.commands));
 /** Tracker commands that change what a round has to do (a hand-over makes a ready task). `sync` and the trace acknowledgement do not. */
 const TRACKER_WAKE_OPS = new Set(['assign', 'release', 'relink', 'policyAnswer']);
+
+/** What the http entrance of this host will do, read and checked from the placement file before the server starts doing anything. */
+interface HttpPlan {
+  endpoint: string;
+  token: string;
+}
+
+/**
+ * Reads this host's `listen.http` from the placement file and checks it, with the token in the environment. Returns undefined when the file
+ * or the entry is absent (nothing will listen). Throws, before any round has run or any socket is open, when the entry is not allowed.
+ */
+function planHttpEntrance(host: Host, opts: ServerOptions): HttpPlan | undefined {
+  const file = join(host.configDir, 'kimbiseo.topology.json');
+  if (!existsSync(file)) return undefined;
+  const listen = loadTopologyFile(file, TOPOLOGY_BUILTIN_MODULES).hosts[opts.hostId ?? 'main']?.listen;
+  if (!listen?.http) return undefined;
+  const name = listen.httpTokenEnv ?? 'KIM_HTTP_TOKEN';
+  const token = (opts.env ?? process.env)[name];
+  const problem = httpTokenProblem(token, `the environment variable ${name}`);
+  if (problem) throw new ContractError(problem);
+  return { endpoint: `http://${listen.http}`, token: token as string };
+}
+
+/** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
+async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[]): Promise<ListeningServer> {
+  if (!kit.listen) throw new ContractError('the http transport cannot listen');
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module) }, served);
+  host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
+  return server;
+}
+
+/** Modules the server hosts itself, so a placement file need not give them an implementation entry. */
+const TOPOLOGY_BUILTIN_MODULES = ['ledger', 'dispatcher', 'sessions', 'resources', 'tokens', 'tracker', 'notify', 'trace', 'health', 'hookd', 'server'];
 
 export function percentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
@@ -222,6 +260,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   let rerun = false;
   let lastStart = 0;
   let listener: ListeningServer | undefined;
+  let httpListener: ListeningServer | undefined;
   let resolveStopped: () => void = () => {};
   const whenStopped = new Promise<void>((r) => {
     resolveStopped = r;
@@ -258,6 +297,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         stats.rounds++;
         stats.lastRoundAt = new Date().toISOString();
         stats.lastRoundMs = ms;
+        try {
+          opts.onRoundDone?.();
+        } catch {
+          /* a test hook must not break the round loop */
+        }
       }
     })().finally(() => {
       inRound = null;
@@ -348,21 +392,37 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
   };
 
+  /** A start that fails gives back what it holds: the load timer and the database lock. */
+  const failStart = async (e: unknown): Promise<never> => {
+    clearInterval(loadTimer);
+    await httpListener?.close();
+    await listener?.close();
+    await host.close();
+    throw e;
+  };
+  // The http transport listens only when the placement file asks for it on this host. The entry is checked here, before the first
+  // round and before any socket is open, so a wildcard address or a missing token stops the start with nothing yet changed.
+  let httpPlan: HttpPlan | undefined;
+  let httpKit: TransportKit | undefined;
+  try {
+    httpPlan = planHttpEntrance(host, opts);
+    // The plugin is loaded here too, so a missing http plugin stops the start before the first round.
+    if (httpPlan) httpKit = await host.openTransport('http');
+  } catch (e) {
+    return failStart(e);
+  }
   const token = newServerToken();
   const endpoint = opts.endpoint ?? serverEndpoint(home);
   const kit = await host.openTransport('socket');
-  if (!kit.listen) {
-    await host.close();
-    throw new ContractError('the socket transport cannot listen');
-  }
+  if (!kit.listen) return failStart(new ContractError('the socket transport cannot listen'));
 
   // Re-attach to runs left by an earlier server before anyone can talk to us.
   await runRound();
   try {
     listener = await kit.listen({ endpoint, token }, served);
+    if (httpPlan && httpKit) httpListener = await openHttpEntrance(host, httpPlan, httpKit, served, () => [...host.transport.mounted(), ...own.mounted()]);
   } catch (e) {
-    await host.close();
-    throw e;
+    return failStart(e);
   }
   // We hold the database lock, so a server.json that is still here belongs to a server that is gone.
   const info: ServerInfoFile = { formatVersion: 1, pid: process.pid, endpoint, token, version: appVersion(), startedAt, home };
@@ -392,6 +452,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     try {
       await inRound;
       await backupJob.idle();
+      await httpListener?.close();
       await listener?.close();
       // A clean stop keeps what the open windows hold.
       try {

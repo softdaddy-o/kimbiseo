@@ -1,0 +1,26 @@
+{
+  "name": "@kimbiseo/transport-http",
+  "version": "0.0.0",
+  "description": "Optional HTTP transport: /api/<module>/v<major>/<op> on one loopback or private address, bearer token",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "transport",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  }
+}

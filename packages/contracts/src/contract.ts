@@ -72,3 +72,12 @@ export function client<C extends ContractDef>(contract: C, transport: Transport)
   }
   return out as ContractClient<C>;
 }
+
+/**
+ * Looks up the major version of a module's contract by module name (an http entrance puts it in the path, `/api/<module>/v<major>/<op>`).
+ * Returns undefined for a module no listed contract names.
+ */
+export function contractMajors(contracts: readonly Pick<ContractDef, 'module' | 'version'>[]): (module: string) => number | undefined {
+  const table = new Map(contracts.map((c) => [c.module, Number.parseInt(c.version.split('.')[0] ?? '', 10)]));
+  return (module) => table.get(module);
+}

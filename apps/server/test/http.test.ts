@@ -1,0 +1,119 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { client, contractMajors, serverContract } from '@kimbiseo/contracts';
+import { ConfigError } from '@kimbiseo/contracts';
+import { startServer } from '@kimbiseo/server';
+import type { RunningServer } from '@kimbiseo/server';
+import { createTestRegistry } from '@kimbiseo/sdk/testing';
+import { makeHome } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+const TOKEN = 'a-long-enough-server-http-token-123';
+const MODULES = ['ledger', 'dispatcher', 'sessions', 'resources', 'tokens', 'tracker', 'notify', 'trace', 'health', 'hookd'];
+
+const homes: TestHome[] = [];
+const servers: RunningServer[] = [];
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.stop().catch(() => undefined);
+  for (const h of homes.splice(0)) h.cleanup();
+});
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function withTopology(home: TestHome, listen: Record<string, string> | undefined): void {
+  const body = { schemaVersion: 1, hosts: { main: { modules: MODULES, ...(listen ? { listen } : {}) } } };
+  mkdirSync(join(home.home, 'config'), { recursive: true });
+  writeFileSync(join(home.home, 'config', 'kimbiseo.topology.json'), JSON.stringify(body));
+}
+
+const start = async (home: TestHome, env: NodeJS.ProcessEnv = home.env) => {
+  const server = await startServer({ home: home.home, env, idleTickMs: 60_000, minRoundGapMs: 20 });
+  servers.push(server);
+  return server;
+};
+
+const reachable = (port: number) => fetch(`http://127.0.0.1:${port}/api/server/v1/info`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}', signal: AbortSignal.timeout(3000) }).then(
+  () => true,
+  () => false,
+);
+
+describe('server and the http transport: on only when the placement file says so', () => {
+  it('opens nothing without a placement file, or with one that has no listen.http', async () => {
+    const port = await freePort();
+    const none = makeHome();
+    homes.push(none);
+    await start(none, { ...none.env, KIM_HTTP_TOKEN: TOKEN });
+    expect(await reachable(port)).toBe(false);
+
+    const noListen = makeHome();
+    homes.push(noListen);
+    withTopology(noListen, undefined);
+    const s = await start(noListen, { ...noListen.env, KIM_HTTP_TOKEN: TOKEN });
+    expect(await reachable(port)).toBe(false);
+    await s.stop();
+  });
+
+  it('listens when listen.http is set, serves the server module with the token, and stops listening at stop', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
+    const server = await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    const kit = (await registry.openTransport('http')).kit;
+    const remote = await (kit.dial as NonNullable<typeof kit.dial>)({ endpoint: `http://127.0.0.1:${port}`, token: TOKEN, contractMajor: contractMajors([serverContract]) });
+    expect((await client(serverContract, remote).info({})).pid).toBe(process.pid);
+    expect((await fetch(`http://127.0.0.1:${port}/api/server/v1/info`, { method: 'POST', body: '{}' })).status).toBe(401);
+    // the path carries the contract major: ledger is 2.x
+    const post = (path: string) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' }).then((r) => r.status);
+    expect(await post('/api/ledger/v1/get')).toBe(404);
+    expect(await post('/api/ledger/v2/get')).not.toBe(404);
+    await remote.close();
+    await server.stop();
+    expect(await reachable(port)).toBe(false);
+  });
+
+  it('refuses to start, before any round or socket, when the placement asks for a wildcard or public bind or the token is missing', async () => {
+    for (const http of ['0.0.0.0:8787', '8.8.8.8:8787']) {
+      const home = makeHome();
+      homes.push(home);
+      withTopology(home, { http });
+      await expect(startServer({ home: home.home, env: { ...home.env, KIM_HTTP_TOKEN: TOKEN }, minRoundGapMs: 20 })).rejects.toBeInstanceOf(ConfigError);
+    }
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${await freePort()}` });
+    const env = { ...home.env };
+    delete env.KIM_HTTP_TOKEN;
+    await expect(startServer({ home: home.home, env, minRoundGapMs: 20 })).rejects.toThrow(/without a token/);
+  }, 150_000);
+
+  it('refuses to start, and runs no round, when the http plugin is switched off in the plugin list', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const pluginsFile = join(home.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: unknown[] };
+    plugins.plugins.push({ id: 'http', slot: 'transport', package: '@kimbiseo/transport-http', enabled: false });
+    writeFileSync(pluginsFile, JSON.stringify(plugins));
+    withTopology(home, { http: `127.0.0.1:${await freePort()}` });
+    let rounds = 0;
+    await expect(startServer({ home: home.home, env: { ...home.env, KIM_HTTP_TOKEN: TOKEN }, minRoundGapMs: 20, onRoundDone: () => void rounds++ })).rejects.toThrow(/no transport plugin with id http/);
+    expect(rounds).toBe(0);
+    // the same home with the plugin on starts, and the first round runs: the zero above is not because rounds never count
+    writeFileSync(pluginsFile, JSON.stringify({ plugins: plugins.plugins.slice(0, -1) }));
+    const server = await startServer({ home: home.home, env: { ...home.env, KIM_HTTP_TOKEN: TOKEN }, idleTickMs: 60_000, minRoundGapMs: 20, onRoundDone: () => void rounds++ });
+    servers.push(server);
+    expect(rounds).toBeGreaterThan(0);
+  }, 150_000);
+});

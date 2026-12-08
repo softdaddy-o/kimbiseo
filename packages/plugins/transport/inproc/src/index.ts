@@ -30,6 +30,7 @@ export function createInprocTransport(opts: InprocOptions = {}): MountableTransp
       }
       mounted.set(contract.module, { contract, handlers: handlers as unknown as Mounted['handlers'] });
     },
+    mounted: () => [...mounted.values()].map((m) => m.contract),
     async call(module, op, req) {
       const m = mounted.get(module);
       if (!m) throw new ContractError(`module ${module} is not mounted`);

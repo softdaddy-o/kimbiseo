@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import type { Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { ChildTarget, PluginContext, RemoteTransport, StreamIo, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
 import { ContractError } from '@kimbiseo/contracts';
@@ -204,6 +206,13 @@ export async function serveSocket(io: StreamIo, local: Transport): Promise<void>
   await new Promise<void>((r) => server.close(() => r()));
 }
 
+/** A fresh pipe name or socket file path for the conformance suite (the listener removes the socket file when it closes). */
+function conformanceEndpoint(): { endpoint: string; token: string } {
+  const id = `${process.pid}-${randomBytes(4).toString('hex')}`;
+  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\kb-conformance-${id}` : join(tmpdir(), `kb-conf-${id}.sock`);
+  return { endpoint, token: randomBytes(16).toString('hex') };
+}
+
 export function create(_ctx: PluginContext): TransportKit {
-  return { connect: connectSocket, serve: serveSocket, listen: listenLocal, dial: dialLocal };
+  return { connect: connectSocket, serve: serveSocket, listen: listenLocal, dial: dialLocal, conformanceEndpoint };
 }
