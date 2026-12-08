@@ -281,6 +281,14 @@ describe('start refusal', () => {
 });
 
 describe('start context event', () => {
+  it('records the sizes of the task history the dispatcher added, and not its text', async () => {
+    const run = await reserve('hi', { spec: { taskContext: { entries: 3, artifacts: 1, bytes: 420, cap: 1000, truncated: false } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    await until(run.id, finished);
+    const ev = (await named('sessions.run.context'))[0];
+    expect((ev?.inputs as { taskContext: unknown }).taskContext).toEqual({ entries: 3, artifacts: 1, bytes: 420, cap: 1000, truncated: false });
+  });
+
   it('records name, size and hash of each instruction source, and never the text', async () => {
     const work = join(dir, 'work');
     mkdirSync(work, { recursive: true });
