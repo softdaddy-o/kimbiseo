@@ -3,7 +3,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { kim, makeHome } from './helpers.js';
+// These cases are about real processes (a live pid in the marker, a real server), so they call the binary.
+import { kimProcess as kim, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // The race "server start vs kim lock": a server waits for the database lock that a short-lived command holds. When the

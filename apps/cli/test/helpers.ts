@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeProviderCliPath, removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { CommanderError } from 'commander';
 import { openBackend } from '../src/backend.js';
+import { main } from '../src/main.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 export const kimBin = join(root, 'apps', 'cli', 'dist', 'bin.js');
@@ -62,8 +64,92 @@ export interface Finished {
   stderr: string;
 }
 
-/** Runs `kim <args>` to completion. */
+/**
+ * Runs `kim <args>` to completion in this process: the same `main` the binary calls, with the home's environment applied and
+ * the output and exit code captured. Starting a node process and loading every module for each command was most of the time
+ * of the command-line tests. Commands that must be proven as a process (exit code of the binary, signals) use `kimProcess`.
+ * One call at a time: it swaps process-wide state (environment, output, exit code) and restores it.
+ */
+let inProcess: Promise<unknown> = Promise.resolve();
 export function kim(home: TestHome, args: string[], timeoutMs = 90_000): Promise<Finished> {
+  // KIM_TEST_PROCESS=1 runs every command as a node process again, to measure the old way or to compare behavior.
+  if (process.env.KIM_TEST_PROCESS === '1') return kimProcess(home, args, timeoutMs);
+  const run = inProcess.then(async () => {
+    const t0 = Date.now();
+    try {
+      return await runInProcess(home, args, timeoutMs);
+    } finally {
+      if (process.env.KIM_TEST_TRACE === '1') process.stderr.write(`[kim ${Date.now() - t0} ms] ${args.join(' ')}
+`);
+    }
+  });
+  inProcess = run.catch(() => undefined);
+  return run;
+}
+
+async function runInProcess(home: TestHome, args: string[], timeoutMs: number): Promise<Finished> {
+  const savedEnv = new Map<string, string | undefined>();
+  for (const [k, v] of Object.entries(home.env)) {
+    if (process.env[k] !== v) {
+      savedEnv.set(k, process.env[k]);
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  for (const k of Object.keys(process.env)) {
+    if (!(k in home.env)) {
+      savedEnv.set(k, process.env[k]);
+      delete process.env[k];
+    }
+  }
+  const out = process.stdout.write;
+  const err = process.stderr.write;
+  const exitCode = process.exitCode;
+  let stdout = '';
+  let stderr = '';
+  const take = (into: 'out' | 'err') =>
+    ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown) => {
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      if (into === 'out') stdout += text;
+      else stderr += text;
+      const done = typeof enc === 'function' ? enc : cb;
+      if (typeof done === 'function') (done as () => void)();
+      return true;
+    }) as typeof process.stdout.write;
+  process.stdout.write = take('out');
+  process.stderr.write = take('err');
+  process.exitCode = undefined;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`kim ${args.join(' ')} timed out\n${stdout}\n${stderr}`)), timeoutMs);
+    });
+    await Promise.race([
+      main(args).catch((e: unknown) => {
+        if (e instanceof CommanderError) process.exitCode = e.exitCode;
+        else {
+          stderr += `error: ${(e as Error).message}\n`;
+          process.exitCode = 1;
+        }
+      }),
+      timeout,
+    ]);
+    const code = typeof process.exitCode === 'number' ? process.exitCode : 0;
+    return { code, stdout, stderr };
+  } finally {
+    if (timer) clearTimeout(timer);
+    process.stdout.write = out;
+    process.stderr.write = err;
+    process.exitCode = exitCode;
+    for (const [k, v] of savedEnv) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+/** Runs `kim <args>` to completion as a node process, like a user does. */
+export function kimProcess(home: TestHome, args: string[], timeoutMs = 90_000): Promise<Finished> {
   return new Promise((resolveP, reject) => {
     const child = spawn(process.execPath, [kimBin, ...args], { env: home.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
