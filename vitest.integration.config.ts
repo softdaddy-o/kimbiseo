@@ -1,0 +1,14 @@
+import { defineConfig } from 'vitest/config';
+import base from './vitest.config.js';
+import integration from './integration.json' with { type: 'json' };
+
+/** The integration level: the files that start processes, servers or sockets (listed in integration.json). */
+export default defineConfig({
+  test: {
+    ...base.test,
+    include: integration.files,
+    // Real databases and processes: a few files side by side, each with a generous limit.
+    fileParallelism: true,
+    maxWorkers: 6,
+  },
+});

@@ -4,14 +4,14 @@ A package test names the fakes of its neighbors and nothing else. Fakes are plug
 
 | Slot | Fake used in tests | Scripted through options |
 |---|---|---|
-| provider | `@kimbiseo/provider-fake` (runs a scripted stand-in CLI that ships in the package) | prompt markers such as `[fail]`, `[rate]`, `[crash]`, `[sleep=ms]`, `[mark=file]`; option `executable` |
+| provider | `@kimbiseo/provider-fake` (runs a scripted stand-in CLI that ships in the package) | prompt markers such as `[fail]`, `[rate]`, `[crash]`, `[sleep=ms]`, `[sleepfirst=ms]`, `[mark=file]`; option `executable` |
 | storage | `@kimbiseo/storage-memory` | none |
 | transport | `@kimbiseo/transport-inproc` | none |
 | tracker | `@kimbiseo/tracker-fake` | the `world` object (down, failNext, versions) |
 | policy | `@kimbiseo/policy-content` | its rule options |
 | workspace | `@kimbiseo/workspace-none` | none |
 | resource | `@kimbiseo/resource-fake` | `world` (what `observe` answers per resource id), `failing` |
-| usage | `@kimbiseo/usage-fake` | `readings` per account id, `failing` |
+| usage | `@kimbiseo/usage-fake` | `readings` per account id (kinds limited to the manifest windows), `failing`, `empty`; an unscripted account gets one reading per window |
 | judgment | `@kimbiseo/judgment-fake` | `script` (one step per call) |
 
 `tools/test/fakes.test.ts` holds this table as data. It fails when a slot has no row, and for each row it loads the plugin through the registry and runs its conformance suite with nothing skipped.
@@ -25,6 +25,21 @@ const reader = registry.usage.get('fake');
 
 Boundary rules apply: a test imports contracts, its own package and `@kimbiseo/sdk/testing`, and reaches plugins through the registry.
 
-## Known duplication
+Core tests get the provider fake through `loadFakeProvider` of `@kimbiseo/sdk/testing`, which loads the plugin through the registry. There is no second copy.
 
-`@kimbiseo/sdk` still exports `createFakeProvider`, a second copy of the provider fake used by older tests. Moving those tests to the registry and deleting the copy is part of W0b and W0d, where those tests are touched anyway.
+## Test levels
+
+| Command | What it runs | Rule |
+|---|---|---|
+| `npm run test:unit` | every test file except the ones listed in `integration.json`, with files in parallel in shared workers | no child process and no listening socket; storage is the memory plugin; the whole command takes at most 10 seconds wall-clock. It does not build: tests run against `dist`, so run `npm run build` (incremental, about 4 s) after a source change |
+| `npm run test:integration` | the files listed in `integration.json`: command line against a real server, transports, the database engine, real plugin loading, git | run once at the end of a milestone, not on every change |
+| `npm test` | both | the union |
+
+The unit level is enforced at run time. `tools/vitest/no-process.ts` is loaded before every unit file and makes `child_process` calls (`spawn`, `exec`, `execFile`, `fork` and their sync forms) and `net` listen and connect throw. A test that needs one of them fails the unit run with a message that names the call; the fix is to move the file to `integration.json` (kept sorted, checked by `tools/test/unit-guard.test.ts`) or to replace the call with a fake.
+
+`createTestStorage` returns the memory plugin, which passes the same storage contract suite as the database plugin. A test that needs the real engine (a data folder, locks, restart, index strictness) calls `createDatabaseStorage` and is an integration file. The database engine is loaded only on that call, because its WebAssembly start costs seconds.
+
+Timer waits in a unit test use fake timers (`vi.useFakeTimers`), never a real sleep. A file that waits on real time, a real port or a real process belongs to the integration level.
+
+The tests that took more than one second before this change, with their causes, are listed in the W0b receipt.
+

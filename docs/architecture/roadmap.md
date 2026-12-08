@@ -43,7 +43,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 
 | Milestone | Delivers | Units (done / remaining) | Depends on |
 |---|---|---|---|
-| W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a. Remaining: W0b, W0c, W0d, W0e | nothing |
+| W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b. Remaining: W0c, W0d, W0e | nothing |
 | W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b. Remaining: MG2c, MG3, MG4 | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2b-1. Remaining: CH2a, CH2b-2, CH3a, CH3 | none for CH2a and CH3a; CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a |
@@ -57,10 +57,11 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Deliverable:
   - W0a Per-package fakes. Every slot a package depends on has a scripted fake in its own package or in the slot's `plugins` folder (the judgment fake exists), each passing the slot's conformance suite, so a package test names the fakes of its neighbors and nothing else. Missing fakes are added for the slots that tests still reach through real plugins.
   - W0b Two test levels. `test:unit` runs package tests against fakes only (no child process, no server, no network, no shared database file); `test:integration` runs what starts processes, a server or a transport (end-to-end, command line against a server, golden contract tests over the three transports). `test` stays the union. A test that starts a process is not allowed in `test:unit`, and a check in the gate fails when one does.
+    - Maintainer direction (translated): "Tests take too long; with mocks they should finish within 10 seconds." The bar is wall-clock time of one command for the whole unit level; real integration is checked once per milestone.
   - W0c Changed-package runs. `test:changed` runs the unit tests of the packages whose files changed against a base commit, plus the packages that depend on them.
   - W0d Faster command-line tests. The command-line tests call the entry point in the same process (or share one host per test file) instead of starting a new process and database per case; the cases that must prove process behavior move to `test:integration`. The time of the command-line test files is measured before and after.
   - W0e Receipt writer: one command that runs the gate (type check, boundary check, public gate in tree, history and commit modes) and the tests it was told to run, and writes a receipt file that names the commit, the tree, the commands and their results.
-- Success definition: the whole `test:unit` suite passes on a clean checkout with no network; a test that starts a process in `test:unit` fails the gate; `test:changed` on a one-package change runs only that package and its dependents (shown by a test of the selection); the command-line test files run in at most half their previous time, with both numbers recorded in the receipt; the receipt of a commit is reproducible from the commit.
+- Success definition: the whole `test:unit` suite passes on a clean checkout with no network and finishes in at most 10 seconds (the owner's bar: with fakes it must be that fast; real integration runs once per milestone); a test that starts a process in `test:unit` fails the gate; `test:changed` on a one-package change runs only that package and its dependents (shown by a test of the selection); the command-line test files run in at most half their previous time, with both numbers recorded in the receipt; the receipt of a commit is reproducible from the commit.
 - Depends on: nothing. It goes first because every later unit is reviewed with it.
 
 ### W1. Migration

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
-import { client, createFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, loadFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions, policyViolation } from '@kimbiseo/sessions';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
@@ -33,7 +33,7 @@ async function setup(extra: Record<string, Provider> = {}) {
       { id: 'ws-git', package: '@kimbiseo/workspace-git-worktree' },
     ],
   });
-  const fake = createFakeProvider({ id: 'p1' });
+  const fake = await loadFakeProvider({ id: 'p1', lenient: true });
   const all = new Map<string, Provider>([['p1', fake], ...Object.entries(extra)]);
   for (const id of ['cx', 'gm']) all.set(id, registry.providers.get(id) as Provider);
   const providers: ProviderLookup = { get: (id) => all.get(id), list: () => [...all.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })) };
@@ -261,7 +261,7 @@ describe('start refusal', () => {
   it('marks the run lost, starts nothing, and says why when the provider refuses to build the command', async () => {
     await storage.close();
     const refusing: Provider = {
-      ...createFakeProvider({ id: 'refuser' }),
+      ...(await loadFakeProvider({ id: 'refuser' })),
       command() {
         throw new Error('refused: --bare reads no hooks');
       },

@@ -1,7 +1,8 @@
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 /** Absolute path of a scripted stand-in for a provider CLI, for tests that must not spawn a real one. */
-export const fakeProviderCliPath: string = fileURLToPath(new URL('../fixtures/fake-provider-cli.mjs', import.meta.url));
+export const fakeProviderCliPath: string = createRequire(import.meta.url).resolve('@kimbiseo/provider-fake/cli');
 
 /** A scripted stand-in for the Codex and Gemini CLIs: run it as `node <path> <codex|gemini>`. */
 export const fakeDialectCliPath: string = fileURLToPath(new URL('../fixtures/fake-dialect-cli.mjs', import.meta.url));

@@ -94,6 +94,11 @@ class MemStorage implements Storage {
       const kind = s.kind ?? 'collection';
       const existing = this.core.tables.get(full);
       if (existing) {
+        // A column added to a collection that already has rows reads as null in those rows, like an added database column.
+        for (const [name, def] of Object.entries(s.fields)) {
+          if (name in existing.fields || !def.nullable) continue;
+          for (const row of existing.rows.values()) if (!(name in row)) row[name] = null;
+        }
         existing.fields = { ...existing.fields, ...s.fields };
         for (const u of s.unique ?? []) if (!existing.unique.some((x) => same(x, u))) existing.unique.push(u);
       } else {

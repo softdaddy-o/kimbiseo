@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FORMAT_VERSIONS, findNodeProcessesByCommandLine, killTree, nullLogger, pidExists, sleep, systemClock } from '@kimbiseo/contracts';
 import {
-  createFakeProvider,
+  loadFakeProvider,
   client,
   createInprocTransport,
   createTestStorage as createStorage,
@@ -23,8 +23,8 @@ let dir: string;
 const allDirs: string[] = [];
 let sessions: ContractClient<typeof sessionsContract>;
 
-function lookup(executable = process.execPath): ProviderLookup {
-  const provider = createFakeProvider({ id: 'p1', executable });
+async function lookup(executable = process.execPath): Promise<ProviderLookup> {
+  const provider = await loadFakeProvider({ id: 'p1', executable });
   return { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] };
 }
 
@@ -34,7 +34,7 @@ async function setup(opts: { executable?: string; receiptTimeoutMs?: number } = 
   allDirs.push(dir);
   const mod = await createSessions({
     storage: storage.namespace('sessions'),
-    providers: lookup(opts.executable),
+    providers: await lookup(opts.executable),
     runRoot: join(dir, 'runs'),
     ids: sequentialIds('run'),
     receiptTimeoutMs: opts.receiptTimeoutMs ?? 20_000,

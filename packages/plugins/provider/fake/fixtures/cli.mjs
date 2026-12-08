@@ -9,7 +9,8 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
-const model = args[args.indexOf('--model') + 1] ?? 'unknown';
+const modelAt = args.indexOf('--model');
+const model = modelAt >= 0 ? (args[modelAt + 1] ?? 'unknown') : 'unknown';
 
 let prompt = '';
 process.stdin.setEncoding('utf8');

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Storage, UsageReading } from '@kimbiseo/contracts';
 import { AccountConfig, nullLogger, systemClock, tokensContract } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createTestRegistry, createTestStorage as createStorage, sequentialIds } from '@kimbiseo/sdk/testing';
@@ -190,9 +190,14 @@ describe('the usage slot: reserve reads, and an unreadable window stays unmeasur
     const s = script();
     s.hang = true;
     const { c } = await boot([acct('a1', { usage: { timeoutSec: 1 } })], { 'usage-default': { script: s } });
-    const started = Date.now();
-    expect(await c.refresh({ account: 'a1' })).toMatchObject({ ok: false, reason: 'failed' });
-    expect(Date.now() - started).toBeLessThan(5000);
+    vi.useFakeTimers();
+    try {
+      const pending = c.refresh({ account: 'a1' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await pending).toMatchObject({ ok: false, reason: 'failed' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

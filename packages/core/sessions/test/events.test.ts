@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, parseTraceInputs, pidExists, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Storage } from '@kimbiseo/contracts';
-import { client, createFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 
 // The events of a run that the observation needs (core 4.4): start and end carry their times, a run with no output for a while is
@@ -22,7 +22,7 @@ async function setup(o: { idleAfterMs?: number; executable?: string } = {}) {
   open.push(storage);
   const dir = mkdtempSync(join(tmpdir(), 'kb-sev-'));
   dirs.push(dir);
-  const provider = createFakeProvider({ id: 'p1', executable: o.executable ?? process.execPath });
+  const provider = await loadFakeProvider({ id: 'p1', executable: o.executable ?? process.execPath });
   const mod = await createSessions({
     storage: storage.namespace('sessions'),
     providers: { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] },

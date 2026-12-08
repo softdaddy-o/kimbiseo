@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nullLogger, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { Handlers, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
-import { client, createFakeProvider, createInprocTransport, createTestStorage, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, loadFakeProvider, createInprocTransport, createTestStorage, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 import { createRunner } from '@kimbiseo/runner';
 import type { Runner } from '@kimbiseo/runner';
@@ -110,7 +110,7 @@ async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?:
   storages.push(storage);
   const dir = mkdtempSync(join(tmpdir(), 'kb-runner-'));
   dirs.push(dir);
-  const provider = createFakeProvider({ id: 'p1', executable: process.execPath });
+  const provider = await loadFakeProvider({ id: 'p1', executable: process.execPath });
   const providers: ProviderLookup = { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] };
   const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), ids: sequentialIds('run'), receiptTimeoutMs: 20_000 });
   const t = createInprocTransport({ validateResponses: true });

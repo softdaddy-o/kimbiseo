@@ -129,6 +129,19 @@ export const storageCases: ConformanceCase<MakeStorage>[] = [
       }),
   },
   {
+    name: 'a nullable field added to a collection that has rows reads as null in the old rows',
+    run: (make) =>
+      withStorage(make, async (s) => {
+        await s.define([{ name: 'old', fields: { a: { type: 'int' } } }]);
+        await s.transaction((tx) => tx.insert('old', { id: 'x', a: 1 }));
+        await s.define([{ name: 'old', fields: { a: { type: 'int' }, b: { type: 'timestamp', nullable: true } } }]);
+        const row = await s.transaction((tx) => tx.get('old', 'x'));
+        assert.equal(row?.b, null);
+        const found = await s.transaction((tx) => tx.find('old', { where: { b: null } }));
+        assert.equal(found.length, 1);
+      }),
+  },
+  {
     name: 'appends, reads and trims logs with increasing seq',
     run: (make) =>
       withStorage(make, async (s) => {

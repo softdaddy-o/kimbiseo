@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PluginSlot } from '@kimbiseo/contracts';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
@@ -34,4 +36,12 @@ describe('the fake of every slot', () => {
       expect(results.filter((r) => r.status !== 'pass')).toEqual([]);
     });
   }
+});
+
+describe('one fake per slot', () => {
+  const root = resolve(import.meta.dirname, '../..');
+  it('keeps no second copy of the provider fake in the sdk', () => {
+    expect(existsSync(resolve(root, 'packages/sdk/fixtures/fake-provider-cli.mjs'))).toBe(false);
+    expect(readFileSync(resolve(root, 'packages/sdk/src/fake-provider.ts'), 'utf8')).not.toMatch(/createFakeProvider|function parse\(/);
+  });
 });
