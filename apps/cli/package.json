@@ -30,6 +30,7 @@
     "@kimbiseo/storage-pglite": "*",
     "@kimbiseo/usage-claude": "*",
     "@kimbiseo/transport-inproc": "*",
+    "@kimbiseo/transport-http": "*",
     "@kimbiseo/transport-socket": "*",
     "commander": "15.1.0"
   },

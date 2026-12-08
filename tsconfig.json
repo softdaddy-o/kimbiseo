@@ -17,6 +17,9 @@
       "path": "./packages/plugins/transport/socket"
     },
     {
+      "path": "./packages/plugins/transport/http"
+    },
+    {
       "path": "./packages/plugins/transport/inproc"
     },
     {

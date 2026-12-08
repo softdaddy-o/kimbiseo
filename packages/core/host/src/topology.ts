@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
-import { ConfigError, FORMAT_VERSIONS, client as contractClient, parseJsonFile, upgradeConfigDoc, zodProblems } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, client as contractClient, parseHttpListen, parseJsonFile, upgradeConfigDoc, zodProblems } from '@kimbiseo/contracts';
 import type { ConfigProblem, ContractDef, Logger, ModuleContext, ModulePlugin, RemoteTransport, Storage, StreamIo, Transport, Clock } from '@kimbiseo/contracts';
 import type { ChildTarget } from '@kimbiseo/contracts';
 import type { Registry } from '@kimbiseo/registry';
@@ -29,8 +29,12 @@ export const TopologySchema = z
       z
         .object({
           modules: z.array(z.string().min(1)).min(1),
-          /** Reserved: listening sockets arrive with a later milestone. */
-          listen: z.object({ socket: z.string().optional(), http: z.string().optional() }).strict().optional(),
+          /**
+           * `socket` is reserved. `http` turns the optional http transport on for this host: "<ip>:<port>", one loopback or
+           * private-network literal address (a wildcard is refused). `httpTokenEnv` names the environment variable that holds the
+           * bearer token (default KIM_HTTP_TOKEN); a token value is never written in this file.
+           */
+          listen: z.object({ socket: z.string().optional(), http: z.string().optional(), httpTokenEnv: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "must be an environment variable name").optional() }).strict().optional(),
         })
         .strict(),
     ),
@@ -68,8 +72,13 @@ export function loadTopologyFile(file: string, builtin: readonly string[] = []):
       if (!entry && !builtin.includes(m)) problems.push({ file, field: `modules.${m}`, reason: `module "${m}" is listed on host "${host}" but has no "package" or "path"` });
       if (entry && !entry.package && !entry.path && !builtin.includes(m)) problems.push({ file, field: `modules.${m}`, reason: 'needs "package" or "path"' });
     }
-    if (h.listen && (h.listen.socket || h.listen.http)) {
-      problems.push({ file, field: `hosts.${host}.listen`, reason: 'listening sockets are not available in this version; remove "listen"' });
+    if (h.listen?.socket) {
+      problems.push({ file, field: `hosts.${host}.listen.socket`, reason: 'a listening socket is not set here in this version; remove "socket"' });
+    }
+    if (h.listen?.httpTokenEnv && !h.listen.http) problems.push({ file, field: `hosts.${host}.listen.httpTokenEnv`, reason: 'needs "http"' });
+    if (h.listen?.http) {
+      const parsed = parseHttpListen(h.listen.http);
+      if (!parsed.ok) problems.push({ file, field: `hosts.${host}.listen.http`, reason: parsed.problem });
     }
   }
   for (const m of Object.keys(t.modules)) {

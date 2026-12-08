@@ -1,0 +1,236 @@
+import { timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
+import { ContractError, httpTokenProblem } from '@kimbiseo/contracts';
+import { checkBindAddress, parseHttpAddress } from './address.js';
+
+export { checkBindAddress, isPrivateBindAddress, parseHttpAddress } from './address.js';
+
+export const manifest: TransportPlugin['manifest'] = {
+  slot: 'transport',
+  apiVersion: '1.0.0',
+  capabilities: { crossProcess: true, events: false, zeroCopy: false },
+};
+
+// Wire format (the path is the only thing specific to HTTP; the body is the same JSON as in the other transports):
+//   POST /api/<module>/v<major>/<op>        Authorization: Bearer <token>        body: the request JSON
+//   200 {"ok":true,"res":...}  |  4xx/5xx {"ok":false,"error":{"name":"...","message":"..."}}
+// Nothing listens until `listenHttp` (or the kit's `listen`) is called, and the host calls it only when the placement
+// file asks for it.
+
+/** The environment variable that holds the token when the settings name no other. The value is never in a file. */
+export const DEFAULT_TOKEN_ENV = 'KIM_HTTP_TOKEN';
+const MAX_BODY_BYTES = 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 30_000;
+const HEADERS_TIMEOUT_MS = 10_000;
+/** How long a stop waits for calls in flight before it closes their connections. */
+const STOP_GRACE_MS = 5_000;
+
+export interface HttpListenSettings {
+  /** A literal loopback or private-network IP address. Wildcards and host names are refused. */
+  bind: string;
+  /** 0 lets the system pick a port (tests). */
+  port: number;
+  /** Name of the environment variable that holds the bearer token. Default `KIM_HTTP_TOKEN`. */
+  tokenEnv?: string;
+  /** The contract major of each served module: the path `/api/<module>/v<major>/` is served only when it matches, otherwise 404. */
+  contractMajor(module: string): number | undefined;
+  /** Receives what a failed call hides from the response. */
+  logger?: Pick<Logger, 'warn'>;
+  /** Where the token variable is read from. Default `process.env`. */
+  env?: NodeJS.ProcessEnv;
+}
+
+function sameToken(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+function checkToken(token: string | undefined, where: string): string {
+  const problem = httpTokenProblem(token, where);
+  if (problem) throw new ContractError(problem);
+  return token as string;
+}
+
+function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store', ...extra });
+  res.end(text);
+}
+
+const refuse = (res: ServerResponse, status: number, name: string, message: string, extra?: Record<string, string>) => send(res, status, { ok: false, error: { name, message } }, extra);
+
+/** The body as text, or null when it is larger than the limit. */
+async function readBody(req: IncomingMessage): Promise<string | null> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Past the limit the rest is read and dropped (not kept), so the sender can finish and receive the 413.
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size <= MAX_BODY_BYTES) chunks.push(chunk as Buffer);
+  }
+  return size > MAX_BODY_BYTES ? null : Buffer.concat(chunks).toString('utf8');
+}
+
+const ROUTE = /^\/api\/([^/]+)\/v(\d+)\/([^/]+)$/;
+
+interface Started {
+  server: Server;
+  port: number;
+  inflight: Set<Promise<void>>;
+}
+
+async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>): Promise<Started> {
+  const bind = checkBindAddress(rawBind);
+  const inflight = new Set<Promise<void>>();
+  const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // Authentication comes first: a caller without the token learns nothing about routes or modules.
+    const header = req.headers.authorization ?? '';
+    const given = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (given === '' || !sameToken(given, token)) return refuse(res, 401, 'Unauthorized', 'a bearer token is required', { 'www-authenticate': 'Bearer' });
+    // The socket is bound to one address, so a connection to any other address never arrives. A request that reached
+    // us on another local address, or that names another host (a DNS-rebinding page), is refused as well.
+    const arrivedOn = req.socket.localAddress?.toLowerCase();
+    if (arrivedOn !== undefined && arrivedOn !== bind) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
+    const host = (req.headers.host ?? '').toLowerCase();
+    const named = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : (host.split(':')[0] ?? '');
+    if (named !== bind) return refuse(res, 403, 'Forbidden', 'the Host header does not name the bound address');
+    const route = ROUTE.exec(new URL(req.url ?? '/', 'http://x').pathname);
+    let module: string;
+    let op: string;
+    try {
+      module = decodeURIComponent(route?.[1] ?? '');
+      op = decodeURIComponent(route?.[3] ?? '');
+    } catch {
+      return refuse(res, 400, 'BadRequest', 'the path is not valid percent-encoding');
+    }
+    if (!route || contractMajor(module) !== Number(route[2])) return refuse(res, 404, 'NotFound', 'no such route; use /api/<module>/v<major>/<op> with the major of the module contract');
+    if (req.method !== 'POST') return refuse(res, 405, 'MethodNotAllowed', 'use POST', { allow: 'POST' });
+    const text = await readBody(req);
+    if (text === null) return refuse(res, 413, 'PayloadTooLarge', `the body is larger than ${MAX_BODY_BYTES} bytes`, { connection: 'close' });
+    let body: unknown;
+    try {
+      body = text === '' ? {} : JSON.parse(text);
+    } catch {
+      return refuse(res, 400, 'BadRequest', 'the body is not JSON');
+    }
+    try {
+      const out = (await transport.call(module, op, body)) ?? null;
+      send(res, 200, { ok: true, res: out });
+    } catch (e) {
+      const err = e as Error;
+      if (err instanceof ContractError) return refuse(res, 400, err.name, err.message);
+      // A failure inside a module can carry paths or query text; the caller gets a fixed message and the log gets the cause.
+      logger?.warn(`http call ${module}.${op} failed`, { event: 'transport.http_call_failed', error: err.message });
+      refuse(res, 500, 'InternalError', 'the call failed on the server');
+    }
+  };
+  const server = createServer((req, res) => {
+    const job = handle(req, res).catch(() => {
+      if (!res.headersSent) refuse(res, 500, 'InternalError', 'the request failed');
+      else res.destroy();
+    });
+    inflight.add(job);
+    void job.finally(() => inflight.delete(job));
+  });
+  server.requestTimeout = REQUEST_TIMEOUT_MS;
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', (e: NodeJS.ErrnoException) =>
+      reject(new ContractError(e.code === 'EADDRINUSE' ? `another process is already listening on ${bind}:${port}` : `cannot listen on ${bind}:${port}: ${e.message}`)),
+    );
+    server.listen({ host: bind, port, exclusive: true }, () => resolve());
+  });
+  return { server, port: (server.address() as AddressInfo).port, inflight };
+}
+
+async function stop(s: Started): Promise<void> {
+  const closed = new Promise<void>((resolve) => s.server.close(() => resolve()));
+  s.server.closeIdleConnections();
+  // A call that never ends must not hold the stop: after the grace time its connection is closed.
+  await Promise.race([Promise.allSettled(s.inflight), new Promise<void>((r) => setTimeout(r, STOP_GRACE_MS).unref())]);
+  s.server.closeAllConnections();
+  await closed;
+}
+
+const endpointOf = (bind: string, port: number) => `http://${bind.includes(':') ? `[${bind}]` : bind}:${port}`;
+
+/**
+ * Starts the HTTP entrance. The token is read from the environment variable named in the settings, never from the
+ * settings themselves. Refuses, before anything listens, a wildcard or public bind address and a missing or short token.
+ */
+export async function listenHttp(settings: HttpListenSettings, transport: Transport): Promise<ListeningServer> {
+  const bind = checkBindAddress(settings.bind);
+  const name = settings.tokenEnv ?? DEFAULT_TOKEN_ENV;
+  const token = checkToken((settings.env ?? process.env)[name], `the environment variable ${name}`);
+  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger);
+  return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
+}
+
+/** Calls an http entrance. `endpoint` is the base URL (`http://127.0.0.1:8787`); the token goes in the Authorization header only. */
+export async function dialHttp(o: ListenOptions, opts: { timeoutMs?: number } = {}): Promise<RemoteTransport> {
+  let base: URL;
+  try {
+    base = new URL(o.endpoint);
+  } catch {
+    throw new ContractError(`"${o.endpoint}" is not an http endpoint`);
+  }
+  if (base.protocol !== 'http:') throw new ContractError(`the http transport dials http: endpoints only, not ${base.protocol}`);
+  if (o.token === '') throw new ContractError('the http transport will not call without a token');
+  const majorOf = o.contractMajor;
+  if (!majorOf) throw new ContractError('the http transport needs contractMajor to put the contract major in the path');
+  let closed = false;
+  return {
+    async call(module, op, req) {
+      if (closed) throw new ContractError('connection closed');
+      const major = majorOf(module);
+      if (major === undefined) throw new ContractError(`no contract is known for module ${module}`);
+      let res: Response;
+      try {
+        res = await fetch(new URL(`/api/${encodeURIComponent(module)}/v${major}/${encodeURIComponent(op)}`, base), {
+          method: 'POST',
+          headers: { authorization: `Bearer ${o.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(req ?? {}),
+          signal: AbortSignal.timeout(opts.timeoutMs ?? 30_000),
+        });
+      } catch (e) {
+        throw new ContractError(`cannot reach the server at ${o.endpoint}: ${(e as Error).message}`);
+      }
+      let msg: { ok?: boolean; res?: unknown; error?: { message?: string } } = {};
+      try {
+        msg = (await res.json()) as typeof msg;
+      } catch {
+        /* a body that is not JSON is reported through the status below */
+      }
+      if (res.ok && msg.ok) return msg.res;
+      throw new ContractError(msg.error?.message ?? `the server answered ${res.status}`);
+    },
+    async close() {
+      closed = true;
+    },
+  };
+}
+
+/** The kit form: `endpoint` is `http://<ip>:<port>` and `token` is the caller's value (read from its environment). */
+function listenWith(logger: Logger | undefined) {
+  return async (o: ListenOptions, transport: Transport): Promise<ListeningServer> => {
+  if (!o.contractMajor) throw new ContractError('the http transport needs contractMajor to check the contract major in the path');
+  let u: URL;
+  try {
+    u = new URL(o.endpoint);
+  } catch {
+    throw new ContractError(`"${o.endpoint}" is not an http endpoint`);
+  }
+  if (u.protocol !== 'http:' || u.port === '') throw new ContractError('the http transport listens on an endpoint like http://127.0.0.1:8787');
+  const { bind, port } = parseHttpAddress(`${u.hostname}:${u.port}`);
+  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger);
+  return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
+  };
+}
+
+export function create(ctx: PluginContext): TransportKit {
+  return { listen: listenWith(ctx.logger), dial: dialHttp, conformanceEndpoint: () => ({ endpoint: 'http://127.0.0.1:0', token: 'conformance-token-0123456789' }) };
+}

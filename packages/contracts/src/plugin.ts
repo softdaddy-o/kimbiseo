@@ -24,6 +24,8 @@ export type PluginPackageMeta = z.infer<typeof PluginPackageMetaSchema>;
 
 export interface MountableTransport extends Transport {
   mount<C extends ContractDef>(contract: C, handlers: Handlers<C>): void;
+  /** The contracts mounted so far (an http entrance reads the major of each from here). */
+  mounted(): readonly ContractDef[];
 }
 
 export interface RemoteTransport extends Transport {
@@ -47,6 +49,11 @@ export interface ListenOptions {
   /** A Windows named pipe (the path starts with two backslashes, a dot and "pipe") or a Unix socket file path. */
   endpoint: string;
   token: string;
+  /**
+   * The major version of a module's contract, or undefined for a module that is not served. The http transport puts it in the path
+   * (`/api/<module>/v<major>/<op>`) and answers 404 when the path names another major; other transports ignore it.
+   */
+  contractMajor?(module: string): number | undefined;
 }
 
 export interface ListeningServer {
@@ -66,6 +73,8 @@ export interface TransportKit {
   listen?(o: ListenOptions, local: Transport): Promise<ListeningServer>;
   /** Connects to a resident entrance. */
   dial?(o: ListenOptions, opts?: { timeoutMs?: number }): Promise<RemoteTransport>;
+  /** A fresh endpoint and token for the conformance suite, which listens on it and dials it. Required when the kit has `listen` and `dial`. */
+  conformanceEndpoint?(): ListenOptions;
 }
 
 export interface TransportPlugin {

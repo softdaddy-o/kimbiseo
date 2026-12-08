@@ -101,3 +101,23 @@ describe('machines.json', () => {
     expect(reasons(() => loadConfig({ home: bad })).join('\n')).toMatch(/folder/);
   });
 });
+
+describe('topology listen.http', () => {
+  const body = (listen: unknown) => ({ schemaVersion: 1, hosts: { main: { modules: ['a'], listen } }, modules: { a: { path: 'x' } } });
+  const load = (listen: unknown) => {
+    const h = home({ 't.json': body(listen) });
+    return () => loadTopologyFile(join(h, 'config', 't.json'));
+  };
+
+  it('accepts a loopback or private literal address with a port, and a token variable name', () => {
+    expect(load({ http: '127.0.0.1:8787', httpTokenEnv: 'MY_TOKEN' })().hosts.main?.listen?.http).toBe('127.0.0.1:8787');
+    expect(load({ http: '[::1]:8787' })().hosts.main?.listen?.http).toBe('[::1]:8787');
+  });
+
+  it('refuses a wildcard, a host name, a missing port, a token value in place of a name, and a token name without http', () => {
+    for (const http of ['0.0.0.0:8787', '[::]:8787', 'localhost:8787', '127.0.0.1', '127.0.0.1:99999', '8.8.8.8:8787', '169.254.1.1:8787']) expect(load({ http })).toThrow(ConfigError);
+    expect(load({ http: '127.0.0.1:8787', httpTokenEnv: 'not a name' })).toThrow(ConfigError);
+    expect(load({ httpTokenEnv: 'MY_TOKEN' })).toThrow(ConfigError);
+    expect(load({ socket: '/tmp/x' })).toThrow(ConfigError);
+  });
+});
