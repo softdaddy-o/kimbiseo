@@ -199,6 +199,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         ...(config.judgment?.maxRunFailures !== undefined ? { maxRunFailures: config.judgment.maxRunFailures } : {}),
         ...(config.judgment?.backoffBaseSec !== undefined ? { backoffBaseSec: config.judgment.backoffBaseSec } : {}),
         ...(config.judgment?.backoffMaxSec !== undefined ? { backoffMaxSec: config.judgment.backoffMaxSec } : {}),
+        ...(config.judgment?.clarifyExpireHours !== undefined ? { clarifyExpireHours: config.judgment.clarifyExpireHours } : {}),
         ...(config.judgment?.recentCount !== undefined ? { persona: { recentCount: config.judgment.recentCount } } : {}),
       },
       afterTick: async () => {

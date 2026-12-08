@@ -413,17 +413,22 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const env = mkEnv(tx);
           const row = await tx.get('inbox', stripPrefix(a.inboxId as string, 'inbox:'));
           if (!row) return { reason: 'no-such-post' };
-          if (row.status !== 'new') return { reason: 'post-not-new' };
+          // `drop` also closes a `clarifying` entry (a paired entry, or one that expired); `route` needs a `new` one.
+          if (row.status !== 'new' && !(op === 'drop' && row.status === 'clarifying')) return { reason: 'post-not-new' };
           const said = sentenceOf(a.reply);
           if (said === undefined) return { reason: 'reply-invalid' };
           const at = stamp(env);
+          // An earlier entry of the same author and channel that waits for more words ends with this answer (as with `create`).
+          const earlier = (await tx.find('inbox', { where: { status: 'clarifying' }, orderBy: [{ field: 'at' }] })).filter((r) => r.id !== row.id && r.by === row.by && r.channel === row.channel && (r.at as string) <= (row.at as string));
           if (op === 'route') {
             if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
             await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId, reply: said });
+            for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'routed', taskId: a.taskId, runId });
             await tx.append('events', { v: ROW_V, type: 'inbox.routed', taskId: a.taskId, actor: 'judgment', payload: { inboxId: row.id }, at });
             return { taskId: a.taskId as string };
           }
           await tx.update('inbox', row.id as string, { status: 'dropped', runId, reply: said, reason: a.reason });
+          for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'dropped', runId, reason: a.reason });
           await tx.append('events', { v: ROW_V, type: 'inbox.dropped', taskId: 'judgment', actor: 'judgment', payload: { inboxId: row.id, reason: a.reason }, at });
           return {};
         });

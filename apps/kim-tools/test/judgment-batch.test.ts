@@ -709,6 +709,136 @@ describe('judgment batch: refused actions, failing runs, restarts, providers', (
   });
 });
 
+describe('judgment batch: expiry of clarifying entries (CH2b-3)', () => {
+  const H = 60 * 60 * 1000;
+  const clarifier = () =>
+    engineOf((i) => (i.bundle.entries.some((e) => e.text === 'vague') ? { actions: [{ op: 'clarify', via: i.bundle.entries.find((e) => e.text === 'vague')!.id, reply: 'Which one?' }] } : { actions: [] }));
+
+  it('a clarifying entry younger than 72 hours is kept; an older one is closed once by code with the reason and the note, with no judgment run', async () => {
+    const { engine, calls } = clarifier();
+    const w = await world({ engine });
+    const post = await w.c.addInbox({ commandId: 'a', by: 'user', text: 'vague' });
+    await w.round();
+    expect((await w.c.inbox({ status: 'clarifying' })).map((r) => r.id)).toEqual([post.id]);
+    const asked = calls.length;
+    w.advance(71 * H);
+    await w.round();
+    expect((await w.c.inbox({ status: 'clarifying' })).length).toBe(1);
+    w.advance(2 * H);
+    await w.round();
+    const closed = await w.c.inbox({ status: 'dropped' });
+    expect(closed).toHaveLength(1);
+    expect(closed[0]).toMatchObject({ id: post.id, reason: 'clarify-expired' });
+    expect(closed[0]!.reply).toContain('Send it again');
+    expect(calls.length).toBe(asked); // no judgment run for the expiry
+    for (let n = 0; n < 3; n++) await w.round();
+    expect((await w.events()).filter((e) => e.reason === 'clarify-expired')).toHaveLength(1);
+  });
+
+  it('B1/B1b: the time to answer counts from the question: an entry judged 80 hours late is not closed in the next round', async () => {
+    const { engine } = clarifier();
+    const w = await world({ engine });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'vague' });
+    w.advance(80 * H);
+    await w.round(); // asked now, 80 hours after it was written
+    expect((await w.c.inbox({ status: 'clarifying' })).length).toBe(1);
+    w.advance(10 * 1000);
+    await w.round();
+    w.advance(2 * H);
+    await w.round();
+    expect((await w.c.inbox({ status: 'clarifying' })).length).toBe(1);
+    expect((await w.c.inbox({ status: 'dropped' })).length).toBe(0);
+    w.advance(71 * H);
+    await w.round();
+    expect((await w.c.inbox({ status: 'dropped' })).map((r) => r.reason)).toEqual(['clarify-expired']);
+  });
+
+  it('B3: when the answer is routed (or dropped), the question is closed with it and does not expire later', async () => {
+    const { engine } = engineOf((i) => {
+      const q = i.bundle.entries.find((e) => e.text === 'vague');
+      if (q && i.bundle.entries.length === 1) return { actions: [{ op: 'clarify', via: q.id, reply: 'Which one?' }] };
+      const ans = i.bundle.entries.find((e) => e.text === 'the answer');
+      return ans ? { actions: [{ op: 'drop', inboxId: ans.id, reason: 'answered elsewhere' }] } : { actions: [] };
+    });
+    const w = await world({ engine });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'vague' });
+    await w.round();
+    w.advance(1000);
+    await w.c.addInbox({ commandId: 'b', by: 'user', text: 'the answer' });
+    await w.round();
+    expect((await w.c.inbox({ status: 'clarifying' })).length).toBe(0);
+    w.advance(100 * H);
+    await w.round();
+    expect((await w.events()).filter((e) => e.reason === 'clarify-expired')).toHaveLength(0);
+  });
+
+  it('a new entry of the same author after the question is not expired with it', async () => {
+    const { engine } = clarifier();
+    const w = await world({ engine, acceptNew: false });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'vague' });
+    await w.round();
+    w.advance(73 * H);
+    await w.c.addInbox({ commandId: 'b', by: 'user', text: 'the answer' });
+    await w.d.tick(); // the expiry looks first; the follow-up is there
+    expect((await w.c.inbox({ status: 'dropped' })).length).toBe(0);
+  });
+
+  it('the expiry survives a restart: the entry clarified before it, closed after it, and not closed twice', async () => {
+    const { engine } = clarifier();
+    const w = await world({ engine });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'vague' });
+    await w.round();
+    const d2 = await w.make();
+    w.advance(73 * H);
+    await w.round(d2);
+    expect((await w.c.inbox({ status: 'dropped' })).length).toBe(1);
+    const d3 = await w.make();
+    await w.round(d3);
+    expect((await w.c.inbox({ status: 'dropped' })).length).toBe(1);
+  });
+
+  it('T1: a poison inbox entry and a user comment on a task through an outage: the comment is judged soon after recovery', async () => {
+    const reserved: string[] = [];
+    const state = { outage: true };
+    const engine: JudgmentEngine = { capabilities: { llm: true }, async prepare(i): Promise<JudgmentPrepared> { return { kind: 'run', runSpec: { prompt: `${i.bundle.entries[0]!.text}:${i.bundle.entries[0]!.id}` } }; } };
+    const view = (prompt: string) => (state.outage || prompt.startsWith('poison')
+      ? { id: 'run-j', taskId: null, kind: 'judgment', status: 'ended', outcome: 'error', provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, result: { reason: 'provider usage limit reached' } }
+      : { id: 'run-j', taskId: null, kind: 'judgment', status: 'ended', outcome: 'result', provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, result: { text: JSON.stringify({ summary: 'ok', actions: [] }) } }) as unknown as RunView;
+    let prompt = '';
+    const sessions = {
+      reserveRun: async (r: { spec: { prompt: string } }) => ((prompt = r.spec.prompt), reserved.push(prompt), { run: view(prompt), created: true }),
+      start: async () => ({ ok: true, reason: null, run: view(prompt) }),
+      refresh: async () => ({ run: view(prompt) }),
+    };
+    const caps = { structuredOutput: 'validated', enforces: { hooks: true, denyCommands: true, allowTools: true, allowModels: true }, context: [] };
+    const tokens = { reserve: async () => ({ allow: true, account: 'acc', reservationId: 'res', reasonCode: 'ok', retryAt: null }), record: async () => ({ ok: true, recorded: true }), release: async () => ({ ok: true }) };
+    const w = await world({ engine, sessions, tokens, providers: [{ id: 'fake', capabilities: caps }] });
+    const created = (await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body: { prompt: 'job', ...body }, lane: 'normal', actor: 'user', state: 'ready', tier: 'small' } as never)) as unknown as { id: string };
+    await w.round();
+    w.advance(1000);
+    await w.c.addInbox({ commandId: 'p', by: 'u1', text: 'poison' });
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId: created.id, by: 'user', kind: 'comment', text: 'hold' } as never);
+    for (let n = 0; n < 180; n++) {
+      await w.round();
+      w.advance(60 * 1000);
+    }
+    state.outage = false;
+    const before = reserved.length;
+    let mins = -1;
+    for (let n = 0; n < 4 * 60; n++) {
+      await w.round();
+      if (reserved.slice(before).some((x) => x.startsWith('hold'))) {
+        mins = n;
+        break;
+      }
+      w.advance(60 * 1000);
+    }
+    expect(mins).toBeGreaterThanOrEqual(0);
+    expect(mins).toBeLessThanOrEqual(65);
+  }, 120_000);
+});
+
 describe('judgment batch: long threads, single run, failed J2', () => {
   it('a comment after more than 100 thread entries still wakes J2', async () => {
     const { engine, calls } = engineOf([{ actions: [] }]);

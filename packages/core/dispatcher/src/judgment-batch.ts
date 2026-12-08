@@ -17,7 +17,7 @@ export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor',
 export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
 
 /** Defaults. The documents give 10 minutes for the wait site J3 only; the user sites have no stated values, so these are the code defaults (settings `judgmentMinGapSec`, `judgmentDailyMax`). */
-export const JUDGMENT_DEFAULTS = { minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800,  prepareTimeoutMs: 30_000 } as const;
+export const JUDGMENT_DEFAULTS = { clarifyExpireHours: 72, minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800,  prepareTimeoutMs: 30_000 } as const;
 
 export interface JudgmentBatchOptions {
   /** The loaded judgment engines. Looked up at every wake, so a plugin that is switched off stops the batch and entries stay `new`. */
@@ -43,6 +43,8 @@ export interface JudgmentBatchOptions {
   backoffBaseSec?: number;
   /** The longest wait between two attempts on one entry, in seconds. Default 1800. */
   backoffMaxSec?: number;
+  /** Hours after which a `clarifying` entry with no follow-up from its author is closed by code (`clarify-expired`). Default 72 (core 4.3). */
+  clarifyExpireHours?: number;
 }
 
 interface Deps {
@@ -463,8 +465,43 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     }
   }
 
+  /** Closes, by code and with no judgment run, a `clarifying` entry that got no follow-up from its author within `clarifyExpireHours`. */
+  let lastExpiryMs = 0;
+  /** When each entry was asked its question: read from the ledger events `inbox.clarifying` (the source), cached here, rebuilt from the events after a restart. */
+  const clarifiedAt = new Map<string, number>();
+  let eventSeq = 0;
+  async function readClarified(): Promise<void> {
+    for (;;) {
+      const page = await ledger.events({ afterSeq: eventSeq, limit: 1000 });
+      for (const e of page) {
+        eventSeq = e.seq;
+        const id = (e.payload as { inboxId?: unknown } | null)?.inboxId;
+        if (e.type === 'inbox.clarifying' && typeof id === 'string') clarifiedAt.set(id, Date.parse(e.at));
+      }
+      if (page.length < 1000) return;
+    }
+  }
+  async function expireClarifying(nowMs: number): Promise<void> {
+    if (nowMs - lastExpiryMs < scanMs) return;
+    lastExpiryMs = nowMs;
+    const limitMs = (opts.clarifyExpireHours ?? JUDGMENT_DEFAULTS.clarifyExpireHours) * 60 * 60 * 1000;
+    const rows = await ledger.inbox({ statuses: ['new', 'clarifying'], limit: 1000 });
+    const open = rows.filter((r) => r.status === 'clarifying');
+    if (open.some((r) => !clarifiedAt.has(r.id))) await readClarified();
+    for (const r of open) {
+      // The age counts from the question, not from the time the entry was written (a late judgment must not shorten the time to answer).
+      const asked = clarifiedAt.get(r.id) ?? Date.parse(r.at);
+      if (nowMs - asked < limitMs) continue;
+      // A later entry of the same author is the follow-up that J1 reads together with this one: not expired.
+      if (rows.some((o) => o.status === 'new' && o.by === r.by && o.channel === r.channel && o.at > r.at)) continue;
+      const res = await applySiteActions(ledger, { commandId: `clarify-expired:${r.id}`, site: 'inbox', runId: null, actions: [{ op: 'drop', inboxId: r.id, reason: 'clarify-expired', reply: 'I did not hear back, so I closed this one. Send it again if you still want it.' }] });
+      if (res[0]?.ok) await d.trace({ kind: 'action', name: 'dispatcher.judgment.applied', reason: 'clarify-expired', inputs: { site: 'inbox', key: `inbox:${r.id}` }, outcome: 'applied', correlationId: `wake:inbox:${r.id}` } as never);
+    }
+  }
+
   async function tick(): Promise<void> {
     try {
+      await expireClarifying(clock.now().getTime()).catch((e) => d.say(`clarify expiry: ${(e as Error).message}`));
       if (inflight || !d.profile) return;
       await load();
       // A judgment run this process does not know (the server restarted while it ran) is cancelled: its entries are still `new` and are asked again.

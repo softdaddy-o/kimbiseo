@@ -87,6 +87,31 @@ describe('create is complete or refused', () => {
 });
 
 describe('clarify', () => {
+  it('route and drop of the answer close the earlier question of the same author with it', async () => {
+    const h = await world();
+    const other = await post(h, 'seed', 'other');
+    const t = (await judge(h, [full(other.id)])).results[0]!.taskId!;
+    const q1 = await post(h, 'vague one');
+    await judge(h, [{ op: 'clarify', via: q1.id, reply: 'Which?' }]);
+    const a1 = await post(h, 'the answer');
+    expect((await judge(h, [{ op: 'route', inboxId: a1.id, taskId: t }])).results[0]).toMatchObject({ ok: true });
+    expect(await h.c.inbox({ status: 'clarifying' })).toEqual([]);
+    expect((await h.c.inbox({ status: 'routed' })).map((r) => r.id).sort()).toEqual([q1.id, a1.id].sort());
+    const q2 = await post(h, 'vague two');
+    await judge(h, [{ op: 'clarify', via: q2.id, reply: 'Which?' }]);
+    const a2 = await post(h, 'never mind');
+    await judge(h, [{ op: 'drop', inboxId: a2.id, reason: 'never mind' }]);
+    expect(await h.c.inbox({ status: 'clarifying' })).toEqual([]);
+  });
+
+  it('a clarifying entry can be dropped (the expiry and a paired drop), but not routed', async () => {
+    const h = await world();
+    const p = await post(h, 'add a retry');
+    await judge(h, [{ op: 'clarify', via: p.id, reply: 'Which project is this for?' }]);
+    expect((await judge(h, [{ op: 'drop', inboxId: p.id, reason: 'clarify-expired', reply: 'closed' }])).results[0]).toMatchObject({ op: 'drop', ok: true });
+    expect(await h.c.inbox({ status: 'dropped' })).toMatchObject([{ id: p.id, reason: 'clarify-expired', reply: 'closed' }]);
+  });
+
   it('sets the entry to clarifying with its reply and creates nothing', async () => {
     const h = await world();
     const p = await post(h, 'add a retry');

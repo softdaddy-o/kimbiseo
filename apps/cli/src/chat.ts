@@ -168,12 +168,16 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
     for (const e of inbox) {
       if (e.by !== AUTHOR || e.channel !== CHANNEL || e.reply === null || shownReplies.has(`${e.id}:${e.status}`)) continue;
       shownReplies.add(`${e.id}:${e.status}`);
-      if (!first) note(`assistant: ${e.reply}`);
+      note(`assistant: ${e.reply}`); // an open question is a state, so it is shown on the first look too
     }
     for (const x of await b.ledger.recentExchanges({ by: AUTHOR, channel: CHANNEL, limit: 20 })) {
       if (shownReplies.has(`${x.entryId}:${x.outcome.status}`)) continue;
       shownReplies.add(`${x.entryId}:${x.outcome.status}`);
-      if (first) continue; // what was said before this session is history, not news
+      if (first) {
+        // What was said before this session is history, not news; except an entry that was closed because nobody answered it in time (within a week).
+        if (x.outcome.reason === 'clarify-expired' && Date.now() - Date.parse(x.at) < 7 * 24 * 3600 * 1000) note(`closed while you were away, no answer in time: "${x.text}" (send it again if you still want it)`);
+        continue;
+      }
       if (x.assistant) note(`assistant: ${x.assistant}`);
       if (x.outcome.taskId) {
         note(`  ${x.outcome.status === 'created' ? 'created' : x.outcome.status === 'routed' ? 'added to' : 'dropped:'} task ${x.outcome.taskId}${x.outcome.reason ? ` (${x.outcome.reason})` : ''}`);

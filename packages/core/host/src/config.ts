@@ -68,6 +68,8 @@ export const ConfigSchema = z
         engine: z.string().min(1).optional(),
         /** How many recent exchanges of the author J1 reads (0 to 50). Default 12. */
         recentCount: z.number().int().min(0).max(50).optional(),
+        /** Hours after which a `clarifying` entry with no follow-up is closed. Default 72. */
+        clarifyExpireHours: z.number().min(1).optional(),
       })
       .strict()
       .optional(),

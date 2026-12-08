@@ -122,6 +122,18 @@ function run(backend: Backend, o: { task?: string; hasJudgment?: boolean } = {})
 }
 
 describe('kim chat conversation loop', () => {
+  it('an open clarifying question is shown on the first look, and an entry closed for lack of an answer is told once', async () => {
+    const { state, backend } = stub();
+    const row = (id: string, status: InboxView['status'], over: Partial<InboxView> = {}): InboxView => ({ id, at: '2026-01-01T00:00:00.000Z', by: 'user', text: 'x', channel: 'cli', status, taskId: null, runId: null, reply: null, reason: null, ...over });
+    state.inbox.push(row('i1', 'clarifying', { reply: 'Which project?' }));
+    state.exchanges.push({ at: new Date(Date.now() - 3600_000).toISOString(), entryId: 'i0', text: 'fix the thing', outcome: { status: 'dropped', taskId: null, reason: 'clarify-expired' }, assistant: 'I did not hear back' });
+    const c = run(backend);
+    await c.until('question shown', () => c.lines.some((l) => l.includes('assistant: Which project?')));
+    await c.until('expiry told', () => c.lines.some((l) => l.includes('closed while you were away') && l.includes('fix the thing')));
+    c.end();
+    await c.done;
+  });
+
   it('a question that was already open when the session started is shown but does not take the next lines', async () => {
     const { state, backend } = stub();
     state.asks.push(ask('ask-old', { taskId: 'task-old' }));
