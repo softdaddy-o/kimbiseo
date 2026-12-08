@@ -18,8 +18,12 @@ jobs:
       - run: npm run build
       - name: import boundaries
         run: npm run check:boundaries
-      - name: tests (fake provider CLI, no real model calls)
-        run: npx vitest run
+      # The two levels are run separately so the unit level runs with its guard (no process, no socket: tools/vitest/guard-setup.ts).
+      # The default configuration has no guard, so a unit test that started a process would pass there and fail on a developer machine.
+      - name: unit tests (guard on; fake provider CLI, no real model calls)
+        run: npx vitest run -c vitest.unit.config.ts
+      - name: integration tests (processes, servers and sockets, listed in integration.json)
+        run: npx vitest run -c vitest.integration.config.ts
   gate:
     runs-on: ubuntu-latest
     steps:
