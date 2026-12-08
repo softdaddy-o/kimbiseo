@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,7 +30,13 @@ const fresh = () => {
 const marker = (home: TestHome) => join(home.home, 'server.starting');
 /** What a waiting server does: write the marker now and renew it, so it is never stale while the test runs. */
 function waitingServer(home: TestHome, pid: number): void {
-  const write = () => writeFileSync(marker(home), JSON.stringify({ pid, at: Date.now() }));
+  // Written the way the server writes it (a temporary file, then a rename): a plain write truncates the file first, and a client that
+  // reads in that instant sees an empty marker, takes it for none and takes the lock, which made this test fail now and then.
+  const write = () => {
+    const tmp = marker(home) + '.tmp';
+    writeFileSync(tmp, JSON.stringify({ pid, at: Date.now() }));
+    renameSync(tmp, marker(home));
+  };
   write();
   timers.push(setInterval(write, 200));
 }
