@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nullLogger, pidExists, processState, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
-import type { Handlers, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
+import type { Handlers, Logger, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
 import { client, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 import { createRunner } from '@kimbiseo/runner';
-import type { Runner } from '@kimbiseo/runner';
+import type { Runner, StepReport } from '@kimbiseo/runner';
 
 type Assignment = ReturnType<typeof assignment>;
 
@@ -16,7 +16,18 @@ const storages: Storage[] = [];
 const runners: Runner[] = [];
 const sessionClients: Array<{ active(req: object): Promise<RunView[]>; byTask(req: { taskId: string }): Promise<RunView[]> }> = [];
 const taskIds = new Set<string>();
+
+/** What a timed-out wait needs to say why: the runner's log lines and its last step report. Only printed in the failure message; cleared after each test. */
+const diag = { logs: [] as string[], reports: new Map<Runner, StepReport>() };
+const collectingLogger: Logger = {
+  debug: (msg, fields) => void diag.logs.push(`debug ${msg} ${JSON.stringify(fields ?? {})}`),
+  info: (msg, fields) => void diag.logs.push(`info ${msg} ${JSON.stringify(fields ?? {})}`),
+  warn: (msg, fields) => void diag.logs.push(`warn ${msg} ${JSON.stringify(fields ?? {})}`),
+  error: (msg, fields) => void diag.logs.push(`error ${msg} ${JSON.stringify(fields ?? {})}`),
+};
 afterEach(async () => {
+  diag.logs.length = 0;
+  diag.reports.clear();
   for (const r of runners.splice(0)) await r.stop();
   // No process of any run the test made may outlive it: a child that is still alive holds its folder (the EBUSY of the folder removal below on Windows).
   // Every run of every task the test assigned is looked at, not only the active ones: the wrapper pid and the provider child pid, each checked against
@@ -151,17 +162,42 @@ async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?:
   sessionClients.push(sessions);
   const server = fakeServer();
   const make = () => {
-    const r = createRunner({ runnerId: 'runner-a', machineId: 'pc-render', link: server.link, sessions, logger: nullLogger, ...opts });
+    const r = createRunner({ runnerId: 'runner-a', machineId: 'pc-render', link: server.link, sessions, logger: collectingLogger, ...opts });
+    const step = r.step.bind(r);
+    r.step = async () => {
+      const report = await step();
+      diag.reports.set(r, report);
+      return report;
+    };
     runners.push(r);
     return r;
   };
   return { dir, sessions, server, make };
 }
 
+/** The state of every runner and run the test has, for the message of a timed-out wait. */
+async function describeState(): Promise<string> {
+  const lines: string[] = [];
+  try {
+    for (const r of runners) lines.push(`runner tracking [${r.tracking().join(', ')}], last report ${JSON.stringify(diag.reports.get(r) ?? null)}`);
+    const runs = new Map<string, RunView>();
+    for (const c of sessionClients) {
+      for (const v of await c.active({})) runs.set(v.id, v);
+      for (const t of taskIds) for (const v of await c.byTask({ taskId: t })) runs.set(v.id, v);
+    }
+    for (const v of runs.values()) lines.push(`run ${v.id} task ${v.taskId} status ${v.status}`);
+    if (runs.size === 0) lines.push('no run');
+  } catch (e) {
+    lines.push(`state unavailable: ${(e as Error).message}`);
+  }
+  lines.push(`log (last 30 of ${diag.logs.length}):`, ...diag.logs.slice(-30));
+  return lines.join('\n');
+}
+
 async function until(pred: () => boolean | Promise<boolean>, what: string, ms = 30_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await pred())) {
-    if (Date.now() > end) throw new Error(`timed out: ${what}`);
+    if (Date.now() > end) throw new Error(`timed out: ${what}\n${await describeState()}`);
     await sleep(60);
   }
 }
@@ -174,6 +210,22 @@ async function endTracked(runner: Runner, sessions: { cancel(req: { commandId: s
 }
 
 describe('remote runner', () => {
+  it('a wait that times out says what the runner and its runs were doing', async () => {
+    const { dir, server, make, sessions } = await setup();
+    server.state.queue.push(assignment(dir, '[sleep=20000] hi'));
+    const runner = make();
+    await runner.step();
+    const err = await until(() => false, 'never', 300).then(
+      () => null,
+      (e: Error) => e,
+    );
+    expect(err?.message).toMatch(/^timed out: never\n/);
+    expect(err?.message).toMatch(/runner tracking \[.*\], last report \{"linked":true/);
+    expect(err?.message).toMatch(/log \(last 30 of \d+\):/);
+    expect(err?.message).toMatch(/run \S+ task task\d+ status /);
+    await endTracked(runner, sessions);
+  });
+
   it('takes an assignment, starts it locally, and reports receipt, heartbeat and result in that order', async () => {
     const { dir, server, make } = await setup();
     const runner = make();
