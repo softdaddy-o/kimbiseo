@@ -154,6 +154,38 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     }
   });
 
+  it('kim import grants: dry run writes nothing, the import keeps held grants and the queue order, a second run changes nothing', async () => {
+    const home = fresh();
+    const file = join(home.home, 'grants.json');
+    const e = (requestKey: string, extra: Record<string, unknown> = {}) => ({ requestKey, resource: 'm1', mode: 'write', holder: `session-${requestKey}`, requestedAt: '2029-12-31T10:00:00.000Z', ...extra });
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e('a', { grantedAt: '2029-12-31T10:05:00.000Z' }), e('b'), e('c', { requestedAt: '2029-12-31T10:00:00.000Z' })] }));
+    const dry = await kim(home, ['import', 'grants', file, '--dry-run', '--json']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(json(dry.stdout)).toMatchObject({ dryRun: true, imported: { held: 1, waiting: 2 } });
+    expect(json(`{"x":${(await kim(home, ['grant', 'list', '--json'])).stdout}}`).x).toHaveLength(0);
+
+    const done = await kim(home, ['import', 'grants', file, '--json']);
+    expect(done.code, done.stderr).toBe(0);
+    expect(json((await kim(home, ['grant', 'status', 'a', '--json'])).stdout)).toMatchObject({ state: 'held' });
+    expect(json((await kim(home, ['grant', 'status', 'b', '--json'])).stdout).reply.rank).toBe(1);
+    expect(json((await kim(home, ['grant', 'status', 'c', '--json'])).stdout).reply.rank).toBe(2);
+
+    const again = await kim(home, ['import', 'grants', file, '--json']);
+    expect(json(again.stdout)).toMatchObject({ imported: { held: 0, waiting: 0 }, alreadyImported: ['a', 'b', 'c'] });
+    // a request that the adapter turned from the old REQ text into the typed call is answered by the same status the adapter reads for its GRANT line
+    const req = await kim(home, ['grant', 'request', 'm2', '--session', 'sess-new', '--key', 'kn', '--json']);
+    expect(json(req.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+  });
+
+  it('kim import grants refuses a file that does not match the schema', async () => {
+    const home = fresh();
+    const file = join(home.home, 'bad.json');
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [{ requestKey: 'a' }] }));
+    const r = await kim(home, ['import', 'grants', file]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('refused');
+  });
+
   it('needs a session id', async () => {
     const home = fresh();
     const r = await kim(home, ['grant', 'request', 'm1']);

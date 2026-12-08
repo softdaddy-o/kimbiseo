@@ -5,6 +5,7 @@ import type {
   DbMigration,
   DirectiveState,
   DirectiveView,
+  GrantSnapshotEntry,
   Handlers,
   HoldDetail,
   HoldReason as StoredHoldReason,
@@ -929,6 +930,119 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         }
         return { active, inactive };
       });
+    },
+
+    async importGrants({ commandId, dryRun, entries }) {
+      const now = clock.now();
+      const run = async (tx: Tx, write: boolean) => {
+        const defs = new Map((await tx.find('resource_defs', {})).map((d) => [d.id as string, d]));
+        const held: HeldLease[] = (await tx.find('leases', { where: { state: 'granted' } })).map((l) => ({ path: l.resourceId as string, mode: storedMode(l.mode as string) }));
+        const groups = new Map<string, GrantSnapshotEntry[]>();
+        for (const e of entries) groups.set(e.requestKey, [...(groups.get(e.requestKey) ?? []), e]);
+        const report = { dryRun, imported: { held: 0, waiting: 0 }, alreadyImported: [] as string[], refused: [] as Array<{ requestKey: string; reason: 'unknown-resource' | 'mixed-state' | 'conflicts-with-held' | 'duplicate-resource' | 'invalid-time' }>, orderDiffers: [] as string[] };
+        // The last request time per resource and priority: a later waiting request is never earlier than an earlier one, so the queue keeps the snapshot order.
+        const lastAt = new Map<string, number>();
+        const waitingOrder = new Map<string, Array<{ key: string; priority: number; at: string }>>();
+        for (const [requestKey, group] of groups) {
+          if ((await tx.find('leases', { where: { requestKey }, limit: 1 })).length > 0) {
+            report.alreadyImported.push(requestKey);
+            continue;
+          }
+          const refuse = (reason: (typeof report.refused)[number]['reason']) => void report.refused.push({ requestKey, reason });
+          if (group.some((e) => !defs.get(e.resource) || defs.get(e.resource)!.active !== true)) { refuse('unknown-resource'); continue; }
+          if (new Set(group.map((e) => e.resource)).size !== group.length) { refuse('duplicate-resource'); continue; }
+          if (new Set(group.map((e) => e.grantedAt === null)).size > 1) { refuse('mixed-state'); continue; }
+          if (group.some((e) => Number.isNaN(Date.parse(e.requestedAt)) || (e.grantedAt !== null && Number.isNaN(Date.parse(e.grantedAt))))) { refuse('invalid-time'); continue; }
+          const isHeld = group[0]!.grantedAt !== null;
+          if (isHeld) {
+            const added: HeldLease[] = [];
+            const ok = group.every((e) => {
+              const d = defOf(defs.get(e.resource)!);
+              const verdict = decideAccess({ path: e.resource, mode: e.mode, held: [...held, ...added], capacity: d.capacity, readCapacity: d.readCapacity });
+              if (verdict.ok) added.push({ path: e.resource, mode: e.mode });
+              return verdict.ok;
+            });
+            if (!ok) { refuse('conflicts-with-held'); continue; }
+            held.push(...added);
+            report.imported.held++;
+          } else report.imported.waiting++;
+          const times = group.map((e) => {
+            if (isHeld) return e.requestedAt;
+            const k = `${e.resource}:${e.priority}`;
+            const prev = lastAt.get(k);
+            const at = Date.parse(e.requestedAt);
+            const fixed = prev !== undefined && at <= prev ? prev + 1 : at;
+            lastAt.set(k, fixed);
+            const text = new Date(fixed).toISOString();
+            waitingOrder.set(e.resource, [...(waitingOrder.get(e.resource) ?? []), { key: requestKey, priority: e.priority, at: text }]);
+            return text;
+          });
+          if (!write) continue;
+          for (const [i, e] of group.entries()) {
+            const requestedAt = times[i]!;
+            stepLease(null, 'request');
+            if (isHeld) stepLease('requested', 'grant');
+            const id = ids();
+            const row: Rec = {
+              id,
+              requestKey,
+              resourceId: e.resource,
+              mode: e.mode,
+              state: isHeld ? 'granted' : 'requested',
+              holder: e.holder,
+              holderKind: 'external',
+              taskId: e.taskId,
+              runId: null,
+              host: null,
+              priority: e.priority,
+              requestedAt,
+              grantedAt: e.grantedAt,
+              startBy: null,
+              expiresAt: null,
+              heartbeatAt: isHeld ? (e.heartbeatAt ?? iso(now)) : null,
+              ttlSec: 0,
+              endedAt: null,
+              endReason: null,
+              blockedReason: null,
+              reclaim: 'none',
+              binding: null,
+              holdDetail: null,
+              holdSince: null,
+              needKey: e.resource,
+              leaseKind: e.leaseKind,
+              actors: [],
+              etaMin: e.etaMin,
+              startedAt: isHeld ? (e.startedAt ?? e.grantedAt) : null,
+              phase: null,
+              jobOpen: false,
+              denyReason: null,
+              outcome: null,
+              reference: null,
+              need: e.need,
+              irreversible: false,
+              touchesOrphan: false,
+              approvalRef: null,
+              note: e.note,
+              notices: [],
+              leftover: null,
+              leftoverOpen: false,
+            };
+            await tx.insert('leases', row);
+            await recordLease(tx, 'resources.lease.requested', row, { commandId, reason: 'imported', inputs: { mode: e.mode, priority: e.priority }, outcome: 'imported' });
+            if (isHeld) await recordLease(tx, 'resources.lease.granted', row, { kind: 'decision', commandId, reason: 'imported', inputs: { mode: e.mode, holder: e.holder }, outcome: 'granted' });
+          }
+        }
+        // The order the rules give (priority, then request time) against the order of the snapshot, per resource.
+        for (const [resource, list] of waitingOrder) {
+          const rules = queueOrder(list.map((x) => ({ id: x.key, priority: x.priority, requestedAt: x.at }))).map((x) => x.id);
+          if (rules.join('\n') !== list.map((x) => x.key).join('\n')) for (const k of new Set(list.map((x) => x.key))) if (!report.orderDiffers.includes(k) && resource) report.orderDiffers.push(k);
+        }
+        return report;
+      };
+      if (dryRun) return storage.transaction((tx) => run(tx, false));
+      const report = await once(commandId, (tx) => run(tx, true));
+      if (report.imported.waiting > 0) await grantPass();
+      return report;
     },
 
     async claimAuthority({ commandId, machineId, authorityId: who }) {

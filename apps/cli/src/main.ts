@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ConfigError, StorageLockedError, sleep } from '@kimbiseo/contracts';
+import { ConfigError, PortableGrantsV1, StorageLockedError, sleep } from '@kimbiseo/contracts';
 import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
@@ -469,6 +470,44 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     });
 
 
+  importCmd
+    .command('grants')
+    .argument('<file>', 'a portable grants file (JSON, schemaVersion 1) that the private adapter wrote')
+    .description('write the grants and the queue of an earlier system as leases and waiting requests; a request id that exists is left as it is')
+    .option('--dry-run', 'check the file against this home and print what would happen; write nothing')
+    .option('--json', 'print one JSON document')
+    .action(async (file: string, o: { dryRun?: boolean; json?: boolean }) => {
+      let parsed;
+      try {
+        parsed = PortableGrantsV1.safeParse(JSON.parse(readFileSync(file, 'utf8')));
+      } catch (e) {
+        emit(io, o.json, { ok: false, reason: 'unreadable' }, () => io.err(`error: cannot read ${file}: ${(e as Error).message}`));
+        process.exitCode = 1;
+        return;
+      }
+      if (!parsed.success) {
+        const problems = parsed.error.issues.map((i) => ({ field: i.path.join('.'), message: i.message }));
+        emit(io, o.json, { ok: false, problems }, () => {
+          for (const p of problems) io.err(`refused ${file}: ${p.field}: ${p.message}`);
+        });
+        process.exitCode = 1;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.resources.importGrants({ commandId: `import-grants:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`, dryRun: o.dryRun ?? false, entries: parsed.data.entries });
+          if (r.refused.length > 0) process.exitCode = 1;
+          emit(io, o.json, { ok: r.refused.length === 0, ...r }, () => {
+            io.out(`${r.dryRun ? 'dry run: would import' : 'imported'} ${r.imported.held} held and ${r.imported.waiting} waiting request(s); ${r.alreadyImported.length} already here${r.dryRun ? '; nothing was written' : ''}`);
+            for (const x of r.refused) io.err(`refused ${x.requestKey}: ${x.reason}`);
+            if (r.orderDiffers.length > 0) io.out(`queue order differs from the old order (priority first, then request time): ${r.orderDiffers.join(', ')}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
   program
     .command('release')
     .argument('<externalId>', 'the issue in the external tracker')
@@ -746,11 +785,13 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         return;
       }
       const until = Date.now() + seconds * 1000;
+      let reached = false;
       // Needs a server: without one this process would be the host and hold the database lock for the whole wait, so the
       // session that would release the grant could not get in.
       await withBackend(
         io,
         async (b) => {
+          reached = true;
           for (;;) {
             const status = await b.resources.requestStatus({ requestKey: key });
             if (status.refusal) {
@@ -776,6 +817,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         },
         { quiet: true, json: o.json ?? false, serverOnly: true },
       );
+      if (!reached) io.err('hint: start the server first (kim server start), then wait again; without a server use kim grant status <key> to look once');
     });
   grantCmd
     .command('list')

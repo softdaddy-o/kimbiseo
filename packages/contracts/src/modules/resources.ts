@@ -141,6 +141,53 @@ export const RequestStatus = z.object({
 });
 export type RequestStatus = z.infer<typeof RequestStatus>;
 
+/**
+ * One lease of the grants an earlier system holds, as the private adapter writes it (the adapter is the only reader of the old
+ * text, grant-decisions.md section 8). `grantedAt` set: the lease is held; null: the request waits. The entries of one `requestKey`
+ * are one request (R2) and are all held or all waiting. The list order is the order of the old queue.
+ */
+export const GrantSnapshotEntry = z
+  .object({
+    requestKey: z.string().min(1),
+    resource: z.string().min(1),
+    mode: StoredMode,
+    /** The full id of the owner session. */
+    holder: z.string().min(1),
+    taskId: z.string().nullable().default(null),
+    priority: z.number().int().default(0),
+    requestedAt: z.string(),
+    grantedAt: z.string().nullable().default(null),
+    /** When the holder first showed use; absent: the grant time counts (the old system already accepted it). */
+    startedAt: z.string().nullable().default(null),
+    /** The last sign of life; absent: the time of the import counts, so a grant is not reclaimed at once. */
+    heartbeatAt: z.string().nullable().default(null),
+    /** Minutes the holder expects to use it. */
+    etaMin: z.number().int().min(1).default(60),
+    leaseKind: LeaseKind.default('normal'),
+    need: NeedAmount.default({ memGiB: 0, diskGiB: 0 }),
+    /** Display only (G4). */
+    note: z.string().default(''),
+  })
+  .strict();
+export type GrantSnapshotEntry = z.infer<typeof GrantSnapshotEntry>;
+
+/** The file `kim import grants` reads. */
+export const PortableGrantsV1 = z.object({ schemaVersion: z.literal(1), entries: z.array(GrantSnapshotEntry) }).strict();
+export type PortableGrantsV1 = z.infer<typeof PortableGrantsV1>;
+
+export const GrantImportReport = z.object({
+  dryRun: z.boolean(),
+  /** Requests written (held plus waiting). */
+  imported: z.object({ held: z.number().int(), waiting: z.number().int() }),
+  /** Request ids that already exist here: nothing changed for them (the import is safe to run again). */
+  alreadyImported: z.array(z.string()),
+  /** Requests that were refused as a whole, with the reason. */
+  refused: z.array(z.object({ requestKey: z.string(), reason: z.enum(['unknown-resource', 'mixed-state', 'conflicts-with-held', 'duplicate-resource', 'invalid-time']) })),
+  /** Waiting requests of one resource whose snapshot order differs from the queue order the rules give (priority, then request time). */
+  orderDiffers: z.array(z.string()),
+});
+export type GrantImportReport = z.infer<typeof GrantImportReport>;
+
 export const DirectiveView = z.object({
   id: z.string(),
   resourceId: z.string(),
@@ -206,10 +253,12 @@ export const HealthSignal = z.object({
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.1.0',
+  version: '2.2.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
+    /** Writes the grants and the queue of an earlier system as leases and waiting requests. A request id that exists is left as it is. */
+    importGrants: { req: z.object({ commandId: z.string(), dryRun: z.boolean().default(false), entries: z.array(GrantSnapshotEntry) }), res: GrantImportReport },
     /** This server takes the lease authority of a machine. Only one authority per machine exists. */
     claimAuthority: { req: z.object({ commandId: z.string(), machineId: z.string().min(1), authorityId: z.string().min(1) }), res: z.object({ ok: z.boolean(), holder: z.string() }) },
     request: {
