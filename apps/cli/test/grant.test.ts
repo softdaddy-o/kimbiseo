@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { kim, makeHome } from './helpers.js';
+import { kim, kimProcess, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const serverBin = join(resolve(fileURLToPath(new URL('../../..', import.meta.url))), 'apps', 'server', 'dist', 'bin.js');
@@ -140,7 +140,8 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       expect(json(none.stdout).refusal).toBe('unknown-request');
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
-      const waiting = kim(home, ['grant', 'wait', 'kb', '--timeout', '60', '--json']);
+      // A wait runs beside the release that ends it, so it must be its own process (the in-process kim runs one command at a time).
+      const waiting = kimProcess(home, ['grant', 'wait', 'kb', '--timeout', '60', '--json']);
       await new Promise((r) => setTimeout(r, 1500));
       const rel = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free']);
       expect(rel.code, rel.stderr).toBe(0);
