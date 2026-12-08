@@ -34,17 +34,26 @@ interface SharedBackup {
   scratch: string;
 }
 let sharedBackup: Promise<SharedBackup> | undefined;
+/** The tests that depend on it all fail with the same first cause, named once: the shared backup could not be made. */
 const shared = (): Promise<SharedBackup> =>
   (sharedBackup ??= (async () => {
     const home = makeHome();
-    expect((await runToEnd(home, 'say hello in one word')).code).toBe(0);
     const scratch = mkdtempSync(join(tmpdir(), 'kb-shared-backup-'));
-    expect((await kim(home, ['backup', '--to', scratch])).code).toBe(0);
-    return { home, backupDir: join(scratch, readdirSync(scratch)[0] as string), scratch };
+    try {
+      const ran = await runToEnd(home, 'say hello in one word');
+      if (ran.code !== 0) throw new Error(`the task did not finish (exit ${ran.code}): ${ran.stderr}`);
+      const made = await kim(home, ['backup', '--to', scratch]);
+      if (made.code !== 0) throw new Error(`kim backup failed (exit ${made.code}): ${made.stderr}`);
+      return { home, backupDir: join(scratch, readdirSync(scratch)[0] as string), scratch };
+    } catch (e) {
+      await home.cleanup();
+      await removeDirPatiently(scratch);
+      throw new Error(`the shared backup of this file could not be made: ${(e as Error).message}`);
+    }
   })());
 afterAll(async () => {
-  if (!sharedBackup) return;
-  const s = await sharedBackup;
+  const s = await sharedBackup?.catch(() => undefined);
+  if (!s) return;
   await s.home.cleanup();
   await removeDirPatiently(s.scratch);
 });

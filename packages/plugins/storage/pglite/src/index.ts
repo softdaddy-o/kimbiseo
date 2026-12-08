@@ -417,6 +417,8 @@ async function acquireLock(lockPath: string): Promise<() => void> {
       writeSync(fd, payload);
       closeSync(fd);
       const release = () => {
+        // The exit hook is only a safety net for a program that never released; a released lock must not leave a listener behind.
+        process.removeListener('exit', release);
         try {
           const mine = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid: number };
           if (mine.pid === process.pid) unlinkSync(lockPath);

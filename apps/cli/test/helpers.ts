@@ -71,16 +71,23 @@ export interface Finished {
  * One call at a time: it swaps process-wide state (environment, output, exit code) and restores it.
  */
 let inProcess: Promise<unknown> = Promise.resolve();
-export function kim(home: TestHome, args: string[], timeoutMs = 90_000): Promise<Finished> {
+/** The `main` call of the last command, kept until it has really ended, also after a timeout. */
+let running: Promise<unknown> = Promise.resolve();
+// Shorter than the test timeout of every configuration, so a stuck command fails here with its output, not as a bare test timeout.
+const KIM_LIMIT_MS = 50_000;
+export function kim(home: TestHome, args: string[], timeoutMs = KIM_LIMIT_MS): Promise<Finished> {
   // KIM_TEST_PROCESS=1 runs every command as a node process again, to measure the old way or to compare behavior.
   if (process.env.KIM_TEST_PROCESS === '1') return kimProcess(home, args, timeoutMs);
   const run = inProcess.then(async () => {
+    // A command that timed out may still be running and holds the process-wide output, environment and exit code: never
+    // start the next one on top of it.
+    const ended = await Promise.race([running.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 20_000))]);
+    if (!ended) throw new Error(`kim ${args.join(' ')} not started: an earlier command is still running`);
     const t0 = Date.now();
     try {
       return await runInProcess(home, args, timeoutMs);
     } finally {
-      if (process.env.KIM_TEST_TRACE === '1') process.stderr.write(`[kim ${Date.now() - t0} ms] ${args.join(' ')}
-`);
+      if (process.env.KIM_TEST_TRACE === '1') process.stderr.write(`[kim ${Date.now() - t0} ms] ${args.join(' ')}\n`);
     }
   });
   inProcess = run.catch(() => undefined);
@@ -124,16 +131,15 @@ async function runInProcess(home: TestHome, args: string[], timeoutMs: number): 
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`kim ${args.join(' ')} timed out\n${stdout}\n${stderr}`)), timeoutMs);
     });
-    await Promise.race([
-      main(args).catch((e: unknown) => {
-        if (e instanceof CommanderError) process.exitCode = e.exitCode;
-        else {
-          stderr += `error: ${(e as Error).message}\n`;
-          process.exitCode = 1;
-        }
-      }),
-      timeout,
-    ]);
+    const ended = main(args).catch((e: unknown) => {
+      if (e instanceof CommanderError) process.exitCode = e.exitCode;
+      else {
+        stderr += `error: ${(e as Error).message}\n`;
+        process.exitCode = 1;
+      }
+    });
+    running = ended;
+    await Promise.race([ended, timeout]);
     const code = typeof process.exitCode === 'number' ? process.exitCode : 0;
     return { code, stdout, stderr };
   } finally {
