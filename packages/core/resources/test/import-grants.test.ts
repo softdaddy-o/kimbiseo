@@ -53,7 +53,7 @@ describe('importGrants', () => {
   it('a grant is not reclaimed or revoked right after the import', async () => {
     const b = await make();
     await sync(b, def('m1', { startWithinMin: 5, reclaimable: true }));
-    await imp(b, [held('a', 'm1', { grantedAt: '2029-12-30T10:00:00.000Z' })]);
+    await imp(b, [held('a', 'm1', { requestedAt: '2029-12-30T09:00:00.000Z', grantedAt: '2029-12-30T10:00:00.000Z' })]);
     await b.c.sweep({});
     expect(await status(b, 'a')).toMatchObject({ state: 'held' });
   });
@@ -107,6 +107,26 @@ describe('importGrants', () => {
     const r = await imp(b, [held('y', 'm1'), held('y', 'm2')]);
     expect(r.refused).toEqual([{ requestKey: 'y', reason: 'conflicts-with-held' }]);
     expect(await b.c.leases({ requestKey: 'y' })).toEqual([]);
+  });
+
+  it('a bad time field is refused as a request, in a dry run as in the real import, and the rest still imports', async () => {
+    const b = await make();
+    await sync(b, def('m1'), def('m2'));
+    const entries = [held('a', 'm1', { heartbeatAt: 'garbage' }), held('b', 'm2', { startedAt: 'yesterday' }), held('c', 'm1'), entry('d', 'm2', { requestedAt: '2999-01-01T00:00:00.000Z' }), held('e', 'm2', { grantedAt: '2029-12-31T09:00:00.000Z' })];
+    const dry = await imp(b, entries, true);
+    const real = await imp(b, entries);
+    expect(dry.refused).toEqual(real.refused);
+    expect(real.refused.map((x) => [x.requestKey, x.reason])).toEqual([['a', 'invalid-time'], ['b', 'invalid-time'], ['d', 'invalid-time'], ['e', 'invalid-time']]);
+    expect(real.imported).toEqual({ held: 1, waiting: 0 });
+  });
+
+  it('a request with two holders, and a request on an inactive resource, are refused with their own reasons', async () => {
+    const b = await make();
+    await sync(b, def('m1'), def('m2', { enabled: false }));
+    const r = await imp(b, [held('x', 'm1'), held('x', 'm1', { resource: 'm3', holder: 'other' }), entry('y', 'm2')]);
+    expect(r.refused.map((x) => [x.requestKey, x.reason])).toEqual([['x', 'unknown-resource'], ['y', 'inactive-resource']]);
+    const two = await imp(b, [held('z', 'm1', { holder: 's1' }), { ...held('z', 'm1', { holder: 's2' }), resource: 'm1' }]);
+    expect(two.refused.map((x) => [x.requestKey, x.reason])).toEqual([['z', 'mixed-holder']]);
   });
 
   it('a dry run writes nothing and reports what would happen', async () => {

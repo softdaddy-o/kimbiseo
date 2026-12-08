@@ -182,7 +182,7 @@ export const GrantImportReport = z.object({
   /** Request ids that already exist here: nothing changed for them (the import is safe to run again). */
   alreadyImported: z.array(z.string()),
   /** Requests that were refused as a whole, with the reason. */
-  refused: z.array(z.object({ requestKey: z.string(), reason: z.enum(['unknown-resource', 'mixed-state', 'conflicts-with-held', 'duplicate-resource', 'invalid-time']) })),
+  refused: z.array(z.object({ requestKey: z.string(), reason: z.enum(['unknown-resource', 'mixed-state', 'conflicts-with-held', 'duplicate-resource', 'invalid-time', 'inactive-resource', 'mixed-holder']) })),
   /** Waiting requests of one resource whose snapshot order differs from the queue order the rules give (priority, then request time). */
   orderDiffers: z.array(z.string()),
 });
