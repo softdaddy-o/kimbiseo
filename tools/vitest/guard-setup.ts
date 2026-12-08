@@ -1,4 +1,4 @@
-import { afterEach } from 'vitest';
+import { afterAll, afterEach } from 'vitest';
 import { installGuard, takeRefusals } from './no-process.js';
 
 installGuard();
@@ -8,4 +8,10 @@ installGuard();
 afterEach(() => {
   const refused = takeRefusals();
   if (refused.length > 0) throw new Error(`the unit level refused: ${[...new Set(refused)].join(', ')}; move the file to integration.json or use a fake`);
+});
+
+// A refusal swallowed in a hook or at module scope is not seen by `afterEach`; the end of the file reports it.
+afterAll(() => {
+  const refused = takeRefusals();
+  if (refused.length > 0) throw new Error(`the unit level refused: ${[...new Set(refused)].join(', ')} outside a test; move the file to integration.json or use a fake`);
 });
