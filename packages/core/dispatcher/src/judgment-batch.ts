@@ -17,7 +17,7 @@ export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor',
 export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
 
 /** Defaults. The documents give 10 minutes for the wait site J3 only; the user sites have no stated values, so these are the code defaults (settings `judgmentMinGapSec`, `judgmentDailyMax`). */
-export const JUDGMENT_DEFAULTS = { minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, backoffBaseSec: 60, backoffMaxSec: 1800, prepareTimeoutMs: 30_000 } as const;
+export const JUDGMENT_DEFAULTS = { minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800, prepareTimeoutMs: 30_000 } as const;
 
 export interface JudgmentBatchOptions {
   /** The loaded judgment engines. Looked up at every wake, so a plugin that is switched off stops the batch and entries stay `new`. */
@@ -37,6 +37,8 @@ export interface JudgmentBatchOptions {
   prepareTimeoutMs?: number;
   /** Judgment runs that may be started for one entry (one inbox entry or one thread comment) before it is given up. Default 3. */
   maxAttempts?: number;
+  /** Judgment runs that were started and then failed (did not end, ended with no result) that one entry may cause before it is given up; they cost tokens, so an outage of the engine alone never counts. Default 6. */
+  maxRunFailures?: number;
   /** Seconds to wait after the first attempt on an entry; doubles for each further one. Default 60. */
   backoffBaseSec?: number;
   /** The longest wait between two attempts on one entry, in seconds. Default 1800. */
@@ -89,6 +91,10 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   const runs = new Map<string, number[]>();
   /** Per wake key: the tries that ended with a content failure (a reply that could not be used). Only these count against `maxAttempts`. */
   const content = new Map<string, number[]>();
+  /** Per wake key: the tries whose run was started and then failed. They use tokens, so they have their own, larger limit. */
+  const runFails = new Map<string, number[]>();
+  /** When a judgment run (for any entry) last ended with a result: the proof that the provider works. A run that fails counts against its entry only if this is newer than the entry's previous try. */
+  let lastRunOkMs = 0;
   /** Inbox entries whose judgment was stopped (all attempts used). They stay `new` and visible; the marker keeps them out of the candidates. */
   const stopped = new Set<string>();
   let since: number | null = null;
@@ -110,9 +116,12 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         starts.push(t);
         if (key) runs.set(key, [...(runs.get(key) ?? []), t]);
       } else if (r.outcome === 'attempt' && key) content.set(key, [...(content.get(key) ?? []), t]);
+      else if (r.outcome === 'runok') lastRunOkMs = Math.max(lastRunOkMs, t);
+      else if (r.outcome === 'runfail' && key) runFails.set(key, [...(runFails.get(key) ?? []), t]);
       else if (r.outcome === 'reset' && key) {
         runs.delete(key);
         content.delete(key);
+        runFails.delete(key);
       }
     }
     const cur = await storage.transaction((tx) => tx.find('judgment_cursor', {}));
@@ -142,6 +151,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   /** What stops an entry from being asked now: it waits out a backoff, or it has used all its attempts. A failure of the engine or the run (an outage) only waits; it uses no attempt. */
   function standing(key: string, nowMs: number): 'ready' | 'backoff' | 'given-up' {
     if ((content.get(key)?.length ?? 0) >= (opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts)) return 'given-up';
+    if ((runFails.get(key)?.length ?? 0) >= (opts.maxRunFailures ?? JUDGMENT_DEFAULTS.maxRunFailures)) return 'given-up';
     const tries = runs.get(key) ?? [];
     if (tries.length === 0) return 'ready';
     const wait = Math.min((opts.backoffMaxSec ?? JUDGMENT_DEFAULTS.backoffMaxSec) * 1000, (opts.backoffBaseSec ?? JUDGMENT_DEFAULTS.backoffBaseSec) * 1000 * 2 ** (tries.length - 1));
@@ -152,7 +162,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   async function giveUpTrace(c: Candidate): Promise<void> {
     if (givenUp.has(c.key)) return;
     givenUp.add(c.key);
-    await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: 'attempts-used', inputs: { site: c.site, key: c.key, attempts: opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts }, outcome: 'given-up', correlationId: `wake:${c.key}` } as never);
+    await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: 'attempts-used', inputs: { site: c.site, key: c.key, attempts: content.get(c.key)?.length ?? 0, runFailures: runFails.get(c.key)?.length ?? 0 }, outcome: 'given-up', correlationId: `wake:${c.key}` } as never);
   }
 
   async function setStop(inboxId: string, on: boolean): Promise<void> {
@@ -167,6 +177,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     if (!on) {
       runs.delete(`inbox:${inboxId}`);
       content.delete(`inbox:${inboxId}`);
+      runFails.delete(`inbox:${inboxId}`);
     }
   }
 
@@ -286,7 +297,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   type Budget = { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null };
 
-  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null }): RunJudgmentDeps['execute'] {
+  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null; ranOk: boolean }): RunJudgmentDeps['execute'] {
     return async (spec: RunSpec) => {
       const runKey = `judgment:${batchKey}:${++counter}:${spec.runId}`;
       let budget = first.budget;
@@ -341,22 +352,25 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       }
       const result = run.result as { text?: string; summary?: string; reason?: string; detail?: string } | null;
       if (run.status !== 'ended' || !result || run.outcome !== 'result') return { ok: false, reason: `the judgment run ${run.status}${result?.reason ? `: ${result.reason}` : ''}` };
+      first.ranOk = true;
       return { ok: true, output: result.text && result.text.trim() !== '' ? result.text : (result.summary ?? '') };
     };
   }
 
   async function runOne(c: Candidate, engine: JudgmentEngine, profile: ProfileBody, budget: Budget | null): Promise<void> {
-    const first = { budget };
+    const first = { budget, ranOk: false };
     const nowIso = iso(clock.now());
     const batchKey = `${c.key}:${nowIso}`;
     await storage.transaction((tx) => tx.append('judgment_log', { at: nowIso, site: c.site, outcome: 'started', detail: c.key }));
     starts.push(clock.now().getTime());
+    const previousTry = Math.max(0, ...(runs.get(c.key) ?? []));
     runs.set(c.key, [...(runs.get(c.key) ?? []), clock.now().getTime()]);
     /** A try counts against the attempts only when the answer could not be used (a content failure). An outage of the engine or the run only makes the entry wait (backoff). */
-    const countAttempt = async (): Promise<void> => {
-      await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'attempt', detail: c.key }));
-      content.set(c.key, [...(content.get(c.key) ?? []), clock.now().getTime()]);
-      if (c.site === 'inbox' && (content.get(c.key)?.length ?? 0) >= (opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts)) {
+    const countAttempt = async (kind: 'attempt' | 'runfail' = 'attempt'): Promise<void> => {
+      await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: kind, detail: c.key }));
+      const into = kind === 'attempt' ? content : runFails;
+      into.set(c.key, [...(into.get(c.key) ?? []), clock.now().getTime()]);
+      if (c.site === 'inbox' && standing(c.key, clock.now().getTime()) === 'given-up') {
         await setStop(c.key.slice('inbox:'.length), true);
         await giveUpTrace(c);
       }
@@ -378,18 +392,25 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         { site: c.site as JudgmentSiteName, persona: resolvePersona(c.site, opts.persona), bundle: { entries: entriesOf(c), context }, resultSchema: {} },
         facts,
       );
+      if (first.ranOk) {
+        lastRunOkMs = clock.now().getTime();
+        await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'runok', detail: c.key }));
+      }
       if (!out.ok) {
         // The code default of the site: nothing changes. The entry stays `new` and `ledger.inbox_age` grows.
         await outcome('failure', 'dispatcher.judgment.failed', out.reason, { detail: out.detail, tries: out.tries }, 'unchanged');
         d.say(`judgment for ${c.key} failed (${out.reason}); the entry stays as it is`);
         if (out.reason === 'invalid-reply') await countAttempt();
+        // A run that failed counts against its entry only when the provider has worked since the previous try on it (another entry's run ended with a result). Without that proof it is an outage: the entry only waits.
+        else if (out.reason === 'run-failed' && out.detail.startsWith('the judgment run') && lastRunOkMs > previousTry) await countAttempt('runfail');
         return;
       }
       const results = await applySiteActions(ledger, { commandId: `judgment:${batchKey}`, site: c.site, runId: null, actions: out.result.actions as Array<Record<string, unknown> & { op: string }> });
-      if (c.site === 'thread') await setCursor(c.taskId, c.entry.seq);
       const rejected = results.filter((r) => !r.ok).length;
-      // A reply that changed nothing (no action, or every action refused) is a content failure too.
-      if (results.length === 0 || rejected === results.length) await countAttempt();
+      const refused = results.length > 0 && rejected === results.length;
+      // A reply of which every action was refused is a content failure: the entry (or the comment) is asked again after the wait and the cursor stays. An empty reply is a decision of J2 (nothing to do), but for J1 it leaves the entry `new`, so it counts there.
+      if (refused || (results.length === 0 && c.site === 'inbox')) await countAttempt();
+      if (c.site === 'thread' && !refused) await setCursor(c.taskId, c.entry.seq);
       await outcome('action', 'dispatcher.judgment.applied', out.result.summary.slice(0, 200), { actions: results.length, rejected, tries: out.tries }, rejected === 0 ? 'applied' : 'partial');
     } catch (e) {
       await outcome('failure', 'dispatcher.judgment.failed', 'error', { detail: (e as Error).message }, 'unchanged').catch(() => {});

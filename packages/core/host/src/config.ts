@@ -58,6 +58,8 @@ export const ConfigSchema = z
         dailyMax: z.number().int().min(1).optional(),
         /** Judgment runs that may be started for one entry before it is given up. Default 3. */
         maxAttempts: z.number().int().min(1).optional(),
+        /** Judgment runs that started and then failed that one entry may cause before it is given up. Default 6. */
+        maxRunFailures: z.number().int().min(1).optional(),
         /** Seconds to wait after the first attempt on an entry (doubles each time). Default 60. */
         backoffBaseSec: z.number().min(0).optional(),
         /** The longest wait between two attempts on one entry, in seconds. Default 1800. */

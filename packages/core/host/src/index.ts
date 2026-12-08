@@ -196,6 +196,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         ...(config.judgment?.minGapSec !== undefined ? { minGapSec: config.judgment.minGapSec } : {}),
         ...(config.judgment?.dailyMax !== undefined ? { dailyMax: config.judgment.dailyMax } : {}),
         ...(config.judgment?.maxAttempts !== undefined ? { maxAttempts: config.judgment.maxAttempts } : {}),
+        ...(config.judgment?.maxRunFailures !== undefined ? { maxRunFailures: config.judgment.maxRunFailures } : {}),
         ...(config.judgment?.backoffBaseSec !== undefined ? { backoffBaseSec: config.judgment.backoffBaseSec } : {}),
         ...(config.judgment?.backoffMaxSec !== undefined ? { backoffMaxSec: config.judgment.backoffMaxSec } : {}),
         ...(config.judgment?.recentCount !== undefined ? { persona: { recentCount: config.judgment.recentCount } } : {}),

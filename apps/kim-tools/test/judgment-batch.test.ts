@@ -27,7 +27,7 @@ function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
   return { engine, calls };
 }
 
-async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; acceptNew?: boolean } = {}) {
+async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
@@ -50,7 +50,7 @@ async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; da
       clock,
       logger: nullLogger,
       acceptNew: () => o.acceptNew ?? false,
-      judgment: { engines: () => lookup, sandboxDir: 'sandbox', threadScanMs: 0, pollMs: 1, minGapSec: o.minGapSec ?? 0, dailyMax: o.dailyMax ?? 200, ...(o.maxAttempts ? { maxAttempts: o.maxAttempts } : {}) },
+      judgment: { engines: () => lookup, sandboxDir: 'sandbox', threadScanMs: 0, pollMs: 1, minGapSec: o.minGapSec ?? 0, dailyMax: o.dailyMax ?? 200, ...(o.maxAttempts ? { maxAttempts: o.maxAttempts } : {}), ...(o.maxRunFailures ? { maxRunFailures: o.maxRunFailures } : {}) },
     });
   const d = await make();
   const advance = (ms: number) => clock.advance(ms);
@@ -333,6 +333,208 @@ describe('judgment batch: an entry that cannot be handled', () => {
     await w.round();
     expect(calls.map((c) => c.site)).toEqual(['inbox', 'thread']);
     void site;
+  });
+});
+
+describe('judgment batch: refused actions, failing runs, restarts, providers', () => {
+  const task = async (w: Awaited<ReturnType<typeof world>>) => ((await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body: { prompt: 'job', ...body }, lane: 'normal', actor: 'user', state: 'ready', tier: 'small' } as never)) as unknown as { id: string }).id;
+
+  it('J2: a reply of which every action is refused by the ledger keeps the comment: it is asked again after the wait, 3 times in all, then it is passed over', async () => {
+    let askId = 'x';
+    const { engine, calls } = engineOf((i) => ({ actions: [{ op: 'answer', taskId: i.bundle.entries[0]!.taskId!, rev: 999, askId, answer: { choice: 'a' }, via: i.bundle.entries[0]!.id }] }));
+    const w = await world({ engine });
+    const taskId = await task(w);
+    await w.round(); // starts the batch
+    w.advance(1000);
+    const t0 = await w.c.get({ id: taskId });
+    await w.c.transition({ commandId: 's1', taskId, event: 'run-start', rev: t0!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+    const t1 = await w.c.get({ id: taskId });
+    await w.c.transition({ commandId: 's2', taskId, event: 'run-end:ask', rev: t1!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which', question: 'Which way?', options: ['a', 'b'] } } });
+    askId = (await w.c.asks({ taskId, status: 'open' }))[0]!.id;
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId, by: 'user', kind: 'comment', text: 'yes' } as never);
+    for (let n = 0; n < 8; n++) {
+      await w.round();
+      w.advance(31 * 60 * 1000);
+    }
+    expect(calls).toHaveLength(3);
+    expect((await w.c.asks({ taskId }))[0]).toMatchObject({ status: 'open' });
+    expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(1);
+  });
+
+  it('J2: an empty reply is a decision (nothing to do): the comment is handled once', async () => {
+    const { engine, calls } = engineOf([{ actions: [] }]);
+    const w = await world({ engine });
+    const taskId = await task(w);
+    await w.round();
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId, by: 'user', kind: 'comment', text: 'fyi' } as never);
+    for (let n = 0; n < 3; n++) {
+      await w.round();
+      w.advance(31 * 60 * 1000);
+    }
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a restart after 1 or 2 attempts goes on counting: 3 in all, then the entry is stopped', async () => {
+    const { engine, calls } = engineOf([{ actions: [] }]);
+    const w = await world({ engine });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'poison' });
+    await w.round();
+    w.advance(31 * 60 * 1000);
+    const d2 = await w.make(); // 1 attempt used
+    await w.round(d2);
+    w.advance(31 * 60 * 1000);
+    const d3 = await w.make(); // 2 attempts used
+    await w.round(d3);
+    w.advance(31 * 60 * 1000);
+    const d4 = await w.make(); // 3 used: stopped
+    for (let n = 0; n < 3; n++) {
+      await w.round(d4);
+      w.advance(31 * 60 * 1000);
+    }
+    expect(calls).toHaveLength(3);
+    expect((await w.c.inbox({ status: 'new' })).length).toBe(1);
+  });
+
+  const caps2 = { structuredOutput: 'validated', enforces: { hooks: true, denyCommands: true, allowTools: true, allowModels: true }, context: [] };
+  const runWorld = async (tokens: Record<string, unknown>, extra: { maxRunFailures?: number; providers?: unknown[] } = {}) => {
+    const reserved: Array<{ reservationId: string | null; provider: string }> = [];
+    const view = () => ({ id: 'run-j', taskId: null, kind: 'judgment', status: 'lost', outcome: null, provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, result: null }) as unknown as RunView;
+    const sessions = {
+      reserveRun: async (r: { reservationId: string | null; provider: string }) => (reserved.push(r), { run: view(), created: true }),
+      start: async () => ({ ok: true, reason: null, run: view() }),
+      refresh: async () => ({ run: view() }),
+    };
+    const caps = { structuredOutput: 'validated', enforces: { hooks: true, denyCommands: true, allowTools: true, allowModels: true }, context: [] };
+    const { engine } = engineOf([{ run: 'judge' }]);
+    const w = await world({ engine, sessions, tokens, providers: extra.providers ?? [{ id: 'fake', capabilities: caps }], ...(extra.maxRunFailures ? { maxRunFailures: extra.maxRunFailures } : {}) });
+    return { w, reserved };
+  };
+  const allowAll = { reserve: async (r: { provider: string }) => ({ allow: true, account: 'acc', reservationId: 'res-' + r.provider, reasonCode: 'ok', retryAt: null }), record: async () => ({ ok: true, recorded: true }), release: async () => ({ ok: true }) };
+
+  /** Sessions where the run for the prompt `poison` ends with an error and every other run ends with a result (a drop of the entry named in the prompt). `outage` makes every run fail. */
+  const mixedSessions = (state: { outage: boolean }, reserved: string[]) => {
+    let prompt = '';
+    const view = () =>
+      (state.outage || prompt.startsWith('poison')
+        ? { id: 'run-j', taskId: null, kind: 'judgment', status: 'ended', outcome: 'error', provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, result: { reason: 'provider usage limit reached' } }
+        : { id: 'run-j', taskId: null, kind: 'judgment', status: 'ended', outcome: 'result', provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, result: { text: JSON.stringify({ summary: 'ok', actions: [{ op: 'drop', inboxId: prompt.split(':')[1], reason: 'ok' }] }) } }) as unknown as RunView;
+    return {
+      reserveRun: async (r: { spec: { prompt: string } }) => ((prompt = r.spec.prompt), reserved.push(prompt), { run: view(), created: true }),
+      start: async () => ({ ok: true, reason: null, run: view() }),
+      refresh: async () => ({ run: view() }),
+    };
+  };
+  const mixedEngine = (): JudgmentEngine => ({
+    capabilities: { llm: true },
+    async prepare(input): Promise<JudgmentPrepared> {
+      return { kind: 'run', runSpec: { prompt: `${input.bundle.entries[0]!.text}:${input.bundle.entries[0]!.id}` } };
+    },
+  });
+
+  it('a run that fails for one entry while the provider works for the others is not repeated for ever: after maxRunFailures such runs it is stopped and stays new', async () => {
+    const reserved: string[] = [];
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions({ outage: false }, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], maxRunFailures: 4 });
+    await w.c.addInbox({ commandId: 'p', by: 'user', text: 'poison' });
+    for (let n = 0; n < 120; n++) {
+      await w.c.addInbox({ commandId: 'g' + n, by: 'u' + n, text: 'good' }); // the provider works for others, round after round
+      await w.round();
+      w.advance(60 * 1000);
+    }
+    // the first try and a try with no success in between are not counted, so a few more than the limit; and it does stop
+    const poisonRuns = reserved.filter((x) => x.startsWith('poison')).length;
+    expect(poisonRuns).toBeGreaterThanOrEqual(4);
+    expect(poisonRuns).toBeLessThanOrEqual(7);
+    expect((await w.c.inbox({ status: 'new' })).map((r) => r.id)).toContain('id-0001');
+    expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(1);
+  });
+
+  it('RV1 inbox: an outage of 2 hours in which started runs fail uses no attempt; after it ends the entry is judged', async () => {
+    const reserved: string[] = [];
+    const state = { outage: true };
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions(state, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }] });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'do X' });
+    for (let n = 0; n < 24; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    expect(reserved.length).toBeGreaterThan(6); // more runs than the limit: none of them counted
+    state.outage = false;
+    for (let n = 0; n < 12; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    expect((await w.c.inbox({ status: 'dropped' })).length).toBe(1);
+    expect((await w.c.inbox({ status: 'new' })).length).toBe(0);
+  });
+
+  it('RV2 thread: an outage of 2 hours does not make the comment pass; after it ends it is judged', async () => {
+    const reserved: string[] = [];
+    const state = { outage: true };
+    let prompt = '';
+    const sessions = mixedSessions(state, reserved);
+    const okView = { id: 'run-j', taskId: null, kind: 'judgment', status: 'ended', outcome: 'result', provider: 'fake', model: 'm', account: 'acc', reservationId: 'res', usage: null, result: { text: JSON.stringify({ summary: 'ok', actions: [] }) } } as unknown as RunView;
+    const sess2 = { ...sessions, reserveRun: async (r: { spec: { prompt: string } }) => ((prompt = r.spec.prompt), reserved.push(prompt), { run: state.outage ? ((await sessions.refresh()) as { run: RunView }).run : okView, created: true }), start: async () => ({ ok: true, reason: null, run: state.outage ? ((await sessions.refresh()) as { run: RunView }).run : okView }), refresh: async () => ({ run: state.outage ? ((await sessions.refresh()) as { run: RunView }).run : okView }) };
+    void prompt;
+    const engine = mixedEngine();
+    const calls: unknown[] = [];
+    const w = await world({ engine, sessions: sess2, tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }] });
+    const taskId = await task(w);
+    await w.round();
+    w.advance(1000);
+    await w.c.addThread({ commandId: 't', taskId, by: 'user', kind: 'comment', text: 'hold this please' } as never);
+    for (let n = 0; n < 24; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    const during = reserved.length;
+    expect(during).toBeGreaterThan(6);
+    state.outage = false;
+    for (let n = 0; n < 12; n++) {
+      await w.round();
+      w.advance(5 * 60 * 1000);
+    }
+    expect(reserved.length - during).toBe(1); // judged once, as soon as the provider was back
+    expect((await w.events()).filter((e) => e.reason === 'attempts-used')).toHaveLength(0);
+    void calls;
+  });
+
+  it('RV3 a restart in the middle goes on counting the failed runs of the entry, then the entry is stopped', async () => {
+    const reserved: string[] = [];
+    const w = await world({ engine: mixedEngine(), sessions: mixedSessions({ outage: false }, reserved), tokens: allowAll, providers: [{ id: 'fake', capabilities: caps2 }], maxRunFailures: 3 });
+    await w.c.addInbox({ commandId: 'p', by: 'user', text: 'poison' });
+    let dd = w.d;
+    for (let n = 0; n < 120; n++) {
+      await w.c.addInbox({ commandId: 'g' + n, by: 'u' + n, text: 'good' });
+      await w.round(dd);
+      w.advance(60 * 1000);
+      if (n === 4) dd = await w.make(); // after the 3rd counted failure (the 1st try is the first run of the entry)
+    }
+    const poisonRuns = reserved.filter((x) => x.startsWith('poison')).length;
+    expect(poisonRuns).toBeGreaterThanOrEqual(4);
+    expect(poisonRuns).toBeLessThanOrEqual(5); // without the counts read back after the restart it would be 6 or more
+    expect((await w.c.inbox({ status: 'new' })).map((r) => r.id)).toContain('id-0001');
+  });
+
+  const two = [{ id: 'fake', capabilities: caps2 }, { id: 'fake2', capabilities: caps2 }];
+  it('the first provider refuses and the second has room: the run goes to the second', async () => {
+    const tokens = { ...allowAll, reserve: async (r: { provider: string }) => (r.provider === 'fake' ? { allow: false, account: null, reservationId: null, reasonCode: 'window-full', retryAt: null } : { allow: true, account: 'acc', reservationId: 'res-fake2', reasonCode: 'ok', retryAt: null }) };
+    const { w, reserved } = await runWorld(tokens, { providers: two });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'x' });
+    await w.round();
+    expect(reserved.map((r) => r.reservationId)).toEqual(['res-fake2']);
+  });
+
+  it('both providers refuse: no run starts, the entry waits and no attempt is used', async () => {
+    const asked: string[] = [];
+    const tokens = { ...allowAll, reserve: async (r: { provider: string }) => (asked.push(r.provider), { allow: false, account: null, reservationId: null, reasonCode: 'window-full', retryAt: null }) };
+    const { w, reserved } = await runWorld(tokens, { providers: two });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'x' });
+    await w.round();
+    expect(asked.sort()).toEqual(['fake', 'fake2']);
+    expect(reserved).toHaveLength(0);
+    expect((await w.events()).some((e) => e.name === 'dispatcher.judgment.deferred' && e.reason === 'budget-window-full')).toBe(true);
   });
 });
 
