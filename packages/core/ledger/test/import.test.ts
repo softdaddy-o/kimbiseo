@@ -159,3 +159,107 @@ describe('ledger.importTask', () => {
     expect((await h.c.find({})).length).toBe(2);
   });
 });
+
+describe('ledger.importTask: portable V2 profile (MG2c)', () => {
+  const KINDS = ['comment', 'note', 'system', 'decision', 'question', 'answer', 'result'] as const;
+  const kinded = () => KINDS.map((kind, i) => ({ at: new Date(Date.UTC(2029, 5, 1, 9, i)).toISOString(), by: 'worker', kind, text: `${kind} entry` }));
+  const v2 = (h: H, over: Record<string, unknown> = {}) => base(h, { portableVersion: 2, importOutcome: 'succeeded', thread: kinded(), ...over });
+  const profileOf = async (h: H, sourceId = 'L-100') => ((await ns(h, 'imports')).find((r) => r.id === JSON.stringify(['legacy', sourceId])) as { profile?: string } | undefined)?.profile;
+
+  it('a done V2 task is history: only the selected entries are stored, in order, with the outcome', async () => {
+    const h = await boot();
+    const r = await h.c.importTask(v2(h));
+    expect(r).toMatchObject({ ok: true, profile: 'history', threadAdded: 4, artifactsAdded: 2 });
+    const id = (r as { id: string }).id;
+    expect((await h.c.thread({ taskId: id })).map((e) => e.kind)).toEqual(['decision', 'question', 'answer', 'result']);
+    expect(await get(h, id)).toMatchObject({ state: 'done', importOutcome: 'succeeded' });
+    expect(await profileOf(h)).toBe('history');
+  });
+
+  it.each(['succeeded', 'failed', 'cancelled', 'abandoned', null] as const)('stores import outcome %s', async (o) => {
+    const h = await boot();
+    const r = (await h.c.importTask(v2(h, { importOutcome: o }))) as { id: string };
+    expect((await get(h, r.id)).importOutcome).toBe(o);
+  });
+
+  it('an imported question entry creates no asks row', async () => {
+    const h = await boot();
+    await h.c.importTask(v2(h));
+    expect(await ns(h, 'asks')).toHaveLength(0);
+  });
+
+  it('a done V1 task stays full and keeps every entry; its outcome is null', async () => {
+    const h = await boot();
+    const r = await h.c.importTask(base(h));
+    expect(r).toMatchObject({ ok: true, profile: 'full', threadAdded: 12 });
+    expect(await get(h, (r as { id: string }).id)).toMatchObject({ importOutcome: null });
+    expect(await profileOf(h)).toBe('full');
+  });
+
+  it('an open V2 task is full and keeps all seven kinds', async () => {
+    const h = await boot();
+    const r = await h.c.importTask(v2(h, { state: 'ready', importOutcome: null }));
+    expect(r).toMatchObject({ profile: 'full', threadAdded: 7 });
+    expect((await get(h, (r as { id: string }).id)).importOutcome).toBeNull();
+  });
+
+  it('a second import never changes the recorded profile, even when the source state changes', async () => {
+    const h = await boot();
+    const open = (await h.c.importTask(v2(h, { state: 'ready', importOutcome: null, updatedAt: '2029-06-01T00:00:00.000Z' }))) as { id: string };
+    const again = await h.c.importTask(v2(h, { state: 'done', updatedAt: '2029-06-05T00:00:00.000Z' }));
+    expect(again).toMatchObject({ ok: true, profile: 'full', stateApplied: true, threadAdded: 0 });
+    expect(await profileOf(h)).toBe('full');
+    expect(await get(h, open.id)).toMatchObject({ state: 'done', importOutcome: 'succeeded' });
+
+    const hist = await boot();
+    await hist.c.importTask(v2(hist));
+    const before = await counts(hist);
+    expect(await hist.c.importTask(v2(hist))).toMatchObject({ profile: 'history', threadAdded: 0, artifactsAdded: 0 });
+    expect(await hist.c.importTask(v2(hist, { portableVersion: 1 }))).toMatchObject({ profile: 'history', threadAdded: 0 });
+    expect(await counts(hist)).toEqual(before);
+    expect(await profileOf(hist)).toBe('history');
+  });
+});
+
+describe('ledger.importTask: MG2c review fixes', () => {
+  const entry = (kind: string, at = '2029-06-01T09:00:00.000Z') => ({ at, by: 'worker', kind: kind as 'comment', text: 'same text' });
+
+  it('a V1 import re-imported from a V2 file that refines comment into decision adds no duplicate', async () => {
+    const h = await boot();
+    const first = (await h.c.importTask(base(h, { state: 'ready', thread: [entry('comment'), entry('note', '2029-06-01T09:01:00.000Z')] }))) as { id: string };
+    const again = await h.c.importTask(base(h, { state: 'ready', portableVersion: 2, thread: [entry('decision'), entry('note', '2029-06-01T09:01:00.000Z')] }));
+    expect(again).toMatchObject({ ok: true, created: false, profile: 'full', threadAdded: 0 });
+    expect(await h.c.thread({ taskId: first.id })).toHaveLength(2);
+  });
+
+  it('history stores the result and report files only, not evidence', async () => {
+    const h = await boot();
+    const arts = [
+      { kind: 'result' as const, path: 'r/result.md', hash: 'a', at: '2029-06-02T09:50:00.000Z' },
+      { kind: 'report' as const, path: 'r/report.md', hash: 'b', at: '2029-06-02T09:51:00.000Z' },
+      { kind: 'evidence' as const, path: 'r/log.txt', hash: 'c', at: '2029-06-02T09:52:00.000Z' },
+    ];
+    const r = await h.c.importTask(base(h, { portableVersion: 2, thread: [entry('result')], artifacts: arts }));
+    expect(r).toMatchObject({ profile: 'history', artifactsAdded: 2 });
+    expect((await h.c.artifactsList({ taskId: (r as { id: string }).id })).map((a) => a.kind).sort()).toEqual(['report', 'result']);
+    const full = await h.c.importTask(base(h, { sourceId: 'L-9', portableVersion: 1, artifacts: arts }));
+    expect(full).toMatchObject({ profile: 'full', artifactsAdded: 3 });
+  });
+
+  it('refuses an import outcome on a task that is not done, and writes nothing', async () => {
+    const h = await boot();
+    for (const state of ['backlog', 'ready', 'held'] as const) {
+      expect(await h.c.importTask(base(h, { state, portableVersion: 2, importOutcome: 'failed', heldAt: '2029-06-02T10:00:00.000Z' }))).toMatchObject({ ok: false, reason: 'import-outcome-needs-done' });
+    }
+    expect((await ns(h, 'tasks')).length).toBe(0);
+  });
+
+  it('keeps the import outcome when a done task is reopened (a fact of how the source ended it)', async () => {
+    const h = await boot();
+    const r = (await h.c.importTask(base(h, { portableVersion: 2, importOutcome: 'cancelled' }))) as { id: string };
+    const t = await get(h, r.id);
+    await h.c.transition({ commandId: h.cid(), taskId: r.id, event: 'reopen', rev: t.rev, actor: 'user', evidence: { text: 'again' } });
+    expect(await get(h, r.id)).toMatchObject({ state: 'ready', importOutcome: 'cancelled' });
+  });
+
+});

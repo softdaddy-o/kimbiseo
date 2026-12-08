@@ -32,6 +32,7 @@
     "packages/core/host/test/server-file.test.ts",
     "packages/core/host/test/service.test.ts",
     "packages/core/host/test/starting-marker.test.ts",
+    "packages/core/ledger/test/old-database.test.ts",
     "packages/core/packs/test/packs.test.ts",
     "packages/core/packs/test/source-security.test.ts",
     "packages/core/registry/test/registry-shipped.test.ts",
