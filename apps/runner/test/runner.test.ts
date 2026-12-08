@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nullLogger, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { Handlers, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
-import { client, loadFakeProvider, createInprocTransport, createTestStorage, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 import { createRunner } from '@kimbiseo/runner';
 import type { Runner } from '@kimbiseo/runner';
@@ -17,7 +17,8 @@ const runners: Runner[] = [];
 afterEach(async () => {
   for (const r of runners.splice(0)) await r.stop();
   for (const s of storages.splice(0)) await s.close();
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 40, retryDelay: 500 });
+  // A run that was stopped may still hold its folder for a moment (Windows); wait for it instead of a fixed short retry.
+  for (const d of dirs.splice(0)) await removeDirPatiently(d);
 });
 
 let n = 0;
