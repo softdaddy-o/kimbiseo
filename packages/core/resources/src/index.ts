@@ -939,7 +939,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         const held: HeldLease[] = (await tx.find('leases', { where: { state: 'granted' } })).map((l) => ({ path: l.resourceId as string, mode: storedMode(l.mode as string) }));
         const groups = new Map<string, GrantSnapshotEntry[]>();
         for (const e of entries) groups.set(e.requestKey, [...(groups.get(e.requestKey) ?? []), e]);
-        const report = { dryRun, imported: { held: 0, waiting: 0 }, alreadyImported: [] as string[], refused: [] as Array<{ requestKey: string; reason: 'unknown-resource' | 'mixed-state' | 'conflicts-with-held' | 'duplicate-resource' | 'invalid-time' }>, orderDiffers: [] as string[] };
+        const report = { dryRun, imported: { held: 0, waiting: 0 }, alreadyImported: [] as string[], refused: [] as Array<{ requestKey: string; reason: 'unknown-resource' | 'mixed-state' | 'conflicts-with-held' | 'duplicate-resource' | 'invalid-time' | 'inactive-resource' | 'mixed-holder' }>, orderDiffers: [] as string[] };
         // The last request time per resource and priority: a later waiting request is never earlier than an earlier one, so the queue keeps the snapshot order.
         const lastAt = new Map<string, number>();
         const waitingOrder = new Map<string, Array<{ key: string; priority: number; at: string }>>();
@@ -949,10 +949,16 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
             continue;
           }
           const refuse = (reason: (typeof report.refused)[number]['reason']) => void report.refused.push({ requestKey, reason });
-          if (group.some((e) => !defs.get(e.resource) || defs.get(e.resource)!.active !== true)) { refuse('unknown-resource'); continue; }
+          if (group.some((e) => !defs.get(e.resource))) { refuse('unknown-resource'); continue; }
+          if (group.some((e) => defs.get(e.resource)!.active !== true)) { refuse('inactive-resource'); continue; }
+          if (new Set(group.map((e) => `${e.holder}
+${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           if (new Set(group.map((e) => e.resource)).size !== group.length) { refuse('duplicate-resource'); continue; }
           if (new Set(group.map((e) => e.grantedAt === null)).size > 1) { refuse('mixed-state'); continue; }
-          if (group.some((e) => Number.isNaN(Date.parse(e.requestedAt)) || (e.grantedAt !== null && Number.isNaN(Date.parse(e.grantedAt))))) { refuse('invalid-time'); continue; }
+          // Every time field must be a real ISO UTC time (the storage refuses anything else, which would fail the whole import), a grant is not earlier than its request, and no time is in the future.
+          const iso_ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+          const bad = (t: string | null): boolean => t !== null && (!iso_.test(t) || Number.isNaN(Date.parse(t)) || Date.parse(t) > now.getTime());
+          if (group.some((e) => bad(e.requestedAt) || bad(e.grantedAt) || bad(e.startedAt) || bad(e.heartbeatAt) || (e.grantedAt !== null && Date.parse(e.grantedAt) < Date.parse(e.requestedAt)))) { refuse('invalid-time'); continue; }
           const isHeld = group[0]!.grantedAt !== null;
           if (isHeld) {
             const added: HeldLease[] = [];
