@@ -1,7 +1,7 @@
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { AskView, InboxView, RecentExchange } from '@kimbiseo/contracts';
-import { answerFor, bareChatArgv, chatLoop } from '../src/chat.js';
+import { MAX_ENTRY_CHARS, answerFor, bareChatArgv, chatLoop } from '../src/chat.js';
 import type { Backend } from '../src/backend.js';
 
 // The conversation loop and the argument rules against a stand-in ledger: no process, no socket, no database.
@@ -227,6 +227,17 @@ describe('kim chat conversation loop', () => {
     expect(c.lines.filter((l) => /stays new/.test(l))).toHaveLength(1);
     expect(c.lines.some((l) => /an old reply/.test(l))).toBe(false);
     expect(state.written).toHaveLength(2);
+  });
+
+  it('a line longer than the limit is refused and writes nothing', async () => {
+    const { state, backend } = stub();
+    const c = run(backend);
+    c.type('x'.repeat(MAX_ENTRY_CHARS + 1));
+    c.type('short');
+    c.end();
+    await c.done;
+    expect(c.lines.some((l) => /^refused: the text is \d+ characters/.test(l))).toBe(true);
+    expect(state.written.map((w) => w.text)).toEqual(['short']);
   });
 
   it('ends on /quit, on end of input, and ignores empty lines and unknown slash commands', async () => {

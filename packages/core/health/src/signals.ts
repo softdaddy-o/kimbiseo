@@ -14,6 +14,8 @@ export interface HealthInputs {
   rounds?: Array<{ atMs: number; ms: number }> | null;
   /** The ready tasks with the time they became ready. */
   readyTasks?: Array<{ taskId: string; since: string }> | null;
+  /** The inbox entries nobody has processed yet (`new`), with the time each was written. */
+  inbox?: Array<{ entryId: string; since: string }> | null;
   /** Open waits (unresolved), with their `escalateAfter` time. */
   openWaits?: Array<{ waitId: string; taskId: string; escalateAfter: string }> | null;
   /** Runs that finished in the last 24 hours. */
@@ -128,6 +130,22 @@ export const SIGNALS: SignalDef[] = [
       if (i.readyTasks.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.readyTasks].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
       return { value: ageSec(i.now, (sorted[0] as { since: string }).since) / 60, reasons: top(sorted).map((t) => ({ taskId: t.taskId })) };
+    },
+  },
+  {
+    id: 'ledger.inbox_age',
+    module: 'ledger',
+    unit: 'min',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    defaults: { yellow: 15, red: 60 },
+    stage: 'M6',
+    measure: (i) => {
+      if (!i.inbox) return NOT_MEASURED('the inbox was not read');
+      if (i.inbox.length === 0) return { value: 0, reasons: [] };
+      const sorted = [...i.inbox].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
+      return { value: ageSec(i.now, (sorted[0] as { since: string }).since) / 60, reasons: top(sorted).map((e) => ({ note: `inbox entry ${e.entryId}` })) };
     },
   },
   {

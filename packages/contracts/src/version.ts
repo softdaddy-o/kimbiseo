@@ -34,7 +34,7 @@ export const SCHEMA_VERSIONS: Record<string, number> = {
   trace: 1,
   tracker: 1,
   resources: 2,
-  dispatcher: 2,
+  dispatcher: 3,
 };
 
 export type VersionStatus = 'current' | 'older' | 'newer' | 'missing' | 'invalid';

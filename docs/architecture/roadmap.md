@@ -46,7 +46,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b, W0c. Remaining: W0d, W0e | nothing |
 | W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b, MG2c, MG3. Remaining: MG4 | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
-| W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH3a. Remaining: CH2b-2, CH3 | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
+| W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH3a. Remaining: CH2b-2, CH2b-3, CH3 | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | SP1, SP1b, SP1c, SP1d: all remaining | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
 | W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (the public side). Remaining: RG1c, RG1f | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
@@ -86,10 +86,10 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 ### W3. Chat
 
 - Goal: the user can say what they want and get a task or an answer, from the command line and from a phone browser.
-- Deliverable: the judgment slot, persona and sites J1 and J2, the recent conversation window, complete `create` and `clarify` in the ledger (all done); the `kim chat` command (CH2a); the judgment batch with wake, minimum interval, daily cap and expiry (CH2b-2); the `http` transport (CH3a); the minimal web page (CH3).
+- Deliverable: the judgment slot, persona and sites J1 and J2, the recent conversation window, complete `create` and `clarify` in the ledger (all done); the `kim chat` command (CH2a); the judgment batch with wake, minimum interval, daily cap, attempt limit and backoff (CH2b-2); the code expiry of `clarifying` entries (core 4.3, `clarifyExpireHours`) is the unit CH2b-3; the `http` transport (CH3a); the minimal web page (CH3).
 - Success definition: a sentence typed through `kim chat` and the same sentence typed on the web page make the same entry; "do X" creates one complete task with no question and an ambiguous sentence is asked once; the page loads on a phone through the private-network address.
-- Units: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH3a done; CH2b-2, CH3 remaining.
-- Depends on: CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a and CH3a (both done).
+- Units: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH3a done; CH2b-2, CH2b-3, CH3 remaining.
+- Depends on: CH2b-2 needs CH1a to CH2b-1; CH2b-3 needs CH2b-2; CH3 needs CH2a and CH3a (both done).
 
 ### W4. Specification
 
@@ -233,6 +233,12 @@ CH2b-2. Judgment batch for J1 and J2
 - Deliverables: in the dispatcher, the judgment batch for the sites J1 and J2 only: wake on a `new` inbox entry or a user thread entry, minimum interval and daily cap, call of the `judgment` slot, application of the returned actions through `ledger.applyJudgment`, and the health signal `ledger.inbox_age`.
 - Success definition: with a scripted plugin, "do X" typed as `kim chat "do X"` creates one complete task and "yes, go ahead" on a task with an open question answers it (V14); the cap stops a flood and leaves the entries `new`; a plugin failure leaves the entries unchanged and `ledger.inbox_age` turns yellow, then red.
 - After CH2b-1. It builds on the `create` validation that is merged when it starts. In the work-milestone order it is merged before SP1 (W3 before W4), so SP1 re-runs this unit's tests with the tier rules, and SP1b needs both.
+
+CH2b-3. Expiry of `clarifying` entries
+- Goal: an inbox entry that was asked a question and got no answer does not wait for ever.
+- Deliverables: in the dispatcher, the code expiry of a `clarifying` inbox entry after `clarifyExpireHours` (default 72, core 4.3): the entry is closed by code through `ledger.applyJudgment` with the reason `clarify-expired` and a one-line note to the user; the first expiry of each entry is traced.
+- Success definition: with a fake clock, a `clarifying` entry younger than the limit is kept, one older than the limit is closed once with the reason and the note, and a new entry from the same author after the question is not closed; the expiry survives a restart.
+- After CH2b-2 (it uses the same batch and storage). Not on the cutover path by itself; it is listed in W3 so that the follow-up is not lost.
 
 CH3a. The `http` transport
 - Goal: the server can serve module contracts over HTTP, which no plugin does yet (only `inproc`, `socket` and `stdio` exist).

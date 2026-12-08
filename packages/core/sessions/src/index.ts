@@ -716,7 +716,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
             taskId: req.taskId,
             taskRev: req.taskRev,
             runKey: req.runKey,
-            kind: 'work',
+            kind: req.kind ?? 'work',
             status: 'reserved',
             provider: req.provider,
             model: req.model,

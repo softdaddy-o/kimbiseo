@@ -77,7 +77,11 @@ async function judgmentInstalled(): Promise<boolean> {
 type Sent = { ok: true; entry: 'inbox'; id: string } | { ok: true; entry: 'thread'; taskId: string; seq: number } | { ok: false; reason: string };
 
 /** Writes one entry: an inbox row, or a thread entry by the user when a task is given. The command id makes a repeat write nothing. */
+/** The longest sentence that is sent as one entry. It goes into a judgment prompt, so it is bounded here, at the entrance. */
+export const MAX_ENTRY_CHARS = 4000;
+
 async function sendEntry(b: Backend, commandId: string, text: string, taskId: string | null): Promise<Sent> {
+  if (text.length > MAX_ENTRY_CHARS) return { ok: false, reason: `the text is ${text.length} characters; at most ${MAX_ENTRY_CHARS} are sent as one entry. Shorten it or split it.` };
   const reused = { ok: false as const, reason: `command id ${commandId} was already used for another kind of entry; nothing was written` };
   try {
     if (taskId) {

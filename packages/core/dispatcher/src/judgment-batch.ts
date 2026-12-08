@@ -1,0 +1,462 @@
+import type { Clock, CollectionSchema, ContractClient, InboxView, JudgmentEngine, JudgmentEntry, JudgmentLookup, JudgmentSiteName, ProfileBody, ProviderCatalogEntry, RunSpec, RunView, Storage, ThreadView, TraceInput } from '@kimbiseo/contracts';
+import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
+import { iso, sleep } from '@kimbiseo/contracts';
+import { applySiteActions, recentCountOf, recentFor, runJudgment } from './judgment.js';
+import type { JudgmentProfile, RunJudgmentDeps, SiteFacts } from './judgment.js';
+import { resolvePersona } from './persona.js';
+import type { PersonaSettings } from './persona.js';
+
+// ---- The judgment batch (roadmap CH2b-2): wake, minimum interval, daily cap, one judgment run, actions applied by code -------------
+
+/** One row per judgment run that was started: when, at which site and how it ended. The minimum interval and the daily cap are read from it, so a restart forgets nothing. */
+export const judgmentLogSchema: CollectionSchema = { name: 'judgment_log', kind: 'log', fields: { at: { type: 'timestamp' }, site: { type: 'string' }, outcome: { type: 'string' }, detail: { type: 'string', nullable: true } } };
+
+/** The newest thread entry of each task that J2 has handled (`id` is the task id); the row `*since` holds the time the batch first ran, so history from before it is never interpreted. */
+export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor', fields: { seq: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
+
+export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
+
+/** Defaults. The documents give 10 minutes for the wait site J3 only; the user sites have no stated values, so these are the code defaults (settings `judgmentMinGapSec`, `judgmentDailyMax`). */
+export const JUDGMENT_DEFAULTS = { minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, backoffBaseSec: 60, backoffMaxSec: 1800, prepareTimeoutMs: 30_000 } as const;
+
+export interface JudgmentBatchOptions {
+  /** The loaded judgment engines. Looked up at every wake, so a plugin that is switched off stops the batch and entries stay `new`. */
+  engines: () => JudgmentLookup;
+  /** Which engine to ask. Default: the first one the lookup lists. */
+  engineId?: string;
+  /** A read-only folder handed to the run as its working folder. */
+  sandboxDir: string;
+  persona?: PersonaSettings;
+  /** Seconds between the start of one judgment run and the next. Default 10. */
+  minGapSec?: number;
+  /** Judgment runs in 24 hours. Default 200. When it is reached the entries stay `new` until the oldest run is a day old. */
+  dailyMax?: number;
+  /** How often J2 looks at the task threads. Default 5 seconds. */
+  threadScanMs?: number;
+  pollMs?: number;
+  prepareTimeoutMs?: number;
+  /** Judgment runs that may be started for one entry (one inbox entry or one thread comment) before it is given up. Default 3. */
+  maxAttempts?: number;
+  /** Seconds to wait after the first attempt on an entry; doubles for each further one. Default 60. */
+  backoffBaseSec?: number;
+  /** The longest wait between two attempts on one entry, in seconds. Default 1800. */
+  backoffMaxSec?: number;
+}
+
+interface Deps {
+  ledger: ContractClient<typeof ledgerContract>;
+  sessions: ContractClient<typeof sessionsContract>;
+  tokens: ContractClient<typeof tokensContract>;
+  storage: Storage;
+  clock: Clock;
+  opts: JudgmentBatchOptions;
+  profile: ProfileBody | undefined;
+  providers: () => ProviderCatalogEntry[];
+  pickProvider: (profile: ProfileBody) => { fit: ProviderCatalogEntry[] };
+  trace: (t: Omit<TraceInput, 'component' | 'actor'>) => Promise<unknown>;
+  say: (line: string) => void;
+}
+
+/** Id prefix of the row in `judgment_cursor` that marks an inbox entry whose judgment was stopped (seq 1 = stopped, 0 = cleared). */
+const STOP_PREFIX = 'gaveup:inbox:';
+const TERMINAL: RunView['status'][] = ['ended', 'lost', 'cancelled'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
+
+type Candidate =
+  | { site: 'inbox'; key: string; by: string; channel: string; rows: InboxView[] }
+  | { site: 'thread'; key: string; taskId: string; entry: ThreadView };
+
+export interface JudgmentBatch {
+  /** One look at the ledger. Starts at most one judgment run, in the background; never throws. */
+  tick(): Promise<void>;
+  /** Resolves when no judgment run is in flight (tests and `drain`). */
+  idle(): Promise<void>;
+}
+
+export function createJudgmentBatch(d: Deps): JudgmentBatch {
+  const { ledger, sessions, storage, clock, opts } = d;
+  const minGapMs = (opts.minGapSec ?? JUDGMENT_DEFAULTS.minGapSec) * 1000;
+  const dailyMax = opts.dailyMax ?? JUDGMENT_DEFAULTS.dailyMax;
+  const scanMs = opts.threadScanMs ?? JUDGMENT_DEFAULTS.threadScanMs;
+  const pollMs = opts.pollMs ?? JUDGMENT_DEFAULTS.pollMs;
+
+  let inflight: Promise<void> | null = null;
+  let loaded = false;
+  /** Start times (ms) of the judgment runs of the last 48 hours, from the log. */
+  let starts: number[] = [];
+  /** Start times (ms) per wake key, from the last 48 hours of the log: every try on one entry, for the backoff. */
+  const runs = new Map<string, number[]>();
+  /** Per wake key: the tries that ended with a content failure (a reply that could not be used). Only these count against `maxAttempts`. */
+  const content = new Map<string, number[]>();
+  /** Inbox entries whose judgment was stopped (all attempts used). They stay `new` and visible; the marker keeps them out of the candidates. */
+  const stopped = new Set<string>();
+  let since: number | null = null;
+  let lastScanMs = 0;
+  let lastDeferred = '';
+  let counter = 0;
+  const cursors = new Map<string, number>();
+
+  async function load(): Promise<void> {
+    if (loaded) return;
+    // Only the last 48 hours matter (the daily cap and the attempts on an entry); older rows are never read.
+    const from = iso(new Date(clock.now().getTime() - 2 * DAY_MS));
+    const rows = await storage.transaction((tx) => tx.find('judgment_log', { where: { at: { gte: from } }, orderBy: [{ field: 'seq' }], limit: 100_000 }));
+    for (const r of rows) {
+      const t = Date.parse(r.at as string);
+      if (!Number.isFinite(t)) continue;
+      const key = typeof r.detail === 'string' ? r.detail : null;
+      if (r.outcome === 'started') {
+        starts.push(t);
+        if (key) runs.set(key, [...(runs.get(key) ?? []), t]);
+      } else if (r.outcome === 'attempt' && key) content.set(key, [...(content.get(key) ?? []), t]);
+      else if (r.outcome === 'reset' && key) {
+        runs.delete(key);
+        content.delete(key);
+      }
+    }
+    const cur = await storage.transaction((tx) => tx.find('judgment_cursor', {}));
+    for (const r of cur) {
+      if (r.id === '*since') since = Date.parse(r.updatedAt as string);
+      else if ((r.id as string).startsWith(STOP_PREFIX)) {
+        if (r.seq === 1) stopped.add((r.id as string).slice(STOP_PREFIX.length));
+      } else cursors.set(r.id as string, r.seq as number);
+    }
+    if (since === null) {
+      since = clock.now().getTime();
+      await storage.transaction((tx) => tx.insert('judgment_cursor', { id: '*since', seq: 0, updatedAt: iso(clock.now()) }));
+    }
+    loaded = true;
+  }
+
+  async function setCursor(taskId: string, seq: number): Promise<void> {
+    cursors.set(taskId, seq);
+    await storage.transaction(async (tx) => {
+      const patch = { seq, updatedAt: iso(clock.now()) };
+      if (!(await tx.update('judgment_cursor', taskId, patch))) await tx.insert('judgment_cursor', { id: taskId, ...patch });
+    });
+  }
+
+  // ---- what wakes a run ----------------------------------------------------------------------------------------------------
+
+  /** What stops an entry from being asked now: it waits out a backoff, or it has used all its attempts. A failure of the engine or the run (an outage) only waits; it uses no attempt. */
+  function standing(key: string, nowMs: number): 'ready' | 'backoff' | 'given-up' {
+    if ((content.get(key)?.length ?? 0) >= (opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts)) return 'given-up';
+    const tries = runs.get(key) ?? [];
+    if (tries.length === 0) return 'ready';
+    const wait = Math.min((opts.backoffMaxSec ?? JUDGMENT_DEFAULTS.backoffMaxSec) * 1000, (opts.backoffBaseSec ?? JUDGMENT_DEFAULTS.backoffBaseSec) * 1000 * 2 ** (tries.length - 1));
+    return nowMs - Math.max(...tries) >= wait ? 'ready' : 'backoff';
+  }
+
+  const givenUp = new Set<string>();
+  async function giveUpTrace(c: Candidate): Promise<void> {
+    if (givenUp.has(c.key)) return;
+    givenUp.add(c.key);
+    await d.trace({ kind: 'failure', name: 'dispatcher.judgment.failed', reason: 'attempts-used', inputs: { site: c.site, key: c.key, attempts: opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts }, outcome: 'given-up', correlationId: `wake:${c.key}` } as never);
+  }
+
+  async function setStop(inboxId: string, on: boolean): Promise<void> {
+    const id = `${STOP_PREFIX}${inboxId}`;
+    if (on) stopped.add(inboxId);
+    else stopped.delete(inboxId);
+    await storage.transaction(async (tx) => {
+      const patch = { seq: on ? 1 : 0, updatedAt: iso(clock.now()) };
+      if (!(await tx.update('judgment_cursor', id, patch))) await tx.insert('judgment_cursor', { id, ...patch });
+      if (!on) await tx.append('judgment_log', { at: iso(clock.now()), site: 'inbox', outcome: 'reset', detail: `inbox:${inboxId}` });
+    });
+    if (!on) {
+      runs.delete(`inbox:${inboxId}`);
+      content.delete(`inbox:${inboxId}`);
+    }
+  }
+
+  /** The oldest `new` entry that may be asked now. An entry that used all its attempts stays `new` (so `ledger.inbox_age` keeps counting it) with a stop marker, and is not asked again until its author writes again. */
+  async function inboxCandidate(nowMs: number): Promise<Candidate | null> {
+    // Stopped entries stay in the answer, so the window grows with them and they never crowd out the others.
+    const rows = await ledger.inbox({ statuses: ['new', 'clarifying'], limit: Math.min(1000, 200 + stopped.size) });
+    // New input from the same author wakes a stopped entry again.
+    for (const r of rows) {
+      if (!stopped.has(r.id)) continue;
+      if (rows.some((o) => o.status === 'new' && !stopped.has(o.id) && o.by === r.by && o.channel === r.channel && o.at > r.at)) await setStop(r.id, false);
+    }
+    const live = rows.filter((r) => !stopped.has(r.id));
+    for (const first of live.filter((r) => r.status === 'new')) {
+      const key = `inbox:${first.id}`;
+      const st = standing(key, nowMs);
+      if (st === 'backoff') continue;
+      const mine = live.filter((r) => r.by === first.by && r.channel === first.channel);
+      const cand: Candidate = { site: 'inbox', key, by: first.by, channel: first.channel, rows: mine };
+      if (st === 'given-up') {
+        await setStop(first.id, true);
+        await giveUpTrace(cand);
+        continue;
+      }
+      return cand;
+    }
+    return null;
+  }
+
+  async function threadCandidate(nowMs: number): Promise<Candidate | null> {
+    if (nowMs - lastScanMs < scanMs) return null;
+    lastScanMs = nowMs;
+    const sinceIso = iso(new Date(since ?? 0));
+    let best: { taskId: string; entry: ThreadView } | null = null;
+    for (const task of await ledger.find({ states: [...OPEN_STATES], limit: 200 })) {
+      let after = cursors.get(task.id) ?? 0;
+      // Only what is after the cursor is read, page by page. What cannot wake J2 (notes, system entries, comments from before the batch) moves the cursor on.
+      scan: for (;;) {
+        const rows = await ledger.thread({ taskId: task.id, afterSeq: after, limit: 50 });
+        for (const e of rows) {
+          if (e.by !== 'user' || e.kind !== 'comment' || e.at < sinceIso) {
+            after = e.seq;
+            continue;
+          }
+          const key = `thread:${e.seq}`;
+          const st = standing(key, nowMs);
+          if (st === 'given-up') {
+            after = e.seq;
+            await giveUpTrace({ site: 'thread', key, taskId: task.id, entry: e });
+            continue;
+          }
+          if (st === 'ready' && (!best || e.at < best.entry.at)) best = { taskId: task.id, entry: e };
+          break scan; // the oldest comment still to be handled is enough; a task in backoff waits
+        }
+        if (rows.length < 50) break;
+      }
+      if (after !== (cursors.get(task.id) ?? 0)) await setCursor(task.id, after);
+    }
+    return best ? { site: 'thread', key: `thread:${best.entry.seq}`, taskId: best.taskId, entry: best.entry } : null;
+  }
+
+  // ---- the run -------------------------------------------------------------------------------------------------------------
+
+  async function gate(nowMs: number): Promise<string | null> {
+    const day = starts.filter((t) => nowMs - t < DAY_MS);
+    if (day.length >= dailyMax) return 'daily-cap';
+    const last = starts.length > 0 ? Math.max(...starts) : null;
+    if (last !== null && nowMs - last < minGapMs) return 'min-gap';
+    return null;
+  }
+
+  function entriesOf(c: Candidate): JudgmentEntry[] {
+    if (c.site === 'inbox') return c.rows.map((r) => ({ id: r.id, by: r.by, text: r.text, at: r.at, taskId: null, status: r.status }));
+    return [{ id: `thread:${c.entry.seq}`, by: c.entry.by, text: c.entry.text, at: c.entry.at, taskId: c.taskId }];
+  }
+
+  async function bundleOf(c: Candidate): Promise<{ context: Record<string, unknown>; facts: SiteFacts }> {
+    if (c.site === 'inbox') {
+      const projects = (await ledger.projects({})).map((p) => p.id);
+      const open = await ledger.find({ states: [...OPEN_STATES], limit: 50 });
+      const recent = await recentFor(ledger, c.by, c.channel, recentCountOf(opts.persona));
+      const asks = await ledger.asks({ status: 'open', limit: 50 });
+      return {
+        context: {
+          projects,
+          openTasks: open.map((t) => ({ id: t.id, title: t.title, state: t.state, project: t.project })),
+          openQuestions: asks.map((a) => ({ id: a.id, taskId: a.taskId, question: a.question })),
+          recent,
+        },
+        facts: { projects, openTaskIds: open.map((t) => t.id), entryIds: c.rows.map((r) => r.id) },
+      };
+    }
+    const task = await ledger.get({ id: c.taskId });
+    const asks = await ledger.asks({ taskId: c.taskId, status: 'open', limit: 50 });
+    const thread = [...(await ledger.thread({ taskId: c.taskId, limit: 11, order: 'desc' }))].reverse();
+    return {
+      context: {
+        task: task ? { id: task.id, state: task.state, rev: task.rev, title: task.title, nextStep: task.nextStep } : null,
+        openQuestions: asks.map((a) => ({ id: a.id, question: a.question, options: a.options, recommend: a.recommend })),
+        lastThread: thread.filter((e) => e.seq < c.entry.seq).slice(-10).map((e) => ({ by: e.by, kind: e.kind, text: e.text })),
+      },
+      facts: { projects: [], openTaskIds: task ? [task.id] : [], entryIds: [`thread:${c.entry.seq}`], openAskIds: asks.map((a) => a.id) },
+    };
+  }
+
+  /** Runs one prepared judgment run through `sessions` and returns what the provider answered. */
+  /** Asks tokens for the budget of one judgment run, the same gate as a work run (one source for the cost decision). */
+  async function reserveBudget(profile: ProfileBody, runKey: string): Promise<{ provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | { denied: string } | null> {
+    let denied: string | null = null;
+    for (const provider of d.pickProvider(profile).fit) {
+      const r = await d.tokens.reserve({ commandId: `reserve:${runKey}:${provider.id}`, runKey: `${runKey}:${provider.id}`, taskId: null, provider: provider.id, tier: 'small', estimate: profile.estimateTokens ?? 2000, model: profile.models?.[provider.id] ?? profile.model });
+      if (r.allow) return { provider, reservationId: r.reservationId, account: r.account };
+      denied = r.reasonCode; // the next provider may still have room
+    }
+    return denied === null ? null : { denied };
+  }
+
+  type Budget = { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null };
+
+  function executor(profile: ProfileBody, batchKey: string, first: { budget: Budget | null }): RunJudgmentDeps['execute'] {
+    return async (spec: RunSpec) => {
+      const runKey = `judgment:${batchKey}:${++counter}:${spec.runId}`;
+      let budget = first.budget;
+      first.budget = null;
+      if (!budget) {
+        const r = await reserveBudget(profile, runKey);
+        if (!r) return { ok: false, reason: 'no provider fits the judgment profile' };
+        if ('denied' in r) return { ok: false, reason: `budget-denied: ${r.denied}` };
+        budget = r;
+      }
+      const provider = budget.provider;
+      const model = profile.models?.[provider.id] ?? spec.model;
+      const reserved = await sessions.reserveRun({
+        commandId: `run:${runKey}`,
+        runKey,
+        taskId: null,
+        taskRev: 0,
+        provider: provider.id,
+        model,
+        profile: 'judgment',
+        account: budget.account,
+        reservationId: budget.reservationId,
+        attempt: 1,
+        kind: 'judgment',
+        workspace: null,
+        spec: { ...spec, model, runId: 'assigned-by-sessions' },
+      });
+      const started = await sessions.start({ commandId: `start:${runKey}`, runId: reserved.run.id });
+      let run = started.run;
+      if (!started.ok && run.status !== 'ended') {
+        if (budget.reservationId) await d.tokens.release({ commandId: `release:${run.id}`, reservationId: budget.reservationId });
+        if (run.status === 'launching' || run.status === 'running') await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
+        return { ok: false, reason: `start failed: ${started.reason ?? 'unknown'}` };
+      }
+      const limit = clock.now().getTime() + (spec.timeoutSec + 60) * 1000;
+      while (!TERMINAL.includes(run.status)) {
+        if (clock.now().getTime() > limit) {
+          await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'judgment-timeout' });
+          if (budget.reservationId) await d.tokens.release({ commandId: `release:${run.id}`, reservationId: budget.reservationId });
+          return { ok: false, reason: 'the judgment run did not end in time' };
+        }
+        await sleep(pollMs);
+        const r = await sessions.refresh({ runId: run.id });
+        if (!r.run) return { ok: false, reason: 'the judgment run is gone' };
+        run = r.run;
+      }
+      // Usage is recorded for every judgment run that ended, as for a work run; a run that did not end gives its reservation back.
+      if (run.status === 'ended') {
+        await d.tokens.record({ commandId: `usage:${run.id}`, runId: run.id, taskId: null, reservationId: run.reservationId, provider: run.provider, model: run.model, account: run.account ?? 'default', usage: run.usage ? { input: run.usage.input, cachedInput: run.usage.cachedInput, output: run.usage.output, ...(run.usage.costUsd !== undefined ? { costUsd: run.usage.costUsd } : {}) } : null });
+      } else if (run.reservationId) {
+        await d.tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
+      }
+      const result = run.result as { text?: string; summary?: string; reason?: string; detail?: string } | null;
+      if (run.status !== 'ended' || !result || run.outcome !== 'result') return { ok: false, reason: `the judgment run ${run.status}${result?.reason ? `: ${result.reason}` : ''}` };
+      return { ok: true, output: result.text && result.text.trim() !== '' ? result.text : (result.summary ?? '') };
+    };
+  }
+
+  async function runOne(c: Candidate, engine: JudgmentEngine, profile: ProfileBody, budget: Budget | null): Promise<void> {
+    const first = { budget };
+    const nowIso = iso(clock.now());
+    const batchKey = `${c.key}:${nowIso}`;
+    await storage.transaction((tx) => tx.append('judgment_log', { at: nowIso, site: c.site, outcome: 'started', detail: c.key }));
+    starts.push(clock.now().getTime());
+    runs.set(c.key, [...(runs.get(c.key) ?? []), clock.now().getTime()]);
+    /** A try counts against the attempts only when the answer could not be used (a content failure). An outage of the engine or the run only makes the entry wait (backoff). */
+    const countAttempt = async (): Promise<void> => {
+      await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'attempt', detail: c.key }));
+      content.set(c.key, [...(content.get(c.key) ?? []), clock.now().getTime()]);
+      if (c.site === 'inbox' && (content.get(c.key)?.length ?? 0) >= (opts.maxAttempts ?? JUDGMENT_DEFAULTS.maxAttempts)) {
+        await setStop(c.key.slice('inbox:'.length), true);
+        await giveUpTrace(c);
+      }
+    };
+    const outcome = (kind: 'decision' | 'action' | 'failure', name: string, reason: string, inputs: Record<string, unknown>, out: string) =>
+      d.trace({ kind, name, reason, inputs: { site: c.site, key: c.key, ...inputs }, outcome: out, correlationId: `wake:${c.key}` } as never);
+    try {
+      const { context, facts } = await bundleOf(c);
+      const judgmentProfile: JudgmentProfile = {
+        model: profile.model,
+        ...(profile.effort ? { effort: profile.effort } : {}),
+        timeoutSec: profile.timeoutSec,
+        guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [], ...(profile.guards ?? {}) },
+        ...(profile.startBudget ? { startBudget: profile.startBudget } : {}),
+      };
+      let n = 0;
+      const out = await runJudgment(
+        { engine, execute: executor(profile, batchKey, first), profile: judgmentProfile, newRunId: () => `judgment-${batchKey}-${++n}`, sandboxDir: opts.sandboxDir, ...(opts.prepareTimeoutMs ? { prepareTimeoutMs: opts.prepareTimeoutMs } : {}) },
+        { site: c.site as JudgmentSiteName, persona: resolvePersona(c.site, opts.persona), bundle: { entries: entriesOf(c), context }, resultSchema: {} },
+        facts,
+      );
+      if (!out.ok) {
+        // The code default of the site: nothing changes. The entry stays `new` and `ledger.inbox_age` grows.
+        await outcome('failure', 'dispatcher.judgment.failed', out.reason, { detail: out.detail, tries: out.tries }, 'unchanged');
+        d.say(`judgment for ${c.key} failed (${out.reason}); the entry stays as it is`);
+        if (out.reason === 'invalid-reply') await countAttempt();
+        return;
+      }
+      const results = await applySiteActions(ledger, { commandId: `judgment:${batchKey}`, site: c.site, runId: null, actions: out.result.actions as Array<Record<string, unknown> & { op: string }> });
+      if (c.site === 'thread') await setCursor(c.taskId, c.entry.seq);
+      const rejected = results.filter((r) => !r.ok).length;
+      // A reply that changed nothing (no action, or every action refused) is a content failure too.
+      if (results.length === 0 || rejected === results.length) await countAttempt();
+      await outcome('action', 'dispatcher.judgment.applied', out.result.summary.slice(0, 200), { actions: results.length, rejected, tries: out.tries }, rejected === 0 ? 'applied' : 'partial');
+    } catch (e) {
+      await outcome('failure', 'dispatcher.judgment.failed', 'error', { detail: (e as Error).message }, 'unchanged').catch(() => {});
+    } finally {
+      if (first.budget?.reservationId) await d.tokens.release({ commandId: `release:judgment:${batchKey}`, reservationId: first.budget.reservationId }).catch(() => {});
+    }
+  }
+
+  async function tick(): Promise<void> {
+    try {
+      if (inflight || !d.profile) return;
+      await load();
+      // A judgment run this process does not know (the server restarted while it ran) is cancelled: its entries are still `new` and are asked again.
+      for (const r of await sessions.active({})) {
+        if (r.kind === 'judgment') await sessions.cancel({ commandId: `cancel:${r.id}`, runId: r.id, reason: 'orphan-judgment-run' });
+      }
+      const nowMs = clock.now().getTime();
+      const c = (await inboxCandidate(nowMs)) ?? (await threadCandidate(nowMs));
+      if (!c) return;
+      const why = await gate(nowMs);
+      if (why) {
+        // Said once per reason and wake, so a waiting entry does not write an event every round.
+        const mark = `${why}:${c.key}`;
+        if (mark !== lastDeferred) {
+          lastDeferred = mark;
+          await d.trace({ kind: 'decision', name: 'dispatcher.judgment.deferred', reason: why, inputs: { site: c.site, key: c.key, minGapSec: minGapMs / 1000, dailyMax }, outcome: 'deferred' } as never);
+        }
+        return;
+      }
+      const lookup = opts.engines();
+      const id = opts.engineId ?? lookup.list()[0]?.id;
+      const engine = id ? lookup.get(id) : undefined;
+      if (!engine) {
+        if (lastDeferred !== `no-engine:${c.key}`) {
+          lastDeferred = `no-engine:${c.key}`;
+          await d.trace({ kind: 'decision', name: 'dispatcher.judgment.deferred', reason: 'no-judgment-plugin', inputs: { site: c.site, key: c.key }, outcome: 'deferred' } as never);
+        }
+        return;
+      }
+      const profile = d.profile;
+      let budget: Budget | null = null;
+      if (engine.capabilities.llm) {
+        const r = await reserveBudget(profile, `judgment:${c.key}:${nowMs}`);
+        if (r && 'denied' in r) {
+          // The same gate as work: when the account has no room the entry waits and no attempt is used.
+          const mark = `budget:${r.denied}:${c.key}`;
+          if (mark !== lastDeferred) {
+            lastDeferred = mark;
+            await d.trace({ kind: 'decision', name: 'dispatcher.judgment.deferred', reason: `budget-${r.denied}`, inputs: { site: c.site, key: c.key }, outcome: 'deferred' } as never);
+          }
+          return;
+        }
+        budget = r;
+      }
+      lastDeferred = '';
+      inflight = runOne(c, engine, profile, budget).finally(() => {
+        inflight = null;
+      });
+    } catch (e) {
+      d.say(`judgment batch: ${(e as Error).message}`);
+    }
+  }
+
+  return {
+    tick,
+    idle: async () => {
+      while (inflight) await inflight;
+    },
+  };
+}

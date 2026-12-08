@@ -360,3 +360,15 @@ describe('sessions', () => {
     expect(started.run.status).toBe('lost');
   });
 });
+
+describe('judgment runs in sessions', () => {
+  it('a run reserved with kind judgment and no task is stored as a judgment run and is returned by active(); the default kind is work', async () => {
+    const spec = { prompt: 'x', cwd: join(dir, 'work'), model: 'test-model', profile: 'judgment', guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec: 30, runId: 'x' };
+    const j = await sessions.reserveRun({ commandId: 'j1', runKey: 'judgment:k:1', taskId: null, taskRev: 0, provider: 'p1', model: 'test-model', profile: 'judgment', attempt: 1, kind: 'judgment', spec });
+    expect(j.run).toMatchObject({ kind: 'judgment', taskId: null });
+    const w = await sessions.reserveRun({ commandId: 'w1', runKey: 'task9:1:0', taskId: 'task9', taskRev: 1, provider: 'p1', model: 'test-model', profile: 'worker-small', attempt: 1, spec });
+    expect(w.run.kind).toBe('work');
+    expect((await sessions.get({ runId: j.run.id }))?.kind).toBe('judgment');
+    expect((await sessions.active({})).map((r) => [r.id, r.kind]).sort()).toEqual([[j.run.id, 'judgment'], [w.run.id, 'work']].sort());
+  });
+});

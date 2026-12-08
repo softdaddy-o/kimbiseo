@@ -15,11 +15,11 @@ describe('dispatcher data version', () => {
     const make = () =>
       createDispatcher({ storage, ledger: {} as never, sessions: {} as never, tokens: {} as never, providers: () => [], profiles: {}, workDir: 'work' });
     await make();
-    expect(await readSchemaVersion(storage, 'dispatcher')).toBe(2);
+    expect(await readSchemaVersion(storage, 'dispatcher')).toBe(3);
     await storage.transaction((tx) => tx.update('_schema', 'dispatcher', { version: 0 }));
     await make();
-    expect(await readSchemaVersion(storage, 'dispatcher')).toBe(2);
-    await storage.transaction((tx) => tx.update('_schema', 'dispatcher', { version: 3 }));
+    expect(await readSchemaVersion(storage, 'dispatcher')).toBe(3);
+    await storage.transaction((tx) => tx.update('_schema', 'dispatcher', { version: 4 }));
     await expect(make()).rejects.toBeInstanceOf(VersionError);
   });
 });

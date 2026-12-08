@@ -108,6 +108,9 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
   const workDir = resolve(config.workDir ?? join(home, 'work'));
   mkdirSync(runDir, { recursive: true });
   mkdirSync(workDir, { recursive: true });
+  // The working folder of judgment runs: empty, read-only by the profile's guards.
+  const judgmentDir = join(home, 'judgment');
+  mkdirSync(judgmentDir, { recursive: true });
 
   const { logger } = makeLogger(join(home, 'logs', 'kim.log'));
   const clock = monotonicClock();
@@ -186,6 +189,17 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
       schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
       pollIntervalMs: config.pollIntervalMs,
+      judgment: {
+        engines: () => registry.judgment,
+        sandboxDir: judgmentDir,
+        ...(config.judgment?.engine ? { engineId: config.judgment.engine } : {}),
+        ...(config.judgment?.minGapSec !== undefined ? { minGapSec: config.judgment.minGapSec } : {}),
+        ...(config.judgment?.dailyMax !== undefined ? { dailyMax: config.judgment.dailyMax } : {}),
+        ...(config.judgment?.maxAttempts !== undefined ? { maxAttempts: config.judgment.maxAttempts } : {}),
+        ...(config.judgment?.backoffBaseSec !== undefined ? { backoffBaseSec: config.judgment.backoffBaseSec } : {}),
+        ...(config.judgment?.backoffMaxSec !== undefined ? { backoffMaxSec: config.judgment.backoffMaxSec } : {}),
+        ...(config.judgment?.recentCount !== undefined ? { persona: { recentCount: config.judgment.recentCount } } : {}),
+      },
       afterTick: async () => {
         // One round of lease cleanup (grants, expiry, reclaim). A failure here must not stop the dispatcher round.
         try {

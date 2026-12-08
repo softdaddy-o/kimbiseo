@@ -12,9 +12,12 @@ import { parseCron, planCron, planSchedule } from './schedules.js';
 import type { CronExpr } from './schedules.js';
 import type { ScheduleSpec } from './schedules.js';
 import type { Inconsistency } from './reconcile.js';
+import { createJudgmentBatch, judgmentSchema } from './judgment-batch.js';
+import type { JudgmentBatchOptions } from './judgment-batch.js';
 
 export * from './reconcile.js';
 export * from './judgment.js';
+export * from './judgment-batch.js';
 export * from './persona.js';
 export * from './schedules.js';
 
@@ -43,10 +46,12 @@ export function selectProviders(catalog: ProviderCatalogEntry[], profile: Profil
 /** The last slot each schedule handled, so a restart does not run a slot twice or forget a missed one. */
 export const scheduleStateSchema: CollectionSchema = { name: 'schedule_state', fields: { lastSlot: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
 
-export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema, scheduleStateSchema];
+export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema, scheduleStateSchema, ...judgmentSchema];
 
 /** 1 -> 2: adds the `schedule_state` collection. Existing data is unchanged. */
 const ADD_SCHEDULE_STATE: DbMigration = { from: 1, to: 2, name: 'add schedule_state', run: async () => {} };
+/** 2 -> 3: adds `judgment_log` and `judgment_cursor` (the judgment batch). Existing data is unchanged. */
+const ADD_JUDGMENT_STATE: DbMigration = { from: 2, to: 3, name: 'add judgment_log and judgment_cursor', run: async () => {} };
 
 export interface DispatcherOptions {
   /** Storage handle scoped to this module (only holds its trace outbox). */
@@ -78,6 +83,11 @@ export interface DispatcherOptions {
   contextEntries?: number;
   /** Consecutive failed starts of one task before it is held. */
   maxStartFailures?: number;
+  /**
+   * The judgment batch (roadmap CH2b-2): with it, a `new` inbox entry or a user comment on a task thread wakes one judgment run in the background,
+   * subject to the minimum interval and the daily cap; the answer is applied by code. Without it entries stay `new`.
+   */
+  judgment?: JudgmentBatchOptions;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
@@ -109,6 +119,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   drain(): Promise<DrainResult>;
   /** Writes the measurements of the open window now (the server calls it when it stops, so a clean stop loses nothing). */
   flushRoundWindow(): Promise<void>;
+  /** Resolves when no judgment run is in flight (tests, drain). */
+  judgmentIdle(): Promise<void>;
 }> {
   const { ledger, sessions, tokens } = opts;
   const clock = opts.clock ?? systemClock;
@@ -135,8 +147,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const tierProfiles = opts.tierProfiles ?? { small: 'worker-small', large: 'worker-large' };
   const say = opts.onProgress ?? (() => {});
   await opts.storage.define(dispatcherSchema);
-  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED, ADD_SCHEDULE_STATE], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
+  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED, ADD_SCHEDULE_STATE, ADD_JUDGMENT_STATE], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(opts.storage, clock);
+  let batch: ReturnType<typeof createJudgmentBatch> | null = null;
   /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
   const startedHere = new Set<string>();
   /** Unmapped (task, project) pairs already reported for the current `machines.json`, so a repeated skip is recorded once. */
@@ -171,6 +184,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => {
     return outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
   };
+  if (opts.judgment) {
+    batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
+  }
 
   async function flushRoundWindow(): Promise<void> {
     const w = roundWindow;
@@ -324,6 +340,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     let applied = 0;
     const active = await sessions.active({});
     for (const run of active) {
+      // A judgment run belongs to the judgment batch, which follows it and applies its answer.
+      if (run.kind === 'judgment') continue;
       let { run: fresh } = await sessions.refresh({ runId: run.id });
       if (!fresh) continue;
 
@@ -760,10 +778,14 @@ ${history.text}` : basePrompt;
       await step('tracker', () => trackerRound());
       // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
       applied += await step('reconcile', () => reconcile());
-      await step('schedules', () => runSchedules());
+      await step('schedules', async () => {
+        const fired = await runSchedules();
+        await batch?.tick();
+        return fired;
+      });
       let stalled: string | null = null;
       await step('start', async () => {
-        const active = await sessions.active({});
+        const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
         if (active.length === 0 && (opts.acceptNew?.() ?? true)) {
           const r = await startOne();
           applied += r.applied;
@@ -823,8 +845,11 @@ ${history.text}` : basePrompt;
     for (;;) {
       const t = await tick();
       const pending = await ledger.find({ states: ['ready', 'running'], limit: 500 });
-      const active = await sessions.active({});
-      if (pending.length === 0 && active.length === 0) return { stalled: null };
+      const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
+      if (pending.length === 0 && active.length === 0) {
+        await batch?.idle();
+        return { stalled: null };
+      }
       if (t.started > 0 || t.applied > 0) stalledRounds = 0;
       let wait = pollMs;
       if (active.length === 0) {
@@ -870,7 +895,7 @@ ${history.text}` : basePrompt;
     },
   };
 
-  return { handlers, tick, drain, flushRoundWindow };
+  return { handlers, tick, drain, flushRoundWindow, judgmentIdle: async () => void (await batch?.idle()) };
 }
 
 export { buildTaskContext, contextCap, CONTEXT_DEFAULT_CAP, CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES } from './run-context.js';

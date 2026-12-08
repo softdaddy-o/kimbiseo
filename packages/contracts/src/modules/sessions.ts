@@ -80,6 +80,8 @@ export const sessionsContract = defineContract({
         account: z.string().nullable().default(null),
         reservationId: z.string().nullable().default(null),
         attempt: z.number().int().min(1),
+        /** `judgment` for a run of the judgment batch (no task); every other run is `work`. */
+        kind: z.enum(['work', 'judgment']).default('work'),
         spec: RunSpecSchema,
         workspace: RunWorkspaceSchema.nullable().default(null),
       }),

@@ -49,6 +49,26 @@ export const ConfigSchema = z
       .object({ baseSec: z.number().min(0).default(300), capSec: z.number().min(0).default(3600), maxAttempts: z.number().int().min(1).default(3) })
       .strict()
       .default({ baseSec: 300, capSec: 3600, maxAttempts: 3 }),
+    /** The judgment batch (roadmap CH2b-2): how often and how many judgment runs the user sites may start. */
+    judgment: z
+      .object({
+        /** Seconds between the start of one judgment run and the next. Default 10. */
+        minGapSec: z.number().min(0).optional(),
+        /** Judgment runs in 24 hours; at the cap the entries stay `new`. Default 200. */
+        dailyMax: z.number().int().min(1).optional(),
+        /** Judgment runs that may be started for one entry before it is given up. Default 3. */
+        maxAttempts: z.number().int().min(1).optional(),
+        /** Seconds to wait after the first attempt on an entry (doubles each time). Default 60. */
+        backoffBaseSec: z.number().min(0).optional(),
+        /** The longest wait between two attempts on one entry, in seconds. Default 1800. */
+        backoffMaxSec: z.number().min(0).optional(),
+        /** Plugin id of the judgment engine; default: the first loaded one. */
+        engine: z.string().min(1).optional(),
+        /** How many recent exchanges of the author J1 reads (0 to 50). Default 12. */
+        recentCount: z.number().int().min(0).max(50).optional(),
+      })
+      .strict()
+      .optional(),
     receiptTimeoutSec: z.number().min(1).default(30),
     pollIntervalMs: z.number().int().min(10).default(500),
     strictIndexes: z.boolean().default(false),
