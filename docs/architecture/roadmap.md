@@ -48,7 +48,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2b-1, CH3a. Remaining: CH2a, CH2b-2, CH3 | none for CH2a; CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (CH3a is done) |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | SP1, SP1b, SP1c, SP1d: all remaining | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
-| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1d. Remaining: RG1c, RG1e, RG1f | none outside the milestone |
+| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (the public side). Remaining: RG1c, RG1f | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
 
 ### W0. Test infrastructure
@@ -102,7 +102,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Goal: the leases that the legacy system grants for machines and editors are granted by the resource manager.
 - Deliverable: the grant design (done), the pure decision functions with the new table rows and required resource properties (done), the module handlers (done), the machine and editor-application plugins (RG1c), the session entrance (RG1d), the import of active and queued grants and lock state (RG1e).
 - Success definition: as the units state; on a copy, the import followed by one request granted and released by the resource manager.
-- Units: RG1a, RG1b-1, RG1b-2, RG1d done; RG1c, RG1e, RG1f remaining.
+- Units: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (public side) done; RG1c, RG1f remaining.
 - Depends on: nothing outside the milestone.
 
 ### W6. Cutover
@@ -337,7 +337,7 @@ RG1d. Session grant entrance
 
 RG1e. Legacy grant import and mapping
 - Goal: the grants and the lock state of the legacy system move to the resource manager at the freeze.
-- Deliverables: an import of the active and queued grants and the lock state read through the private adapter and written as leases and queued requests, and a reader for requests sent in the legacy REQ form, using the RG1a mapping; the mapping and the import step are recorded in the MG5 checklist.
+- Deliverables: an import of the active and queued grants and the lock state read through the private adapter and written as leases and queued requests, and a reader for requests sent in the legacy REQ form, using the RG1a mapping; the mapping and the import step are recorded in the MG5 checklist. The public side is the `PortableGrantsV1` file, `resources.importGrants` and `kim import grants`; the reader of the old text and the writer of that file are the private adapter's (grant-decisions.md section 8), and its freeze run is a step of the MG5 checklist.
 - Success definition: on a copy, an import at the freeze leaves each active grant held and each queued request queued in the same order by the resource manager; a request sent in the legacy REQ form is answered with a GRANT; none is left on the legacy system; running the import twice changes nothing.
 
 RG1f. Grant review values
@@ -352,6 +352,8 @@ Follow-up (priority P3, not on the path): the health module collects the `health
 Follow-up (priority P3, not on the path): a plugin logger for the storage plugin, so the NOT VALID warning does not use `console.warn` (found in the RG1b-2 review).
 
 Follow-up (priority P3, not on the path): RG1d review Lows: `grant release` of a multi-resource request releases lease by lease (one refusal leaves a part released); `requestStatus.reason` is a free string where a closed code union would fit G4; `waiterView` decides the end of a request from its first lease only.
+
+Follow-up (priority P3, not on the path): resource plugin `observe` gets an `AbortSignal` so that a call past `observeTimeoutMs` is cancelled, and the process plugin limit goes below 15 s (RG1d review N-1).
 
 Follow-up (priority P3, not on the path): the pglite `ident` refuses a table or constraint name longer than 63 bytes instead of letting two long names collide (found in the RG1b-2 review).
 

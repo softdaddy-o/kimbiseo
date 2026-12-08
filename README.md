@@ -103,6 +103,7 @@ One entry for the user, a few commands around it. There is no shortcut that crea
 | `kim chat` (*planned*) | an interactive console loop in the same terminal (no window, browser or server): replies, open questions and their answers are shown in place, and every line you type is one entry |
 | `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` (*planned*) | one-shot, then exits: sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
 | `kim import task\|dir\|issue` (`issue` replaces `kim take`, which stays as a hidden alias) | imports a task file or a folder of them with their history, or hands over an outside tracker issue |
+| `kim import grants <file> [--dry-run]` | writes the grants and the queue of an earlier system (a file the private adapter wrote) as leases and waiting requests; running it twice changes nothing |
 | `kim grant request <resource...> --session <id> [--mode read\|write\|exclusive]`, `status`, `wait`, `list`, `release <key> --session <id> --contract-protection free\|needed` | a session asks for, waits for, lists and gives back a grant of a machine or editor; request ids are idempotent; only the caller's own lease can be released |
 | `kim show`, `kim trace`, `kim status`, `kim events`, `kim run`, `kim release` | read state, follow events, finish ready tasks, give an issue back |
 
