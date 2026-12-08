@@ -351,6 +351,8 @@ Follow-up (priority P3, not on the path): a ledger health signal for a NOT VALID
 
 Follow-up (priority P3, not on the path): a plugin logger for the storage plugin, so the NOT VALID warning does not use `console.warn` (found in the RG1b-2 review).
 
+Follow-up (priority P3, not on the path): RG1d review Lows: `grant release` of a multi-resource request releases lease by lease (one refusal leaves a part released); `requestStatus.reason` is a free string where a closed code union would fit G4; `waiterView` decides the end of a request from its first lease only.
+
 Follow-up (priority P3, not on the path): the pglite `ident` refuses a table or constraint name longer than 63 bytes instead of letting two long names collide (found in the RG1b-2 review).
 
 MG5. Cutover (after U1b, CH2b-2, SP1b, SP1c, SP1d, CH3, RG1e)

@@ -206,9 +206,9 @@ export const HealthSignal = z.object({
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.0.0',
+  version: '2.1.0',
   commands: {
-    /** Loads the resource list (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
+    /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
     /** This server takes the lease authority of a machine. Only one authority per machine exists. */
     claimAuthority: { req: z.object({ commandId: z.string(), machineId: z.string().min(1), authorityId: z.string().min(1) }), res: z.object({ ok: z.boolean(), holder: z.string() }) },

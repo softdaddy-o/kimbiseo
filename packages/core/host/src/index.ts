@@ -1,5 +1,4 @@
 import { dirname, join, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -167,8 +166,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     const trackerC = client(trackerContract, transport);
     const tokensC = client(tokensContract, transport);
     const resourcesC = client(resourcesContract, transport);
-    // The resource files are the list of what can be granted. The command id follows the content, so a changed file is applied and an unchanged one is not repeated.
-    await resourcesC.syncDefs({ commandId: `host-sync:${createHash('sha1').update(JSON.stringify(loaded.resources)).digest('hex')}`, defs: loaded.resources });
+    // The resource files are the list of what can be granted. Loading the list is idempotent and is applied at every start (the command id is not kept).
+    await resourcesC.syncDefs({ commandId: 'host-sync', defs: loaded.resources });
     const sessionsC = client(sessionsContract, transport);
 
     const holder: { pull: () => Promise<number> } = { pull: async () => 0 };

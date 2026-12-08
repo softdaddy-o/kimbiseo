@@ -225,6 +225,8 @@ export interface ResourcesOptions {
   yieldIgnoredMin?: number;
   /** Seconds between evaluations, for the `nextEvaluationAt` of a reply. */
   roundSec?: number;
+  /** Milliseconds a resource plugin may take to answer `observe` (G7). A later answer is dropped and the observation counts as failed. */
+  observeTimeoutMs?: number;
 }
 
 const MODES: ReadonlySet<string> = new Set(['read', 'write', 'exclusive']);
@@ -326,6 +328,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const inactiveMin = opts.inactiveMin ?? 30;
   const yieldIgnoredMin = opts.yieldIgnoredMin ?? YIELD_IGNORED_MINUTES;
   const roundSec = opts.roundSec ?? 60;
+  const observeTimeoutMs = opts.observeTimeoutMs ?? 15_000;
 
   await storage.define(resourcesSchema);
   // `ensureSchema` validates an enum check that was added NOT VALID once the migration has rewritten the old rows.
@@ -346,10 +349,17 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   async function observe(r: Rec): Promise<{ obs: ResourceObservation | null; failure: string | null }> {
     const plugin = opts.plugins.get(r.plugin as string);
     if (!plugin) return { obs: null, failure: `no resource plugin of kind ${String(r.plugin)}` };
+    // G7: a read of the outside world has a time limit; a plugin that does not answer is a failed observation (unknown, R5).
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return { obs: await plugin.observe(defOf(r)), failure: null };
+      const limit = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`observation timed out after ${observeTimeoutMs} ms`)), observeTimeoutMs);
+      });
+      return { obs: await Promise.race([plugin.observe(defOf(r)), limit]), failure: null };
     } catch (e) {
       return { obs: null, failure: (e as Error).message };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -889,8 +899,9 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   }
 
   const handlers: Handlers<typeof resourcesContract> = {
-    async syncDefs({ commandId, defs }) {
-      return once(commandId, async (tx) => {
+    // No command cache: loading the list is the same for the same input, and a repeat of an old list (A, B, A) must apply again.
+    async syncDefs({ defs }) {
+      return storage.transaction(async (tx) => {
         const seen = new Set<string>();
         let active = 0;
         for (const d of defs) {

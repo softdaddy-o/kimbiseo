@@ -661,7 +661,7 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .option('--mode <mode>', 'read, write or exclusive', 'exclusive')
     .option('--eta <minutes>', 'minutes the session expects to hold it', '60')
     .option('--priority <n>', 'higher goes first', '0')
-    .option('--key <id>', 'the request id; asking again with the same id returns the same grant')
+    .option('--key <id>', 'the request id; asking again with the same id returns the same grant (the default is a new id, printed in the answer)')
     .option('--task <id>', 'the work item')
     .option('--note <text>', 'shown, never read by a decision')
     .option('--json', 'print one JSON document')
@@ -678,7 +678,8 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
         process.exitCode = 2;
         return;
       }
-      const key = o.key ?? `${session}:${resources.join('+')}:${o.mode}`;
+      // A closed request id is never reused (R9), so a default id is new for every request; repeat a request with the id this command printed.
+      const key = o.key ?? `${session}:${resources.join('+')}:${o.mode}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       await withBackend(
         io,
         async (b) => {
@@ -733,12 +734,20 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .argument('<key>', 'the request id')
     .option('--timeout <sec>', 'give up after this many seconds (exit 4)', '600')
     .option('--json', 'print one JSON document')
-    .description('wait until the request is granted or ends; an id that no lease carries is refused')
+    .description('wait (needs a running server) until the request is granted or ends; an id that no lease carries is refused. Stopping the wait does not cancel the request: release it to give it up')
     .action(async (key: string, o: { timeout: string; json?: boolean }) => {
+      const seconds = Number(o.timeout);
+      if (!Number.isFinite(seconds) || seconds < 0) {
+        io.err('error: --timeout is a number of seconds');
+        process.exitCode = 2;
+        return;
+      }
+      const until = Date.now() + seconds * 1000;
+      // Needs a server: without one this process would be the host and hold the database lock for the whole wait, so the
+      // session that would release the grant could not get in.
       await withBackend(
         io,
         async (b) => {
-          const until = Date.now() + Number(o.timeout) * 1000;
           for (;;) {
             const status = await b.resources.requestStatus({ requestKey: key });
             if (status.refusal) {
@@ -755,14 +764,14 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
               process.exitCode = 4;
               emit(io, o.json, { requestKey: key, ...status, timedOut: true }, () => {
                 showGrant(status);
-                io.err('timed out; the request is still open');
+                io.err('timed out; the request is still open (give it up with: kim grant release <key> --session <id>)');
               });
               return;
             }
             await sleep(1000);
           }
         },
-        { quiet: true, json: o.json ?? false },
+        { quiet: true, json: o.json ?? false, serverOnly: true },
       );
     });
   grantCmd

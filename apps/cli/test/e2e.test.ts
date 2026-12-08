@@ -120,7 +120,8 @@ describe('restart recovery', () => {
 
   it('re-attaches to a live wrapper after kim was killed, and applies the result exactly once', async () => {
     const home = fresh();
-    const { bg, id, marker, receipt, runDir } = await startSlow(home, 8000);
+    // The run must still be in flight when the restarted kim has booted (a local boot takes 4 to 5 s, more under load), or there is nothing left to re-attach to.
+    const { bg, id, marker, receipt, runDir } = await startSlow(home, 20_000);
     bg.child.kill(); // hard stop of kim only
     await bg.exited;
     expect(pidExists(receipt.wrapperPid)).toBe(true); // the detached wrapper survived

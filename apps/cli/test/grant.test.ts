@@ -1,8 +1,12 @@
+import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { kim, makeHome } from './helpers.js';
 import type { TestHome } from './helpers.js';
+
+const serverBin = join(resolve(fileURLToPath(new URL('../../..', import.meta.url))), 'apps', 'server', 'dist', 'bin.js');
 
 const homes: TestHome[] = [];
 const fresh = () => {
@@ -47,7 +51,7 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(rel.code, rel.stderr).toBe(0);
     expect(json(rel.stdout).released).toHaveLength(1);
 
-    const waited = await kim(home, ['grant', 'wait', 'kb', '--timeout', '20', '--json']);
+    const waited = await kim(home, ['grant', 'status', 'kb', '--json']);
     expect(waited.code, waited.stderr).toBe(0);
     expect(json(waited.stdout)).toMatchObject({ state: 'held', event: 'granted' });
     expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'ended', event: 'released' });
@@ -72,19 +76,17 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
 
   it('R14-b: a wait or status on an id that no lease carries is refused unknown-request', async () => {
     const home = fresh();
-    const w = await kim(home, ['grant', 'wait', 'nothing', '--json']);
+    const w = await kim(home, ['grant', 'status', 'nothing', '--json']);
     expect(w.code).toBe(2);
     expect(json(w.stdout).refusal).toBe('unknown-request');
-    expect((await kim(home, ['grant', 'status', 'nothing'])).code).toBe(2);
   });
 
-  it('R14-a: a wait on a withdrawn request ends with that event', async () => {
+  it('R14-a: a withdrawn request is told withdrawn', async () => {
     const home = fresh();
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
     expect((await kim(home, ['grant', 'release', 'kb', '--session', 'sess-b', '--json'])).code).toBe(0);
-    const w = await kim(home, ['grant', 'wait', 'kb', '--json']);
-    expect(w.code).toBe(1);
+    const w = await kim(home, ['grant', 'status', 'kb', '--json']);
     expect(json(w.stdout)).toMatchObject({ state: 'ended', event: 'withdrawn' });
   });
 
@@ -93,6 +95,62 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     const r = await kim(home, ['grant', 'request', 'm2', '--session', 'sess-a', '--key', 'k2', '--json']);
     expect(r.code, r.stderr).toBe(0);
     expect(json(r.stdout)).toMatchObject({ state: 'held', leases: [{ taskId: null, state: 'granted' }] });
+  });
+
+  it('without --key the same session can ask for the same resource again after it released it', async () => {
+    const home = fresh();
+    const first = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--json'])).stdout);
+    expect(first.state).toBe('held');
+    expect((await kim(home, ['grant', 'release', first.requestKey, '--session', 'sess-a', '--contract-protection', 'free'])).code).toBe(0);
+    const second = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--json']);
+    expect(second.code, second.stderr).toBe(0);
+    expect(json(second.stdout)).toMatchObject({ state: 'held' });
+    expect(json(second.stdout).requestKey).not.toBe(first.requestKey);
+  });
+
+  it('a timeout that is not a number is refused', async () => {
+    const home = fresh();
+    const r = await kim(home, ['grant', 'wait', 'k', '--timeout', 'abc']);
+    expect(r.code).toBe(2);
+  });
+
+  it('a wait needs a server (it would hold the database lock) and says so', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    const r = await kim(home, ['grant', 'wait', 'ka']);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain('server');
+  });
+
+  it('with a server, a wait ends when another session releases', async () => {
+    const home = fresh();
+    const child = spawn(process.execPath, [serverBin, '--home', home.home], { env: home.env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const exited = new Promise<void>((r) => child.once('exit', () => r()));
+    try {
+      const end = Date.now() + 90_000;
+      for (;;) {
+        const r = await kim(home, ['status', '--json', '--server']);
+        if (r.code === 0 && json(r.stdout).mode === 'server') break;
+        if (Date.now() > end) throw new Error('server did not come up');
+        await new Promise((res) => setTimeout(res, 300));
+      }
+      // R14-b: a wait on an id that no lease carries is refused
+      const none = await kim(home, ['grant', 'wait', 'nothing', '--json']);
+      expect(none.code).toBe(2);
+      expect(json(none.stdout).refusal).toBe('unknown-request');
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+      const waiting = kim(home, ['grant', 'wait', 'kb', '--timeout', '60', '--json']);
+      await new Promise((r) => setTimeout(r, 1500));
+      const rel = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free']);
+      expect(rel.code, rel.stderr).toBe(0);
+      const w = await waiting;
+      expect(w.code, w.stderr).toBe(0);
+      expect(json(w.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
   });
 
   it('needs a session id', async () => {
