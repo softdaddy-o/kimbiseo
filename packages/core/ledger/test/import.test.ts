@@ -263,3 +263,14 @@ describe('ledger.importTask: MG2c review fixes', () => {
   });
 
 });
+
+describe('ledger.thread order', () => {
+  it('returns the newest entries first when asked for desc, and oldest first by default', async () => {
+    const h = await boot();
+    const r = (await h.c.importTask(base(h, { state: 'ready' }))) as { id: string };
+    const asc = await h.c.thread({ taskId: r.id });
+    const desc = await h.c.thread({ taskId: r.id, limit: 3, order: 'desc' });
+    expect(desc.map((e) => e.text)).toEqual(['entry 11', 'entry 10', 'entry 9']);
+    expect(asc[0]?.text).toBe('entry 0');
+  });
+});

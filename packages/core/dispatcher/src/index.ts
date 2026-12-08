@@ -6,6 +6,8 @@ import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, token
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 import { classify, due } from './reconcile.js';
+import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
+import type { TaskContextMeta } from './run-context.js';
 import { parseCron, planCron, planSchedule } from './schedules.js';
 import type { CronExpr } from './schedules.js';
 import type { ScheduleSpec } from './schedules.js';
@@ -72,6 +74,8 @@ export interface DispatcherOptions {
   clock?: Clock;
   logger?: Logger;
   pollIntervalMs?: number;
+  /** How many of the last thread entries of a task go into the run prompt (MG3). Default 20; 0 turns the block off. */
+  contextEntries?: number;
   /** Consecutive failed starts of one task before it is held. */
   maxStartFailures?: number;
   /** Called after every round (the host pulls trace outboxes here). */
@@ -108,6 +112,23 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 }> {
   const { ledger, sessions, tokens } = opts;
   const clock = opts.clock ?? systemClock;
+  const contextEntries = opts.contextEntries ?? CONTEXT_DEFAULT_ENTRIES;
+
+  /** The bounded history block of a task, or an empty text when there is nothing to show (or it cannot be read: the run goes on without it). */
+  async function taskHistory(taskId: string, startBudget: number | undefined): Promise<{ text: string; meta: TaskContextMeta }> {
+    const none = { text: '', meta: { entries: 0, artifacts: 0, bytes: 0, cap: 0, truncated: false } };
+    if (contextEntries <= 0) return none;
+    let newestFirst: Awaited<ReturnType<typeof ledger.thread>>;
+    let files: Awaited<ReturnType<typeof ledger.artifactsList>>;
+    try {
+      newestFirst = await ledger.thread({ taskId, limit: contextEntries + 1, order: 'desc' });
+      files = await ledger.artifactsList({ taskId, limit: CONTEXT_MAX_FILES + 1 });
+    } catch (e) {
+      say(`task ${taskId}: its history could not be read, the run starts with the prompt alone (${(e as Error).message})`);
+      return none;
+    }
+    return buildTaskContext({ thread: [...newestFirst].reverse(), artifacts: files, maxEntries: contextEntries, ...(startBudget !== undefined ? { startBudget } : {}) });
+  }
   const logger = opts.logger ?? nullLogger;
   const pollMs = opts.pollIntervalMs ?? 500;
   const maxStartFailures = opts.maxStartFailures ?? 3;
@@ -444,7 +465,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         outcome: 'selected',
       });
 
-      const prompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
+      const basePrompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
+      // The history of the task (MG3). Fail-open: a task whose thread cannot be read still runs with its prompt alone.
+      const history = await taskHistory(task.id, profile.startBudget);
+      const prompt = history.text ? `${basePrompt}
+
+${history.text}` : basePrompt;
       const reserved = await sessions.reserveRun({
         commandId: `run:${runKey}`,
         runKey,
@@ -466,6 +492,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           ...(profile.effort ? { effort: profile.effort } : {}),
           ...(profile.role ? { role: profile.role } : {}),
           ...(profile.startBudget ? { startBudget: profile.startBudget } : {}),
+          ...(history.text ? { taskContext: history.meta } : {}),
           ...(task.body.resultSchema && typeof task.body.resultSchema === 'object' ? { schema: task.body.resultSchema as Record<string, unknown> } : {}),
           ...(profile.instructions !== undefined ? { instructions: profile.instructions } : {}),
           ...(profile.context ? { context: profile.context } : {}),
@@ -845,3 +872,6 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   return { handlers, tick, drain, flushRoundWindow };
 }
+
+export { buildTaskContext, contextCap, CONTEXT_DEFAULT_CAP, CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES } from './run-context.js';
+export type { TaskContextMeta, TaskContextInput } from './run-context.js';
