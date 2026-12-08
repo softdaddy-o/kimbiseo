@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { createGunzip } from 'node:zlib';
 import { PGlite } from '@electric-sql/pglite';
 import type {
   CollectionSchema,
@@ -464,6 +467,23 @@ export interface PgliteOptions {
   restoreFrom?: string;
 }
 
+/** Throws one clear error when the file is not a readable gzip archive. Reads it in pieces; nothing is kept. */
+async function assertGzip(file: string): Promise<void> {
+  try {
+    await pipeline(
+      createReadStream(file),
+      createGunzip(),
+      new Writable({
+        write(_chunk, _enc, done) {
+          done();
+        },
+      }),
+    );
+  } catch (e) {
+    throw new Error(`the database archive ${file} is not a readable gzip archive: ${(e as Error).message}`);
+  }
+}
+
 export async function create(ctx: PluginContext): Promise<BackupableStorage> {
   const options = ctx.options as PgliteOptions;
   const dir = options.dataDir && options.dataDir !== 'memory://' ? resolve(options.dataDir) : undefined;
@@ -473,6 +493,9 @@ export async function create(ctx: PluginContext): Promise<BackupableStorage> {
     let loadDataDir: File | undefined;
     if (options.restoreFrom) {
       if (dir && existsSync(dir) && readdirSync(dir).length > 0) throw new Error(`cannot restore into a data directory that is not empty: ${dir}`);
+      // PGlite reads the archive in a stream it does not hand back: a damaged file makes it fail twice, once as the error we
+      // catch and once as a rejection nobody can catch. Reading the archive through gunzip first turns a damaged one into one error.
+      await assertGzip(options.restoreFrom);
       loadDataDir = new File([readFileSync(options.restoreFrom)], 'pgdata.tar.gz', { type: 'application/x-gtar' });
     }
     const db = await PGlite.create(dir ?? 'memory://', loadDataDir ? { loadDataDir } : {});
