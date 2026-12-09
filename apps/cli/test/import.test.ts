@@ -280,6 +280,59 @@ describe('kim import dir', { timeout: 180_000 }, () => {
     const copied = existsSync(join(home.home, 'reports')) ? listAll(join(home.home, 'reports')).filter((p) => /\.(md|txt)$/.test(p)) : [];
     expect(copied).toEqual([]);
   });
+
+  it('the dry run reports a missing project too, writes nothing, and the refusal names the fix (roadmap MG5, B1)', async () => {
+    const home = newHome(); // not the shared untouched home: the first dry run opens the home and creates its database
+    const folder = newFolder();
+    writeSample(folder, 'a.json');
+    writeSample(folder, 'b.json', { sourceId: 'L-101', project: 'no-such-project' });
+    await kim(home, ['import', 'dir', folder, '--dry-run']);
+    const before = listAll(home.home);
+    const d = await kim(home, ['import', 'dir', folder, '--dry-run']);
+    expect(listAll(home.home)).toEqual(before);
+    expect(d.code).toBe(1);
+    expect(d.stderr).toMatch(/refused .*b.json: project: no such project here: no-such-project/);
+    expect(d.stderr).toMatch(/kim import projects <file>/);
+    expect(d.stdout).toMatch(/dry run: 1 of 2 files would import/);
+    const r = await kim(home, ['import', 'dir', folder]);
+    expect(r.stderr).toMatch(/run "kim import projects <file>" first/);
+  });
+
+  it('kim import projects creates the projects once, lists a difference, and the import then passes', async () => {
+    const home = newHome();
+    const folder = newFolder();
+    const file = join(folder, 'projects.json');
+    const doc = (title: string): string => JSON.stringify({ schema: 'kimbiseo.import-projects', version: 1, projects: [{ id: 'p-one', title, status: 'active' }, { id: 'p-two', title: 'Two', status: 'retired' }] });
+    writeFileSync(file, doc('One'));
+    await kim(home, ['import', 'projects', file, '--dry-run']);
+    const before = listAll(home.home);
+    const dry = await kim(home, ['import', 'projects', file, '--dry-run']);
+    expect(listAll(home.home)).toEqual(before); // a dry run opens the home read only: no folders, no log
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toMatch(/dry run: would create 2 of 2 project\(s\); 0 already here; nothing was written/);
+    const first = await kim(home, ['import', 'projects', file, '--json']);
+    expect(first.code, first.stderr).toBe(0);
+    expect(JSON.parse(first.stdout)).toMatchObject({ ok: true, created: 2, existing: 0 });
+    writeFileSync(file, doc('One, renamed'));
+    const second = await kim(home, ['import', 'projects', file, '--json']);
+    expect(second.code, second.stderr).toBe(0);
+    const s = JSON.parse(second.stdout);
+    expect(s).toMatchObject({ created: 0, existing: 2 });
+    expect(s.differs).toEqual([{ id: 'p-one', title: { here: 'One', file: 'One, renamed' }, status: null }]);
+    writeSample(folder, 'a.json', { project: 'p-one' });
+    const imp = await kim(home, ['import', 'task', join(folder, 'a.json')]);
+    expect(imp.code, imp.stderr).toBe(0);
+  });
+
+  it('kim import projects refuses a bad file and writes nothing', async () => {
+    const home = untouchedHome();
+    const folder = newFolder();
+    const file = join(folder, 'projects.json');
+    writeFileSync(file, JSON.stringify({ schema: 'kimbiseo.import-projects', version: 1, projects: [{ id: 'p', title: 'P', status: 'open' }] }));
+    const r = await kim(home, ['import', 'projects', file]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/status must be one of planned, active, parked, retired/);
+  });
 });
 
 describe('kim import select, and --select of import dir and import verify (roadmap MG6)', { timeout: 180_000 }, () => {

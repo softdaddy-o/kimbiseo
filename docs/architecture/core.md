@@ -554,7 +554,7 @@ interface ResourcePlugin {
 
 - The backup target folder is placed on a different disk or a synchronized folder from the data folder (setting `backup.target`). If it is on the same disk, a warning is shown at start.
 - While the server runs it holds the only handle on the database, so `kim backup` cannot open it; the server writes its backups through its own handle, and `kim backup` is for a stopped server. The server logs `server.backup.written`, `server.backup.config_written`, `server.backup.pruned` and `server.backup.failed`. The last restore test is recorded in `<target>/restore-test.json` (`formatVersion`, `at`, `ok`, `backup`, `reason`), which is the input of the `server.backup_freshness` signal.
-- Restore test: once a week (`backup.restoreTestEveryDays`) the latest database dump is restored into a temporary folder, and the row count per collection, the invariant checks (I1 to I9) and the latest event seq are checked. The result is a `server.backup.restore_test` event, and a failure raises an alert. The restore procedure is the single command `kim restore --from <file>`.
+- Restore test: once a week (`backup.restoreTestEveryDays`) the latest database dump is restored into a temporary folder, and the row count per collection, the invariant checks (I1 to I9) and the latest event seq are checked. The result is a `server.backup.restore_test` event, and a failure raises an alert. The restore procedure is the single command `kim restore --from <dir>` (a backup folder).
 - Stages: minimal (M0) = manual commands `kim backup` and `kim restore` and a daily database dump. M4 = all periodic backups and the weekly restore test. Hardening (M10) = a remote copy and a retention policy screen.
 
 ### 4.9 Health score (`health`)

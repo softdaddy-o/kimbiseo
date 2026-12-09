@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { nullLogger, readSchemaVersion, resourcesContract, systemClock } from '@kimbiseo/contracts';
+import { SCHEMA_VERSIONS, nullLogger, readSchemaVersion, resourcesContract, systemClock } from '@kimbiseo/contracts';
 import { client, createInprocTransport } from '@kimbiseo/sdk/testing';
 import type { Storage } from '@kimbiseo/contracts';
 import { create } from '@kimbiseo/storage-pglite';
@@ -74,8 +74,10 @@ describe('resources data 1 -> 2 on a version 1 pglite database', () => {
 
     const ns2 = await boot(dir);
     const mod = await createResources({ storage: ns2, plugins: { get: () => undefined } });
-    expect(await readSchemaVersion(ns2, 'resources')).toBe(3);
+    expect(await readSchemaVersion(ns2, 'resources')).toBe(SCHEMA_VERSIONS.resources);
     const rows = await ns2.transaction((tx) => tx.find('leases', { orderBy: [{ field: 'id' }] }));
+    // the column that the version 3 step added is there and empty on every old row
+    expect(rows.map((r) => r.evidenceSource ?? null)).toEqual([null, null, null, null, null, null]);
     expect(rows.map((r) => [r.id, r.mode, r.endReason, r.blockedReason, r.holdDetail ?? null])).toEqual([
       ['l1', 'read', null, 'capacity', null],
       ['l2', 'exclusive', 'returned', null, null],
