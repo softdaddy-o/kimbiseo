@@ -48,7 +48,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 (code). Remaining: the phone-browser check of the page (360 px layout and one real send and answer from a phone) | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | done: SP1, SP1b, SP1c, SP1e. Remaining: SP1d | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
-| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (the public side). Remaining: RG1c, RG1f | none outside the milestone |
+| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (the public side). Remaining: RG1f | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
 
 ### W0. Test infrastructure
@@ -104,7 +104,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Goal: the leases that the legacy system grants for machines and editors are granted by the resource manager.
 - Deliverable: the grant design (done), the pure decision functions with the new table rows and required resource properties (done), the module handlers (done), the machine and editor-application plugins (RG1c), the session entrance (RG1d), the import of active and queued grants and lock state (RG1e).
 - Success definition: as the units state; on a copy, the import followed by one request granted and released by the resource manager.
-- Units: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (public side) done; RG1c, RG1f remaining.
+- Units: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (public side) done; RG1f remaining.
 - Depends on: nothing outside the milestone.
 
 ### W6. Cutover
@@ -363,6 +363,7 @@ RG1c. Machine and editor-application plugins
 - Goal: the two resource kinds the legacy system grants exist as plugins.
 - Deliverables: a machine plugin (beyond the existence check of `resource-process`: state, availability) and an editor-application plugin, behind the `resource` slot, with the contract test bundle; no code in `resources`. Open design gap: what "availability" of a machine means is not defined in grant-decisions.md or the resource specification (no case row names it); define it first, or the machine plugin has nothing to report beyond the existence check of `resource-process`. Also the process identity of a lease's evidence: a recycled pid is not taken for the lease's process (`bornAt` is compared with the process record; review finding M-3 of RG1b-2).
 - Success definition: both pass the bundle; an editor-application lease reports whether the application is running without killing it; a resource that is not available is not granted.
+- Done (RG1c): plugins `machine` and `app-editor`; "available" is defined in grant-decisions.md section 9 (reachable and, when the file asks, the user idle for `presence.idleMin`; memory and disk thresholds stay with admission). The plugin supplies `bornAt` per process in `activity` and `tryReclaim` compares it with the lease's process record (M-3, grant-decisions.md 9.3).
 
 RG1d. Session grant entrance
 - Goal: a session asks for, holds and gives back a grant.

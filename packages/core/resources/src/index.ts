@@ -1,4 +1,4 @@
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, resourcesContract as resourcesContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, START_TOLERANCE_MS, SCHEMA_VERSIONS, ensureSchema, resourcesContract as resourcesContractDef } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -658,6 +658,15 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
 
   // ---- reclaim, deny, release -------------------------------------------------------------------
 
+  /** Two start times name the same process when they are within the tolerance. An entry without a start time cannot be told apart, so it is taken as the same (it only delays a reclaim). */
+  function sameBirth(recorded: string, observed: string | undefined): boolean {
+    if (observed === undefined) return true;
+    const a = Date.parse(recorded);
+    const b = Date.parse(observed);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
+    return Math.abs(a - b) <= START_TOLERANCE_MS;
+  }
+
   type ReclaimWhy = 'reclaimed' | 'unknown-lease' | 'not-granted' | 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active';
 
   /** R11 for one lease. The reads happen first, each with its own failure handling (G7); the decision and the event share one transaction. */
@@ -671,7 +680,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     // which other leases make, says nothing about this one.
     let activityMs: number | null = null;
     let readable = true;
-    const own = ((pre.processes as Array<{ pid: number }> | null) ?? []).map((p) => p.pid);
+    const own = (pre.processes as Array<{ pid: number; bornAt: string }> | null) ?? [];
     if (def) {
       const { obs, failure } = await observe(def);
       if (failure) {
@@ -679,7 +688,8 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         await traceObserveFailure(pre.resourceId as string, failure);
       } else if (obs?.activity && own.length > 0) {
         for (const a of obs.activity) {
-          if (!own.some((p) => p === a.pid)) continue;
+          // The same process is the same pid and the same start time. A pid that was recycled has a later start time and is not this lease's process (M-3).
+          if (!own.some((p) => p.pid === a.pid && sameBirth(p.bornAt, a.bornAt))) continue;
           if (a.lastAt === null) readable = false;
           else activityMs = Math.max(activityMs ?? 0, Date.parse(a.lastAt));
         }

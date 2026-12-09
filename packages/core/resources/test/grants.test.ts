@@ -596,6 +596,22 @@ describe('R11 reclaim', () => {
     expect((await b2.c.sweep({})).reclaimed).toBe(0);
   });
 
+  it('M-3: a recycled pid (same pid, later bornAt) is not the lease\'s process; the same bornAt, or none reported, is', async () => {
+    const run = async (bornAt: string | undefined) => {
+      const b = await make({ options: { inactiveMin: 30 } });
+      await sync(b, def('m', { reclaimable: true }));
+      const l = await one(b, { key: 'a', resource: 'm', etaMin: 10 });
+      await record(b, l, [11]);
+      b.clock.advance(min(100));
+      const entry = { pid: 11, lastAt: b.at(100 * 60 - 60), ...(bornAt === undefined ? {} : { bornAt: bornAt === 'same' ? b.at(0) : b.at(50 * 60) }) };
+      b.world.obs.set('m', { present: true, pids: [11], activity: [entry] });
+      return (await b.c.sweep({})).reclaimed;
+    };
+    expect(await run('recycled')).toBe(1);
+    expect(await run('same')).toBe(0);
+    expect(await run(undefined)).toBe(0);
+  });
+
   it('R11-g: user, fasttrack and service leases, and a resource that is not reclaimable, are never reclaimed', async () => {
     const b = await setup();
     await sync(b, def('m', reclaimable), def('m2', reclaimable), def('m3', reclaimable), def('plain'));

@@ -4,7 +4,7 @@ The design that machine and editor grants follow, written before any code (roadm
 
 It is the input of RG1b (resources module), RG1c (plugins), RG1d (session entrance) and RG1e (import).
 
-Contents: 1 method, 2 invariants, 3 properties, 4 rules with case tables, 5 decisions that need the owner's knowledge of the field, 6 table changes, 7 problem map, 8 import notes.
+Contents: 1 method, 2 invariants, 3 properties, 4 rules with case tables, 5 decisions that need the owner's knowledge of the field, 6 table changes, 7 problem map, 8 import notes, 9 machine and editor-application observation (unit RG1c).
 
 ## 1. Method
 
@@ -379,3 +379,82 @@ This section is for the import of the existing system's data and sessions only. 
 **Code mapping.** Existing hold codes map to the closed set of section 3: lock and job codes to `resource-lock`, blackout and shared-window codes to `window-closed`, memory and disk codes to `capacity-memory` and `capacity-disk`, revision codes to `workspace-behind`, prepare codes to `prepare-pending`, candidate-class (judgment) codes to `needs-approval`, unreadable-identity codes to a refusal at import; any code not listed is imported as `resource-lock` with the original code kept in the event text.
 
 **Where the existing code and its instructions disagree** (for the import to avoid stale behavior): ended-owner reclaim is off in code but described as active; the resume inquiry is disabled in code; a reserving head blocks followers for at most 30 minutes in code; no code forbids a second editor on a workstation; the memory abort value does not gate grants; the "recent command input" close guard has no code; a `user` lease is not restricted to some machines in code; the request kinds in code are more than documented and `rev` is optional; the precheck header says unknown passes while the allocator holds; the automatic grant notice is plain text; some switches have no consumer.
+
+## 9. Machine and editor-application observation (unit RG1c)
+
+What the two resource plugins report. The grant module decides (R3 to R7, R11); a plugin only reads. A plugin stores no state that a decision reads (G1); the observation is a derived value that the module copies to `resource_defs` (`present`, `available`, `busyReason`).
+
+### 9.1 What "available" means for a machine
+
+- Decision: a machine is **available** when it is reachable and the user is not working on it. Nothing else.
+  - Reachable: the plugin's reach check succeeds now. An unreachable machine is `present: false`, `available: false`, `busyReason: unreachable`.
+  - Not worked on: only when the resource file asks for it with `presence.idleMin`. The user is working when the time since the last keyboard or mouse input is below `idleMin` minutes: `available: false`, `busyReason: user-active`. Without `presence` the plugin makes no claim about the user.
+  - Free memory and free disk are reported as `free` and are **not** part of availability. Their thresholds are the registered `minimum` of the resource and decide admission (R4, D3); a threshold in the plugin would be a second owner (G1).
+  - A user-held window, a `user-lease`, an `approval` and the allowed `window` ranges are typed records that the module reads (R7). The plugin does not read them.
+- Unknown input (R5): the idle time of a machine whose `presence` is set cannot be read: the plugin throws, so the module holds the gated requests with `presence-unknown`; it never answers `available: true` for a read that failed. A free-memory or free-disk read that fails is reported as `null`; admission treats `null` as unknown only where R5 says the request depends on it.
+- Prevents: a machine that sleeps or is off being granted; a grant on a PC the user is typing on; a threshold that differs between the plugin and the admission check; an unreadable presence read as "free".
+
+Schema of `match` for plugin `machine` (strict; an unknown field is refused):
+
+| Field | Type and range | Default | Source of truth |
+|---|---|---|---|
+| `reach` | `{kind: "local"}` or `{kind: "tcp", host: non-empty string, port: integer 1 to 65535, timeoutMs: integer 100 to 10000}` | `{kind: "local"}`; `timeoutMs` 2000 | the resource file |
+| `disk` | path of a folder on the volume to measure | absent: `free.diskGiB` is `null` | the resource file |
+| `presence` | `{idleMin: number, 0 or more}` | absent: no claim | the resource file |
+
+Rules: `presence` and `disk` need `reach: local` (the plugin reads the host it runs on; a remote machine reports `free` as `null` and no presence). A file that breaks a rule or the schema makes `observe` throw with the reason.
+
+Observation (a pure function of the readings):
+
+| Reach | Idle time | `present` | `available` | `busyReason` | `free` |
+|---|---|---|---|---|---|
+| up | no `presence` | true | true | none | memory and disk of the host (`null` if unread) |
+| up | at least `idleMin` | true | true | none | as above |
+| up | below `idleMin` | true | false | `user-active` | as above |
+| up | unreadable, `presence` set | `observe` throws | | | |
+| unreachable | not read | false | false | `unreachable` | `{null, null}` |
+
+Transition table (the state is derived at every observation; the plugin stores none):
+
+| From | To | When | By |
+|---|---|---|---|
+| any | up | the reach check succeeds | the observation |
+| any | unreachable | the reach check fails or times out | the observation |
+| available | not available (`user-active`) | idle time falls below `idleMin` | the user's input, seen at the next observation |
+| not available (`user-active`) | available | idle time reaches `idleMin` | time, seen at the next observation |
+
+Case rows (tests of the plugin; the grant rows stay the module's, R4 to R7):
+
+| Case | Input | Expected |
+|---|---|---|
+| MA-a | local, no `presence` | present, available, `free` read |
+| MA-b | tcp reach fails | `present: false`, `available: false`, `unreachable`, `free` null |
+| MA-c | `presence.idleMin` 5, idle 2 min | not available, `user-active` |
+| MA-d | `presence.idleMin` 5, idle 5 min | available |
+| MA-e | `presence` set, idle unreadable | `observe` throws |
+| MA-f | disk read fails | `free.diskGiB` null, the rest answered |
+| MA-g | `presence` with a tcp reach, or an unknown field | `observe` throws |
+| MA-h | the plugin has `bind` or `stop` | never: it starts and stops nothing |
+
+### 9.2 Editor application
+
+- Decision: plugin `app-editor` says whether an application is running and how recently each of its processes was busy. It starts, stops and signals nothing (no `bind`, no `stop`), also for a resource that is not `userProtected`. Its `match` is the process match of plugin `process` (`name`, `commandLine`; at least one). It sets no `available`: an application has no "in use" state of its own; a machine gate (`gatedBy`) carries that (R5, R7), and instance counting is capacity (R3).
+- Reported: `present` and `pids` as the process plugin does, and `activity` for every matching process: `{pid, bornAt, lastAt}`.
+  - `bornAt`: the process start time (ISO, UTC) from the operating system.
+  - `lastAt`: the last time the plugin saw the CPU time of that process rise. The first time a process is seen, `lastAt` is the time of that observation (the safe side: it delays a reclaim and never causes one). A process whose CPU time cannot be read reports `lastAt: null` (R5: no reclaim). The plugin keeps the last CPU reading per `pid@bornAt` in memory only; a restart of the server starts the series again.
+- Process identity (review finding M-3 of RG1b-2): a lease's process record is `{pid, bornAt}`. An observed entry is the lease's process only when its pid **and** its `bornAt` equal the record's (within `START_TOLERANCE_MS` of contracts `proc.ts`). A recycled pid has a later `bornAt` and is not the lease's process. The plugin supplies `bornAt`; the comparison is a module step (9.3).
+- Prevents: a lease kept alive by a new process that reuses a pid; a reclaim that kills an editor; a first observation after a restart that looks like silence.
+
+| Case | Input | Expected |
+|---|---|---|
+| ME-a | one matching process | `present`, `pids`, one `activity` entry with `bornAt` and `lastAt` |
+| ME-b | none matching | `present: false`, no activity |
+| ME-c | CPU time rises between two observations | `lastAt` moves to the second observation time |
+| ME-d | CPU time unchanged | `lastAt` stays |
+| ME-e | CPU time unreadable | `lastAt` null |
+| ME-f | same pid, later `bornAt` (recycled) | a new series: `lastAt` is the new observation time, not the old process's |
+| ME-g | the plugin has `bind` or `stop` | never |
+
+### 9.3 The module step (M-3)
+
+`tryReclaim` counts an `activity` entry as evidence of a lease only when its pid is in the lease's process record and its `bornAt` is within `START_TOLERANCE_MS` of the recorded `bornAt`. An entry with no `bornAt` (a plugin that cannot say) is taken as the same process: that only delays a reclaim and never causes one. The contract field `bornAt` on an activity entry is optional.

@@ -58,7 +58,7 @@ export interface ResourceObservation {
   /** The registered time window of the resource is open now (R7). Absent means open. */
   windowOpen?: boolean;
   /** Newest activity per process (R11). The module reads only the entries of the pids in a lease's own process record (D6); `lastAt` null when it could not be read. Absent: the plugin reports none. */
-  activity?: Array<{ pid: number; lastAt: string | null }>;
+  activity?: Array<{ pid: number; /** Start time of the process (ISO, UTC), so that a recycled pid is told from the lease's own process (grant-decisions.md 9.2). Absent: the plugin cannot say. */ bornAt?: string; lastAt: string | null }>;
 }
 
 /** The lease a binding is produced for. */

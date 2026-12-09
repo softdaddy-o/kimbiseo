@@ -116,6 +116,12 @@
       "path": "./packages/plugins/resource/process"
     },
     {
+      "path": "./packages/plugins/resource/machine"
+    },
+    {
+      "path": "./packages/plugins/resource/editor"
+    },
+    {
       "path": "./apps/runner"
     },
     {
