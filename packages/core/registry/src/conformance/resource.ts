@@ -8,12 +8,12 @@ export interface ResourceSubject {
 }
 
 /** A resource file the plugin kind can read and that is expected to be absent. Plugins with their own shape give their own probe. */
-export function probeDef(kind: string): ResourceDef {
+export function probeDef(kind: string, match?: Record<string, unknown>): ResourceDef {
   return {
     id: 'conformance-probe',
     plugin: kind,
     enabled: true,
-    match: { name: 'kimbiseo-conformance-probe-does-not-exist' },
+    match: match ?? { name: 'kimbiseo-conformance-probe-does-not-exist' },
     capacity: 1,
     readCapacity: 1,
     startWithinMin: null,

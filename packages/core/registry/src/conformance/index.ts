@@ -75,7 +75,7 @@ export async function runConformance(registry: Registry, id: string, extra: { re
   if (manifest.slot === 'resource') {
     const plugin = registry.resources.get(id);
     if (!plugin) return [{ suite: 'resource', name: 'plugin is loaded', status: 'fail', message: `no resource plugin ${id}` }];
-    return runCases('resource', resourceCases, { plugin, def: extra.resourceDef ?? probeDef(plugin.kind) });
+    return runCases('resource', resourceCases, { plugin, def: extra.resourceDef ?? probeDef(plugin.kind, plugin.probeMatch) });
   }
   if (manifest.slot === 'usage') {
     const reader = registry.usage.get(id);

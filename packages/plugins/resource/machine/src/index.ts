@@ -154,6 +154,8 @@ export async function observeMachine(def: ResourceDef, readers: MachineReaders):
 export function createMachinePlugin(readers: MachineReaders = defaultReaders): ResourcePlugin {
   return {
     kind: 'machine',
+    // The machine file has no `name`: the conformance run reads the local machine (the schema is strict).
+    probeMatch: {},
     observe: (def) => observeMachine(def, readers),
   };
 }

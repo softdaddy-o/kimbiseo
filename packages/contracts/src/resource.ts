@@ -80,6 +80,8 @@ export interface ResourcePlugin {
   /** Kind this plugin serves (`process`, `app-editor`, ...). */
   kind: string;
   observe(def: ResourceDef): Promise<ResourceObservation>;
+  /** Optional: a `match` that this plugin accepts, for the conformance run (`kim plugin test`). Without it the run uses a name that matches nothing. */
+  probeMatch?: Record<string, unknown>;
   /** Optional: connection details a run needs (an editor tool port, ...). Carried as `RunSpec.binding`. */
   bind?(def: ResourceDef, lease: LeaseRef): Promise<{ env: Record<string, string>; contextLines: string[] }>;
   /** Optional: brings the resource down itself. Never called for a `userProtected` resource. */

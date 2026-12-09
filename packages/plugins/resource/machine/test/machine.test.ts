@@ -112,7 +112,7 @@ describe('resource-machine (grant-decisions.md 9.1)', () => {
     const registry = await createTestRegistry({ plugins: [{ id: 'resource-machine', package: '@kimbiseo/resource-machine' }], logger: nullLogger });
     expect(registry.failures).toEqual([]);
     expect(registry.resources.get('machine')?.kind).toBe('machine');
-    const results = await runConformance(registry, 'resource-machine', { resourceDef: def({}) });
+    const results = await runConformance(registry, 'resource-machine'); // the default probe, as "kim plugin test resource-machine" runs it (G6.8)
     expect(results.filter((r) => r.status === 'fail')).toEqual([]);
     expect(results.filter((r) => r.status === 'pass').length).toBeGreaterThanOrEqual(5);
   });
