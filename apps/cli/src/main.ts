@@ -9,6 +9,7 @@ import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } fr
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
 import { importBatch } from './import-batch.js';
 import { verifyFiles } from './import-verify.js';
+import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import type { Backend, OpenOptions } from './backend.js';
@@ -80,6 +81,18 @@ async function withBackend<T>(io: Io, fn: (b: Backend) => Promise<T>, o: Backend
 function emit(io: Io, json: boolean | undefined, value: unknown, human: () => void): void {
   if (json) io.out(JSON.stringify(value));
   else human();
+}
+
+/** The files that `import dir` or `import verify` work on: all of them, or with --select only the open ones and the kept finished ones. A string is an error. */
+async function selectedFiles(io: Io, b: Backend | undefined, files: string[], o: { select?: boolean | undefined; exceptions?: string | undefined; references?: string | undefined }): Promise<string[] | string> {
+  if (!o.select) return o.exceptions !== undefined || o.references !== undefined ? '--exceptions and --references need --select' : files;
+  const opts = loadSelectOptions(o);
+  if (!opts.ok) return opts.error;
+  if (!b) return 'the selection needs the ledger';
+  const items = readItems(files);
+  const sel = selectFinished(items, opts.exceptions, opts.references, await importedKeys(b, items));
+  for (const w of sel.warnings) io.err(`warning: ${w}`);
+  return keptFiles(files, sel);
 }
 
 /** The most thread entries `kim show` reads (the ledger's own query limit). */
@@ -470,15 +483,57 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .description('import every task file of a folder')
     .option('--dry-run', 'check the files and print counts and unmapped fields; write nothing')
     .option('--resume', 'skip the files that an earlier run of this folder already imported (their content is unchanged)')
+    .option('--select', 'import every open task and only the finished tasks that have history value (see "kim import select")')
+    .option('--exceptions <file>', 'with --select: the force-include and force-exclude list')
+    .option('--references <file>', 'with --select: the legacy ids that milestones refer to')
     .option('--json', 'print one JSON document')
-    .action(async (folder: string, o: { dryRun?: boolean; json?: boolean; resume?: boolean }) => {
+    .action(async (folder: string, o: { dryRun?: boolean; json?: boolean; resume?: boolean; select?: boolean; exceptions?: string; references?: string }) => {
       const l = listTaskFiles(folder);
       if ('error' in l) {
         emit(io, o.json, { ok: false, reason: l.error }, () => io.err(`error: ${l.error}`));
         process.exitCode = 1;
         return;
       }
-      await runImport(l.files, { ...o, folder });
+      // The ledger is asked once which finished tasks it already knows: such a task is imported again whatever the selection says.
+      const kept = o.select ? await withBackend(io, (b) => selectedFiles(io, b, l.files, o), { quiet: true, json: o.json ?? false }) : await selectedFiles(io, undefined, l.files, o);
+      if (kept === undefined) return;
+      if (typeof kept === 'string') {
+        emit(io, o.json, { ok: false, reason: kept }, () => io.err(`error: ${kept}`));
+        process.exitCode = 1;
+        return;
+      }
+      await runImport(kept, { ...o, folder });
+    });
+
+  importCmd
+    .command('select')
+    .argument('<folder>', 'a folder with portable task files')
+    .description('dry run of the selection: list every task with import or skip and the reason, with counts; writes nothing')
+    .option('--exceptions <file>', 'the force-include and force-exclude list (the one place a task is marked by hand)')
+    .option('--references <file>', 'the legacy ids that milestones refer to')
+    .option('--json', 'print one JSON document')
+    .action(async (folder: string, o: { exceptions?: string; references?: string; json?: boolean }) => {
+      const l = listTaskFiles(folder);
+      const opts = loadSelectOptions(o);
+      if ('error' in l || !opts.ok) {
+        const reason = 'error' in l ? l.error : (opts as { error: string }).error;
+        emit(io, o.json, { ok: false, reason }, () => io.err(`error: ${reason}`));
+        process.exitCode = 1;
+        return;
+      }
+      const items = readItems(l.files);
+      // Read only: the ledger is asked which finished tasks it already knows (they are imported again whatever the selection says).
+      const sel = await withBackend(io, async (b) => selectFinished(items, opts.exceptions, opts.references, await importedKeys(b, items)), { quiet: true, json: o.json ?? false });
+      if (sel === undefined) return;
+      const unread = l.files.length - sel.decisions.length;
+      emit(io, o.json, { ok: true, dryRun: true, unread, ...sel }, () => {
+        for (const w of sel.warnings) io.err(`warning: ${w}`);
+        for (const d of sel.decisions) io.out(`${d.decision === 'import' ? 'import' : 'skip  '} ${d.file}: ${d.source}:${d.sourceId} ${d.group} (${d.reason}) "${d.title}"`);
+        io.out(`${sel.counts.files} files: ${sel.counts.open} open (always imported), ${sel.counts.finished} finished; ${sel.counts.import} would be imported, ${sel.counts.skip} skipped`);
+        io.out(`by reason: ${Object.entries(sel.counts.byReason).sort().map(([r, n]) => `${r} ${n}`).join(', ')}`);
+        if (unread > 0) io.out(`${unread} file(s) did not pass the schema and are not listed (kim import dir --dry-run names them)`);
+        io.out('nothing was written');
+      });
     });
 
   importCmd
@@ -487,8 +542,11 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
     .description('compare every task file of a folder with what was stored: open tasks in full, finished tasks on the reduced mapping; prints a spot-check list')
     .option('--sample <n>', 'how many tasks of each group (open, finished) the spot-check list names', '5')
     .option('--seed <text>', 'seed of the random spot-check sample (the same seed gives the same list); default: random, printed')
+    .option('--select', 'verify only the open tasks and the finished tasks that the selection keeps (as in "kim import dir --select")')
+    .option('--exceptions <file>', 'with --select: the force-include and force-exclude list')
+    .option('--references <file>', 'with --select: the legacy ids that milestones refer to')
     .option('--json', 'print one JSON document')
-    .action(async (folder: string, o: { sample: string; seed?: string; json?: boolean }) => {
+    .action(async (folder: string, o: { sample: string; seed?: string; json?: boolean; select?: boolean; exceptions?: string; references?: string }) => {
       const l = listTaskFiles(folder);
       if ('error' in l) {
         emit(io, o.json, { ok: false, reason: l.error }, () => io.err(`error: ${l.error}`));
@@ -500,7 +558,13 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
       await withBackend(
         io,
         async (b) => {
-          const r = await verifyFiles(b, l.files, { sample, seed });
+          const kept = await selectedFiles(io, b, l.files, o);
+          if (typeof kept === 'string') {
+            emit(io, o.json, { ok: false, reason: kept }, () => io.err(`error: ${kept}`));
+            process.exitCode = 1;
+            return;
+          }
+          const r = await verifyFiles(b, kept, { sample, seed });
           emit(io, o.json, r, () => {
             for (const x of r.results) for (const d of x.differences) io.err(`difference ${x.file}${x.taskId ? ` (task ${x.taskId})` : ''}: ${d.code}${d.ref ? ` ${d.ref}` : ''}`);
             io.out(`verified ${r.totals.files} files (${r.totals.open} open, ${r.totals.history} finished): ${r.totals.withDifferences} with differences, ${r.totals.differences} differences in all`);

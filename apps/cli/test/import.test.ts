@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { kim, makeHome } from './helpers.js';
@@ -279,5 +279,94 @@ describe('kim import dir', { timeout: 180_000 }, () => {
     expect(r.stderr).toMatch(/refused .*p.json: project: no such project here: no-such-project/);
     const copied = existsSync(join(home.home, 'reports')) ? listAll(join(home.home, 'reports')).filter((p) => /\.(md|txt)$/.test(p)) : [];
     expect(copied).toEqual([]);
+  });
+});
+
+describe('kim import select, and --select of import dir and import verify (roadmap MG6)', { timeout: 180_000 }, () => {
+  const entry = (kind: string, by: string) => ({ at: '2029-05-02T08:00:00.000Z', by, kind, text: `a ${kind}` });
+  /** Five files: one open, one finished with a result file, one with a user decision, one cancelled with nothing, one duplicate. */
+  function selectFolder(): string {
+    const folder = newFolder();
+    const base = { schema: 'kimbiseo.portable-task', version: 2, source: 'legacy', createdAt: '2029-05-01T08:00:00.000Z', updatedAt: '2029-06-02T10:00:00.000Z' };
+    const put = (name: string, over: Record<string, unknown>) => writeFileSync(join(folder, `${name}.json`), JSON.stringify({ ...base, sourceId: name, title: `Task ${name}`, ...over }));
+    writeFileSync(join(folder, 'res.md'), SUMMARY);
+    put('a-open', { state: 'ready', thread: [entry('comment', 'worker')] });
+    put('b-result', { state: 'done', importOutcome: 'succeeded', artifacts: [{ kind: 'result', file: 'res.md', hash: sha(SUMMARY), at: '2029-06-02T09:00:00.000Z' }] });
+    put('c-decision', { state: 'done', importOutcome: 'succeeded', thread: [entry('decision', 'user')] });
+    put('d-cancelled', { state: 'done', importOutcome: 'cancelled', thread: [entry('comment', 'worker')] });
+    put('e-dup', { state: 'done', importOutcome: 'succeeded', body: { legacyClass: 'duplicate' } });
+    return folder;
+  }
+
+  it('the dry run lists every file with its decision and reason, counts add up, and nothing is written', async () => {
+    const home = untouchedHome();
+    const folder = selectFolder();
+    const r = await kim(home, ['import', 'select', folder, '--json']);
+    expect(r.code, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.decisions.map((d: { sourceId: string; decision: string; reason: string }) => `${d.sourceId}:${d.decision}:${d.reason}`)).toEqual([
+      'a-open:import:open',
+      'b-result:import:result-file',
+      'c-decision:import:user-decision',
+      'd-cancelled:skip:cancelled-no-result',
+      'e-dup:skip:noise:duplicate',
+    ]);
+    expect(doc.counts).toMatchObject({ files: 5, open: 1, finished: 4, import: 3, skip: 2 });
+    expect(await taskCount(home)).toBe(0);
+    const human = await kim(home, ['import', 'select', folder]);
+    expect(human.stdout).toMatch(/5 files: 1 open \(always imported\), 4 finished; 3 would be imported, 2 skipped/);
+    expect(human.stdout).toMatch(/nothing was written/);
+  });
+
+  it('an exceptions file changes the decisions, and a bad one is refused with its name', async () => {
+    const home = untouchedHome();
+    const folder = selectFolder();
+    const ex = join(folder, '..', `ex-${Date.now()}.json`);
+    folders.push(ex);
+    writeFileSync(ex, JSON.stringify({ schema: 'kimbiseo.import-exceptions', version: 1, include: [{ source: 'legacy', sourceId: 'e-dup' }], exclude: [{ source: 'legacy', sourceId: 'b-result' }] }));
+    const doc = JSON.parse((await kim(home, ['import', 'select', folder, '--exceptions', ex, '--json'])).stdout);
+    expect(doc.decisions.map((d: { sourceId: string; reason: string }) => `${d.sourceId}:${d.reason}`)).toEqual(['a-open:open', 'b-result:forced-exclude', 'c-decision:user-decision', 'd-cancelled:cancelled-no-result', 'e-dup:forced-include']);
+    writeFileSync(ex, JSON.stringify({ schema: 'kimbiseo.import-exceptions', version: 1, extra: true }));
+    const bad = await kim(home, ['import', 'select', folder, '--exceptions', ex]);
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain(ex);
+    expect((await kim(home, ['import', 'dir', folder, '--exceptions', ex])).stderr).toMatch(/need --select/);
+  });
+
+  it('import dir --select imports the open file and the kept finished files only, a second run changes nothing, and verify --select finds no difference', async () => {
+    const home = newHome();
+    const folder = selectFolder();
+    const first = JSON.parse((await kim(home, ['import', 'dir', folder, '--select', '--json'])).stdout);
+    expect(first.imported).toBe(3);
+    expect(first.results.every((x: { created: boolean }) => x.created)).toBe(true);
+    const second = JSON.parse((await kim(home, ['import', 'dir', folder, '--select', '--json'])).stdout);
+    expect(second.results.every((x: { created: boolean; threadAdded: number; artifactsAdded: number }) => !x.created && x.threadAdded === 0 && x.artifactsAdded === 0)).toBe(true);
+    expect(second.results.map((x: { taskId: string }) => x.taskId)).toEqual(first.results.map((x: { taskId: string }) => x.taskId));
+    expect(first.results.map((x: { file: string }) => basename(x.file))).toEqual(['a-open.json', 'b-result.json', 'c-decision.json']);
+    const v = JSON.parse((await kim(home, ['import', 'verify', folder, '--select', '--json'])).stdout);
+    expect(v).toMatchObject({ ok: true, totals: { files: 3, withDifferences: 0 } });
+    // without --select the two skipped files are not in the ledger: a difference
+    const all = await kim(home, ['import', 'verify', folder, '--json']);
+    expect(all.code).toBe(1);
+    expect(JSON.parse(all.stdout).totals).toMatchObject({ files: 5, withDifferences: 2 });
+  });
+
+  it('a task imported while open and finished before the delta, with no result and no decision, is still imported and verified (already imported)', async () => {
+    const home = newHome();
+    const folder = newFolder();
+    const base = { schema: 'kimbiseo.portable-task', version: 2, source: 'legacy', sourceId: 'L-late', title: 'Finishes late', createdAt: '2029-05-01T08:00:00.000Z', updatedAt: '2029-06-02T10:00:00.000Z' };
+    const file = join(folder, 'L-late.json');
+    writeFileSync(file, JSON.stringify({ ...base, state: 'ready', thread: [entry('comment', 'worker')] }));
+    const first = JSON.parse((await kim(home, ['import', 'dir', folder, '--select', '--json'])).stdout);
+    expect(first.imported).toBe(1);
+    // the legacy task ends: finished, outcome succeeded, nothing a selection would keep it for
+    writeFileSync(file, JSON.stringify({ ...base, state: 'done', importOutcome: 'succeeded', updatedAt: '2029-06-03T10:00:00.000Z', thread: [entry('comment', 'worker')] }));
+    const plan = JSON.parse((await kim(home, ['import', 'select', folder, '--json'])).stdout);
+    expect(plan.decisions.map((d: { reason: string }) => d.reason)).toEqual(['already-imported']);
+    const delta = JSON.parse((await kim(home, ['import', 'dir', folder, '--select', '--json'])).stdout);
+    expect(delta.imported).toBe(1);
+    expect(JSON.parse((await kim(home, ['show', first.results[0].taskId, '--json'])).stdout).task.state).toBe('done');
+    const v = JSON.parse((await kim(home, ['import', 'verify', folder, '--select', '--json'])).stdout);
+    expect(v).toMatchObject({ ok: true, totals: { files: 1, withDifferences: 0 } });
   });
 });
