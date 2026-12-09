@@ -10,6 +10,7 @@ import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
 import { importBatch } from './import-batch.js';
 import { exportSince, outFolderProblem, parseSince } from './export-since.js';
 import { verifyFiles } from './import-verify.js';
+import { applyProjects, parseProjects, planProjects } from './import-projects.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
@@ -407,14 +408,24 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     const refused = new Set(problems.map((p) => p.file)).size;
     const line = (p: FileProblem): string => `refused ${p.file}${p.field ? `: ${p.field}` : ''}: ${p.message}`;
     if (o.dryRun) {
+      // A project that does not exist here is a refusal of the real run, so the dry run reports it too (a read of the ledger; nothing is written).
+      if (prepared.some((p) => p.task.project !== null)) {
+        const known = await withBackend(io, async (b) => new Set((await b.ledger.projects({})).map((x) => x.id)), { quiet: true, json: o.json ?? false });
+        if (known === undefined) return;
+        const gone = prepared.filter((p) => p.task.project !== null && !known.has(p.task.project));
+        problems.push(...gone.map((p) => ({ file: p.file, field: 'project', message: `no such project here: ${p.task.project}` })));
+        for (const p of gone) prepared.splice(prepared.indexOf(p), 1);
+      }
+      const refusedNow = new Set(problems.map((p) => p.file)).size;
       const ok = prepared.map(dryRunFile);
       const unmapped = problems.filter(isUnmapped);
-      const totals = { files: files.length, valid: ok.length, refused, thread: ok.reduce((n, x) => n + x.thread, 0), reports: ok.reduce((n, x) => n + x.reports, 0), bytes: ok.reduce((n, x) => n + x.bytes, 0) };
+      const totals = { files: files.length, valid: ok.length, refused: refusedNow, thread: ok.reduce((n, x) => n + x.thread, 0), reports: ok.reduce((n, x) => n + x.reports, 0), bytes: ok.reduce((n, x) => n + x.bytes, 0) };
       const warnings = prepared.flatMap((p) => p.warnings);
       emit(io, o.json, { ok: problems.length === 0, dryRun: true, totals, files: ok, problems, unmapped, warnings }, () => {
         for (const w of warnings) io.err(`warning ${w.file}: ${w.field}: ${w.message}`);
         for (const x of ok) io.out(`would import ${x.file}: ${x.source}:${x.sourceId} state ${x.state}, ${x.thread} thread entries, ${x.reports} report files (${x.bytes} bytes)`);
         for (const p of problems) io.err(line(p));
+        if (problems.some((p) => p.field === 'project')) io.err('the projects do not exist here: run "kim import projects <file>" first (the projects file of the adapter)');
         if (unmapped.length > 0) io.out(`unmapped fields (not imported; the file is refused): ${unmapped.map((p) => `${p.file}${p.field ? `: ${p.field}` : ''}`).join(', ')}`);
         io.out(`dry run: ${totals.valid} of ${totals.files} files would import, ${totals.thread} thread entries, ${totals.reports} report files; nothing was written`);
       });
@@ -442,7 +453,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const problems = missing.map((p) => ({ file: p.file, field: 'project', message: `no such project here: ${p.task.project}` }));
           emit(io, o.json, { ok: false, dryRun: false, imported: 0, problems }, () => {
             for (const x of problems) io.err(line(x));
-            io.err(`nothing was imported: ${missing.length} of ${files.length} files name a project that does not exist`);
+            io.err(`nothing was imported: ${missing.length} of ${files.length} files name a project that does not exist; run "kim import projects <file>" first`);
           });
           process.exitCode = 1;
           return;
@@ -620,6 +631,44 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             for (const x of r.refused) io.err(`refused ${x.requestKey}: ${x.reason}`);
             if (r.orderDiffers.length > 0) io.out(`queue order differs from the old order (priority first, then request time): ${r.orderDiffers.join(', ')}`);
           });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  importCmd
+    .command('projects')
+    .argument('<file>', 'a projects file (JSON, schema kimbiseo.import-projects) that the private adapter wrote')
+    .description('create the projects that the task files name; a project that exists is left as it is (a different title or status is listed); run it before "kim import dir"')
+    .option('--dry-run', 'check the file against this home and print what would happen; write nothing')
+    .option('--json', 'print one JSON document')
+    .action(async (file: string, o: { dryRun?: boolean; json?: boolean }) => {
+      let doc: unknown;
+      try {
+        doc = JSON.parse(readFileSync(file, 'utf8'));
+      } catch (e) {
+        emit(io, o.json, { ok: false, reason: 'unreadable' }, () => io.err(`error: cannot read ${file}: ${(e as Error).message}`));
+        process.exitCode = 1;
+        return;
+      }
+      const parsed = parseProjects(doc);
+      if (!parsed.ok) {
+        emit(io, o.json, { ok: false, reason: parsed.error }, () => io.err(`refused ${file}: ${parsed.error}`));
+        process.exitCode = 1;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const plan = planProjects(parsed.value, await b.ledger.projects({}));
+          const done = o.dryRun ? { created: 0, refused: [] } : await applyProjects(b, plan);
+          const ok = done.refused.length === 0;
+          emit(io, o.json, { ok, dryRun: o.dryRun ?? false, total: parsed.value.length, created: o.dryRun ? plan.create.length : done.created, existing: plan.existing.length, differs: plan.differs, refused: done.refused }, () => {
+            for (const d of plan.differs) io.out(`left as it is ${d.id}:${d.title ? ` title here "${d.title.here}", file "${d.title.file}"` : ''}${d.status ? ` status here ${d.status.here}, file ${d.status.file}` : ''}`);
+            for (const x of done.refused) io.err(`refused ${x.id}: ${x.reason}`);
+            io.out(`${o.dryRun ? 'dry run: would create' : 'created'} ${o.dryRun ? plan.create.length : done.created} of ${parsed.value.length} project(s); ${plan.existing.length} already here${o.dryRun ? '; nothing was written' : ''}`);
+          });
+          if (!ok) process.exitCode = 1;
         },
         { quiet: true, json: o.json ?? false },
       );

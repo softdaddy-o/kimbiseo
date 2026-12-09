@@ -49,6 +49,18 @@ The ledger never creates a `running` or `waiting` task, a wait or a question (tr
 - a source dependency list: text in the thread (`blockedBy` is not imported);
 - authors: roles, not personal names.
 
+## The projects file (MG5)
+
+A task whose `project` does not exist in the ledger is refused, so the projects are created first, from a file the adapter writes (by convention `<dir>/meta/projects.json`):
+
+```json
+{ "schema": "kimbiseo.import-projects", "version": 1, "projects": [{ "id": "p-1", "title": "Export", "status": "active" }] }
+```
+
+- `status` is one of `planned`, `active`, `parked`, `retired`; the adapter maps its own states to these, and no text is read to decide. The reader is strict: unknown keys, an empty `id` or `title`, an unknown status and a repeated `id` are refused and nothing is written.
+- `kim import projects <file> [--dry-run] [--json]` creates the projects that are missing. A project that exists is left as it is; a different title or status is listed in the result (`differs`), not changed. A second run creates 0.
+- `kim import dir|task --dry-run` reads the ledger for the project ids and reports a task with an unknown project as a problem; the real run refuses it and names `kim import projects`.
+
 ## Bulk import and verification (MG4)
 
 - `kim import dir <folder> [--resume]`: the batch checks every file first (one bad file means no file is imported), then imports the files in name order and stops at the first refusal. The progress is kept in `<home>/import-batches/<folder key>.json` (`{file name: {hash of the file, taskId}}`). It is a cache of the ledger's import record, not a second truth: with `--resume` a file with the same name and content hash is skipped, any other file is imported again (a re-import only adds what is new, so an interrupted batch never duplicates anything). Without `--resume` the state starts over. Deleting the state file costs time only.
