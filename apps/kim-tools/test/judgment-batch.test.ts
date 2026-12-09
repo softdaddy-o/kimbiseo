@@ -799,6 +799,38 @@ describe('judgment batch: expiry of clarifying entries (CH2b-3)', () => {
     expect((await w.c.inbox({ status: 'clarifying' })).map((r) => r.text)).toEqual(['fix the thing']);
   });
 
+  it('P2: an acknowledgement is dropped, then the real answer arrives: J1 drops the question with it (reason answered), nothing stays open and the next question can be asked', async () => {
+    const { engine } = engineOf((i) => {
+      const v = i.bundle.entries.find((e) => e.text === 'fix the thing');
+      const a = i.bundle.entries.find((e) => e.text === 'let me check');
+      const n = i.bundle.entries.find((e) => e.text === 'the login page');
+      const q = i.bundle.entries.find((e) => e.status === 'clarifying');
+      if (n && q) return { actions: [{ op: 'drop', inboxId: q.id, reason: 'answered' }, { op: 'create', via: n.id, title: 'fix login page', project: 'alpha', body: { purpose: 'p', successDefinition: 's', detail: 'd' }, reply: 'Created.' }] };
+      if (a) return { actions: [{ op: 'drop', inboxId: a.id, reason: 'acknowledgement' }] };
+      if (v) return { actions: [{ op: 'clarify', via: v.id, reply: 'Which thing?' }] };
+      return { actions: [] };
+    });
+    const w = await world({ engine });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'fix the thing' });
+    await w.round();
+    w.advance(60 * 1000);
+    await w.c.addInbox({ commandId: 'b', by: 'user', text: 'let me check' });
+    await w.round();
+    w.advance(60 * 1000);
+    await w.c.addInbox({ commandId: 'c', by: 'user', text: 'the login page' });
+    await w.round();
+    expect(await w.c.inbox({ status: 'clarifying' })).toEqual([]);
+    expect((await w.c.find({ states: ['backlog', 'ready'] })).length).toBe(1);
+    expect((await w.c.inbox({ status: 'dropped' })).map((r) => r.reason).sort()).toEqual(['acknowledgement', 'answered']);
+  });
+
+  it('the persona tells J1 to drop a question that the code did not pair with the answer', async () => {
+    const { readFileSync } = await import('node:fs');
+    const text = readFileSync(new URL('../../../packages/core/dispatcher/persona/kimbiseo/sites/inbox.md', import.meta.url), 'utf8');
+    expect(text).toContain('reason `answered`');
+    expect(text).toContain('reason `superseded` or `cancelled`');
+  });
+
   it('B3: when the answer is routed or dropped together with the question by J1, the question does not expire later', async () => {
     const { engine } = engineOf((i) => {
       const q = i.bundle.entries.find((e) => e.text === 'vague');

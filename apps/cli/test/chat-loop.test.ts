@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -136,6 +136,23 @@ describe('kim chat conversation loop', () => {
     expect(c.lines.some((l) => l.includes('assistant: Which project?') && l.includes('about: "x"'))).toBe(true);
     c.end();
     await c.done;
+  });
+
+  it('a display file that cannot be written leaves no temporary file behind', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kim-chat-'));
+    try {
+      mkdirSync(join(dir, 'chat-expiry-shown.json')); // the target is a directory: the rename fails
+      const s = stub();
+      (s.backend as unknown as { home: string }).home = dir;
+      s.state.exchanges.push({ at: new Date(Date.now() - 3600_000).toISOString(), entryId: 'i0', text: 'fix the thing', outcome: { status: 'dropped', taskId: null, reason: 'clarify-expired' }, assistant: 'I did not hear back' });
+      const c = run(s.backend);
+      await c.until('told', () => c.lines.some((l) => l.includes('closed while you were away')));
+      c.end();
+      await c.done;
+      expect(readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('the closing for lack of an answer is told once, not in every session', async () => {

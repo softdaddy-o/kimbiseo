@@ -482,8 +482,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (said === undefined) return { reason: 'reply-invalid' };
           const at = stamp(env);
           // An earlier entry of the same author and channel that waits for more words ends with this answer (as with `create`). Only an answer that is routed closes it: a `drop` is no answer (it may be "ok thanks"), so J1 names the question in its own `drop` when it should close.
-          const earlier = await pairedQuestions(tx, row);
           if (op === 'route') {
+            const earlier = await pairedQuestions(tx, row);
             if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
             await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId, reply: said });
             for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'routed', taskId: a.taskId, runId });
