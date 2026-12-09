@@ -25,18 +25,24 @@ export const CHAT_SCRIPT = `
       if (res.ok && msg && msg.ok) return msg.res;
       throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
     }
+    var pending = null; // the last entry whose send did not finish
     function newCommandId() { return 'web:' + env.now().toString(36) + ':' + env.random().toString(36).slice(2, 8); }
 
     /** One entry: an inbox row, or a comment on a task when one is chosen. The command id makes a repeat write nothing. */
     async function send(text, taskId, commandId) {
       if (text.trim() === '') return { ok: false, reason: 'nothing to send' };
       if (text.length > MAX_ENTRY_CHARS) return { ok: false, reason: 'the text is ' + text.length + ' characters; at most ' + MAX_ENTRY_CHARS + ' are sent as one entry' };
-      var id = commandId || newCommandId();
+      // After a failed attempt (a network error: the entry may or may not have been written) the same text to the same target is sent again with the same
+      // command id, so the ledger writes it once. A new text, another target or a success starts a new id.
+      var id = commandId || (pending && pending.text === text && pending.taskId === (taskId || null) ? pending.id : newCommandId());
+      pending = commandId ? null : { text: text, taskId: taskId || null, id: id };
       if (taskId) {
         var t = await call('addThread', { commandId: id, taskId: taskId, by: AUTHOR, kind: 'comment', text: text, runId: null, ref: null });
+        pending = null;
         return t.ok ? { ok: true, entry: 'thread', taskId: taskId, seq: t.seq } : { ok: false, reason: t.reason };
       }
       var r = await call('addInbox', { commandId: id, by: AUTHOR, text: text, channel: CHANNEL });
+      pending = null;
       return { ok: true, entry: 'inbox', id: r.id };
     }
 
@@ -296,7 +302,7 @@ const BODY = `
     <p class="meta">Enter the access token of this server. It stays in this browser only and is sent only to this server.</p>
     <form id="login-form" autocomplete="off">
       <input id="token" type="password" placeholder="access token" aria-label="access token" autocomplete="off">
-      <label class="row"><input id="remember" type="checkbox" checked> <span>Remember on this device</span></label>
+      <label class="row"><input id="remember" type="checkbox"> <span>Remember on this device</span></label>
       <button class="primary" type="submit">Connect</button>
     </form>
     <p id="login-note" class="note bad" role="alert"></p>

@@ -90,7 +90,16 @@ async function startServer(rawBind: string, port: number, token: string, contrac
   const inflight = new Set<Promise<void>>();
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // A fixed page is the one thing served without the token (it holds no data; the page asks for the token and calls the API with it). The same address checks apply.
-    const page = req.method === 'GET' ? pages[new URL(req.url ?? '/', 'http://x').pathname] : undefined;
+    // A path that does not parse is no page: it falls through to the token check below (401 without the token), never to an error.
+    let pagePath: string | undefined;
+    if (req.method === 'GET') {
+      try {
+        pagePath = new URL(req.url ?? '/', 'http://x').pathname;
+      } catch {
+        pagePath = undefined;
+      }
+    }
+    const page = pagePath !== undefined && Object.hasOwn(pages, pagePath) ? pages[pagePath] : undefined;
     if (page) {
       const hostHeader = (req.headers.host ?? '').toLowerCase();
       const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
@@ -120,7 +129,13 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     const host = (req.headers.host ?? '').toLowerCase();
     const named = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : (host.split(':')[0] ?? '');
     if (named !== bind) return refuse(res, 403, 'Forbidden', 'the Host header does not name the bound address');
-    const route = ROUTE.exec(new URL(req.url ?? '/', 'http://x').pathname);
+    let pathname: string;
+    try {
+      pathname = new URL(req.url ?? '/', 'http://x').pathname;
+    } catch {
+      return refuse(res, 400, 'BadRequest', 'the request path is not valid');
+    }
+    const route = ROUTE.exec(pathname);
     let module: string;
     let op: string;
     try {

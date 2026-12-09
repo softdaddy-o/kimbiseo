@@ -46,7 +46,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b, W0c. Remaining: W0d, W0e | nothing |
 | W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b, MG2c, MG3, MG4. Remaining: none | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
-| W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3. Remaining: none | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
+| W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 (code). Remaining: the phone-browser check of the page (360 px layout and one real send and answer from a phone) | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | done: SP1. Remaining: SP1b, SP1c, SP1d | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
 | W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (the public side). Remaining: RG1c, RG1f | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
@@ -88,7 +88,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Goal: the user can say what they want and get a task or an answer, from the command line and from a phone browser.
 - Deliverable: the judgment slot, persona and sites J1 and J2, the recent conversation window, complete `create` and `clarify` in the ledger (all done); the `kim chat` command (CH2a); the judgment batch with wake, minimum interval, daily cap, attempt limit and backoff (CH2b-2); the code expiry of `clarifying` entries (core 4.3, `clarifyExpireHours`) is the unit CH2b-3; the `http` transport (CH3a); the minimal web page (CH3).
 - Success definition: a sentence typed through `kim chat` and the same sentence typed on the web page make the same entry; "do X" creates one complete task with no question and an ambiguous sentence is asked once; the page loads on a phone through the private-network address.
-- Units: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 done.
+- Units: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 done (code); the phone check remains. Open the page by the bind IP: a MagicDNS or other host name is refused with 403 by the Host check.
 - Depends on: CH2b-2 needs CH1a to CH2b-1; CH2b-3 needs CH2b-2; CH3 needs CH2a and CH3a (both done).
 
 ### W4. Specification

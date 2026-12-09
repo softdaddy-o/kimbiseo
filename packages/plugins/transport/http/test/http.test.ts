@@ -362,4 +362,25 @@ describe('http transport: fixed pages', () => {
     });
     await withServer(async (endpoint) => expect((await fetch(`${endpoint}/`)).status).toBe(401));
   });
+
+  it('a malformed request path without the token is refused with 401, with or without pages, and never with an error', async () => {
+    const raw = (port: number, line: string) =>
+      new Promise<number>((resolve, reject) => {
+        const s = connect(port, '127.0.0.1', () => s.write(`${line} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`));
+        let data = '';
+        s.on('data', (d) => (data += d));
+        s.on('end', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(data)![1])));
+        s.on('error', reject);
+      });
+    await withPage(async (_e, port) => {
+      for (const target of ['GET //', 'POST //']) expect(await raw(port, target)).toBe(401);
+    });
+    const server = await listen();
+    try {
+      const port = Number(new URL(server.endpoint).port);
+      for (const target of ['GET //', 'POST //']) expect(await raw(port, target)).toBe(401);
+    } finally {
+      await server.close();
+    }
+  });
 });
