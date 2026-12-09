@@ -1,6 +1,6 @@
 import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, ProjectSettings, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import { ContractError, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { createElicitation } from './elicit.js';
@@ -868,6 +868,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           state = req.state;
           rev = 1;
           importedRev = 1;
+          // SV8 (SP1c): a task that is still open gets a draft specification from its old fields; a finished one (profile `history`) gets none. It is
+          // written at the first import only, so a repeated import adds no second draft, and it never asks and never refuses.
+          const drafted = state !== 'done' && profile !== 'history' ? draftFromLegacy({ title: req.title, body: req.body }) : null;
+          const draftSpec = drafted && Spec.safeParse(drafted).success ? drafted : null;
           await tx.insert('tasks', {
             id,
             state,
@@ -891,13 +895,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             runId: null,
             kind: 'default',
             milestone: null,
-            spec: null,
+            spec: draftSpec,
             specRev: 0,
             specState: 'draft',
             pin: await pinFor(tx, templates, req.project),
             createdAt: norm(req.createdAt),
             updatedAt: norm(req.updatedAt),
           });
+          if (draftSpec) await tx.append('events', { v: ROW_V, type: 'spec.draft_imported', taskId: id, actor: `import:${req.source}`, payload: { paths: Object.keys(draftSpec.basis ?? {}) }, at });
           await logTransition(tx, { taskId: id, from: null, to: state, rule: 'import', branch: 'import', event: 'import', actor: `import:${req.source}`, rev, evidence: { source: req.source, sourceId: req.sourceId }, commandId: req.commandId, at });
           await assertTask(tx, id);
         } else {

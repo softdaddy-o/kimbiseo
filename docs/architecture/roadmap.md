@@ -47,7 +47,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b, MG2c, MG3, MG4. Remaining: none | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 (code). Remaining: the phone-browser check of the page (360 px layout and one real send and answer from a phone) | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
-| W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | done: SP1, SP1b. Remaining: SP1c, SP1d | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
+| W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | done: SP1, SP1b, SP1c, SP1e. Remaining: SP1d | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
 | W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (the public side). Remaining: RG1c, RG1f | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
 
@@ -298,8 +298,8 @@ SP1e. Tasks stay micro, milestones carry the result specification
 
 SP1c. Import drafts
 - Goal: imports and tracker tasks are never blocked by the specification.
-- Deliverables: `draftFromLegacy` (a pure function in `contracts`) and its call by `ledger.importTask` (SV8: an imported task keeps its mapped state; the tracker assignment path of M5 part B calls the same function when it is built, and is not part of this unit); the `spec.source_changed` decision event for a tracker text change.
-- Success definition: the import of one task of each tier creates no question; a `ready` import stays `ready` and the import is never refused; a repeated import adds no second draft; the golden import of MG1 still passes.
+- Deliverables (done): `draftFromLegacy` (a pure function in `contracts`: `purpose` is the goal, or the title when there is only a detail; `detail`; `successDefinition` as one criterion that is not required and has no check; every path marked `import`; null when the body has none of the three) and its call by `ledger.importTask` (SV8) at the first import of a task that is still open, with the event `spec.draft_imported`; a finished task and the `history` profile get no draft, so the draft does not assume that every finished task is imported; the tracker assignment path of M5 part B calls the same function when it is built, and is not part of this unit; the `spec.source_changed` decision event when a tracker update (V22) changes `title` or `body` of a task that has a specification. The draft is stored on a task without a milestone, whose tier stays `micro`; it is used when the task is given a milestone (`light`, the template check fills the missing check).
+- Success definition: the import of one open task creates no question; a `ready` import stays `ready` and the import is never refused; a repeated import adds no second draft and does not rewrite it; a finished import gets none; the golden import of MG1 still passes. Also here (SP1e review P3-5): the milestone list of J1 is filled round-robin across projects, so a project late in the list is not left out.
 - Depends on SP1 and MG1. It merges before the bulk import of MG4 is run for real.
 
 SP1d. Gate at run start (reduced by SP1e)
@@ -322,8 +322,8 @@ SP3. Exception table in execution
 
 SP4a. Check runner
 - Goal: a check of a specification can be run by code and leaves a record.
-- Deliverables: a runner for `command`, `file` and `artifact-field` checks; a `command` check runs only under the guards, the allowed commands and the folder of the run profile, never with the permissions of the server, and any `command` check not written by a user and not on the profile allow-list is `risk` in every tier (SV3); `criteriaResults` written as `evidence` artifacts.
-- Success definition: each check kind passes and fails on a fixture and writes one record; a `command` outside the profile guards is refused and written as `fail`; the runner never starts a command from an imported or model-written check unless it is on the profile allow-list or a person approved it.
+- Deliverables: a runner for `command`, `file` and `artifact-field` checks; a `command` check runs only under the guards, the allowed commands and the folder of the run profile, never with the permissions of the server, and any `command` check not written by a user and not on the profile allow-list is `risk` (SV3) and is not run for a task: approval happens on the owning milestone, because a task has no approval (SP1e); `criteriaResults` written as `evidence` artifacts.
+- Success definition: each check kind passes and fails on a fixture and writes one record; a `command` outside the profile guards is refused and written as `fail`; the runner never starts a command from an imported or model-written check unless it is on the profile allow-list or a person approved it on the owning milestone.
 - Depends on SP1 and the sessions profile guards (M2).
 
 SP4b. Result judgment

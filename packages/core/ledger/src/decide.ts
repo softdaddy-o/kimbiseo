@@ -367,7 +367,11 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (actor !== task.origin) return reject('wrong-tracker');
       const f = ev.fields;
       if (!isObj(f)) return reject('evidence-invalid:fields');
-      return plan('V22', 'V22', task.state, { ...f }, { bump: false, events: [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }] });
+      // SP1c: a tracker change of the request text (`title` or `body`) is not applied to the specification (it belongs to KimBiseo); when the task has one, a
+      // decision event says the source moved, so the reader of the specification sees the difference.
+      const textChanged = task.spec !== null && (('title' in f && f.title !== task.title) || ('body' in f && JSON.stringify(f.body) !== JSON.stringify(task.body)));
+      const events = [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }, ...(textChanged ? [{ type: 'spec.source_changed', payload: { fields: Object.keys(f).filter((k) => k === 'title' || k === 'body'), specRev: task.specRev } }] : [])];
+      return plan('V22', 'V22', task.state, { ...f }, { bump: false, events });
     }
 
     default:

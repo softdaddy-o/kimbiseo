@@ -574,3 +574,32 @@ export function markUser(spec: Spec, paths: readonly string[]): Spec {
   for (const p of paths) basis[p] = { ...(basis[p] ?? {}), source: 'user' };
   return { ...spec, basis };
 }
+
+/**
+ * SP1c (SV8): the draft specification of an imported task, written from the old body fields (`purpose`, `detail`, `successDefinition`).
+ * Pure: it reads only its arguments. `purpose` becomes `goal` (the title when there is only a detail), `detail` stays `detail`, and the
+ * `successDefinition` text becomes one criterion that is not required and has no check (it keeps the words without claiming that anything
+ * checks them). Every path is marked `import`. It returns `null` when the body has none of the three fields: a title alone gives the micro
+ * template nothing to add. The light task `check` is left out on purpose, so the template check of the task's kind is used when the task is
+ * given a milestone (SV9).
+ */
+export function draftFromLegacy(task: { title: string; body: Record<string, unknown> | null | undefined }): Spec | null {
+  const text = (k: string): string => {
+    const v = task.body?.[k];
+    return typeof v === 'string' ? v.trim() : '';
+  };
+  const purpose = text('purpose');
+  const detail = text('detail');
+  const success = text('successDefinition');
+  if (!purpose && !detail && !success) return null;
+  const spec: Spec = { goal: purpose || task.title.trim(), basis: { goal: { source: 'import' } } };
+  if (detail) {
+    spec.detail = detail;
+    spec.basis = { ...spec.basis, detail: { source: 'import' } };
+  }
+  if (success) {
+    spec.successCriteria = [{ id: 'legacy', text: success, required: false, check: { kind: 'none' } }];
+    spec.basis = { ...spec.basis, 'successCriteria.legacy': { source: 'import' } };
+  }
+  return spec;
+}

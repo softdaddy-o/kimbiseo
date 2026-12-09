@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { JudgmentEngine, JudgmentInput, JudgmentLookup, JudgmentPrepared, ProfileBody, RunView } from '@kimbiseo/contracts';
 import { ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { createLedger } from '@kimbiseo/ledger';
-import { MILESTONES_PER_PROJECT, createDispatcher } from '@kimbiseo/dispatcher';
+import { MILESTONES_PER_PROJECT, MILESTONES_TOTAL, createDispatcher } from '@kimbiseo/dispatcher';
 import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 
 // SP1b (core-schema 5.3b): the J4 spec site and the questions about a specification, through the judgment batch, a real ledger and a scripted engine.
@@ -189,6 +189,24 @@ describe('SP1b review B1: J1 is given the open milestones and can only name one 
     const list = calls[0]!.bundle.context.milestones as Array<{ id: string; project: string }>;
     expect(list.map((m) => m.id)).toEqual(['a8', 'a1', 'a2', 'a3', 'a4']);
     expect(list.length).toBeLessThanOrEqual(MILESTONES_PER_PROJECT);
+  });
+
+  it('the total cap is filled round-robin, so a project late in the list is not left out by the earlier ones (P3-5)', async () => {
+    const { engine, calls } = engineOf(() => ({ actions: [] }));
+    const w = await world({ engine });
+    for (let p = 0; p < 14; p++) {
+      if (p > 0) await w.c.putProject({ commandId: `pp${p}`, id: `proj${p}`, title: `P${p}`, status: 'active' });
+      const projectId = p === 0 ? 'alpha' : `proj${p}`;
+      for (let i = 1; i <= 5; i++) await w.c.putMilestone({ commandId: `m${p}-${i}`, id: `p${p}m${i}`, projectId, order: i, goal: { title: `M${p}-${i}` } });
+    }
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'hello' });
+    await w.round();
+    const list = calls[0]!.bundle.context.milestones as Array<{ id: string; project: string }>;
+    expect(list).toHaveLength(MILESTONES_TOTAL);
+    const per = new Map<string, number>();
+    for (const m of list) per.set(m.project, (per.get(m.project) ?? 0) + 1);
+    expect(per.size).toBe(14);
+    expect(Math.min(...per.values())).toBeGreaterThanOrEqual(4);
   });
 
   it('an invented milestone id is refused by the check of the batch, not by the ledger: the entry is asked again and stays new', async () => {

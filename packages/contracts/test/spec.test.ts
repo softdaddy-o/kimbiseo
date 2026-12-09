@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { BUDGET_GROWTH_LIMIT, SHIPPED_SPEC_TEMPLATES, Spec, SpecInherited, canonicalJson, claimBasis, keepsApproval, specValueAt, SpecDefaultsList, SpecTemplates, defaultsAt, effectiveSpec, isCompatibleSpecChange, specGate, specRiskPaths, specTierOf, templateFor } from '../src/spec.js';
+import { BUDGET_GROWTH_LIMIT, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecInherited, canonicalJson, claimBasis, keepsApproval, specValueAt, SpecDefaultsList, SpecTemplates, defaultsAt, effectiveSpec, isCompatibleSpecChange, specGate, specRiskPaths, specTierOf, templateFor } from '../src/spec.js';
 import type { Spec as SpecT } from '../src/spec.js';
 
 // Case tables of core-schema 5.3b: the tier function, the effective specification, the gate, the risk test and the compatible-change rule.
@@ -251,5 +251,28 @@ describe('unique row ids and keys', () => {
     expect(Spec.safeParse({ defaults: [{ key: 'k', value: 1, reason: '' }, { key: 'k', value: 2, reason: '' }] }).success).toBe(false);
     expect(SpecInherited.safeParse({ exceptions: [row, row] }).success).toBe(false);
     expect(Spec.safeParse({ exceptions: [row, { ...row, id: 'x2' }] }).success).toBe(true);
+  });
+});
+
+describe('draftFromLegacy (SP1c, SV8)', () => {
+  it('maps purpose, detail and successDefinition, marks every path import, and is a valid specification', () => {
+    const d = draftFromLegacy({ title: 'T', body: { purpose: 'p', detail: 'd', successDefinition: 's' } });
+    expect(d).toEqual({
+      goal: 'p',
+      detail: 'd',
+      successCriteria: [{ id: 'legacy', text: 's', required: false, check: { kind: 'none' } }],
+      basis: { goal: { source: 'import' }, detail: { source: 'import' }, 'successCriteria.legacy': { source: 'import' } },
+    });
+    expect(Spec.safeParse(d).success).toBe(true);
+  });
+  it('uses the title as the goal when there is no purpose, and gives null when none of the three fields is a non-empty string', () => {
+    expect(draftFromLegacy({ title: ' T ', body: { detail: 'd' } })).toMatchObject({ goal: 'T', detail: 'd' });
+    expect(draftFromLegacy({ title: 'T', body: { prompt: 'x', purpose: '  ', detail: 3 } })).toBeNull();
+    expect(draftFromLegacy({ title: 'T', body: null })).toBeNull();
+  });
+  it('is pure: the same input gives an equal result and the input is not changed', () => {
+    const body = { purpose: 'p' };
+    expect(draftFromLegacy({ title: 'T', body })).toEqual(draftFromLegacy({ title: 'T', body }));
+    expect(body).toEqual({ purpose: 'p' });
   });
 });

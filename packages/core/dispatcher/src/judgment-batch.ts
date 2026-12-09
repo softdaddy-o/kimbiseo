@@ -317,15 +317,22 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       const projects = (await ledger.projects({})).map((p) => p.id);
       // The open milestones the model may name in `create` (a task of a milestone is light): the same ids are the facts the answer is checked against.
       const milestones: Array<{ id: string; title: string; project: string }> = [];
-      // The list is capped so a ledger with many milestones does not grow the prompt: per project the active ones first, then the next open ones in order,
-      // at most MILESTONES_PER_PROJECT, and at most MILESTONES_TOTAL in all.
+      // The list is capped so a ledger with many milestones does not grow the prompt: per project the active ones first, then the next open ones in
+      // order, at most MILESTONES_PER_PROJECT, and at most MILESTONES_TOTAL in all. The total is filled round-robin (one from each project in turn),
+      // so the projects that come later in the list are not dropped by the earlier ones.
+      const ranked: Array<Array<{ id: string; title: string; project: string }>> = [];
       for (const p of projects) {
         const open = (await ledger.milestones({ projectId: p })).filter((m) => m.status !== 'done' && m.status !== 'dropped');
-        const ranked = [...open.filter((m) => m.status === 'active'), ...open.filter((m) => m.status !== 'active')].slice(0, MILESTONES_PER_PROJECT);
-        for (const m of ranked) {
-          if (milestones.length >= MILESTONES_TOTAL) break;
+        const first = [...open.filter((m) => m.status === 'active'), ...open.filter((m) => m.status !== 'active')].slice(0, MILESTONES_PER_PROJECT);
+        ranked.push(first.map((m) => {
           const title = (m.goal as { title?: unknown } | null)?.title;
-          milestones.push({ id: m.id, title: typeof title === 'string' ? title : m.id, project: p });
+          return { id: m.id, title: typeof title === 'string' ? title : m.id, project: p };
+        }));
+      }
+      for (let round = 0; round < MILESTONES_PER_PROJECT && milestones.length < MILESTONES_TOTAL; round++) {
+        for (const list of ranked) {
+          const m = list[round];
+          if (m && milestones.length < MILESTONES_TOTAL) milestones.push(m);
         }
       }
       const open = await ledger.find({ states: [...OPEN_STATES], limit: 50 });
