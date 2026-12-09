@@ -1,8 +1,8 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
+import type { HttpPage, ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
 import { ContractError, httpTokenProblem } from '@kimbiseo/contracts';
 import { checkBindAddress, parseHttpAddress } from './address.js';
 
@@ -37,6 +37,8 @@ export interface HttpListenSettings {
   tokenEnv?: string;
   /** The contract major of each served module: the path `/api/<module>/v<major>/` is served only when it matches, otherwise 404. */
   contractMajor(module: string): number | undefined;
+  /** Pages served with GET without a token (see `ListenOptions.pages`). */
+  pages?: Record<string, HttpPage>;
   /** Receives what a failed call hides from the response. */
   logger?: Pick<Logger, 'warn'>;
   /** Where the token variable is read from. Default `process.env`. */
@@ -83,10 +85,30 @@ interface Started {
   inflight: Set<Promise<void>>;
 }
 
-async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>): Promise<Started> {
+async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>, pages: Record<string, HttpPage> = {}): Promise<Started> {
   const bind = checkBindAddress(rawBind);
   const inflight = new Set<Promise<void>>();
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    // A fixed page is the one thing served without the token (it holds no data; the page asks for the token and calls the API with it). The same address checks apply.
+    const page = req.method === 'GET' ? pages[new URL(req.url ?? '/', 'http://x').pathname] : undefined;
+    if (page) {
+      const hostHeader = (req.headers.host ?? '').toLowerCase();
+      const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
+      if (hostName !== bind || (req.socket.localAddress !== undefined && req.socket.localAddress.toLowerCase() !== bind)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
+      const nonce = randomBytes(16).toString('base64');
+      const text = page.body({ nonce, contractMajor });
+      res.writeHead(200, {
+        'content-type': page.contentType,
+        'content-length': Buffer.byteLength(text),
+        'cache-control': 'no-store',
+        // No external request of any kind: scripts and styles only with this response's nonce, calls only to this origin.
+        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+      });
+      res.end(text);
+      return;
+    }
     // Authentication comes first: a caller without the token learns nothing about routes or modules.
     const header = req.headers.authorization ?? '';
     const given = header.startsWith('Bearer ') ? header.slice(7) : '';
@@ -166,7 +188,7 @@ export async function listenHttp(settings: HttpListenSettings, transport: Transp
   const bind = checkBindAddress(settings.bind);
   const name = settings.tokenEnv ?? DEFAULT_TOKEN_ENV;
   const token = checkToken((settings.env ?? process.env)[name], `the environment variable ${name}`);
-  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger);
+  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger, settings.pages);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
 }
 
@@ -226,7 +248,7 @@ function listenWith(logger: Logger | undefined) {
   }
   if (u.protocol !== 'http:' || u.port === '') throw new ContractError('the http transport listens on an endpoint like http://127.0.0.1:8787');
   const { bind, port } = parseHttpAddress(`${u.hostname}:${u.port}`);
-  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger);
+  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger, o.pages);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
   };
 }

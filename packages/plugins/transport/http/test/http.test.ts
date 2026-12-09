@@ -310,3 +310,56 @@ describe('http transport: hardening details', () => {
     }
   });
 });
+
+describe('http transport: fixed pages', () => {
+  const page = {
+    contentType: 'text/html; charset=utf-8',
+    body: (c: { nonce: string; contractMajor(m: string): number | undefined }) => `<p nonce="${c.nonce}">echo ${c.contractMajor('echo')}</p>`,
+  };
+  const withPage = async <T>(fn: (endpoint: string, port: number) => Promise<T>): Promise<T> => {
+    const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, pages: { '/': page } }, service());
+    try {
+      return await fn(server.endpoint, Number(new URL(server.endpoint).port));
+    } finally {
+      await server.close();
+    }
+  };
+
+  it('serves a page with GET without a token, with a fresh nonce and a policy that allows no outside request; everything else still needs the token', async () => {
+    await withPage(async (endpoint) => {
+      const a = await fetch(`${endpoint}/`);
+      const b = await fetch(`${endpoint}/`);
+      expect(a.status).toBe(200);
+      expect(a.headers.get('content-type')).toMatch(/^text\/html/);
+      const bodyA = await a.text();
+      const nonceA = /nonce="([^"]+)"/.exec(bodyA)![1]!;
+      const nonceB = /nonce="([^"]+)"/.exec(await b.text())![1]!;
+      expect(nonceA).not.toBe(nonceB);
+      expect(bodyA).toContain('echo 1');
+      const csp = a.headers.get('content-security-policy')!;
+      expect(csp).toContain(`script-src 'nonce-${nonceA}'`);
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("connect-src 'self'");
+      expect(a.headers.get('cache-control')).toBe('no-store');
+      expect(a.headers.get('x-content-type-options')).toBe('nosniff');
+      // another path, another method, the API without a token: as before
+      expect((await fetch(`${endpoint}/secret`)).status).toBe(401);
+      expect((await fetch(`${endpoint}/`, { method: 'POST', body: '{}' })).status).toBe(401);
+      expect((await fetch(`${endpoint}/api/echo/v1/get`, { method: 'POST', body: '{}' })).status).toBe(401);
+    });
+  });
+
+  it('refuses a page request whose Host header names another address, and serves no page when none is given', async () => {
+    await withPage(async (_endpoint, port) => {
+      const status = await new Promise<number>((resolve, reject) => {
+        const s = connect(port, '127.0.0.1', () => s.write('GET / HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n'));
+        let data = '';
+        s.on('data', (d) => (data += d));
+        s.on('end', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(data)![1])));
+        s.on('error', reject);
+      });
+      expect(status).toBe(403);
+    });
+    await withServer(async (endpoint) => expect((await fetch(`${endpoint}/`)).status).toBe(401));
+  });
+});

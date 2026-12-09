@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
@@ -115,5 +116,85 @@ describe('server and the http transport: on only when the placement file says so
     const server = await startServer({ home: home.home, env: { ...home.env, KIM_HTTP_TOKEN: TOKEN }, idleTickMs: 60_000, minRoundGapMs: 20, onRoundDone: () => void rounds++ });
     servers.push(server);
     expect(rounds).toBeGreaterThan(0);
+  }, 150_000);
+});
+
+describe('the chat page of the http entrance (CH3)', () => {
+  type Core = {
+    call(op: string, req: unknown): Promise<any>;
+    send(text: string, taskId: string | null, commandId?: string): Promise<any>;
+    answer(ask: unknown, typed: string): Promise<string>;
+    load(): Promise<any>;
+  };
+
+  it('is served at / without a token, and its script writes the same entry as the command line, shows a question, and one press writes one V14 answer', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    // the entries stay new: no judgment run is started in the background of this test
+    const pluginsFile = join(home.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: Array<Record<string, unknown>> };
+    plugins.plugins.push({ id: 'judgment-llm', enabled: false });
+    writeFileSync(pluginsFile, JSON.stringify(plugins));
+    withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
+    await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
+    const base = `http://127.0.0.1:${port}`;
+
+    const page = await fetch(`${base}/`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-security-policy')).toContain("connect-src 'self'");
+    const html = await page.text();
+    const major = Number(/KIM_LEDGER_MAJOR = (\d+);/.exec(html)![1]);
+    expect(major).toBeGreaterThan(0);
+
+    // the page's own script, run against the real server: the same calls the browser makes (no document here, so only the core is built)
+    const scripts = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const root: Record<string, unknown> = {};
+    for (const s of scripts) runInNewContext(s, { window: root }, { timeout: 5000 });
+    const make = (token: string): Core =>
+      (root.KimChat as { makeCore(env: unknown): Core }).makeCore({ fetch: (p: string, i: RequestInit) => fetch(`${base}${p}`, i), token, major, now: Date.now, random: Math.random });
+    const core = make(TOKEN);
+
+    // the same entry as the command line writes: an inbox row by the user on the cli channel, status new
+    const sent = await core.send('please add a retry', null);
+    expect(sent).toMatchObject({ ok: true, entry: 'inbox' });
+    const viaCli = await core.call('addInbox', { commandId: 'cli-like', by: 'user', text: 'please add a retry', channel: 'cli' });
+    const rows = (await core.call('inbox', { statuses: ['new'] })) as Array<{ id: string; by: string; text: string; channel: string; status: string }>;
+    const shape = (r: { by: string; text: string; channel: string; status: string }) => ({ by: r.by, text: r.text, channel: r.channel, status: r.status });
+    expect(shape(rows.find((r) => r.id === sent.id)!)).toEqual(shape(rows.find((r) => r.id === viaCli.id)!));
+    // the same command id writes nothing more; an over-long text is refused before any write
+    await core.send('once', null, 'web:fixed');
+    await core.send('once', null, 'web:fixed');
+    expect(((await core.call('inbox', { statuses: ['new'] })) as Array<{ text: string }>).filter((r) => r.text === 'once')).toHaveLength(1);
+    expect(await core.send('x'.repeat(4001), null)).toMatchObject({ ok: false });
+
+    // a task with an open question: shown, one press answers, a second press writes nothing
+    const created = await core.call('create', { commandId: 'seed', title: 'say hello', body: { prompt: 'say hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
+    const taskId = created.id as string;
+    await core.call('transition', { commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+    const t = await core.call('get', { id: taskId });
+    const asked = await core.call('transition', {
+      commandId: 'seed-ask',
+      taskId,
+      event: 'run-end:ask',
+      rev: t.rev,
+      actor: 'dispatcher',
+      evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which-way', question: 'Which way?', options: ['a', 'b'] } },
+    });
+    expect(asked.ok).toBe(true);
+    const state = await core.load();
+    expect(state.questions).toHaveLength(1);
+    expect(state.questions[0]).toMatchObject({ question: 'Which way?', options: ['a', 'b'] });
+    expect(state.waiting.map((w: { text: string }) => w.text)).toContain('please add a retry');
+    expect(Object.values(state.tasks).flat().map((x: any) => x.id)).toContain(taskId);
+    expect(await core.answer(state.questions[0], 'b')).toMatch(/answered: task .* is now ready/);
+    expect(await core.answer(state.questions[0], 'b')).toMatch(/answered/); // the second press
+    expect(await core.answer(state.questions[0], 'a')).toMatch(/already answered/);
+    const transitions = (await core.call('transitions', { taskId })) as Array<{ rule: string }>;
+    expect(transitions.filter((r) => r.rule === 'V14')).toHaveLength(1);
+    expect((await core.call('asks', { taskId }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
+
+    // a wrong token is refused by the same API
+    await expect(make('wrong-token-wrong-token-wrong-token').load()).rejects.toThrow();
   }, 150_000);
 });

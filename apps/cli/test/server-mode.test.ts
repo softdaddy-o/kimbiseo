@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHost } from '@kimbiseo/host';
-import { kim, makeHome, seedTask, waitSettled } from './helpers.js';
+import { openBackend } from '../src/backend.js';
+import { kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -137,5 +138,72 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
     const s = await kim(home, ['status']);
     expect(s.stderr).toMatch(/not sent/);
     expect(existsSync(file)).toBe(true);
+  });
+});
+
+describe('kim chat with a resident server', { timeout: 180_000 }, () => {
+  it('shows an open question, takes /answer, and writes exactly one V14 answer through the server', async () => {
+    const home = fresh();
+    // no judgment run in the background of this test: the typed entries would otherwise be picked up
+    const file = join(home.home, 'config', 'plugins.json');
+    const doc = JSON.parse(readFileSync(file, 'utf8')) as { plugins: Array<Record<string, unknown>> };
+    doc.plugins.push({ id: 'judgment-llm', enabled: false });
+    writeFileSync(file, JSON.stringify(doc));
+    await startServerProc(home);
+
+    // a running task with an open question (the state a run leaves when it asks the user), written through the server
+    const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
+    if (!opened.ok) throw new Error(opened.reason);
+    const be = opened.backend;
+    let taskId = '';
+    let askId = '';
+    try {
+      const created = await be.ledger.create({ commandId: 'seed-q', title: 'say hello', body: { prompt: 'say hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      if (!created.ok) throw new Error('seed refused');
+      taskId = created.id;
+      const started = await be.ledger.transition({ commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+      if (!started.ok) throw new Error(`seed start refused: ${started.reason}`);
+      const t = await be.ledger.get({ id: taskId });
+      const r = await be.ledger.transition({
+        commandId: 'seed-ask',
+        taskId,
+        event: 'run-end:ask',
+        rev: t!.rev,
+        actor: 'dispatcher',
+        evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which-way', question: 'Which way?', options: ['a', 'b'] } },
+      });
+      if (!r.ok) throw new Error(`seed ask refused: ${r.reason}`);
+      askId = r.askId as string;
+    } finally {
+      await be.close();
+    }
+
+    // `kim chat` as a process: the question is shown, the typed /answer is one V14 answer, and the end of input ends it
+    const child = spawn(process.execPath, [kimBin, 'chat'], { env: home.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    const done = new Promise<number | null>((r) => child.once('exit', (c) => r(c)));
+    const timer = setTimeout(() => child.kill(), 120_000);
+    child.stdin.write('/answer 1 b\n');
+    child.stdin.end();
+    const code = await done;
+    clearTimeout(timer);
+    expect({ code, err }).toEqual({ code: 0, err: '' });
+    expect(out).toMatch(/question \[1\] on task .* \(direction\): Which way\?/);
+    expect(out).toMatch(/options: 1\) a {2}2\) b/);
+    expect(out).toMatch(/answered: task .* is now ready/);
+
+    const after = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
+    if (!after.ok) throw new Error(after.reason);
+    try {
+      const asks = await after.backend.ledger.asks({ taskId });
+      expect(asks).toHaveLength(1);
+      expect(asks[0]).toMatchObject({ id: askId, status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
+      expect((await after.backend.ledger.transitions({ taskId })).filter((x) => x.rule === 'V14')).toHaveLength(1);
+    } finally {
+      await after.backend.close();
+    }
   });
 });

@@ -54,6 +54,17 @@ export interface ListenOptions {
    * (`/api/<module>/v<major>/<op>`) and answers 404 when the path names another major; other transports ignore it.
    */
   contractMajor?(module: string): number | undefined;
+  /**
+   * Fixed pages that the http transport serves with GET, keyed by path (for example `/`). A page needs no token, so it must hold no data of
+   * the host: it asks for the token itself and calls the API with it. Other transports ignore it.
+   */
+  pages?: Record<string, HttpPage>;
+}
+
+/** One page of the http entrance. `body` is called for each request with a fresh nonce for the inline script and style (the page puts it in the nonce attribute). */
+export interface HttpPage {
+  contentType: string;
+  body(ctx: { nonce: string; contractMajor(module: string): number | undefined }): string;
 }
 
 export interface ListeningServer {

@@ -824,6 +824,7 @@ export const ledgerContract = defineContract({
 
   - A client does not know the transport. The core never assumes that modules are in the same process. Every call may fail, be delayed or be duplicated, and is sent again with the same `commandId`.
   - `/api/*` is only a path name of the optional `http` transport. Every function works first through `kim` and the `socket` transport.
+  - The `http` entrance can also serve fixed pages (`ListenOptions.pages`, a `GET` of one exact path). A page holds no data and is served without the token, after the same Host and bound-address check; its response carries a per-response nonce policy (`default-src 'none'`, `script-src` and `style-src` by nonce, `connect-src 'self'`), `no-store` and `nosniff`. Every other path and method still needs the token. The server serves one page at `/`, the chat page (CH3): it asks for the token (kept only in that browser) and calls the same ledger operations as `kim chat` (`addInbox` or `addThread` by `user` on the `cli` channel, so the entry is the same and web and terminal are one conversation; the V14 answer with command id `chat-answer:<askId>`, so a second press, or the same answer from the terminal, writes nothing). It loads no external script, font or image, and puts every dynamic text on the page as text, never as HTML.
 - The placement file `kimbiseo.topology.json` (4.7):
 
 ```json
