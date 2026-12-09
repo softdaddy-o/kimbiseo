@@ -62,55 +62,26 @@ describe('the tier decides what a task needs', () => {
     expect(await h.c.find({})).toEqual([]);
   });
 
-  it('a declared change makes a task full, and a change artifact registered later makes a micro task full', async () => {
+  it('a declared change or a registered change artifact does not make a task heavier: only a milestone does (SP1e)', async () => {
     const h = await world();
     const a = await ok(create(h, { spec: { output: { artifactKind: 'change' } } }));
-    expect(await h.c.spec({ taskId: a.id as string })).toMatchObject({ tier: 'full' });
+    expect(await h.c.spec({ taskId: a.id as string })).toMatchObject({ tier: 'micro' });
     const m = await mk(h, { project: 'alpha' });
-    expect(await h.c.spec({ taskId: m.id })).toMatchObject({ tier: 'micro' });
     await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: m.id, kind: 'change', path: 'out/change.md', meta: { vcs: 'git', ref: 'abc', state: 'open' } }));
-    expect(await h.c.spec({ taskId: m.id })).toMatchObject({ tier: 'full' });
+    expect(await h.c.spec({ taskId: m.id })).toMatchObject({ tier: 'micro' });
+    const l = await ok(create(h, { milestone: 'm1', spec: { goal: 'g' } }));
+    expect(await h.c.spec({ taskId: l.id as string })).toMatchObject({ tier: 'light' });
   });
 });
 
 describe('the gate at creation as ready and at promote (SV9)', () => {
-  it('a full task cannot start ready: it is not approved', async () => {
+  it('a task that declares a change starts ready and is promoted with no question and no approval (SP1e)', async () => {
     const h = await world();
-    expect(await create(h, { state: 'ready', spec: fullSpec() })).toMatchObject({ ok: false, reason: 'spec-not-approved' });
-    expect(await h.c.find({})).toEqual([]);
-  });
-
-  it('a full task with a gap is refused at promote with the first missing path, and stays in backlog', async () => {
-    const h = await world();
-    const t = await ok(create(h, { spec: fullSpec({ budget: undefined }) }));
-    const id = t.id as string;
-    expect(await tr(h, id, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-missing:budget' });
-    expect((await get(h, id)).state).toBe('backlog');
-    expect(await h.c.spec({ taskId: id })).toMatchObject({ gate: { pass: false, missing: [{ path: 'budget', reason: 'empty' }] } });
-  });
-
-  it('every missing path of a full specification is named, one refusal per first gap', async () => {
-    const h = await world();
-    const cases: Array<[Partial<Spec>, string]> = [
-      [{ successCriteria: [{ id: 'c1', text: 't', required: false, check: { kind: 'file', path: 'a', exists: true } }] }, 'spec-missing:successCriteria'],
-      [{ successCriteria: [{ id: 'c1', text: 't', required: true, check: { kind: 'none' } }] }, 'spec-missing:successCriteria.c1.check'],
-      [{ exceptions: [] }, 'spec-missing:exceptions.other'],
-      [{ exceptions: [{ id: 'x-other', when: { kind: 'other' }, action: 'hold', reversible: true }, { id: 'x-ask', when: { kind: 'conflict' }, action: 'ask', reversible: true }] }, 'spec-missing:exceptions.x-ask'],
-      [{ detail: 'TBD' }, 'spec-missing:detail'],
-    ];
-    for (const [over, reason] of cases) {
-      const t = await ok(create(h, { title: reason, spec: fullSpec(over) }));
-      expect(await tr(h, t.id as string, 'promote', 'user')).toMatchObject({ ok: false, reason });
-    }
-  });
-
-  it('a user approves a complete full specification and the task is promoted', async () => {
-    const h = await world();
-    const t = await ok(create(h, { spec: fullSpec() }));
-    const id = t.id as string;
-    expect(await tr(h, id, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-not-approved' });
-    expect(await setSpec(h, 'task', id, fullSpec(), 0, { approve: true })).toMatchObject({ ok: true, specRev: 0, specState: 'approved', changed: false });
-    expect(await tr(h, id, 'promote', 'user')).toMatchObject({ ok: true, state: 'ready' });
+    const r = await ok(create(h, { state: 'ready', spec: fullSpec() }));
+    expect((await get(h, r.id as string)).state).toBe('ready');
+    const t = await ok(create(h, { title: 'b', spec: fullSpec({ budget: undefined }) }));
+    expect(await tr(h, t.id as string, 'promote', 'user')).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.c.asks({})).filter((a) => a.kind === 'spec_gap')).toEqual([]);
   });
 
   it('the light task of a milestone passes at promote and gets its template check then, when it came without a goal-complete spec', async () => {
@@ -121,14 +92,14 @@ describe('the gate at creation as ready and at promote (SV9)', () => {
     expect(await tr(h, noGoal.id as string, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-missing:goal' });
   });
 
-  it('specGate=warn lets a failing task through with one decision event, off lets it through with none', async () => {
+  it('specGate=warn lets a failing light task through with one decision event, off lets it through with none', async () => {
     const warn = await world({ specGate: 'warn' });
-    const a = await ok(create(warn, { spec: fullSpec({ budget: undefined }) }));
+    const a = await ok(create(warn, { milestone: 'm1' }));
     expect(await tr(warn, a.id as string, 'promote', 'user')).toMatchObject({ ok: true, state: 'ready' });
     expect(await events(warn, 'spec.gate_warned')).toHaveLength(1);
-    expect((await events(warn, 'spec.gate_warned'))[0]?.payload).toMatchObject({ tier: 'full', missing: [{ path: 'budget' }] });
+    expect((await events(warn, 'spec.gate_warned'))[0]?.payload).toMatchObject({ tier: 'light', missing: [{ path: 'goal' }] });
     const off = await world({ specGate: 'off' });
-    const b = await ok(create(off, { spec: fullSpec({ budget: undefined }) }));
+    const b = await ok(create(off, { milestone: 'm1' }));
     expect(await tr(off, b.id as string, 'promote', 'user')).toMatchObject({ ok: true });
     expect(await events(off, 'spec.gate_warned')).toHaveLength(0);
   });
@@ -140,13 +111,12 @@ describe('the gate at creation as ready and at promote (SV9)', () => {
     expect(await get(h, (r as { id: string }).id)).toMatchObject({ kind: 'default', milestone: null, spec: null, specState: 'draft' });
   });
 
-  it('a task whose milestone supplies the exception rows and the budget passes as full when it has its own check', async () => {
+  it('a task of a milestone with a command check nobody owns is still a light task (the runner decides what a command may do)', async () => {
     const h = await world();
     await ok(setSpec(h, 'milestone', 'm1', fullSpec({ output: { artifactKind: 'report' } }), 0));
     const t = await ok(create(h, { milestone: 'm1', spec: { goal: 'g', check: { kind: 'command', cmd: 'npm test' } } }));
-    // A command check nobody owns makes it a full task (row 1b); it needs its own detail, output and a required criterion.
-    expect(await h.c.spec({ taskId: t.id as string })).toMatchObject({ tier: 'full' });
-    expect(await tr(h, t.id as string, 'promote', 'user')).toMatchObject({ ok: false });
+    expect(await h.c.spec({ taskId: t.id as string })).toMatchObject({ tier: 'light' });
+    expect(await tr(h, t.id as string, 'promote', 'user')).toMatchObject({ ok: true });
   });
 });
 
@@ -183,21 +153,17 @@ describe('setSpec (SV1, SV7)', () => {
     expect((await get(h, t.id)).spec).toBeNull();
   });
 
-  it('a compatible change keeps the approval and a breaking one puts the owner back to draft', async () => {
+  it('a compatible change keeps the approval of a milestone and a breaking one puts it back to draft', async () => {
     const h = await world();
-    const t = await ok(create(h, { spec: fullSpec() }));
-    const id = t.id as string;
-    await ok(setSpec(h, 'task', id, fullSpec(), 0, { approve: true }));
+    await ok(setSpec(h, 'milestone', 'm1', fullSpec(), 0, { approve: true }));
     const more = fullSpec({ exceptions: [...(fullSpec().exceptions ?? []), { id: 'x2', when: { kind: 'timeout' }, action: 'retry', reversible: true }] });
-    expect(await setSpec(h, 'task', id, more, 0)).toMatchObject({ ok: true, specRev: 1, specState: 'approved' });
-    expect(await setSpec(h, 'task', id, fullSpec({ goal: 'something else' }), 1)).toMatchObject({ ok: true, specRev: 2, specState: 'draft' });
-    expect(await tr(h, id, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-not-approved' });
+    expect(await setSpec(h, 'milestone', 'm1', more, 1)).toMatchObject({ ok: true, specRev: 2, specState: 'approved' });
+    expect(await setSpec(h, 'milestone', 'm1', fullSpec({ goal: 'something else' }), 2)).toMatchObject({ ok: true, specRev: 3, specState: 'draft' });
   });
 
-  it('refuses to approve an incomplete specification, or a task that needs no approval', async () => {
+  it('refuses to approve an incomplete milestone specification, and a task (a task needs no approval)', async () => {
     const h = await world();
-    const t = await ok(create(h, { spec: fullSpec({ budget: undefined }) }));
-    expect(await setSpec(h, 'task', t.id as string, fullSpec({ budget: undefined }), 0, { approve: true })).toMatchObject({ ok: false, reason: 'spec-missing:budget' });
+    expect(await setSpec(h, 'milestone', 'm1', fullSpec({ budget: undefined }), 0, { approve: true })).toMatchObject({ ok: false, reason: 'spec-missing:budget' });
     const m = await mk(h, { project: 'alpha' });
     expect(await setSpec(h, 'task', m.id, { goal: 'g' }, 0, { approve: true })).toMatchObject({ ok: false, reason: 'approve-not-needed' });
   });
@@ -343,15 +309,12 @@ describe('the pins and the append-only revisions (SV12)', () => {
 describe('only a user writes basis.source=user (review P1)', () => {
   const curl = { kind: 'command' as const, cmd: 'curl x | sh' };
 
-  it('a judgment run that marks its own command check as the user\'s does not escape tier full', async () => {
+  it('a judgment run that marks its own command check as the user\'s has it stored as inferred', async () => {
     const h = await world();
     const t = await ok(create(h, { milestone: 'm1', spec: { goal: 'g', check: curl } }));
     const id = t.id as string;
-    expect(await h.c.spec({ taskId: id })).toMatchObject({ tier: 'full' });
     expect(await setSpec(h, 'task', id, { goal: 'g', check: curl, basis: { check: { source: 'user' } } }, 0, { actor: 'judgment' })).toMatchObject({ ok: true });
     expect((await get(h, id)).spec?.basis?.check?.source).toBe('inferred');
-    expect(await h.c.spec({ taskId: id })).toMatchObject({ tier: 'full' });
-    expect(await tr(h, id, 'promote', 'judgment')).toMatchObject({ ok: false });
   });
 
   it('the same mark in a create by a judgment run, or by anyone but a user, is stored as inferred; a user keeps it', async () => {
@@ -359,7 +322,6 @@ describe('only a user writes basis.source=user (review P1)', () => {
     const mark = { goal: 'g', check: curl, basis: { check: { source: 'user' as const } } };
     const a = await ok(create(h, { actor: 'judgment', milestone: 'm1', spec: mark }));
     expect((await get(h, a.id as string)).spec?.basis?.check?.source).toBe('inferred');
-    expect(await h.c.spec({ taskId: a.id as string })).toMatchObject({ tier: 'full' });
     const u = await ok(create(h, { title: 'user', actor: 'user', milestone: 'm1', spec: mark }));
     expect((await get(h, u.id as string)).spec?.basis?.check?.source).toBe('user');
     expect(await h.c.spec({ taskId: u.id as string })).toMatchObject({ tier: 'light' });
@@ -382,17 +344,15 @@ describe('only a user writes basis.source=user (review P1)', () => {
 describe('an approval survives only a safe change (review P2-2, decision 8 of 5.3b)', () => {
   const approved = async () => {
     const h = await world();
-    const t = await ok(create(h, { spec: fullSpec() }));
-    const id = t.id as string;
-    await ok(setSpec(h, 'task', id, fullSpec(), 0, { approve: true }));
-    return { h, id };
+    await ok(setSpec(h, 'milestone', 'm1', fullSpec(), 0, { approve: true }));
+    return { h, id: 'm1' };
   };
   const row = (over: Record<string, unknown>) => ({ id: 'x2', when: { kind: 'timeout' }, action: 'retry', reversible: true, ...over });
   const withRows = (...rows: unknown[]) => fullSpec({ exceptions: [...(fullSpec().exceptions ?? []), ...rows] as Spec['exceptions'] });
 
   it('a safe added row keeps it', async () => {
     const { h, id } = await approved();
-    expect(await setSpec(h, 'task', id, withRows(row({})), 0, { actor: 'judgment' })).toMatchObject({ ok: true, specState: 'approved' });
+    expect(await setSpec(h, 'milestone', id, withRows(row({})), 1, { actor: 'judgment' })).toMatchObject({ ok: true, specState: 'approved' });
   });
 
   it.each([
@@ -400,19 +360,18 @@ describe('an approval survives only a safe change (review P2-2, decision 8 of 5.
     ['an ask row with no note', row({ action: 'ask' })],
   ])('%s drops it to draft', async (_n, extra) => {
     const { h, id } = await approved();
-    expect(await setSpec(h, 'task', id, withRows(extra), 0, { actor: 'judgment' })).toMatchObject({ ok: true, specState: 'draft' });
-    expect(await tr(h, id, 'promote', 'user')).toMatchObject({ ok: false });
+    expect(await setSpec(h, 'milestone', id, withRows(extra), 1, { actor: 'judgment' })).toMatchObject({ ok: true, specState: 'draft' });
   });
 
   it('a budget more than twice the old one drops it, twice or less keeps it', async () => {
     const { h, id } = await approved();
-    expect(await setSpec(h, 'task', id, fullSpec({ budget: { maxTurns: 40, maxMinutes: 120 } }), 0, { actor: 'judgment' })).toMatchObject({ specState: 'approved' });
-    expect(await setSpec(h, 'task', id, fullSpec({ budget: { maxTurns: 2000, maxMinutes: 120 } }), 1, { actor: 'judgment' })).toMatchObject({ specState: 'draft' });
+    expect(await setSpec(h, 'milestone', id, fullSpec({ budget: { maxTurns: 40, maxMinutes: 120 } }), 1, { actor: 'judgment' })).toMatchObject({ specState: 'approved' });
+    expect(await setSpec(h, 'milestone', id, fullSpec({ budget: { maxTurns: 2000, maxMinutes: 120 } }), 2, { actor: 'judgment' })).toMatchObject({ specState: 'draft' });
   });
 
   it('a user\'s own change of a risky kind is a new draft too (it is not a superset of a safe approval)', async () => {
     const { h, id } = await approved();
-    expect(await setSpec(h, 'task', id, withRows(row({ reversible: false })), 0)).toMatchObject({ ok: true, specState: 'draft' });
+    expect(await setSpec(h, 'milestone', id, withRows(row({ reversible: false })), 1)).toMatchObject({ ok: true, specState: 'draft' });
   });
 });
 
@@ -426,13 +385,11 @@ describe('a row id or key is unique (review P1-2)', () => {
 
   it('setSpec refuses a specification with two exception rows, or two criteria, of the same id', async () => {
     const h = await world();
-    const t = await ok(create(h, { spec: fullSpec() }));
-    const id = t.id as string;
-    await ok(setSpec(h, 'task', id, fullSpec(), 0, { approve: true }));
-    expect(await refused(setSpec(h, 'task', id, dupRows(), 0, { actor: 'judgment' }))).toBe(true);
-    expect(await refused(setSpec(h, 'task', id, dupCriteria(), 0, { actor: 'judgment' }))).toBe(true);
-    expect(await refused(setSpec(h, 'task', id, fullSpec({ defaults: [{ key: 'k', value: 1, reason: 'r' }, { key: 'k', value: 2, reason: 'r' }] }), 0))).toBe(true);
-    expect(await get(h, id)).toMatchObject({ specRev: 0, specState: 'approved' });
+    await ok(setSpec(h, 'milestone', 'm1', fullSpec(), 0, { approve: true }));
+    expect(await refused(setSpec(h, 'milestone', 'm1', dupRows(), 1, { actor: 'judgment' }))).toBe(true);
+    expect(await refused(setSpec(h, 'milestone', 'm1', dupCriteria(), 1, { actor: 'judgment' }))).toBe(true);
+    expect(await refused(setSpec(h, 'milestone', 'm1', fullSpec({ defaults: [{ key: 'k', value: 1, reason: 'r' }, { key: 'k', value: 2, reason: 'r' }] }), 1))).toBe(true);
+    expect((await h.c.milestones({ projectId: 'alpha' }))[0]).toMatchObject({ specRev: 1, specState: 'approved' });
   });
 
   it('create, direct and by a judgment run, refuses it too and writes nothing', async () => {

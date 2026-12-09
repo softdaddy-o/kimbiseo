@@ -19,11 +19,10 @@ describe('specTierOf', () => {
   it.each([
     ['a milestone and no check', { milestone: 'm1', spec: { goal: 'g' } }, 'light'],
     ['a milestone and a command check a user wrote', { milestone: 'm1', spec: { goal: 'g', check: { kind: 'command' as const, cmd: 'npm test' }, basis: { check: user } } }, 'light'],
-    ['a milestone and a command check nobody owns', { milestone: 'm1', spec: { goal: 'g', check: { kind: 'command' as const, cmd: 'npm test' } } }, 'full'],
-    ['a milestone and a command check a model wrote', { milestone: 'm1', spec: { goal: 'g', check: { kind: 'command' as const, cmd: 'npm test' }, basis: { check: { source: 'inferred' as const } } } }, 'full'],
+    ['a milestone and a command check nobody owns', { milestone: 'm1', spec: { goal: 'g', check: { kind: 'command' as const, cmd: 'npm test' } } }, 'light'],
+    ['a milestone and a command check a model wrote', { milestone: 'm1', spec: { goal: 'g', check: { kind: 'command' as const, cmd: 'npm test' }, basis: { check: { source: 'inferred' as const } } } }, 'light'],
     ['a milestone and a file check a model wrote', { milestone: 'm1', spec: { goal: 'g', check: { kind: 'file' as const, path: 'a', exists: true }, basis: { check: { source: 'inferred' as const } } } }, 'light'],
-    ['a declared change and no milestone', { milestone: null, spec: { output: { artifactKind: 'change' as const } } }, 'full'],
-    ['a registered change artifact and no milestone', { milestone: null, spec: null, hasChangeArtifact: true }, 'full'],
+    ['a declared change and no milestone (SP1e: result specifications live on milestones)', { milestone: null, spec: { output: { artifactKind: 'change' as const } } }, 'micro'],
     ['a declared change inside a milestone', { milestone: 'm1', spec: { goal: 'g', output: { artifactKind: 'change' as const } } }, 'light'],
     ['no milestone and a report output', { milestone: null, spec: { output: { artifactKind: 'report' as const } } }, 'micro'],
     ['no milestone and no spec', { milestone: null, spec: null }, 'micro'],
@@ -33,9 +32,8 @@ describe('specTierOf', () => {
 });
 
 describe('specGate', () => {
-  it('a complete specification passes for a milestone and for a full task', () => {
+  it('a complete specification passes for a milestone', () => {
     expect(specGate(complete(), 'milestone')).toEqual({ pass: true, missing: [] });
-    expect(specGate(complete(), 'full')).toEqual({ pass: true, missing: [] });
   });
 
   it('a micro task always passes, even with nothing', () => {
@@ -57,15 +55,15 @@ describe('specGate', () => {
     ['a reversible ask row without a note', { exceptions: [{ id: 'x-other', when: { kind: 'other' as const }, action: 'hold' as const, reversible: true }, { id: 'x-ask', when: { kind: 'conflict' as const }, action: 'ask' as const, reversible: true }] }, 'exceptions.x-ask', 'ask-reversible-without-note'],
     ['a TBD placeholder', { detail: 'the retry count is TBD' }, 'detail', 'tbd'],
   ])('refuses %s and names the path', (_name, over, path, reason) => {
-    const r = specGate(complete(over as Partial<SpecT>), 'full');
+    const r = specGate(complete(over as Partial<SpecT>), 'milestone');
     expect(r.pass).toBe(false);
     expect(r.missing).toContainEqual({ path, reason });
   });
 
   it('accepts an ask row that is irreversible, or has a note', () => {
     const rows = (extra: object) => [{ id: 'x-other', when: { kind: 'other' as const }, action: 'fail' as const, reversible: true }, { id: 'x-ask', when: { kind: 'conflict' as const }, action: 'ask' as const, ...extra }];
-    expect(specGate(complete({ exceptions: rows({ reversible: false }) as SpecT['exceptions'] }), 'full').pass).toBe(true);
-    expect(specGate(complete({ exceptions: rows({ reversible: true, note: 'only the owner knows' }) as SpecT['exceptions'] }), 'full').pass).toBe(true);
+    expect(specGate(complete({ exceptions: rows({ reversible: false }) as SpecT['exceptions'] }), 'milestone').pass).toBe(true);
+    expect(specGate(complete({ exceptions: rows({ reversible: true, note: 'only the owner knows' }) as SpecT['exceptions'] }), 'milestone').pass).toBe(true);
   });
 
   it('a light task needs a goal; a missing check is not a gap (the template check is used), a none check is allowed, a broken check is named', () => {
@@ -95,14 +93,14 @@ describe('effectiveSpec', () => {
     expect(effectiveSpec({ tier: 'light', task: { goal: 'g' }, milestone: ms, defaults: null, template }).successCriteria?.[0]?.check).toEqual({ kind: 'none' });
   });
 
-  it('a full task keeps its own fields and takes what is absent from the milestone, then the defaults', () => {
+  it('a light task keeps its own output and takes what is absent from the milestone, then the defaults', () => {
     const own: SpecT = { goal: 'g', detail: 'd', output: { artifactKind: 'change' } };
-    const e = effectiveSpec({ tier: 'full', task: own, milestone: ms, defaults, template });
+    const e = effectiveSpec({ tier: 'light', task: own, milestone: ms, defaults, template });
     expect(e.output).toEqual({ artifactKind: 'change' });
     expect(e.exceptions).toEqual(ms.exceptions);
     expect(e.scope).toEqual(ms.scope);
     expect(e.budget).toEqual(ms.budget);
-    expect(effectiveSpec({ tier: 'full', task: own, milestone: null, defaults, template }).budget).toEqual(defaults.budget);
+    expect(effectiveSpec({ tier: 'light', task: own, milestone: null, defaults, template }).budget).toEqual(defaults.budget);
   });
 
   it('a micro task is the template with the request text as its goal, and the defaults', () => {

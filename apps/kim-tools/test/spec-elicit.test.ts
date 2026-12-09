@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { JudgmentEngine, JudgmentInput, JudgmentLookup, JudgmentPrepared, ProfileBody, RunView } from '@kimbiseo/contracts';
 import { ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { createLedger } from '@kimbiseo/ledger';
-import { createDispatcher } from '@kimbiseo/dispatcher';
+import { MILESTONES_PER_PROJECT, createDispatcher } from '@kimbiseo/dispatcher';
 import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 
 // SP1b (core-schema 5.3b): the J4 spec site and the questions about a specification, through the judgment batch, a real ledger and a scripted engine.
@@ -178,6 +178,17 @@ describe('SP1b review B1: J1 is given the open milestones and can only name one 
     expect(t).toMatchObject({ milestone: 'm1' });
     expect(await w.c.spec({ taskId: t!.id })).toMatchObject({ tier: 'light' });
     expect(await gaps(w.c)).toEqual([]);
+  });
+
+  it('the milestone list is capped per project (active first, then the next in order) and in all, so the prompt does not grow with the ledger (P3-b, SP1e)', async () => {
+    const { engine, calls } = engineOf(() => ({ actions: [] }));
+    const w = await world({ engine });
+    for (let i = 1; i <= 9; i++) await w.c.putMilestone({ commandId: `ma${i}`, id: `a${i}`, projectId: 'alpha', order: i, status: i === 8 ? 'active' : 'pending', goal: { title: `A${i}` } });
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'hello' });
+    await w.round();
+    const list = calls[0]!.bundle.context.milestones as Array<{ id: string; project: string }>;
+    expect(list.map((m) => m.id)).toEqual(['a8', 'a1', 'a2', 'a3', 'a4']);
+    expect(list.length).toBeLessThanOrEqual(MILESTONES_PER_PROJECT);
   });
 
   it('an invented milestone id is refused by the check of the batch, not by the ledger: the entry is asked again and stays new', async () => {

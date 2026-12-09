@@ -48,9 +48,8 @@ export const sameSpec = (a: unknown, b: unknown): boolean => {
 };
 
 /** The tier of a task: its stored attributes, plus whether a `change` artifact is registered for it. */
-export async function tierOfTask(tx: Tx, t: Pick<SpecSubject, 'id' | 'milestone' | 'spec'>): Promise<SpecTier> {
-  const hasChange = t.id ? (await tx.find('artifacts', { where: { taskId: t.id, kind: 'change' }, limit: 1 })).length > 0 : false;
-  return specTierOf({ milestone: t.milestone, spec: t.spec, hasChangeArtifact: hasChange });
+export async function tierOfTask(_tx: Tx, t: Pick<SpecSubject, 'id' | 'milestone' | 'spec'>): Promise<SpecTier> {
+  return specTierOf({ milestone: t.milestone, spec: t.spec });
 }
 
 /** A light task that has a goal and no check gets the check of its kind's template (core-schema 5.3b); the caller writes the event. */
@@ -74,7 +73,7 @@ export async function effectiveOf(tx: Tx, templates: SpecTemplates, t: SpecSubje
 
 /**
  * SV9 for one task (V2, and V1 with `ready`): `micro` always passes; `light` needs a goal and a check with its arguments (a missing check is
- * the template check, with a decision event); `full` needs its effective specification to pass the gate and `specState=approved`. The
+ * the template check, with a decision event); The
  * project's `specGate` decides what a failure does: `strict` refuses, `warn` lets the task through with one decision event, `off` skips it.
  */
 export async function evaluateTaskGate(tx: Tx, templates: SpecTemplates, t: SpecSubject): Promise<TaskGate> {
@@ -90,18 +89,13 @@ export async function evaluateTaskGate(tx: Tx, templates: SpecTemplates, t: Spec
   }
   const mode = await gateModeOf(tx, t.project);
   if (mode === 'off') return out;
-  if (tier === 'light') out.missing = specGate(spec, 'light').missing;
-  else {
-    const eff = await effectiveOf(tx, templates, { ...t, spec }, 'full');
-    out.missing = specGate(eff, 'full').missing;
-    if (out.missing.length === 0 && t.specState !== 'approved') out.missing = [{ path: 'specState', reason: 'not-approved' }];
-  }
+  out.missing = specGate(spec, 'light').missing;
   if (out.missing.length === 0) return out;
   if (mode === 'warn') {
     out.events.push({ type: 'spec.gate_warned', payload: { tier, missing: out.missing } });
     return out;
   }
   const first = out.missing[0] as GateMissing;
-  out.refuse = first.reason === 'not-approved' ? 'spec-not-approved' : `spec-missing:${first.path}`;
+  out.refuse = `spec-missing:${first.path}`;
   return out;
 }

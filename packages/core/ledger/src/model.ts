@@ -453,9 +453,9 @@ export const JudgmentOps = {
   note: z.object({ op: z.literal('note'), taskId: z.string().min(1), text: z.string().min(1) }),
   route: z.object({ op: z.literal('route'), inboxId: z.string().min(1), taskId: z.string().min(1), reply: z.string().default('') }),
   drop: z.object({ op: z.literal('drop'), inboxId: z.string().min(1), reason: z.string().min(1), reply: z.string().default('') }),
-  // J4 (SP1b): a model drafts the specification of a milestone or a full task, and proposes a split. Code gates the draft and asks the person.
-  draft: z.object({ op: z.literal('draft'), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string().min(1), expectSpecRev: z.number().int().min(0), spec: z.record(z.string(), z.unknown()), recommend: z.record(z.string(), z.unknown()).default({}) }),
-  'propose-split': z.object({ op: z.literal('propose-split'), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string().min(1), reason: z.string().min(1), parts: z.array(z.object({ title: z.string().min(1), goal: z.string().min(1) })).min(2).max(8) }),
+  // J4 (SP1b): a model drafts the specification of a milestone, and proposes a split. Code gates the draft and asks the person.
+  draft: z.object({ op: z.literal('draft'), ownerKind: z.literal('milestone'), ownerId: z.string().min(1), expectSpecRev: z.number().int().min(0), spec: z.record(z.string(), z.unknown()), recommend: z.record(z.string(), z.unknown()).default({}) }),
+  'propose-split': z.object({ op: z.literal('propose-split'), ownerKind: z.literal('milestone'), ownerId: z.string().min(1), reason: z.string().min(1), parts: z.array(z.object({ title: z.string().min(1), goal: z.string().min(1) })).min(2).max(8) }),
   assign: z.object({ op: z.literal('assign'), via: z.string().min(1), tracker: z.string().min(1), externalId: z.string().min(1) }),
 } as const;
 

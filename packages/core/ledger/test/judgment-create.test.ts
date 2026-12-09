@@ -61,13 +61,14 @@ describe('create is complete or refused', () => {
     expect(await h.c.asks({ status: 'open' })).toEqual([]);
   });
 
-  it('a task that declares a change, or that names a milestone, needs a goal; a micro task does not', async () => {
+  it('a task that names a milestone needs a goal; a micro task, with or without a declared change, does not (SP1e)', async () => {
     const h = await world();
     await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1 }));
     const p = await post(h, 'change the retry');
-    expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { output: { artifactKind: 'change' } } }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:spec.goal' });
     expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', milestone: 'm1', spec: {} }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:spec.goal' });
     expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { goal: 1 } }])).results[0]).toMatchObject({ ok: false, reason: 'create-spec-invalid' });
+    const p2 = await post(h, 'declare a change');
+    expect((await judge(h, [{ op: 'create', via: p2.id, title: 'Declared', project: 'alpha', spec: { output: { artifactKind: 'change' } } }])).results[0]).toMatchObject({ ok: true });
     const done = (await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { goal: 'retry three times', output: { artifactKind: 'change' } } }])).results[0]!;
     expect(done.ok).toBe(true);
     const t = await get(h, done.taskId!);

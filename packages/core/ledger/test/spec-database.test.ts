@@ -23,7 +23,7 @@ const spec = (extra: Spec['exceptions'] = []): Spec => ({
 });
 
 describe('the specification on the real database', () => {
-  it('an approved full task stays approved when a safe exception row is added, whatever order the database returns the keys in', async () => {
+  it('an approved milestone stays approved when a safe exception row is added, whatever order the database returns the keys in', async () => {
     const storage = await createDatabaseStorage({ options: {}, clock: systemClock, logger: nullLogger });
     open.push(storage);
     const ledger = await createLedger({ storage: storage.namespace('ledger'), clock: fixedClock(AT, 0) });
@@ -31,12 +31,12 @@ describe('the specification on the real database', () => {
     t.mount(ledgerContract, ledger.handlers);
     const c = client(ledgerContract, t);
     await c.putProject({ commandId: 'p', id: 'alpha', title: 'Alpha', status: 'active' });
-    const made = (await c.create({ commandId: 'c1', title: 'change it', actor: 'user', project: 'alpha', spec: spec() })) as { ok: true; id: string };
-    expect(await c.setSpec({ commandId: 's1', ownerKind: 'task', ownerId: made.id, spec: spec(), expectSpecRev: 0, actor: 'user', approve: true })).toMatchObject({ ok: true, specState: 'approved' });
+    await c.putMilestone({ commandId: 'm', id: 'm1', projectId: 'alpha', order: 1 });
+    expect(await c.setSpec({ commandId: 's1', ownerKind: 'milestone', ownerId: 'm1', spec: spec(), expectSpecRev: 0, actor: 'user', approve: true })).toMatchObject({ ok: true, specState: 'approved' });
     const safe = { id: 'x2', when: { kind: 'timeout' as const }, action: 'retry' as const, reversible: true };
-    expect(await c.setSpec({ commandId: 's2', ownerKind: 'task', ownerId: made.id, spec: spec([safe]), expectSpecRev: 0, actor: 'judgment' })).toMatchObject({ ok: true, specRev: 1, specState: 'approved' });
+    expect(await c.setSpec({ commandId: 's2', ownerKind: 'milestone', ownerId: 'm1', spec: spec([safe]), expectSpecRev: 1, actor: 'judgment' })).toMatchObject({ ok: true, specRev: 2, specState: 'approved' });
     const risky = { id: 'x3', when: { kind: 'conflict' as const }, action: 'fallback' as const, reversible: false };
-    expect(await c.setSpec({ commandId: 's3', ownerKind: 'task', ownerId: made.id, spec: spec([safe, risky]), expectSpecRev: 1, actor: 'judgment' })).toMatchObject({ ok: true, specRev: 2, specState: 'draft' });
+    expect(await c.setSpec({ commandId: 's3', ownerKind: 'milestone', ownerId: 'm1', spec: spec([safe, risky]), expectSpecRev: 2, actor: 'judgment' })).toMatchObject({ ok: true, specRev: 3, specState: 'draft' });
   });
 
   it('a milestone draft is asked once and answered "as recommended" on the real database (items, a null task id, the answer and the approval)', async () => {

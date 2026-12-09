@@ -53,7 +53,7 @@ export function createElicitation(d: ElicitDeps) {
   }
 
   /** What the gate says about the milestone now: what is missing and the paths a person must approve. */
-  const analyse = (o: Owner): { missing: Array<{ path: string; reason: string }>; risk: string[] } => ({ missing: specGate(o.spec, 'full').missing, risk: specRiskPaths(o.spec) });
+  const analyse = (o: Owner): { missing: Array<{ path: string; reason: string }>; risk: string[] } => ({ missing: specGate(o.spec, 'milestone').missing, risk: specRiskPaths(o.spec) });
 
   const event = (tx: Tx, o: Owner, env: Env, type: string, actor: string, payload: Rec): Promise<number> =>
     tx.append('events', { v: d.rowV, type, taskId: o.subjectId, actor, payload: { ownerKind: 'milestone', ownerId: o.id, specRev: o.specRev, ...payload }, at: stampOf(env) });
@@ -62,10 +62,14 @@ export function createElicitation(d: ElicitDeps) {
   /** The one count of questions used (SV6): the `spec_gap` questions of the owner that were answered. An open one is not used yet; a cancelled one was replaced. */
   const usedOf = (asks: Rec[]): number => asks.filter((x) => x.status === 'answered').length;
 
+  const seenAt = async (tx: Tx, o: Owner, type: string): Promise<boolean> =>
+    (await tx.find('events', { where: { taskId: o.subjectId, type }, limit: 200 })).some((e) => (e.payload as Rec | null)?.specRev === o.specRev);
+  /** The one test of "this milestone is to be split" (SV6): it used its questions, or code requested a split for this `specRev` (an answer that changed nothing while the gate still fails). */
+  const splitWanted = async (tx: Tx, o: Owner, asks: Rec[]): Promise<boolean> => usedOf(asks) >= SPEC_GAP_QUESTION_LIMIT || (await seenAt(tx, o, 'spec.split_requested'));
+
   /** Writes `spec.split_requested` once for a `specRev`. */
   async function requestSplit(tx: Tx, env: Env, o: Owner, used: number): Promise<void> {
-    const seen = (await tx.find('events', { where: { taskId: o.subjectId, type: 'spec.split_requested' }, limit: 200 })).some((e) => (e.payload as Rec | null)?.specRev === o.specRev);
-    if (!seen) await event(tx, o, env, 'spec.split_requested', 'code', { questionsUsed: used });
+    if (!(await seenAt(tx, o, 'spec.split_requested'))) await event(tx, o, env, 'spec.split_requested', 'code', { questionsUsed: used });
   }
 
   /**
@@ -123,15 +127,14 @@ export function createElicitation(d: ElicitDeps) {
   }
 
   /** SV2: a judgment run wrote a draft. The draft is stored as the milestone's specification (what a model gives is marked `inferred`), then the gate runs. */
-  async function draft(tx: Tx, env: Env, a: { ownerKind: 'task' | 'milestone'; ownerId: string; expectSpecRev: number; spec: unknown; recommend: Record<string, unknown> }): Promise<Rejected | ({ ok: true } & Gated)> {
-    if (a.ownerKind !== 'milestone') return { ok: false, reason: 'owner-must-be-milestone' };
+  async function draft(tx: Tx, env: Env, a: { ownerId: string; expectSpecRev: number; spec: unknown; recommend: Record<string, unknown> }): Promise<Rejected | ({ ok: true } & Gated)> {
     const o = await owner(tx, a.ownerId);
     if (!o) return { ok: false, reason: 'no-such-milestone' };
     if (o.closed) return { ok: false, reason: 'owner-closed' };
     if (o.specState !== 'draft') return { ok: false, reason: 'owner-not-draft' };
     if (o.specRev !== a.expectSpecRev) return { ok: false, reason: 'spec-rev-mismatch' };
     // A milestone that used its questions is to be split, not drafted again.
-    if (usedOf(await gapAsks(tx, o)) >= SPEC_GAP_QUESTION_LIMIT) return { ok: false, reason: 'split-requested' };
+    if (await splitWanted(tx, o, await gapAsks(tx, o))) return { ok: false, reason: 'split-requested' };
     const parsed = Spec.safeParse(a.spec);
     if (!parsed.success) return { ok: false, reason: 'spec-invalid' };
     const next = claimBasis(parsed.data, o.spec, false);
@@ -198,13 +201,12 @@ export function createElicitation(d: ElicitDeps) {
   }
 
   /** The model's proposal to split a milestone that used its questions. It changes nothing but the record: a person decides (G1). */
-  async function proposeSplit(tx: Tx, env: Env, a: { ownerKind: 'task' | 'milestone'; ownerId: string; reason: string; parts: unknown[] }): Promise<Rejected | { ok: true }> {
-    if (a.ownerKind !== 'milestone') return { ok: false, reason: 'owner-must-be-milestone' };
+  async function proposeSplit(tx: Tx, env: Env, a: { ownerId: string; reason: string; parts: unknown[] }): Promise<Rejected | { ok: true }> {
     const o = await owner(tx, a.ownerId);
     if (!o) return { ok: false, reason: 'no-such-milestone' };
     if (o.closed) return { ok: false, reason: 'owner-closed' };
     const asks = await gapAsks(tx, o);
-    if (o.specState === 'approved' || asks.some((x) => x.status === 'open') || usedOf(asks) < SPEC_GAP_QUESTION_LIMIT) return { ok: false, reason: 'split-not-requested' };
+    if (o.specState === 'approved' || asks.some((x) => x.status === 'open') || !(await splitWanted(tx, o, asks))) return { ok: false, reason: 'split-not-requested' };
     await event(tx, o, env, 'spec.split_proposed', 'judgment', { reason: a.reason, parts: a.parts });
     return { ok: true };
   }
@@ -223,9 +225,8 @@ export function createElicitation(d: ElicitDeps) {
       if (asks.some((x) => x.status === 'open')) return;
       const used = usedOf(asks);
       let splitRequested = false;
-      if (used >= SPEC_GAP_QUESTION_LIMIT) {
-        const proposed = (await tx.find('events', { where: { taskId: o.subjectId, type: 'spec.split_proposed' }, limit: 200 })).some((e) => (e.payload as Rec | null)?.specRev === o.specRev);
-        if (proposed) return;
+      if (await splitWanted(tx, o, asks)) {
+        if (await seenAt(tx, o, 'spec.split_proposed')) return;
         splitRequested = true;
       } else if (asks.some((x) => x.subject === `spec-gap:${o.specRev}`)) return;
       out.push({ ownerKind: 'milestone', ownerId: o.id, title: o.title, project: o.project, specRev: o.specRev, spec: o.spec, missing: a.missing, risk: a.risk, questionsUsed: used, splitRequested });

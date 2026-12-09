@@ -453,16 +453,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const prev = await replayed(tx, subId);
           if (prev) return prev as { ok: true; outcome: string } | { ok: false; reason: string };
           const env = mkEnv(tx);
-          const r = await elicit.draft(tx, env, { ownerKind: a.ownerKind as 'task' | 'milestone', ownerId: a.ownerId as string, expectSpecRev: a.expectSpecRev as number, spec: a.spec, recommend: (a.recommend ?? {}) as Rec });
+          const r = await elicit.draft(tx, env, { ownerId: a.ownerId as string, expectSpecRev: a.expectSpecRev as number, spec: a.spec, recommend: (a.recommend ?? {}) as Rec });
           return r.ok ? { ok: true as const, outcome: r.outcome } : r;
         });
-        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, a.ownerKind === 'task' ? (a.ownerId as string) : null);
-        return remember1(subId, { index, op, ok: true, outcome: out.outcome, ...(a.ownerKind === 'task' ? { taskId: a.ownerId as string } : {}) });
+        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, null);
+        return remember1(subId, { index, op, ok: true, outcome: out.outcome });
       }
       case 'propose-split': {
-        const out = await storage.transaction((tx) => elicit.proposeSplit(tx, mkEnv(tx), { ownerKind: a.ownerKind as 'task' | 'milestone', ownerId: a.ownerId as string, reason: a.reason as string, parts: a.parts as unknown[] }));
-        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, a.ownerKind === 'task' ? (a.ownerId as string) : null);
-        return remember1(subId, { index, op, ok: true, ...(a.ownerKind === 'task' ? { taskId: a.ownerId as string } : {}) });
+        const out = await storage.transaction((tx) => elicit.proposeSplit(tx, mkEnv(tx), { ownerId: a.ownerId as string, reason: a.reason as string, parts: a.parts as unknown[] }));
+        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, null);
+        return remember1(subId, { index, op, ok: true });
       }
       case 'hold':
         return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, until: a.until }, a.taskId as string);
@@ -535,7 +535,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const said = sentenceOf(a.reply);
           if (said === undefined) return { reason: 'reply-invalid' };
           // The task must be complete for its specification tier: the code refuses a missing field, an unknown project and a repeat of an open task (4.3, core-schema 5.3b).
-          // A micro task needs only the title and the project (the request text is its brief); a light or full task needs a goal.
+          // A micro task needs only the title and the project (the request text is its brief); a light task needs a goal.
           const title = (a.title as string).trim();
           const project = (a.project as string).trim();
           const given = a.body as Rec;
@@ -548,8 +548,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           }
           const milestone = a.milestone as string | null;
           const tier = await tierOfTask(tx, { id: null, milestone, spec });
-          // A task that starts a change (`full`) declares its output up front (review of SP1, P3-1): its own, not one inherited from a milestone.
-          const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']]), ...(tier === 'full' ? [['spec.output', spec?.output ? 'x' : '']] : [])].filter(([, v]) => !v).map(([k]) => k);
+          const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']])].filter(([, v]) => !v).map(([k]) => k);
           if (missing.length > 0) return { reason: `create-incomplete:${missing.join(',')}` };
           if (!(await tx.get('projects', project))) return { reason: 'create-project-unknown' };
           const same = normalizeTitle(title);
@@ -692,20 +691,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             events.push(w.event);
           }
         }
-        if (changed && specState === 'approved' && (!task || (await tierOfTask(tx, { id: task.id, milestone: task.milestone, spec })) === 'full')) {
+        if (task) specState = 'draft';
+        if (changed && specState === 'approved' && !task) {
           // An approval survives only a change that adds no risk and leaves the gate passing (SV1, SV10, decision 8 of 5.3b).
-          const g = task ? await effectiveOf(tx, templates, { ...task, spec, specState }, 'full') : spec;
-          if (!specGate(g, 'full').pass) specState = 'draft';
+          if (!specGate(spec, 'milestone').pass) specState = 'draft';
         }
         if (req.approve) {
-          // SV7: the only way into `approved`. A full task or a milestone whose gate passes; anything lighter needs no approval.
-          if (task) {
-            const tier = await tierOfTask(tx, { id: task.id, milestone: task.milestone, spec });
-            if (tier !== 'full') return bad('approve-not-needed');
-          }
-          const subject = task ? { ...task, spec, specState } : null;
-          const eff = subject ? await effectiveOf(tx, templates, subject, 'full') : spec;
-          const gate = specGate(eff, 'full');
+          // SV7: the only way into `approved`: a milestone whose gate passes. A task needs no approval (SP1e).
+          if (task) return bad('approve-not-needed');
+          const gate = specGate(spec, 'milestone');
           if (!gate.pass) return bad(`spec-missing:${(gate.missing[0] as { path: string }).path}`);
           specState = 'approved';
         }
@@ -1178,8 +1172,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const task = view(row);
         const tier = await tierOfTask(tx, task);
         const effective = await effectiveOf(tx, templates, task, tier, typeof task.body.userWords === 'string' ? task.body.userWords : task.title);
-        const owner = tier === 'full' ? 'full' : tier;
-        const gate = specGate(tier === 'light' ? task.spec : effective, owner);
+        const gate = specGate(tier === 'light' ? task.spec : effective, tier);
         return { tier, effective, gate: { pass: gate.pass, missing: gate.missing } } as never;
       });
     },

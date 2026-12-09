@@ -9,6 +9,10 @@ import type { PersonaSettings } from './persona.js';
 // ---- The judgment batch (roadmap CH2b-2): wake, minimum interval, daily cap, one judgment run, actions applied by code -------------
 
 /** One row per judgment run that was started: when, at which site and how it ended. The minimum interval and the daily cap are read from it, so a restart forgets nothing. */
+/** The most open milestones of one project, and of all projects, that the inbox bundle offers to J1 (the prompt must not grow with the ledger). */
+export const MILESTONES_PER_PROJECT = 5;
+export const MILESTONES_TOTAL = 60;
+
 export const judgmentLogSchema: CollectionSchema = { name: 'judgment_log', kind: 'log', fields: { at: { type: 'timestamp' }, site: { type: 'string' }, outcome: { type: 'string' }, detail: { type: 'string', nullable: true } } };
 
 /** The newest thread entry of each task that J2 has handled (`id` is the task id); the row `*since` holds the time the batch first ran, so history from before it is never interpreted. */
@@ -313,9 +317,13 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       const projects = (await ledger.projects({})).map((p) => p.id);
       // The open milestones the model may name in `create` (a task of a milestone is light): the same ids are the facts the answer is checked against.
       const milestones: Array<{ id: string; title: string; project: string }> = [];
+      // The list is capped so a ledger with many milestones does not grow the prompt: per project the active ones first, then the next open ones in order,
+      // at most MILESTONES_PER_PROJECT, and at most MILESTONES_TOTAL in all.
       for (const p of projects) {
-        for (const m of await ledger.milestones({ projectId: p })) {
-          if (m.status === 'done' || m.status === 'dropped') continue;
+        const open = (await ledger.milestones({ projectId: p })).filter((m) => m.status !== 'done' && m.status !== 'dropped');
+        const ranked = [...open.filter((m) => m.status === 'active'), ...open.filter((m) => m.status !== 'active')].slice(0, MILESTONES_PER_PROJECT);
+        for (const m of ranked) {
+          if (milestones.length >= MILESTONES_TOTAL) break;
           const title = (m.goal as { title?: unknown } | null)?.title;
           milestones.push({ id: m.id, title: typeof title === 'string' ? title : m.id, project: p });
         }

@@ -147,28 +147,28 @@ describe('a task is not asked (result specifications live on milestones)', () =>
     expect(await gaps(h)).toEqual([]);
   });
 
-  it('a declared change is created as before but a task is never asked: no question, no hold, and a task is not an owner of J4', async () => {
+  it('a declared change is created as a micro task and a task is never asked: no question, no hold, and a task is not an owner of J4', async () => {
     const h = await world();
     const r = await create(h, { goal: 'fix the retry', detail: 'bounded retry', output: { artifactKind: 'change', target: ['src/sync.ts'] }, scope: { allow: ['src'], forbid: [] } });
     expect(r).toMatchObject({ ok: true });
     const t = await get(h, r.taskId!);
     expect(t.state).toBe('backlog');
     expect(await gaps(h)).toEqual([]);
-    expect((await h.c.specDrafts({ limit: 20 })).filter((d) => d.ownerKind === 'task')).toEqual([]);
-    expect((await draft(h, 'task', t.id, draftSpec())).results[0]).toMatchObject({ ok: false, reason: 'owner-must-be-milestone' });
+    expect((await h.c.specDrafts({ limit: 20 })).filter((d) => (d.ownerKind as string) === 'task')).toEqual([]);
+    // J4 ops name a milestone only: a task owner does not pass the action schema.
+    expect((await draft(h, 'task' as never, t.id, draftSpec())).results[0]).toMatchObject({ ok: false, reason: 'action-invalid' });
     const parts = [{ title: 'a', goal: 'ga' }, { title: 'b', goal: 'gb' }];
-    expect((await judge(h, [{ op: 'propose-split', ownerKind: 'task', ownerId: t.id, reason: 'r', parts }])).results[0]).toMatchObject({ ok: false, reason: 'owner-must-be-milestone' });
+    expect((await judge(h, [{ op: 'propose-split', ownerKind: 'task', ownerId: t.id, reason: 'r', parts }])).results[0]).toMatchObject({ ok: false, reason: 'action-invalid' });
   });
 
-  it('a promote refused for the specification asks nobody', async () => {
+  it('a promote of a task asks nobody and is not held for a specification (SP1e)', async () => {
     const h = await world();
     const r = await create(h, { goal: 'fix the retry', detail: 'bounded retry', output: { artifactKind: 'change', target: ['src/sync.ts'] }, scope: { allow: ['src'], forbid: [] } });
     const t = await get(h, r.taskId!);
     const res = (await h.c.applyJudgment({ commandId: h.cid(), site: 'thread', actions: [{ op: 'promote', taskId: t.id, rev: t.rev, reason: 'go' }] } as never)).results[0]!;
-    expect(res.ok).toBe(false);
-    expect(res.reason).toMatch(/^spec-/);
+    expect(res.ok).toBe(true);
     expect(await gaps(h)).toEqual([]);
-    expect((await get(h, t.id)).state).toBe('backlog');
+    expect((await get(h, t.id)).state).toBe('ready');
   });
 });
 
@@ -227,6 +227,23 @@ describe('review of SP1b: N1, N3, N4, N5', () => {
     const m = await milestone(h);
     expect((await draft(h, 'milestone', 'm1', draftSpec(), m.specRev)).results[0]).toMatchObject({ ok: false, reason: 'split-requested' });
     expect(await events(h, 'spec.split_requested')).toHaveLength(1);
+    expect((await judge(h, [{ op: 'propose-split', ownerKind: 'milestone', ownerId: 'm1', reason: 'r', parts }])).results[0]).toMatchObject({ ok: true });
+    expect(await h.c.specDrafts({ limit: 20 })).toEqual([]);
+  });
+
+  it('P3-a (SP1e): a split requested after one question reaches a defined state: it is listed, a draft is refused and a proposal is accepted once', async () => {
+    const h = await world();
+    await draft(h, 'milestone', 'm1', draftSpec());
+    await answer(h, (await gaps(h))[0]!.id, bad);
+    // The persisted state of an answer that changed nothing while the gate still fails: one question used, none open, a split requested for this specRev.
+    const m = await milestone(h);
+    await h.storage.namespace('ledger').transaction(async (tx) => {
+      for (const x of await tx.find('asks', { where: { ownerId: 'm1' }, limit: 100 })) if (x.status === 'open') await tx.update('asks', x.id as string, { status: 'cancelled' });
+      await tx.append('events', { v: 1, type: 'spec.split_requested', taskId: 'milestone:m1', actor: 'code', payload: { ownerKind: 'milestone', ownerId: 'm1', specRev: m.specRev, questionsUsed: 1 }, at: h.iso() });
+    });
+    expect(await h.c.specDrafts({ limit: 20 })).toMatchObject([{ ownerId: 'm1', splitRequested: true, questionsUsed: 1 }]);
+    expect((await draft(h, 'milestone', 'm1', draftSpec(), m.specRev)).results[0]).toMatchObject({ ok: false, reason: 'split-requested' });
+    const parts = [{ title: 'a', goal: 'ga' }, { title: 'b', goal: 'gb' }];
     expect((await judge(h, [{ op: 'propose-split', ownerKind: 'milestone', ownerId: 'm1', reason: 'r', parts }])).results[0]).toMatchObject({ ok: true });
     expect(await h.c.specDrafts({ limit: 20 })).toEqual([]);
   });

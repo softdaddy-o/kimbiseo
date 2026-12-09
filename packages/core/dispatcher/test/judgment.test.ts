@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { judgmentSiteOps } from '@kimbiseo/contracts';
 import type { JudgmentInput, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
-import { DEFAULT_RECENT_COUNT, estimateTokens, finalizeRunSpec, recentCountOf, recentFor, resolvePersona, runJudgment, validateSiteActions } from '../src/index.js';
+import { DEFAULT_RECENT_COUNT, MILESTONES_TOTAL, estimateTokens, finalizeRunSpec, recentCountOf, recentFor, resolvePersona, runJudgment, validateSiteActions } from '../src/index.js';
 import type { JudgmentProfile, RunJudgmentDeps, SiteFacts } from '../src/index.js';
 
 // The judgment engine `judgment-llm` loaded through the registry, a scripted execute in place of a provider, and the checks of the core.
@@ -282,9 +282,11 @@ describe('the persona and the start context budget', () => {
     const projects = Array.from({ length: 30 }, (_, i) => `project-${i}`);
     const openTasks = Array.from({ length: 60 }, (_, i) => ({ id: `task-${i}`, title: `open task number ${i} with a title of usual length`, project: projects[i % 30], state: 'ready' }));
     const entries = Array.from({ length: 5 }, (_, i) => ({ id: `p${i}`, by: 'user', text: 'a sentence of ordinary length that asks for some work to be done in a project', at: '2030-01-01T00:00:00.000Z', taskId: null }));
-    const input: JudgmentInput = { site: 'inbox', persona: resolvePersona('inbox'), bundle: { entries, context: { projects, openTasks } }, resultSchema: {} };
+    // The largest milestone list the inbox bundle can carry (SP1e, P3-b): MILESTONES_TOTAL entries.
+    const milestones = Array.from({ length: MILESTONES_TOTAL }, (_, i) => ({ id: `milestone-${i}`, title: `milestone number ${i} with a title of usual length`, project: projects[i % 30] }));
+    const input: JudgmentInput = { site: 'inbox', persona: resolvePersona('inbox'), bundle: { entries, context: { projects, openTasks, milestones } }, resultSchema: {} };
     const p = provider([{ summary: 's', actions: [] }]);
-    await runJudgment(deps(await engine(), p), input, { projects, openTaskIds: openTasks.map((t) => t.id), entryIds: entries.map((e) => e.id) });
+    await runJudgment(deps(await engine(), p), input, { projects, openTaskIds: openTasks.map((t) => t.id), entryIds: entries.map((e) => e.id), milestones: milestones.map((m) => m.id) });
     const tokens = estimateTokens(p.specs[0]!.prompt);
     expect(tokens).toBeLessThanOrEqual(profile.startBudget!);
   });
@@ -400,10 +402,10 @@ describe('SP1b: J1 create by kind of work, and the J4 spec site', () => {
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'Read X', project: 'alpha' }], base)).toEqual([]);
   });
 
-  it('a task of a milestone or a change needs a goal, a milestone must exist, a change declares its output', () => {
+  it('a task of a milestone needs a goal, a milestone must exist, a declared change alone needs nothing (SP1e)', () => {
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', milestone: 'm1' }], base).join(';')).toContain('spec.goal is required');
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', milestone: 'nope', spec: { goal: 'g' } }], base).join(';')).toContain('milestone must be one of the milestone ids');
-    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', spec: { output: { artifactKind: 'change' } } }], base).join(';')).toContain('spec.goal is required');
+    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', spec: { output: { artifactKind: 'change' } } }], base)).toEqual([]);
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', spec: change, recommend: { budget: { maxTurns: 20, maxMinutes: 60 } } }], base)).toEqual([]);
     expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', recommend: [] }], base).join(';')).toContain('recommend must be an object');
   });

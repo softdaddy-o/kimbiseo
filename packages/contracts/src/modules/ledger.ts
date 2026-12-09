@@ -61,7 +61,7 @@ export const TaskView = z.object({
   kind: z.string(),
   /** The milestone whose specification the task inherits, or null. */
   milestone: z.string().nullable(),
-  /** The task's own specification: `{goal, check}` for a light task, a full one for a full task, null for a micro task (the template applies). */
+  /** The task's own specification: `{goal, check}` for a light task, null for a micro task (the template applies). */
   spec: Spec.nullable(),
   specRev: z.number().int(),
   specState: SpecState,
@@ -365,7 +365,7 @@ export const SetSpecRes = z.union([
 /** `ledger.answerSpecGap` (SV5): the person's answer to a `spec_gap` question. It fills the items, writes the specification (SV1) and approves a milestone when `approve` is set. */
 export const AnswerSpecGapReq = z.object({ commandId: z.string(), askId: z.string().min(1), answer: SpecGapAnswer, actor: z.string(), via: z.string().optional() });
 export const AnswerSpecGapRes = z.union([
-  z.object({ ok: z.literal(true), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string(), specRev: z.number().int(), specState: SpecState, outcome: z.string() }),
+  z.object({ ok: z.literal(true), ownerKind: z.literal('milestone'), ownerId: z.string(), specRev: z.number().int(), specState: SpecState, outcome: z.string() }),
   Rejected,
 ]);
 export const SetMilestoneReq = z.object({ commandId: z.string(), taskId: z.string(), rev: z.number().int(), actor: z.string(), milestone: z.string().nullable() });

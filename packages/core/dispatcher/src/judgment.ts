@@ -119,17 +119,15 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         if (!text(a.project) || !facts.projects.includes(a.project)) bad('project must be one of the project names');
         sentence();
         if (a.tier !== undefined && a.tier !== 'small' && a.tier !== 'large') bad('tier must be small or large');
-        // Specification (core-schema 5.3b). A request that only reads or asks needs the title and the project (micro). One that starts a change
-        // declares it up front (`spec.output.artifactKind: "change"`) with a goal; one that belongs to a milestone gives a goal.
+        // Specification (core-schema 5.3b). A request that only reads or asks needs the title and the project (micro). One that belongs to a
+        // milestone gives a goal (a task is micro or light, SP1e: the result specification lives on the milestone).
         {
           const spec = a.spec;
           const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
           if (spec !== undefined && spec !== null && !isObj(spec)) bad('spec must be an object');
           const milestone = a.milestone ?? null;
           if (milestone !== null && (!text(milestone) || (facts.milestones !== undefined && !facts.milestones.includes(milestone)))) bad('milestone must be one of the milestone ids');
-          const change = isObj(spec) && isObj(spec.output) && spec.output.artifactKind === 'change';
-          if ((milestone !== null || change) && !(isObj(spec) && text(spec.goal))) bad('spec.goal is required for a task of a milestone or a change');
-          if (change && milestone === null && !(isObj(spec) && isObj(spec.output))) bad('spec.output is required');
+          if (milestone !== null && !(isObj(spec) && text(spec.goal))) bad('spec.goal is required for a task of a milestone');
           if (a.kind !== undefined && !text(a.kind)) bad('kind must be a non-empty string');
           if (a.recommend !== undefined && !isObj(a.recommend)) bad('recommend must be an object of path to value');
         }

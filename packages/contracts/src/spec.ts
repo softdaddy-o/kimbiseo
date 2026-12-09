@@ -106,7 +106,7 @@ export const Spec = z
   .superRefine(uniqueRows);
 export type Spec = z.infer<typeof Spec>;
 
-export const SpecTier = z.enum(['micro', 'light', 'full']);
+export const SpecTier = z.enum(['micro', 'light']);
 export type SpecTier = z.infer<typeof SpecTier>;
 export const SpecState = z.enum(['draft', 'proposed', 'approved']);
 export type SpecState = z.infer<typeof SpecState>;
@@ -176,22 +176,16 @@ export function defaultsAt(list: readonly SpecDefaultsRevision[] | undefined, re
 export interface TierInput {
   milestone: string | null;
   spec: Spec | null;
-  /** A `change` artifact is registered for the task (SV18's fallback). */
-  hasChangeArtifact?: boolean;
 }
 
 const basisOf = (spec: Spec | null | undefined, path: string): SpecBasisSource => spec?.basis?.[path]?.source ?? 'inferred';
 
-/** The task's own check is a `command` that a user did not write: the task needs a full specification (row 1b). */
-export function hasUnownedCommandCheck(spec: Spec | null): boolean {
-  return spec?.check?.kind === 'command' && basisOf(spec, 'check') !== 'user';
-}
-
-/** `micro`, `light` or `full`, computed from stored attributes only; never stored. */
+/**
+ * `micro` or `light`, computed from stored attributes only; never stored. A task that belongs to a milestone is `light`; every other task is
+ * `micro`. The result specification (goal, success criteria, scope, budget, approval) is written on the roadmap and the milestones, not on tasks (SP1e).
+ */
 export function specTierOf(t: TierInput): SpecTier {
-  if (t.milestone !== null) return hasUnownedCommandCheck(t.spec) ? 'full' : 'light';
-  if (t.spec?.output?.artifactKind === 'change' || t.hasChangeArtifact === true) return 'full';
-  return 'micro';
+  return t.milestone !== null ? 'light' : 'micro';
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -218,7 +212,7 @@ const INHERITED: readonly (keyof SpecInherited)[] = ['exceptions', 'scope', 'def
 
 /**
  * What a worker is to follow. `light`: the task's goal and its one check; the rest from the milestone, then the project defaults.
- * `full`: its own fields, then the milestone's, then the defaults. `micro`: the template, then the defaults.
+ * `micro`: the template, then the defaults.
  */
 export function effectiveSpec(i: EffectiveInput): Spec {
   const out: Spec = {};
@@ -230,30 +224,24 @@ export function effectiveSpec(i: EffectiveInput): Spec {
     pick(i.defaults, out, INHERITED);
     return out;
   }
+  // light
   const own = i.task ?? {};
-  if (i.tier === 'light') {
-    if (own.goal) out.goal = own.goal;
-    const check = own.check ?? i.template?.successCriteria?.[0]?.check ?? { kind: 'none' as const };
-    out.successCriteria = [{ id: 'task', text: own.goal ?? '', required: true, check }];
-    if (own.output) out.output = own.output;
-    pick(i.milestone, out, INHERITED);
-    if (!out.output && i.milestone?.output) out.output = i.milestone.output;
-    pick(i.defaults, out, INHERITED);
-    if (!out.output && i.template?.output) out.output = i.template.output;
-    if (own.basis) out.basis = { ...own.basis };
-    return out;
-  }
-  // full
-  Object.assign(out, structuredClone(own));
+  if (own.goal) out.goal = own.goal;
+  const check = own.check ?? i.template?.successCriteria?.[0]?.check ?? { kind: 'none' as const };
+  out.successCriteria = [{ id: 'task', text: own.goal ?? '', required: true, check }];
+  if (own.output) out.output = own.output;
   pick(i.milestone, out, INHERITED);
+  if (!out.output && i.milestone?.output) out.output = i.milestone.output;
   pick(i.defaults, out, INHERITED);
+  if (!out.output && i.template?.output) out.output = i.template.output;
+  if (own.basis) out.basis = { ...own.basis };
   return out;
 }
 
 // ---------------------------------------------------------------------------------------------
 // The gate
 
-export type GateOwner = 'milestone' | 'full' | 'light' | 'micro';
+export type GateOwner = 'milestone' | 'light' | 'micro';
 export interface GateMissing {
   path: string;
   reason: string;
@@ -289,7 +277,7 @@ function tbdPaths(v: unknown, path: string, out: string[]): void {
 }
 
 /**
- * Whether a specification is complete enough to be approved. `milestone` and `full`: goal, detail, output and budget non-empty, a required
+ * Whether a specification is complete enough to be approved. `milestone`: goal, detail, output and budget non-empty, a required
  * criterion, every required check a real check with its arguments, a mandatory `other` exception row that does not continue silently, every
  * `ask` row irreversible or with a note, no TBD. `light`: a goal, and a check with its arguments when it has one (the caller substitutes the template check
  * when it has none). `micro` always passes.
