@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { AskView, InboxView, RecentExchange } from '@kimbiseo/contracts';
@@ -130,8 +133,32 @@ describe('kim chat conversation loop', () => {
     const c = run(backend);
     await c.until('question shown', () => c.lines.some((l) => l.includes('assistant: Which project?')));
     await c.until('expiry told', () => c.lines.some((l) => l.includes('closed while you were away') && l.includes('fix the thing')));
+    expect(c.lines.some((l) => l.includes('assistant: Which project?') && l.includes('about: "x"'))).toBe(true);
     c.end();
     await c.done;
+  });
+
+  it('the closing for lack of an answer is told once, not in every session', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kim-chat-'));
+    try {
+      const mk = () => {
+        const s = stub();
+        (s.backend as unknown as { home: string }).home = dir;
+        s.state.exchanges.push({ at: new Date(Date.now() - 3600_000).toISOString(), entryId: 'i0', text: 'fix the thing', outcome: { status: 'dropped', taskId: null, reason: 'clarify-expired' }, assistant: 'I did not hear back' });
+        return s;
+      };
+      const first = run(mk().backend);
+      await first.until('told', () => first.lines.some((l) => l.includes('closed while you were away')));
+      first.end();
+      await first.done;
+      const second = run(mk().backend);
+      second.type('hello');
+      second.end();
+      await second.done;
+      expect(second.lines.some((l) => l.includes('closed while you were away'))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('a question that was already open when the session started is shown but does not take the next lines', async () => {

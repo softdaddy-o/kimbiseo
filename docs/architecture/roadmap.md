@@ -46,7 +46,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b, W0c. Remaining: W0d, W0e | nothing |
 | W1 Migration | open tasks are imported in full and keep progressing, finished tasks are imported as history with only the entries the key-entry table selects, and the import is verified | done: MG1, MG2a, MG2b, MG2c, MG3, MG4. Remaining: none | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
-| W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH3a. Remaining: CH2b-2, CH2b-3, CH3 | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
+| W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a. Remaining: CH3 | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
 | W4 Specification | a task has a specification tier, drafted and asked once, checked at run start | SP1, SP1b, SP1c, SP1d: all remaining | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
 | W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1d, RG1e (the public side). Remaining: RG1c, RG1f | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |

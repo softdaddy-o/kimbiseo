@@ -753,12 +753,33 @@ describe('judgment batch: expiry of clarifying entries (CH2b-3)', () => {
     expect((await w.c.inbox({ status: 'dropped' })).map((r) => r.reason)).toEqual(['clarify-expired']);
   });
 
-  it('B3: when the answer is routed (or dropped), the question is closed with it and does not expire later', async () => {
+  it('D1: an acknowledgement after the question that J1 drops does not close the question; the question expires on its own', async () => {
+    const { engine } = engineOf((i) => {
+      const v = i.bundle.entries.find((e) => e.text === 'fix the thing');
+      const a = i.bundle.entries.find((e) => e.text === 'ok thanks');
+      if (a) return { actions: [{ op: 'drop', inboxId: a.id, reason: 'acknowledgement', reply: 'Noted.' }] };
+      if (v) return { actions: [{ op: 'clarify', via: v.id, reply: 'Which thing?' }] };
+      return { actions: [] };
+    });
+    const w = await world({ engine });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'fix the thing' });
+    await w.round();
+    w.advance(60 * 1000);
+    await w.c.addInbox({ commandId: 'b', by: 'user', text: 'ok thanks' });
+    await w.round();
+    expect((await w.c.inbox({ status: 'clarifying' })).map((r) => r.text)).toEqual(['fix the thing']);
+    expect((await w.c.inbox({ status: 'dropped' })).map((r) => r.text)).toEqual(['ok thanks']);
+    w.advance(73 * H);
+    await w.round();
+    expect((await w.c.inbox({ status: 'dropped' })).map((r) => r.reason).sort()).toEqual(['acknowledgement', 'clarify-expired']);
+  });
+
+  it('B3: when the answer is routed or dropped together with the question by J1, the question does not expire later', async () => {
     const { engine } = engineOf((i) => {
       const q = i.bundle.entries.find((e) => e.text === 'vague');
-      if (q && i.bundle.entries.length === 1) return { actions: [{ op: 'clarify', via: q.id, reply: 'Which one?' }] };
+      if (q && i.bundle.entries.length === 1 && q.status !== 'clarifying') return { actions: [{ op: 'clarify', via: q.id, reply: 'Which one?' }] };
       const ans = i.bundle.entries.find((e) => e.text === 'the answer');
-      return ans ? { actions: [{ op: 'drop', inboxId: ans.id, reason: 'answered elsewhere' }] } : { actions: [] };
+      return ans && q ? { actions: [{ op: 'drop', inboxId: ans.id, reason: 'answered elsewhere' }, { op: 'drop', inboxId: q.id, reason: 'answered elsewhere' }] } : { actions: [] };
     });
     const w = await world({ engine });
     await w.c.addInbox({ commandId: 'a', by: 'user', text: 'vague' });

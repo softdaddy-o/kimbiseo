@@ -418,7 +418,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const said = sentenceOf(a.reply);
           if (said === undefined) return { reason: 'reply-invalid' };
           const at = stamp(env);
-          // An earlier entry of the same author and channel that waits for more words ends with this answer (as with `create`).
+          // An earlier entry of the same author and channel that waits for more words ends with this answer (as with `create`). Only an answer that is routed closes it: a `drop` is no answer (it may be "ok thanks"), so J1 names the question in its own `drop` when it should close.
           const earlier = (await tx.find('inbox', { where: { status: 'clarifying' }, orderBy: [{ field: 'at' }] })).filter((r) => r.id !== row.id && r.by === row.by && r.channel === row.channel && (r.at as string) <= (row.at as string));
           if (op === 'route') {
             if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
@@ -428,7 +428,6 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             return { taskId: a.taskId as string };
           }
           await tx.update('inbox', row.id as string, { status: 'dropped', runId, reply: said, reason: a.reason });
-          for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'dropped', runId, reason: a.reason });
           await tx.append('events', { v: ROW_V, type: 'inbox.dropped', taskId: 'judgment', actor: 'judgment', payload: { inboxId: row.id, reason: a.reason }, at });
           return {};
         });

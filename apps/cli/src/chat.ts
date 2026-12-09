@@ -1,3 +1,5 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
 import { sleep } from '@kimbiseo/contracts';
@@ -133,6 +135,23 @@ async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<strin
 const HELP = ['type a sentence and press enter to send it as one entry;', '/answer <n> <option number or words>   answer open question n', '/task <id>   send the next lines as comments on this task;  /inbox   back to new requests', '/quit   leave (also end of input or Ctrl-C)'].join('\n');
 
 /** The interactive loop: every typed line is one entry; replies and open questions show up in place. Ends on end of input or /quit. */
+function readTold(file: string): string[] {
+  try {
+    const v = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeTold(file: string, ids: Set<string>): void {
+  try {
+    writeFileSync(file, JSON.stringify([...ids].slice(-100)));
+  } catch {
+    // a display memory only: when it cannot be written the line may repeat
+  }
+}
+
 export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollMs: number; hasJudgment?: () => Promise<boolean> }): Promise<void> {
   const input = io.input ?? process.stdin;
   const rl = createInterface({ input, terminal: false });
@@ -143,6 +162,10 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
   let nextNumber = 1;
   let judgment: boolean | null = null;
   let told = false;
+  /** Entries whose closing for lack of an answer was already told to this user. A display memory of the CLI (a file in the data home), not ledger state: lost, it only repeats a line. */
+  const shownExpiry = join(b.home ?? '', 'chat-expiry-shown.json');
+  const expiryTold = new Set<string>(b.home ? readTold(shownExpiry) : []);
+  let toldChanged = false;
 
   const note = (line: string) => io.out(line);
   const switchTo = (taskId: string): void => {
@@ -168,14 +191,18 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
     for (const e of inbox) {
       if (e.by !== AUTHOR || e.channel !== CHANNEL || e.reply === null || shownReplies.has(`${e.id}:${e.status}`)) continue;
       shownReplies.add(`${e.id}:${e.status}`);
-      note(`assistant: ${e.reply}`); // an open question is a state, so it is shown on the first look too
+      note(`assistant: ${e.reply}  (about: "${e.text.length > 80 ? `${e.text.slice(0, 77)}...` : e.text}")`); // an open question is a state, so it is shown on the first look too
     }
     for (const x of await b.ledger.recentExchanges({ by: AUTHOR, channel: CHANNEL, limit: 20 })) {
       if (shownReplies.has(`${x.entryId}:${x.outcome.status}`)) continue;
       shownReplies.add(`${x.entryId}:${x.outcome.status}`);
       if (first) {
         // What was said before this session is history, not news; except an entry that was closed because nobody answered it in time (within a week).
-        if (x.outcome.reason === 'clarify-expired' && Date.now() - Date.parse(x.at) < 7 * 24 * 3600 * 1000) note(`closed while you were away, no answer in time: "${x.text}" (send it again if you still want it)`);
+        if (x.outcome.reason === 'clarify-expired' && Date.now() - Date.parse(x.at) < 7 * 24 * 3600 * 1000 && !expiryTold.has(x.entryId)) {
+          expiryTold.add(x.entryId);
+          toldChanged = true;
+          note(`closed while you were away, no answer in time: "${x.text}" (send it again if you still want it)`);
+        }
         continue;
       }
       if (x.assistant) note(`assistant: ${x.assistant}`);
@@ -183,6 +210,10 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
         note(`  ${x.outcome.status === 'created' ? 'created' : x.outcome.status === 'routed' ? 'added to' : 'dropped:'} task ${x.outcome.taskId}${x.outcome.reason ? ` (${x.outcome.reason})` : ''}`);
         if (x.outcome.status !== 'dropped') switchTo(x.outcome.taskId);
       } else if (x.outcome.reason) note(`  dropped: ${x.outcome.reason}`);
+    }
+    if (toldChanged && b.home) {
+      writeTold(shownExpiry, expiryTold);
+      toldChanged = false;
     }
   };
 

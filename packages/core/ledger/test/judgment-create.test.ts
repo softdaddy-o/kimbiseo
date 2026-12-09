@@ -87,7 +87,7 @@ describe('create is complete or refused', () => {
 });
 
 describe('clarify', () => {
-  it('route and drop of the answer close the earlier question of the same author with it', async () => {
+  it('route of the answer closes the earlier question of the same author; a drop does not (it may be "ok thanks")', async () => {
     const h = await world();
     const other = await post(h, 'seed', 'other');
     const t = (await judge(h, [full(other.id)])).results[0]!.taskId!;
@@ -101,7 +101,7 @@ describe('clarify', () => {
     await judge(h, [{ op: 'clarify', via: q2.id, reply: 'Which?' }]);
     const a2 = await post(h, 'never mind');
     await judge(h, [{ op: 'drop', inboxId: a2.id, reason: 'never mind' }]);
-    expect(await h.c.inbox({ status: 'clarifying' })).toEqual([]);
+    expect((await h.c.inbox({ status: 'clarifying' })).map((r) => r.id)).toEqual([q2.id]);
   });
 
   it('a clarifying entry can be dropped (the expiry and a paired drop), but not routed', async () => {
