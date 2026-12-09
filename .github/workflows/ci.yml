@@ -1,9 +1,18 @@
 name: ci
+# Levels (docs/architecture/testing.md, "CI levels"): every push runs the build, the boundary check and the unit level on
+# both systems. The integration level (processes, servers and sockets) runs once at the end of a milestone: on a pushed
+# `milestone/*` tag or by hand (workflow_dispatch). A push to main is a fast-forward to a commit already checked on its
+# `ci/*` branch, so main runs only the gate.
 on:
   push:
+    branches: ['**']
+    tags: ['milestone/**']
   pull_request:
+  workflow_dispatch:
 jobs:
   test:
+    # Skipped only for a push to main; a manual run on main still runs every level.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -22,7 +31,8 @@ jobs:
       # The default configuration has no guard, so a unit test that started a process would pass there and fail on a developer machine.
       - name: unit tests (guard on; fake provider CLI, no real model calls)
         run: npx vitest run -c vitest.unit.config.ts
-      - name: integration tests (processes, servers and sockets, listed in integration.json)
+      - name: integration tests (processes, servers and sockets, listed in integration.json; milestone end only)
+        if: startsWith(github.ref, 'refs/tags/milestone/') || github.event_name == 'workflow_dispatch'
         run: npx vitest run -c vitest.integration.config.ts
   gate:
     runs-on: ubuntu-latest

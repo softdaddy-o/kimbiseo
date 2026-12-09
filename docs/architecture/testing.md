@@ -43,6 +43,20 @@ Timer waits in a unit test use fake timers (`vi.useFakeTimers`), never a real sl
 
 The tests that took more than one second before this change, with their causes, are listed in the W0b receipt.
 
+## CI levels
+
+The CI workflow (`.github/workflows/ci.yml`) follows the same split, so a unit is not held up by the integration level:
+
+| Trigger | What runs |
+|---|---|
+| push of a branch other than `main` (the `ci/*` branches of the integration flow), pull request | build, import boundaries and the unit level on Windows and Ubuntu, and the gate |
+| push to `main` | the gate only; `main` only moves by fast-forward to a commit that already passed on its `ci/*` branch |
+| push of a `milestone/<id>` tag, or a manual run (`workflow_dispatch`, on any branch including `main`) | everything above plus the integration level on both systems |
+
+At the end of a milestone the integrator tags the `main` commit `milestone/<id>` and pushes the tag; the milestone is done only when that run passes. A failure there is fixed by a new unit, and the tag is moved by a new tag name (`milestone/<id>-2`), never by a force push.
+
+The milestone tag is pushed by a person (or with a personal token): a tag pushed with the workflow token of another workflow starts no run. The gate-only rule for `main` relies on the integration flow: `main` moves only by `git push origin origin/ci/<unit>-<sha>:refs/heads/main` after the graph check (`git merge-base --is-ancestor` and a 0/1 left-right count), so the commit on `main` is the one that passed. `tools/test/ci-levels.test.ts` pins the job and step conditions.
+
 ## Changed-package runs
 
 `npm run test:changed` runs the unit tests of the packages whose files changed against a base commit (`--base`, default `origin/main`; committed, staged, unstaged and untracked files all count) and of every package that depends on them, directly or through others. It builds first, then runs vitest with the unit configuration on exactly those files. `--level integration` or `--level all` select the other levels, and `--list` prints the selection without running it.

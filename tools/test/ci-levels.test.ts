@@ -48,6 +48,18 @@ describe('the test levels that CI runs', () => {
     expect([...levels].sort()).toEqual(['integration', 'unit']);
   });
 
+  it('the integration level runs only on a milestone tag or a manual run, and the test job is skipped only for a push to main', () => {
+    const all = text('.github/workflows/ci.yml').split(/\r?\n/);
+    const step = all.findIndex((l) => /vitest\.integration\.config\.ts/.test(l));
+    const stepIf = all.slice(Math.max(0, step - 3), step).find((l) => /^\s*if:/.test(l));
+    expect(stepIf).toMatch(/startsWith\(github\.ref, 'refs\/tags\/milestone\/'\)/);
+    expect(stepIf).toMatch(/github\.event_name == 'workflow_dispatch'/);
+    const jobIf = ciLines.find((l) => /^ {4}if:/.test(l) && /refs\/heads\/main/.test(l));
+    expect(jobIf).toMatch(/github\.event_name != 'push' \|\| github\.ref != 'refs\/heads\/main'/);
+    expect(ciLines.join('\n')).toMatch(/tags: \['milestone\/\*\*'\]/);
+    expect(ciLines.join('\n')).toMatch(/workflow_dispatch:/);
+  });
+
   it('the level detection tells a plain npm test from a single level, and counts two calls on one line', () => {
     expect(levelsOf('run: npm run test:integration')).toEqual(['integration']);
     expect(levelsOf('run: npm run test:unit')).toEqual(['unit']);
