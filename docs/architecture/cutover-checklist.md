@@ -10,7 +10,7 @@ How to use it:
 - Commands marked `(MG6)` exist once unit MG6 (selection of the finished tasks) has merged. The selection options are always the same triple: `SEL` = `--select --exceptions <exceptions-file> --references <references-file>`. `verify` must be run with the same `SEL` as the import; without `--select`, every skipped finished file is reported as a difference.
 
 Open item (the walk cannot be completed for real until it is done):
-- **O1, in progress: the hand-back of work done on the new side.** The owner is kb-mg2c (the Song handback tool, in progress). Until it exists (R10.3), rollback after the freeze loses that work unless a person copies it by hand.
+- **O1, closed: the hand-back of work done on the new side.** `kim export --since <time> --out <folder>` writes the work since a time as portable task files (read only), and the legacy adapter's hand-back tool puts that folder back into the legacy ledger (dry run first; it writes only with `--apply`, through the legacy system's own write paths). It is walked on the copy in R10.6.
 
 ## 0. Preconditions (nothing is started before all pass)
 
@@ -151,7 +151,7 @@ The shell uses `KIMBISEO_HOME=<real-home>` and the adapter is pointed at the **r
 |---|---|---|---|
 | R10.1 | Before S9.4 nothing of the legacy ledger is changed: stop the walk, discard the real home | `<adapter> status` | not frozen |
 | R10.2 | After S9.4 and before S9.13: **first** list the work done on the new side since the freeze (tasks, entries, answers, grants) | `kimh status`, `kimh events`, `kimh grant list --json` since the freeze time of S9.6 | the list is saved in the walk log |
-| R10.3 | Export that work and hand it back to the legacy ledger. **Open item O1: the reverse export tool is owned by kb-mg2c (Song handback tool, in progress).** Until it exists, a person copies the list of R10.2 by hand | none can verify it automatically; a person compares the list with the legacy ledger | every item of R10.2 is in the legacy ledger |
+| R10.3 | Export that work and hand it back to the legacy ledger: `kim export --since <freeze time of S9.6> --out <new folder>`, then the legacy adapter's hand-back tool on that folder, first as a dry run (its plan is compared with the list of R10.2), then with `--apply`. The hand-back covers new tasks, state changes, thread entries and result or report files; grants, run records and health signals stay on the R10.2 list for a person to judge | the dry-run plan lists every task of the export folder; after `--apply` a second run of the tool changes nothing | every item of R10.2 is in the legacy ledger, or is on the manual list that the tool prints |
 | R10.4 | Back up the current real home, then move it aside so that the restore finds an empty state folder | `KIMBISEO_HOME=<real-home> kim backup --to <backup-dir-2>`; then rename `<real-home>` to `<real-home>.rolled-back-<time>` and create an empty `<real-home>` | backup written; `<real-home>` exists and is empty; the renamed folder holds the old home |
 | R10.5 | Home guard (H) on the empty real home, restore the S9.2 backup, and unfreeze the legacy ledger | the home guard; `KIMBISEO_HOME=<real-home> kim restore --from <backup-dir>`; `<adapter> unfreeze` | the restored home equals the backup; the legacy system accepts writes |
 | R10.6 | The rollback is walked once on the copy (R10.2 to R10.5) before the real cutover | the walk log | recorded |
