@@ -33,7 +33,7 @@ export const SCHEMA_VERSIONS: Record<string, number> = {
   tokens: 2,
   trace: 1,
   tracker: 1,
-  resources: 2,
+  resources: 3,
   dispatcher: 3,
 };
 

@@ -31,8 +31,8 @@ export interface Booted {
 
 let counter = 0;
 
-export async function boot(o: { db?: boolean; stop?: boolean; bind?: boolean; options?: Partial<ResourcesOptions> } = {}): Promise<Booted> {
-  const storage = o.db ? await createDatabaseStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger }) : await createMemoryStorage();
+export async function boot(o: { db?: boolean; dataDir?: string; ns?: string; stop?: boolean; bind?: boolean; options?: Partial<ResourcesOptions> } = {}): Promise<Booted> {
+  const storage = o.db ? await createDatabaseStorage({ id: 's', options: o.dataDir ? { dataDir: o.dataDir } : {}, clock: systemClock, logger: nullLogger }) : await createMemoryStorage();
   const clock = fixedClock(START, 0);
   const world: FakeWorld = { obs: new Map(), failing: new Set(), stopCalls: [], bindCalls: [] };
   const plugin: ResourcePlugin = {
@@ -60,7 +60,7 @@ export async function boot(o: { db?: boolean; stop?: boolean; bind?: boolean; op
       : {}),
   };
   const mod = await createResources({
-    storage: storage.namespace(`resources${counter++}`),
+    storage: storage.namespace(o.ns ?? `resources${counter++}`),
     plugins: { get: (kind) => (kind === 'fake' ? plugin : undefined) },
     clock,
     ids: sequentialIds('r'),

@@ -55,7 +55,9 @@ import type { AccessDecision, AccessMode, AdmissionDecision, HeldLease, HoldReas
 export * from './tables.js';
 export * from './grant.js';
 export * from './decisions.js';
+export * from './review-note.js';
 
+/** Version 3: the lease row carries `evidenceSource`; a row written before it stays null (unknown), which a reader treats as substituted (the safe side: no made-up use). */
 /** Version 2: the three modes (`shared` became `read`), the typed request and lease properties of grant-decisions.md section 3, `ttlSec` 0 for a lease with no time limit of its own. */
 const MIGRATIONS: DbMigration[] = [
   ADOPT_UNVERSIONED,
@@ -84,6 +86,8 @@ const MIGRATIONS: DbMigration[] = [
       }
     },
   },
+  // Version 3 adds a nullable column and fills nothing: a lease written before it has an unknown evidence source (null), never a guess.
+  { from: 2, to: 3, name: 'leases carry the source of their evidence times', run: async () => undefined },
 ];
 
 const OPEN_STATES = ['requested', 'granted'] as const;
@@ -146,6 +150,8 @@ export const resourcesSchema: CollectionSchema[] = [
       /** The need as asked (`resource` id or `kind:<kind>`): what a repeat of the request id is compared with (R9). */
       needKey: { type: 'string', nullable: true },
       leaseKind: { type: 'string', nullable: true },
+      /** Where `startedAt` and `heartbeatAt` came from (R15-b): `recorded` (the holder's own) or `substituted` (filled at the grant import). Null: unknown. */
+      evidenceSource: { type: 'string', nullable: true, enum: ['recorded', 'substituted'] },
       actors: { type: 'json', nullable: true },
       etaMin: { type: 'int', nullable: true },
       startedAt: { type: 'timestamp', nullable: true },
@@ -260,6 +266,7 @@ const leaseView = (r: Rec): LeaseView => ({
   workItem: (r.taskId as string | null) ?? null,
   actors: (r.actors as string[] | null) ?? [],
   leaseKind: ((r.leaseKind as LeaseKind | null) ?? 'normal') as LeaseView['leaseKind'],
+  evidenceSource: (r.evidenceSource as LeaseView['evidenceSource'] | null | undefined) ?? null,
   etaMin: (r.etaMin as number | null) ?? null,
   startedAt: (r.startedAt as string | null) ?? null,
   phase: (r.phase as LeaseView['phase']) ?? null,
@@ -1026,6 +1033,8 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
               holdSince: null,
               needKey: e.resource,
               leaseKind: e.leaseKind,
+              // A held lease whose old record had no start or no heartbeat gets those times from code (below): its evidence is substituted.
+              evidenceSource: isHeld && (e.startedAt == null || e.heartbeatAt == null) ? 'substituted' : 'recorded',
               actors: [],
               etaMin: e.etaMin,
               startedAt: isHeld ? (e.startedAt ?? e.grantedAt) : null,
@@ -1213,6 +1222,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
             holdSince: null,
             needKey: needKeyOf(need),
             leaseKind: req.leaseKind,
+            evidenceSource: 'recorded',
             actors: [],
             etaMin: req.etaMin ?? null,
             startedAt: null,

@@ -34,7 +34,7 @@ export type GrantReviewLease = Pick<LeaseView, 'leaseKind' | 'holder' | 'request
 /**
  * Where the evidence times of the lease came from. `recorded`: the holder's own start and heartbeats. `substituted`: the times were filled by code, as
  * the grant import (RG1e) does for a held lease that had none (`startedAt` = the grant time, `heartbeatAt` = the import time); they say nothing about use,
- * so `usedMs` is unknown. The lease carries no such flag; the review note writer knows it from the lease's own events (`reason: 'imported'`) and passes it.
+ * so `usedMs` is unknown. The lease row stores it (`LeaseView.evidenceSource`, null when unknown); the review note writer reads it from the lease and passes it.
  */
 export type GrantEvidenceSource = 'recorded' | 'substituted';
 

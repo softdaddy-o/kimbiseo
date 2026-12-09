@@ -120,6 +120,11 @@ export const LeaseView = z.object({
   leftover: z.object({ pids: z.array(z.number().int()), at: z.string() }).nullable(),
   /** Reclaim of an expired lease: `pending` until the owner of the process confirms. */
   reclaim: z.enum(['none', 'pending', 'confirmed']),
+  /**
+   * Where `startedAt` and `heartbeatAt` came from (R15-b). `recorded`: the holder's own start and heartbeats. `substituted`: filled by code at the grant import
+   * (the grant time and the import time), so they say nothing about use. Null: not known (a lease written before version 3); a reader treats it as `substituted`.
+   */
+  evidenceSource: z.enum(['recorded', 'substituted']).nullable().optional(),
 });
 export type LeaseView = z.infer<typeof LeaseView>;
 
@@ -254,7 +259,7 @@ export const HealthSignal = z.object({
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.2.0',
+  version: '2.3.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },

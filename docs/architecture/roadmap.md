@@ -48,7 +48,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 (code). Remaining: the phone-browser check of the page (360 px layout and one real send and answer from a phone) | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
 | W4 Specification | a task is micro or light, an imported task gets a draft, and a milestone specification is drafted and asked once | done: SP1, SP1b, SP1c, SP1d, SP1e. | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
-| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (the public side), RG1f (the review values). Remaining: RG1g (the review note writer) | none outside the milestone |
+| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (the public side), RG1f (the review values), RG1g (the review note writer). Remaining: none | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
 
 ### W0. Test infrastructure
@@ -104,7 +104,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Goal: the leases that the legacy system grants for machines and editors are granted by the resource manager.
 - Deliverable: the grant design (done), the pure decision functions with the new table rows and required resource properties (done), the module handlers (done), the machine and editor-application plugins (RG1c), the session entrance (RG1d), the import of active and queued grants and lock state (RG1e).
 - Success definition: as the units state; on a copy, the import followed by one request granted and released by the resource manager.
-- Units: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (public side), RG1f done; RG1g remaining.
+- Units: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (public side), RG1f, RG1g done.
 - Depends on: nothing outside the milestone.
 
 ### W6. Cutover
@@ -407,7 +407,8 @@ RG1f. Grant review values
 
 RG1g. Grant review note writer
 - Goal: a grant review note is written with the R15 values.
-- Deliverables: the reader that writes the review note and calls `grantReviewNote`. It must pass `evidenceSource: 'substituted'` for a lease that the grant import (RG1e) created: the import fills `startedAt` with the grant time and `heartbeatAt` with the import time when the legacy record had none, and the lease has no flag for it, so the writer reads it from the lease's own events (`reason: 'imported'`); if the import should keep the original absence of evidence instead, that is a change of RG1e decided here.
+- Deliverables: the reader that writes the review note and calls `grantReviewNote`, reading only the lease. The fact it needs, where `startedAt` and `heartbeatAt` came from, is a column of the lease row (`evidenceSource`, `recorded` or `substituted`, resources data version 3, a migration that adds the nullable column and fills nothing): the grant import (RG1e) writes `substituted` for a held lease whose old record had no start or no heartbeat (it fills them from the grant and import times) and `recorded` for one that had both and for a waiting request; every request granted by the resource manager is `recorded`.
+- Done as `writeGrantReviewNote` in `packages/core/resources/src/review-note.ts` (a reader over the `resources.lease` query, not a handler); it passes `evidenceSource` written out. Decided here: a lease written before version 3 has null (unknown) and is read as `substituted`, because no mark on an old row tells an imported lease from a granted one and a wrong `recorded` would show a made-up `used: true`; the cost is that the use of leases from before the migration stays unknown. Known limits: an imported lease whose holder later sends real heartbeats stays `substituted` (a later unit can let the first real heartbeat rewrite `startedAt` and set `recorded`); where the note is stored is not part of this unit (nothing stores review notes yet).
 - Success definition: an imported lease with no legacy evidence gives `used` false and `usedMs` null; a lease with its own heartbeats gives the R15 values.
 - Depends on RG1f.
 
