@@ -12,8 +12,8 @@ export type { FakeProviderOptions } from './fake-provider.js';
 
 /** Absolute path of the scripted stand-in provider CLI that ships in `@kimbiseo/provider-fake`. Test entry only: the main entry needs no such package. */
 export const fakeProviderCliPath: string = join(createRequire(import.meta.url).resolve('@kimbiseo/provider-fake'), '..', '..', 'fixtures', 'cli.mjs');
-export { storageCases, readOnlyStorageCases, transportCases, runCases, runConformance, storageReadHandlers } from '@kimbiseo/registry';
-export type { MakeStorage } from '@kimbiseo/registry';
+export { storageCases, readOnlyStorageCases, resourceCases, transportCases, runCases, runConformance, storageReadHandlers } from '@kimbiseo/registry';
+export type { MakeStorage, ResourceSubject } from '@kimbiseo/registry';
 export { FakeJiraWorld, para as jiraDoc, startFakeJira } from './fake-jira.js';
 export type { FakeComment, FakeIssueRow, FakeJira, RequestRecord } from './fake-jira.js';
 

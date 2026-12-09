@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { statfs } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { connect } from 'node:net';
@@ -69,15 +70,46 @@ function tcpReachable(host: string, port: number, timeoutMs: number): Promise<bo
   });
 }
 
-const IDLE_SCRIPT =
-  'Add-Type -TypeDefinition \'using System;using System.Runtime.InteropServices;public static class KbIdle{[StructLayout(LayoutKind.Sequential)]public struct LII{public uint cbSize;public uint dwTime;}[DllImport("user32.dll")]public static extern bool GetLastInputInfo(ref LII p);public static long Idle(){LII l=new LII();l.cbSize=(uint)Marshal.SizeOf(l);if(!GetLastInputInfo(ref l))return -1;return (long)((uint)Environment.TickCount-l.dwTime);}}\'; [KbIdle]::Idle()';
+const IDLE_SOURCE =
+  'using System;using System.Runtime.InteropServices;public static class KbIdle{[StructLayout(LayoutKind.Sequential)]public struct LII{public uint cbSize;public uint dwTime;}[DllImport("user32.dll")]public static extern bool GetLastInputInfo(ref LII p);public static long Idle(){LII l=new LII();l.cbSize=(uint)Marshal.SizeOf(l);if(!GetLastInputInfo(ref l))return -1;return (long)((uint)Environment.TickCount-l.dwTime);}}';
+
+/**
+ * The idle query compiles `IDLE_SOURCE` once into a small assembly and loads it on later calls, so a call costs the start of PowerShell and not a compile.
+ * - Where: a folder of the user (`%LOCALAPPDATA%\kimbiseo\cache`), not the shared temp folder, so another user cannot plant a file there.
+ * - Name: `idle-<hash of the source>.dll`, so a changed source never loads an old assembly. Next to it is `<name>.sha256`, the hash of the assembly itself;
+ *   the assembly is loaded only when its hash equals that file, and a missing or different file is rebuilt and moved over the old one, never deleted first, so a call that is using the file is not hurt (a corrupt cache repairs itself).
+ *   A move over the file is not atomic on Windows, so a reader retries a load a few times; a file that never loads is left for the next call to replace (its hash does not match). The hash detects damage and accidental replacement. It does not stop a process of the same user that can write both files; that user can run code anyway.
+ * - Concurrency: each first call compiles into its own file `idle-<hash>.<pid>.dll` (an extension that Add-Type accepts), then moves it into place.
+ *   A call that loses the race deletes its own file and uses the winner's. A call that crashes between the steps can leave an `idle-*.<pid>.*` file, which the next
+ *   rebuild deletes when it is older than a day.
+ */
+const IDLE_HASH = createHash('sha256').update(IDLE_SOURCE).digest('hex').slice(0, 16);
+export const IDLE_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }",
+  "$dir = Join-Path $base 'kimbiseo\\cache'",
+  'New-Item -ItemType Directory -Force -Path $dir | Out-Null',
+  `$dll = Join-Path $dir 'idle-${IDLE_HASH}.dll'`,
+  '$sum = "$dll.sha256"',
+  'function Test-Cache { try { if (-not ((Test-Path -LiteralPath $dll) -and (Test-Path -LiteralPath $sum))) { return $false }; $want = (Get-Content -LiteralPath $sum -Raw).Trim(); return ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -eq $want) } catch { return $false } }',
+  'if (-not (Test-Cache)) {',
+  `  Get-ChildItem -LiteralPath $dir -Filter 'idle-${IDLE_HASH}.*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\\.\\d+\\.(dll|sha256)$' -and $_.LastWriteTime -lt (Get-Date).AddDays(-1) } | Remove-Item -Force -ErrorAction SilentlyContinue`,
+  `  $tmp = Join-Path $dir "idle-${IDLE_HASH}.$PID.dll"`,
+  `  Add-Type -OutputAssembly $tmp -TypeDefinition '${IDLE_SOURCE}'`,
+  '  Set-Content -LiteralPath "$tmp.sha256" -Value (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash',
+  '  if (-not (Test-Cache)) { try { Move-Item -LiteralPath "$tmp.sha256" -Destination $sum -Force -ErrorAction Stop; Move-Item -LiteralPath $tmp -Destination $dll -Force -ErrorAction Stop } catch { } }',
+  '  if (Test-Path -LiteralPath $tmp) { if (Test-Cache) { Remove-Item -LiteralPath $tmp, "$tmp.sha256" -Force -ErrorAction SilentlyContinue } else { $dll = $tmp } }',
+  '}',
+  '$loaded = $false; for ($i = 0; $i -lt 5 -and -not $loaded; $i++) { try { Add-Type -Path $dll; $loaded = $true } catch { if ($i -eq 4) { throw }; Start-Sleep -Milliseconds 200 } }',
+  '[KbIdle]::Idle()',
+].join('\n');
 
 /** Idle time of the interactive user. Windows only; elsewhere it is not readable, which the plugin reports as unknown (R5). */
 function windowsIdleMin(): Promise<number> {
   if (process.platform !== 'win32') return Promise.reject(new Error('user idle time is readable on Windows only'));
   return runProgram('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', IDLE_SCRIPT], { timeoutMs: 20_000 }).then((r) => {
     const ms = Number(r.stdout.trim());
-    if (r.code !== 0 || !Number.isFinite(ms) || ms < 0) throw new Error('user idle time could not be read');
+    if (r.code !== 0 || !Number.isFinite(ms) || ms < 0) throw new Error(`user idle time could not be read${r.stderr ? `: ${r.stderr.trim().slice(0, 300)}` : ''}`);
     return ms / 60_000;
   });
 }

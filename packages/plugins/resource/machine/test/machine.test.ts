@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ResourceDefSchema, nullLogger } from '@kimbiseo/contracts';
 import type { ResourceDef } from '@kimbiseo/contracts';
-import { createMachinePlugin, manifest } from '@kimbiseo/resource-machine';
+import { IDLE_SCRIPT, createMachinePlugin, manifest } from '@kimbiseo/resource-machine';
 import type { MachineReaders } from '@kimbiseo/resource-machine';
 import { createTestRegistry, runConformance } from '@kimbiseo/sdk/testing';
 
@@ -115,5 +115,14 @@ describe('resource-machine (grant-decisions.md 9.1)', () => {
     const results = await runConformance(registry, 'resource-machine', { resourceDef: def({}) });
     expect(results.filter((r) => r.status === 'fail')).toEqual([]);
     expect(results.filter((r) => r.status === 'pass').length).toBeGreaterThanOrEqual(5);
+  });
+
+  it('the idle query keeps its cache in a user folder, named by the source hash, verified by hash, with a unique temp name that ends in .dll', () => {
+    expect(IDLE_SCRIPT).toContain('LOCALAPPDATA');
+    expect(IDLE_SCRIPT).not.toMatch(/env:TEMP/);
+    expect(IDLE_SCRIPT).toMatch(/idle-[0-9a-f]{16}\.dll/);
+    expect(IDLE_SCRIPT).toContain('Get-FileHash');
+    expect(IDLE_SCRIPT).toMatch(/idle-[0-9a-f]{16}\.\$PID\.dll/);
+    expect(IDLE_SCRIPT).not.toMatch(/\.tmp/);
   });
 });

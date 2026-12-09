@@ -65,22 +65,51 @@ export async function listEditorProcesses(now: () => number = Date.now): Promise
       return { pid: r.ProcessId, name: r.Name ?? '', commandLine: r.CommandLine ?? '', bornAtMs: Number.isFinite(born) ? born : null, cpuMs: typeof r.Cpu === 'number' && Number.isFinite(r.Cpu) ? r.Cpu : null };
     });
   }
-  const out = await run('ps', ['-eo', 'pid=,etime=,time=,comm=,args=']);
+  const out = await run('ps', ['-eo', 'pid=,etime=,time=,args=']);
+  // `comm` is read apart (it is the last column, so spaces in it are safe): on macOS it is the full program path.
+  const comms = new Map<number, string>();
+  try {
+    for (const line of (await run('ps', ['-eo', 'pid=,comm='])).split('\n')) {
+      const c = /^\s*(\d+)\s+(.*)$/.exec(line);
+      if (c) comms.set(Number(c[1]), (c[2] ?? '').trim());
+    }
+  } catch {
+    // Without `comm` the program is the first word of `args`.
+  }
   const at = now();
   const rows: EditorProcess[] = [];
   for (const line of out.split('\n')) {
-    const m = /^\s*(\d+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*)$/.exec(line);
-    if (!m) continue;
-    const up = parsePsClock(m[2] ?? '');
-    rows.push({ pid: Number(m[1]), name: m[4] ?? '', commandLine: m[5] ?? '', bornAtMs: up === null ? null : at - up, cpuMs: parsePsClock(m[3] ?? '') });
+    const row = parsePsLine(line, at, comms);
+    if (row) rows.push(row);
   }
   return rows;
+}
+
+/**
+ * The program path (argv[0]) of a process from `ps`. On macOS `comm` is the full path and may hold spaces: when `args` starts with it, it is the
+ * program. Otherwise (Linux cuts `comm` at 15 characters) the program is the first word of `args`; a Linux path with spaces is not supported.
+ * Later words are arguments and never name the program (`vim /opt/ue/UnrealEditor` is `vim`).
+ */
+export function programPath(args: string, comm: string | undefined): string {
+  if (comm !== undefined && comm.includes('/') && args.startsWith(comm) && (args.length === comm.length || /\s/.test(args.charAt(comm.length)))) return comm;
+  return args.split(/\s+/)[0] ?? args;
+}
+
+/** One line of `ps -eo pid=,etime=,time=,args=`; `comms` maps a pid to the `comm` column of a second `ps`. */
+export function parsePsLine(line: string, atMs: number, comms: ReadonlyMap<number, string> = new Map()): EditorProcess | null {
+  const m = /^\s*(\d+)\s+(\S+)\s+(\S+)\s+(.*)$/.exec(line);
+  if (!m) return null;
+  const pid = Number(m[1]);
+  const args = (m[4] ?? '').trim();
+  const up = parsePsClock(m[2] ?? '');
+  return { pid, name: programPath(args, comms.get(pid)), commandLine: args, bornAtMs: up === null ? null : atMs - up, cpuMs: parsePsClock(m[3] ?? '') };
 }
 
 function programName(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
 
+/** The name is compared with the program only (the file name of its path), never with an argument. */
 export function matchesEditor(p: Pick<EditorProcess, 'name' | 'commandLine'>, m: EditorMatch): boolean {
   if (m.name !== undefined && programName(p.name).toLowerCase() !== programName(m.name).toLowerCase()) return false;
   if (m.commandLine !== undefined && !p.commandLine.includes(m.commandLine)) return false;

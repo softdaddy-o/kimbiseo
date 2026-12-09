@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ResourceDefSchema } from '@kimbiseo/contracts';
+import { resourceCases, runCases } from '@kimbiseo/sdk/testing';
 import type { ResourceDef } from '@kimbiseo/contracts';
-import { createEditorPlugin, manifest, parsePsClock } from '@kimbiseo/resource-editor';
+import { createEditorPlugin, manifest, matchesEditor, parsePsClock, parsePsLine, programPath } from '@kimbiseo/resource-editor';
 import type { EditorProcess } from '@kimbiseo/resource-editor';
 
 const def = (match: Record<string, unknown> | undefined): ResourceDef => {
@@ -120,5 +121,58 @@ describe('resource-editor (grant-decisions.md 9.2)', () => {
     ['garbage', null],
   ])('parsePsClock(%s)', (text, ms) => {
     expect(parsePsClock(text)).toBe(ms);
+  });
+
+  const MAC = '/opt/Epic Games/UE_5.6/UnrealEditor.app/Contents/MacOS/UnrealEditor';
+
+  it('P2-1: a macOS program path with spaces is read from comm, and the name wanted matches it', () => {
+    const p = parsePsLine(`  4321 02:10:05 00:12:30 ${MAC} -project=/data/Demo/Demo.uproject`, T0, new Map([[4321, MAC]]))!;
+    expect(p.pid).toBe(4321);
+    expect(p.bornAtMs).toBe(T0 - (2 * 3600 + 10 * 60 + 5) * 1000);
+    expect(p.cpuMs).toBe(750_000);
+    expect(p.name).toBe(MAC);
+    expect(matchesEditor(p, { name: 'UnrealEditor' })).toBe(true);
+    expect(matchesEditor(p, { name: 'unrealeditor', commandLine: 'Demo.uproject' })).toBe(true);
+  });
+
+  it('P2-1: a Linux name that comm cut at 15 characters is read from the first word of args', () => {
+    const p = parsePsLine('77 10:00 00:01 /opt/ue/Binaries/Linux/UnrealEditor-Cmd -run=cook', T0, new Map([[77, 'UnrealEditor-Cm']]))!;
+    expect(p.name).toBe('/opt/ue/Binaries/Linux/UnrealEditor-Cmd');
+    expect(matchesEditor(p, { name: 'UnrealEditor-Cmd' })).toBe(true);
+    expect(matchesEditor(p, { name: 'UnrealEditor' })).toBe(false);
+  });
+
+  it.each([
+    ['vim', '/usr/bin/vim /opt/ue/UnrealEditor'],
+    ['gdb', '/usr/bin/gdb /opt/ue/Binaries/Linux/UnrealEditor'],
+    ['a flag then the program', '/usr/bin/other --open /opt/ue/UnrealEditor'],
+    ['a macOS tool with the program path as an argument', `/usr/bin/lldb ${MAC}`],
+  ])('P2-4: %s with the program as an argument does not match', (_n, args) => {
+    const comm = args.startsWith('/usr/bin/lldb') ? '/usr/bin/lldb' : undefined;
+    const p = parsePsLine(`88 10:00 00:01 ${args}`, T0, comm ? new Map([[88, comm]]) : new Map())!;
+    expect(matchesEditor(p, { name: 'UnrealEditor' })).toBe(false);
+  });
+
+  it('P2-4: an unflagged argument is not part of the reported name', () => {
+    const p = parsePsLine('90 10:00 00:01 /opt/ue/UnrealEditor /data/Demo.uproject', T0)!;
+    expect(p.name).toBe('/opt/ue/UnrealEditor');
+    expect(matchesEditor(p, { name: 'UnrealEditor' })).toBe(true);
+    expect(programPath('UnrealEditor', undefined)).toBe('UnrealEditor');
+    expect(matchesEditor(parsePsLine('89 10:00 00:01 /opt/ue/UnrealEditor-Cmd -x', T0)!, { name: 'UnrealEditor' })).toBe(false);
+    expect(parsePsLine('not a ps line', T0)).toBeNull();
+  });
+  it('P2-2 and P3-1: passes the resource conformance cases, also with a running editor and with an unreadable start time', async () => {
+    for (const procs of [[], [ed(11)], [ed(11, { cpuMs: null }), ed(12, { bornAtMs: null })]]) {
+      const plugin = createEditorPlugin(async () => procs, () => T0);
+      const results = await runCases('resource', resourceCases, { plugin, def: def({ name: 'Editor.exe' }) });
+      expect(results.filter((r) => r.status !== 'pass')).toEqual([]);
+      expect(results.length).toBeGreaterThanOrEqual(6);
+    }
+  });
+
+  it('P3-1: the activity case refuses an entry with a lastAt and no bornAt', async () => {
+    const bad = { kind: 'bad', observe: async () => ({ present: true, pids: [5], activity: [{ pid: 5, lastAt: iso(T0) }] }) };
+    const results = await runCases('resource', resourceCases, { plugin: bad, def: def({ name: 'x' }) });
+    expect(results.filter((r) => r.status === 'fail').map((r) => r.name)).toEqual([expect.stringContaining('activity entries')]);
   });
 });

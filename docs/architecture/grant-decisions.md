@@ -402,6 +402,8 @@ Schema of `match` for plugin `machine` (strict; an unknown field is refused):
 | `disk` | path of a folder on the volume to measure | absent: `free.diskGiB` is `null` | the resource file |
 | `presence` | `{idleMin: number, 0 or more}` | absent: no claim | the resource file |
 
+The idle time is read by a small assembly. It is compiled once into the folder `%LOCALAPPDATA%/kimbiseo/cache` (a folder of the user, not the shared temp folder), named by the hash of its source (`idle-<hash>.dll`), and loaded only when its own hash equals the hash in the file next to it; a missing or different file is rebuilt and moved over the old one. Each first call compiles to its own `idle-<hash>.<pid>.dll` and moves it into place; a call that loses the race uses the winner's file. The query costs the start of PowerShell, not a compile. The hash detects damage and accidental replacement; a process of the same user that can write both files can run code anyway.
+
 Rules: `presence` and `disk` need `reach: local` (the plugin reads the host it runs on; a remote machine reports `free` as `null` and no presence). A file that breaks a rule or the schema makes `observe` throw with the reason.
 
 Observation (a pure function of the readings):
@@ -442,6 +444,7 @@ Case rows (tests of the plugin; the grant rows stay the module's, R4 to R7):
 - Reported: `present` and `pids` as the process plugin does, and `activity` for every matching process: `{pid, bornAt, lastAt}`.
   - `bornAt`: the process start time (ISO, UTC) from the operating system.
   - `lastAt`: the last time the plugin saw the CPU time of that process rise. The first time a process is seen, `lastAt` is the time of that observation (the safe side: it delays a reclaim and never causes one). A process whose CPU time cannot be read reports `lastAt: null` (R5: no reclaim). The plugin keeps the last CPU reading per `pid@bornAt` in memory only; a restart of the server starts the series again.
+- Program name: on macOS and Linux the name is the program path (argv[0]): on macOS the `comm` column when the command line starts with it (the full path, spaces allowed), else the first word of the command line (Linux cuts `comm` at 15 characters; a Linux program path with spaces is not supported). Only the file name of that path is compared with the wanted name, so `vim .../UnrealEditor` and `gdb .../UnrealEditor` do not match.
 - Process identity (review finding M-3 of RG1b-2): a lease's process record is `{pid, bornAt}`. An observed entry is the lease's process only when its pid **and** its `bornAt` equal the record's (within `START_TOLERANCE_MS` of contracts `proc.ts`). A recycled pid has a later `bornAt` and is not the lease's process. The plugin supplies `bornAt`; the comparison is a module step (9.3).
 - Prevents: a lease kept alive by a new process that reuses a pid; a reclaim that kills an editor; a first observation after a restart that looks like silence.
 
