@@ -1150,6 +1150,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('thread', { where: afterSeq === undefined ? { taskId } : { taskId, seq: { gt: afterSeq } }, orderBy: [{ field: 'seq', dir: order === 'desc' ? 'desc' : 'asc' }], limit }))).filter(readable).map(external) as never;
     },
 
+    async threadSince({ since, afterSeq, limit }) {
+      const where: Record<string, unknown> = { at: { gte: since } };
+      if (afterSeq !== undefined) where.seq = { gt: afterSeq };
+      return (await storage.transaction((tx) => tx.find('thread', { where, orderBy: [{ field: 'seq' }], limit }))) as never;
+    },
+
     async artifactsList({ taskId, kind, since, limit }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;

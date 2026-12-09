@@ -53,6 +53,8 @@ export interface HostOptions {
   home?: string;
   onProgress?: (line: string) => void;
   env?: NodeJS.ProcessEnv;
+  /** A host that only reads (`kim export`): it makes no run, work or judgment folder, writes no log file and does not load the resource list. */
+  readOnly?: boolean;
   /** Asked before a new run is started; false while the server drains for an upgrade. */
   acceptNew?: () => boolean;
   /** Length of a window of round measurements, and the length over which a round counts as slow (core 4.4). Test hooks; the defaults are 5 minutes and 5 seconds. */
@@ -106,13 +108,16 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
   const { id: storageId, dataDir } = resolveStorage(loaded);
   const runDir = resolve(config.runDir ?? join(home, 'runs'));
   const workDir = resolve(config.workDir ?? join(home, 'work'));
-  mkdirSync(runDir, { recursive: true });
-  mkdirSync(workDir, { recursive: true });
   // The working folder of judgment runs: empty, read-only by the profile's guards.
   const judgmentDir = join(home, 'judgment');
-  mkdirSync(judgmentDir, { recursive: true });
+  if (!opts.readOnly) {
+    mkdirSync(runDir, { recursive: true });
+    mkdirSync(workDir, { recursive: true });
+    mkdirSync(judgmentDir, { recursive: true });
+  }
 
-  const { logger } = makeLogger(join(home, 'logs', 'kim.log'));
+  const quiet = () => undefined;
+  const { logger } = opts.readOnly ? { logger: { debug: quiet, info: quiet, warn: quiet, error: quiet } as ReturnType<typeof makeLogger>['logger'] } : makeLogger(join(home, 'logs', 'kim.log'));
   const clock = monotonicClock();
   for (const f of loaded.packLayer.failures) {
     logger.warn('pack left out', { pack: f.packId, problems: f.problems.map((x) => `${x.field}: ${x.reason}`) });
@@ -170,7 +175,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     const tokensC = client(tokensContract, transport);
     const resourcesC = client(resourcesContract, transport);
     // The resource files are the list of what can be granted. Loading the list is idempotent and is applied at every start (the command id is not kept).
-    await resourcesC.syncDefs({ commandId: 'host-sync', defs: loaded.resources });
+    if (!opts.readOnly) await resourcesC.syncDefs({ commandId: 'host-sync', defs: loaded.resources });
     const sessionsC = client(sessionsContract, transport);
 
     const holder: { pull: () => Promise<number> } = { pull: async () => 0 };
