@@ -30,5 +30,6 @@ export * from './modules/storage-read.js';
 export * from './version.js';
 export * from './portable-task.js';
 export * from './spec.js';
+export * from './grant-review.js';
 export * from './modules/runner.js';
 export * from './bind-address.js';

@@ -48,7 +48,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 (code). Remaining: the phone-browser check of the page (360 px layout and one real send and answer from a phone) | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
 | W4 Specification | a task is micro or light, an imported task gets a draft, and a milestone specification is drafted and asked once | done: SP1, SP1b, SP1c, SP1d, SP1e. | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
-| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (the public side). Remaining: RG1f | none outside the milestone |
+| W5 Resource grants | machine and editor grants are given by the resource manager | done: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (the public side), RG1f (the review values). Remaining: RG1g (the review note writer) | none outside the milestone |
 | W6 Cutover | the legacy ledger is frozen and stopped | MG5: remaining | W1 to W5 |
 
 ### W0. Test infrastructure
@@ -104,7 +104,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Goal: the leases that the legacy system grants for machines and editors are granted by the resource manager.
 - Deliverable: the grant design (done), the pure decision functions with the new table rows and required resource properties (done), the module handlers (done), the machine and editor-application plugins (RG1c), the session entrance (RG1d), the import of active and queued grants and lock state (RG1e).
 - Success definition: as the units state; on a copy, the import followed by one request granted and released by the resource manager.
-- Units: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (public side) done; RG1f remaining.
+- Units: RG1a, RG1b-1, RG1b-2, RG1c, RG1d, RG1e (public side), RG1f done; RG1g remaining.
 - Depends on: nothing outside the milestone.
 
 ### W6. Cutover
@@ -377,8 +377,14 @@ RG1e. Legacy grant import and mapping
 
 RG1f. Grant review values
 - Goal: the grant review and report side gets the values R15 defines from the lease record.
-- Deliverables: the review note values `delayMs` (request to grant), `usedMs` (first to last evidence, null when unknown) and `used`, with the rows R15-a and R15-b, computed from the lease's own times and evidence by the reader that writes the review note, not by a `resources` handler.
+- Deliverables: the review note values `delayMs` (request to grant), `usedMs` (first to last evidence, null when unknown) and `used`, with the rows R15-a and R15-b, computed from the lease's own times and evidence by the reader that writes the review note, not by a `resources` handler. Done as the pure function `grantReviewNote` in `packages/contracts/src/grant-review.ts` (the reader calls it with a lease view, the review state and the decision): `usedMs` is `heartbeatAt` minus `startedAt` (the lease stores the first heartbeat as `startedAt` and the newest as `heartbeatAt`); one of them alone is 0 ms; a time that is present but cannot be read, a last time before the first, or times that code substituted (`evidenceSource: 'substituted'`) give null with data quality `unknown`; each value carries its own quality. The review note writer itself is not built yet (RG1g below).
 - Success definition: a lease with evidence and a lease without evidence give the R15 values; a review without a decision gives null with data quality `unknown`.
+
+RG1g. Grant review note writer
+- Goal: a grant review note is written with the R15 values.
+- Deliverables: the reader that writes the review note and calls `grantReviewNote`. It must pass `evidenceSource: 'substituted'` for a lease that the grant import (RG1e) created: the import fills `startedAt` with the grant time and `heartbeatAt` with the import time when the legacy record had none, and the lease has no flag for it, so the writer reads it from the lease's own events (`reason: 'imported'`); if the import should keep the original absence of evidence instead, that is a change of RG1e decided here.
+- Success definition: an imported lease with no legacy evidence gives `used` false and `usedMs` null; a lease with its own heartbeats gives the R15 values.
+- Depends on RG1f.
 
 Follow-up (priority P3, not on the path): a storage conformance check that every Storage implementation (memory, pglite, remote) answers `revalidate` and `pendingChecks` the same way (found in the RG1b-2 review).
 
