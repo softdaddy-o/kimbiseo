@@ -2,6 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
+import { canonicalJson } from '@kimbiseo/contracts';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
 import { evaluateTaskGate } from './specs.js';
@@ -369,8 +370,9 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (!isObj(f)) return reject('evidence-invalid:fields');
       // SP1c: a tracker change of the request text (`title` or `body`) is not applied to the specification (it belongs to KimBiseo); when the task has one, a
       // decision event says the source moved, so the reader of the specification sees the difference.
-      const textChanged = task.spec !== null && (('title' in f && f.title !== task.title) || ('body' in f && JSON.stringify(f.body) !== JSON.stringify(task.body)));
-      const events = [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }, ...(textChanged ? [{ type: 'spec.source_changed', payload: { fields: Object.keys(f).filter((k) => k === 'title' || k === 'body'), specRev: task.specRev } }] : [])];
+      // The body is compared by content, not by key order (a tracker may send the same body with its keys in another order), and only the fields that really changed are listed.
+      const changedText = task.spec === null ? [] : (['title', 'body'] as const).filter((k) => k in f && (k === 'title' ? f.title !== task.title : canonicalJson(f.body) !== canonicalJson(task.body)));
+      const events = [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }, ...(changedText.length > 0 ? [{ type: 'spec.source_changed', payload: { fields: changedText, specRev: task.specRev } }] : [])];
       return plan('V22', 'V22', task.state, { ...f }, { bump: false, events });
     }
 

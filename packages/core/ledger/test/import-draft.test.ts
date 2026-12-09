@@ -98,4 +98,16 @@ describe('a tracker change of the request text (V22)', () => {
     expect(await sourceChanged(h)).toMatchObject([{ taskId: withSpec.id, payload: { fields: ['title'], specRev: 1 } }]);
     expect((await get(h, withSpec.id)).spec).toMatchObject({ goal: 'g' });
   });
+
+  it('compares the body by content (the same body in another key order is no change) and lists only the fields that changed', async () => {
+    const h = await boot();
+    const t = await mk(h, { actor: 'tracker:jira', origin: 'tracker:jira' });
+    await ok(sync(h, t.id, { body: { a: 1, b: { x: 1, y: 2 } } }));
+    await ok(h.c.setSpec({ commandId: h.cid(), ownerKind: 'task', ownerId: t.id, spec: { goal: 'g' }, expectSpecRev: 0, actor: 'user' } as never));
+    await ok(sync(h, t.id, { body: { b: { y: 2, x: 1 }, a: 1 } }));
+    expect(await sourceChanged(h)).toEqual([]);
+    const before = await get(h, t.id);
+    await ok(sync(h, t.id, { title: before.title, body: { a: 2, b: { x: 1, y: 2 } } }));
+    expect(await sourceChanged(h)).toMatchObject([{ payload: { fields: ['body'] } }]);
+  });
 });

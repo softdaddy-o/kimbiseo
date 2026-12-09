@@ -242,5 +242,41 @@ export function createElicitation(d: ElicitDeps) {
     return out;
   }
 
-  return { gateEval, draft, answer, proposeSplit, drafts };
+  /**
+   * SV20: the open `spec_gap` questions that are older than the project setting `specGapStaleDays` (default 3 days), with the ones that already have their `spec_gap.stale`
+   * event. Read only.
+   */
+  async function staleGaps(tx: Tx, nowMs: number): Promise<Array<{ ask: Rec; ownerId: string; ageDays: number; marked: boolean }>> {
+    const out: Array<{ ask: Rec; ownerId: string; ageDays: number; marked: boolean }> = [];
+    const marked = new Set<string>(((await tx.find('events', { where: { type: 'spec_gap.stale' }, limit: 5000 })) as Rec[]).map((e) => String((e.payload as Rec | null)?.askId ?? '')));
+    const stales = new Map<string, number>();
+    for (const a of await tx.find('asks', { where: { status: 'open' }, limit: 1000 })) {
+      if (a.kind !== 'spec_gap' || a.ownerKind !== 'milestone') continue;
+      const ms = await tx.get('milestones', a.ownerId as string);
+      const pid = (ms?.projectId as string | undefined) ?? '';
+      if (!stales.has(pid)) {
+        const days = ((await tx.get('projects', pid))?.settings as Rec | undefined)?.specGapStaleDays;
+        stales.set(pid, typeof days === 'number' && days >= 1 ? days : 3);
+      }
+      const ageMs = nowMs - Date.parse(String(a.createdAt));
+      if (Number.isFinite(ageMs) && ageMs > (stales.get(pid) as number) * 86_400_000) out.push({ ask: a, ownerId: a.ownerId as string, ageDays: Math.floor(ageMs / 86_400_000), marked: marked.has(a.id as string) });
+    }
+    return out;
+  }
+
+  /** SV20: one `spec_gap.stale` event per stale question, once. No state moves and the question stays open. */
+  async function markStale(tx: Tx, env: Env): Promise<{ marked: number; open: number }> {
+    const stale = await staleGaps(tx, env.now);
+    let marked = 0;
+    for (const s of stale) {
+      if (s.marked) continue;
+      const o = await owner(tx, s.ownerId);
+      if (!o) continue;
+      await event(tx, o, env, 'spec_gap.stale', 'code', { askId: s.ask.id, ageDays: s.ageDays });
+      marked += 1;
+    }
+    return { marked, open: stale.length };
+  }
+
+  return { gateEval, draft, answer, proposeSplit, drafts, staleGaps, markStale };
 }

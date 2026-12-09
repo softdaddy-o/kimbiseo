@@ -781,6 +781,12 @@ ${history.text}` : basePrompt;
       await step('schedules', async () => {
         const fired = await runSchedules();
         await batch?.tick();
+        // SV20: a specification question that nobody answered for the project's days is reported once (an event); the question stays open. A failure here never stops the round.
+        try {
+          await ledger.markStaleSpecGaps({});
+        } catch (e) {
+          opts.logger?.warn?.('spec_gap stale marking failed', { reason: e instanceof Error ? e.message : String(e) });
+        }
         return fired;
       });
       let stalled: string | null = null;

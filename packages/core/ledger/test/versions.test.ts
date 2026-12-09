@@ -72,6 +72,9 @@ describe('ledger events with rows of a newer version', () => {
 describe('ledger health: pending enum checks', () => {
   it('reports ok when every enum check is validated', async () => {
     const h = await boot();
-    expect(await h.c.healthSignals({})).toEqual([{ name: 'ledger.enum_check_pending', level: 'ok', value: 0, reason: 'every enum check is validated' }]);
+    expect(await h.c.healthSignals({})).toEqual([
+      { name: 'ledger.enum_check_pending', level: 'ok', value: 0, reason: 'every enum check is validated' },
+      { name: 'ledger.spec_gap_stale', level: 'ok', value: 0, reason: 'no specification question is stale' },
+    ]);
   });
 });

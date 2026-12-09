@@ -8,7 +8,7 @@ One JSON file describes one task of another system so that `ledger.importTask` c
 |---|---|
 | `schema`, `version` | `kimbiseo.portable-task` and `2` (new files) or `1` (still accepted). Any other version is refused with the version named |
 | `source`, `sourceId` | The source system and the task's id there. Together they make the import idempotent |
-| `title`, `body`, `priority`, `tier`, `ack`, `project` | The task fields. `body.prompt`, when present, is the instruction a worker gets |
+| `title`, `body`, `priority`, `tier`, `ack`, `project` | The task fields. `body.prompt`, when present, is the instruction a worker gets. Three optional string fields of `body` give an open task its draft specification at the first import (SP1c, SV8): `body.purpose` (the goal), `body.detail` and `body.successDefinition` (kept as one criterion that is not required). The legacy adapter must write them from the legacy description fields; without them an open task gets no draft. A finished task is never given a draft |
 | `state` | `backlog`, `ready`, `held` or `done` only |
 | `importOutcome` | V2 only: how the source ended a finished task: `succeeded`, `failed`, `cancelled`, `abandoned`, or null (the default) when the source has none. Allowed only when `state` is `done`. It is stored in `tasks.importOutcome` and is not the outcome of a run |
 | `heldFrom`, `heldAt` | For `held`: the state to resume to (default `ready`) and the time the hold began (required) |

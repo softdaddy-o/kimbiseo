@@ -137,6 +137,24 @@ describe('SP1b: a milestone draft by the spec site', () => {
   });
 });
 
+describe('SP1d: a stale specification question is reported by the round', () => {
+  it('one dispatcher round after the stale days writes one spec_gap.stale event, and another round writes none', async () => {
+    const { engine } = engineOf((i) => (i.site === 'spec' ? { actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec: full, recommend: {} }] } : { actions: [] }));
+    const w = await withMilestone(engine);
+    await w.round();
+    expect(await gaps(w.c)).toHaveLength(1);
+    const stale = async () => (await w.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.type === 'spec_gap.stale');
+    await w.round();
+    expect(await stale()).toHaveLength(0);
+    w.advance(4 * 24 * 60 * 60 * 1000);
+    await w.round();
+    expect(await stale()).toHaveLength(1);
+    await w.round();
+    expect(await stale()).toHaveLength(1);
+    expect((await gaps(w.c))[0]).toMatchObject({ status: 'open' });
+  });
+});
+
 describe('SP1b: J1 creates by the kind of work', () => {
   const create = (over: Record<string, unknown>) => (i: JudgmentInput): Step => ({ actions: [{ op: 'create', via: i.bundle.entries[0]!.id, title: 'T', project: 'alpha', ...over }] });
 

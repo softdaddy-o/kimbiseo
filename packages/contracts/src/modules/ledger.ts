@@ -182,6 +182,8 @@ export const ProjectSettings = z
     specDefaults: SpecDefaultsList,
     /** `off`: no gate; `warn`: a failing task passes with a decision event; `strict` (default): the gate refuses. */
     specGate: SpecGateMode,
+    /** SV20: a `spec_gap` question open longer than this many days is reported as stale (default 3). */
+    specGapStaleDays: z.number().int().min(1).max(365),
   })
   .partial()
   .strict();
@@ -612,6 +614,11 @@ export const ledgerContract = defineContract({
         .nullable(),
     },
     milestones: { req: z.object({ projectId: z.string() }), res: z.array(MilestoneView) },
+    /**
+     * SV20: writes one `spec_gap.stale` event for each `spec_gap` question that has been open longer than the project setting `specGapStaleDays` (default 3) and has none yet.
+     * The question stays open and no state moves. The dispatcher calls it once a round; calling it again writes nothing new.
+     */
+    markStaleSpecGaps: { req: z.object({}).default({}), res: z.object({ marked: z.number().int().min(0), open: z.number().int().min(0) }) },
     /**
      * Compares one task of another system, given as an import request, with what the ledger stored for it (MG4 `verify`). Reads only.
      * The recorded profile decides what is expected: `history` expects the entries of the key-entry table and the result and report files.

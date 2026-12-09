@@ -1063,12 +1063,20 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async healthSignals() {
       const pending = (await storage.pendingChecks?.()) ?? [];
+      // SV20: the open specification questions that nobody has answered for longer than the project allows (reported, never closed).
+      const stale = await storage.transaction((tx) => elicit.staleGaps(tx, clock.now().getTime()));
       return [
         {
           name: 'ledger.enum_check_pending',
           level: pending.length === 0 ? ('ok' as const) : ('warn' as const),
           value: pending.reduce((n, x) => n + x.rows, 0),
           reason: pending.length === 0 ? 'every enum check is validated' : pending.map((x) => `${x.collection}.${x.field}: ${x.rows} row(s) hold a value outside the list`).join('; '),
+        },
+        {
+          name: 'ledger.spec_gap_stale',
+          level: stale.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: stale.length,
+          reason: stale.length === 0 ? 'no specification question is stale' : stale.map((s) => `${s.ownerId}: ${s.ageDays} day(s)`).join('; '),
         },
       ];
     },
@@ -1164,6 +1172,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async milestones({ projectId }) {
       return (await storage.transaction((tx) => tx.find('milestones', { where: { projectId }, orderBy: [{ field: 'order' }] }))).map(milestoneView) as never;
+    },
+
+    async markStaleSpecGaps() {
+      return (await storage.transaction((tx) => elicit.markStale(tx, mkEnv(tx)))) as never;
     },
 
     async specDrafts({ limit }) {
