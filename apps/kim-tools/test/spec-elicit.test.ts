@@ -1,0 +1,195 @@
+import { describe, expect, it } from 'vitest';
+import type { JudgmentEngine, JudgmentInput, JudgmentLookup, JudgmentPrepared, ProfileBody, RunView } from '@kimbiseo/contracts';
+import { ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { createLedger } from '@kimbiseo/ledger';
+import { createDispatcher } from '@kimbiseo/dispatcher';
+import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
+
+// SP1b (core-schema 5.3b): the J4 spec site and the questions about a specification, through the judgment batch, a real ledger and a scripted engine.
+
+const PROFILE: ProfileBody = { model: 'm', timeoutSec: 60, prefer: ['fake'] };
+
+type Step = { actions: Array<Record<string, unknown> & { op: string }> } | { fail: string } | { run: string };
+
+function engineOf(script: Step[] | ((i: JudgmentInput) => Step)) {
+  const calls: JudgmentInput[] = [];
+  const engine: JudgmentEngine = {
+    capabilities: { llm: Array.isArray(script) && script.some((x) => 'run' in x) },
+    async prepare(input): Promise<JudgmentPrepared> {
+      calls.push(input);
+      const step = typeof script === 'function' ? script(input) : (script[Math.min(calls.length - 1, script.length - 1)] as Step);
+      if ('fail' in step) throw new Error(step.fail);
+      if ('run' in step) return { kind: 'run', runSpec: { prompt: step.run } };
+      return { kind: 'result', result: { summary: 'scripted', actions: step.actions } };
+    },
+  };
+  return { engine, calls };
+}
+
+async function world(o: { engine?: JudgmentEngine | null; minGapSec?: number; dailyMax?: number; sessions?: Record<string, unknown>; providers?: unknown[]; tokens?: Record<string, unknown>; maxAttempts?: number; maxRunFailures?: number; acceptNew?: boolean } = {}) {
+  const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+  const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
+  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(ledgerContract, ledger.handlers);
+  const c = client(ledgerContract, t);
+  await c.putProject({ commandId: 'p1', id: 'alpha', title: 'Alpha', status: 'active' });
+  const engine = o.engine === undefined ? engineOf([{ actions: [] }]).engine : o.engine;
+  const lookup: JudgmentLookup = { get: (id) => (id === 'fake' && engine ? engine : undefined), list: () => (engine ? [{ id: 'fake', llm: false }] : []) };
+  const sessions = { active: async () => [] as RunView[], cancel: async () => ({ run: null }), ...(o.sessions ?? {}) };
+  const make = () =>
+    createDispatcher({
+      storage: storage.namespace('dispatcher'),
+      ledger: c,
+      sessions: sessions as never,
+      tokens: (o.tokens ?? {}) as never,
+      providers: () => (o.providers ?? []) as never,
+      profiles: { judgment: PROFILE, 'worker-small': { ...PROFILE } },
+      workDir: 'work',
+      clock,
+      logger: nullLogger,
+      acceptNew: () => o.acceptNew ?? false,
+      judgment: { engines: () => lookup, sandboxDir: 'sandbox', threadScanMs: 0, pollMs: 1, minGapSec: o.minGapSec ?? 0, dailyMax: o.dailyMax ?? 200, ...(o.maxAttempts ? { maxAttempts: o.maxAttempts } : {}), ...(o.maxRunFailures ? { maxRunFailures: o.maxRunFailures } : {}) },
+    });
+  const d = await make();
+  const advance = (ms: number) => clock.advance(ms);
+  const round = async (dispatcher = d) => {
+    await dispatcher.tick();
+    await dispatcher.judgmentIdle();
+  };
+  const events = async () => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 1000 })) as unknown as Array<{ name: string; reason?: string; outcome?: string }>;
+  return { clock, c, d, make, round, events, advance };
+}
+
+
+const full = {
+  goal: 'a failed sync is retried',
+  detail: 'add a bounded retry to the sync job',
+  output: { artifactKind: 'result' },
+  successCriteria: [{ id: 'c1', text: 'retried', required: true, check: { kind: 'file', path: 'out/result.md', exists: true } }],
+  scope: { allow: ['src'], forbid: ['secrets'] },
+};
+const other = { id: 'x-other', when: { kind: 'other' }, action: 'skip-record', reversible: true };
+
+async function withMilestone(engine: JudgmentEngine) {
+  const w = await world({ engine });
+  await w.c.putMilestone({ commandId: 'ms', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } });
+  return w;
+}
+const gaps = async (c: Awaited<ReturnType<typeof world>>['c']) => (await c.asks({})).filter((a) => a.kind === 'spec_gap');
+
+describe('SP1b: a milestone draft by the spec site', () => {
+  it('a draft with two missing paths and one risky inferred path produces exactly one question, and "as recommended" fills and approves in one answer', async () => {
+    const { engine, calls } = engineOf((i) =>
+      i.site === 'spec' ? { actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec: full }] } : { actions: [] },
+    );
+    const w = await withMilestone(engine);
+    await w.round();
+    expect(calls.map((x) => x.site)).toEqual(['spec']);
+    const asks = await gaps(w.c);
+    expect(asks).toHaveLength(1);
+    expect(asks[0]!.items!.map((x) => x.path)).toEqual(['budget', 'exceptions.other', 'scope.forbid', 'approve']);
+    // Nobody is asked again, and the engine is not asked again while the question is open.
+    await w.round();
+    await w.round();
+    expect(calls).toHaveLength(1);
+    expect(await gaps(w.c)).toHaveLength(1);
+    const r = await w.c.answerSpecGap({ commandId: 'ans', askId: asks[0]!.id, answer: { choice: 'accept-recommended' }, actor: 'user' });
+    expect(r).toMatchObject({ ok: true, specState: 'approved' });
+    await w.round();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a third question is never asked: propose-split is requested of the engine instead, once', async () => {
+    const { engine, calls } = engineOf((i) => {
+      if (i.site !== 'spec') return { actions: [] };
+      const o = (i.bundle.context.specOwners as Array<{ ownerId: string; specRev: number; splitRequested: boolean }>)[0]!;
+      return o.splitRequested
+        ? { actions: [{ op: 'propose-split', ownerKind: 'milestone', ownerId: o.ownerId, reason: 'too big', parts: [{ title: 'a', goal: 'ga' }, { title: 'b', goal: 'gb' }] }] }
+        : { actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: o.ownerId, expectSpecRev: o.specRev, spec: full }] };
+    });
+    const w = await withMilestone(engine);
+    await w.round();
+    const bad = { values: { budget: { maxTurns: 9, maxMinutes: 9 }, 'exceptions.other': other, 'scope.forbid': ['secrets'] } };
+    expect(await w.c.answerSpecGap({ commandId: 'a1', askId: (await gaps(w.c))[0]!.id, answer: bad, actor: 'user' })).toMatchObject({ ok: true, outcome: 'asked' });
+    const second = (await gaps(w.c)).find((a) => a.status === 'open')!;
+    expect(await w.c.answerSpecGap({ commandId: 'a2', askId: second.id, answer: { values: { 'exceptions.x-other': other } }, actor: 'user' })).toMatchObject({ ok: true, outcome: 'split-requested' });
+    expect(await gaps(w.c)).toHaveLength(2);
+    await w.round();
+    const last = calls[calls.length - 1]!;
+    expect(last.site).toBe('spec');
+    expect((last.bundle.context.specOwners as Array<{ splitRequested: boolean }>)[0]!.splitRequested).toBe(true);
+    expect((await w.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.type === 'spec.split_proposed')).toHaveLength(1);
+    const n = calls.length;
+    await w.round();
+    expect(calls).toHaveLength(n);
+    expect(await gaps(w.c)).toHaveLength(2);
+  });
+
+  it('the spec site waits behind J1: an entry is judged first', async () => {
+    const { engine, calls } = engineOf((i) => (i.site === 'inbox' ? { actions: [{ op: 'drop', inboxId: i.bundle.entries[0]!.id, reason: 'noise' }] } : { actions: [] }));
+    const w = await withMilestone(engine);
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'hello' });
+    await w.round();
+    expect(calls.map((x) => x.site)).toEqual(['inbox']);
+    await w.round();
+    expect(calls.map((x) => x.site)).toEqual(['inbox', 'spec']);
+  });
+});
+
+describe('SP1b: J1 creates by the kind of work', () => {
+  const create = (over: Record<string, unknown>) => (i: JudgmentInput): Step => ({ actions: [{ op: 'create', via: i.bundle.entries[0]!.id, title: 'T', project: 'alpha', ...over }] });
+
+  it('"read X" creates a micro task with zero questions', async () => {
+    const w = await world({ engine: engineOf(create({ title: 'Read X' })).engine });
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'read X' });
+    await w.round();
+    const [t] = await w.c.find({ states: ['backlog', 'ready'] });
+    expect(await w.c.spec({ taskId: t!.id })).toMatchObject({ tier: 'micro' });
+    expect(await gaps(w.c)).toEqual([]);
+  });
+
+  it('a request that starts a change is created and nobody is asked about the task (the specification is of the milestone)', async () => {
+    const spec = { goal: 'fix the retry', detail: 'bounded retry', output: { artifactKind: 'change', target: ['src/sync.ts'] }, scope: { allow: ['src'], forbid: [] }, successCriteria: full.successCriteria };
+    const w = await world({ engine: engineOf(create({ title: 'Fix retry', spec })).engine });
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'fix the sync retry' });
+    await w.round();
+    const [t] = await w.c.find({ states: ['backlog', 'ready'] });
+    expect(t).toBeDefined();
+    expect(await gaps(w.c)).toEqual([]);
+    await w.round();
+    expect(await gaps(w.c)).toEqual([]);
+  });
+});
+
+describe('SP1b review B1: J1 is given the open milestones and can only name one of them', () => {
+  const create = (over: Record<string, unknown>) => (i: JudgmentInput): Step => ({ actions: [{ op: 'create', via: i.bundle.entries[0]!.id, title: 'T', project: 'alpha', ...over }] });
+  const spec = { goal: 'read the sync job', check: { kind: 'none' } };
+
+  it('the inbox bundle carries the open milestones (not the done ones) and a create names one of them', async () => {
+    const { engine, calls } = engineOf(create({ milestone: 'm1', spec }));
+    const w = await world({ engine });
+    await w.c.putMilestone({ commandId: 'ms1', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } });
+    await w.c.putMilestone({ commandId: 'ms2', id: 'm0', projectId: 'alpha', order: 0, status: 'done', goal: { title: 'Old' } });
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'read the sync job for the retry milestone' });
+    await w.round();
+    expect(calls[0]!.bundle.context.milestones).toEqual([{ id: 'm1', title: 'Sync retry', project: 'alpha' }]);
+    const [t] = await w.c.find({ states: ['backlog', 'ready'] });
+    expect(t).toMatchObject({ milestone: 'm1' });
+    expect(await w.c.spec({ taskId: t!.id })).toMatchObject({ tier: 'light' });
+    expect(await gaps(w.c)).toEqual([]);
+  });
+
+  it('an invented milestone id is refused by the check of the batch, not by the ledger: the entry is asked again and stays new', async () => {
+    const { engine, calls } = engineOf(create({ milestone: 'made-up', spec }));
+    const w = await world({ engine });
+    await w.c.putMilestone({ commandId: 'ms1', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } });
+    await w.c.addInbox({ commandId: 'a1', by: 'user', text: 'read it' });
+    await w.round();
+    expect(calls.length).toBe(2);
+    expect(JSON.stringify(calls[1]!.bundle.context.previousReplyProblems)).toContain('milestone must be one of the milestone ids');
+    expect(await w.c.find({ states: ['backlog', 'ready'] })).toEqual([]);
+    expect((await w.c.inbox({ status: 'new' })).length).toBe(1);
+  });
+});
+

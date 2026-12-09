@@ -119,7 +119,31 @@ export function answerFor(ask: Pick<AskView, 'options'>, typed: string): { ok: t
 }
 
 /** Records the user's answer to an open question as one V14 answer. The command id is the question, so a repeat writes nothing. */
+/** The answer to a specification question (SP1b): the one option (`accept-recommended`, by number or words), or a JSON object `{"values": {path: value}, "approve": true}`. */
+export function specGapAnswerFor(ask: Pick<AskView, 'options'>, typed: string): { ok: true; answer: Record<string, unknown> } | { ok: false; reason: string } {
+  const text = typed.trim();
+  if (text.startsWith('{')) {
+    try {
+      const v = JSON.parse(text) as unknown;
+      if (typeof v === 'object' && v !== null && !Array.isArray(v)) return { ok: true, answer: v as Record<string, unknown> };
+    } catch {
+      // falls through to the reason below
+    }
+    return { ok: false, reason: 'the answer is not a JSON object' };
+  }
+  if (ask.options.length === 0) return { ok: false, reason: 'this question has no recommended value for every item: answer with {"values": {"<path>": <value>}}' };
+  const a = answerFor(ask, text);
+  return a.ok ? { ok: true, answer: { choice: 'accept-recommended' } } : a;
+}
+
 async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<string> {
+  if (ask.kind === 'spec_gap') {
+    const g = specGapAnswerFor(ask, typed);
+    if (!g.ok) return g.reason;
+    const r = await b.ledger.answerSpecGap({ commandId: `chat-answer:${ask.id}`, askId: ask.id, answer: g.answer, actor: AUTHOR } as never);
+    if (!r.ok) return `the answer was refused: ${r.reason}`;
+    return `answered: the specification of ${r.ownerKind} ${r.ownerId} is now ${r.specState}${r.outcome === 'asked' ? ' (one more question was asked)' : r.outcome === 'split-requested' ? ' (it is too big to settle in two questions: it is to be split)' : ''}`;
+  }
   const a = answerFor(ask, typed);
   if (!a.ok) return a.reason;
   if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
@@ -185,17 +209,23 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
   /** Shows what is new since the last look: open questions, and the assistant's replies to the entries of this user. */
   const look = async (first: boolean): Promise<void> => {
     for (const ask of await b.ledger.asks({ status: 'open', limit: 200 })) {
-      // A question owned by a milestone has no task to answer through (the specification questions come with SP1b).
-      if (ask.taskId === null) continue;
+      // A question owned by a milestone has no task: only a specification question (`spec_gap`) is answered here.
+      if (ask.taskId === null && ask.kind !== 'spec_gap') continue;
       if (shownAsks.has(ask.id)) continue;
       shownAsks.add(ask.id);
       const n = nextNumber++;
       asks.set(n, ask);
+      if (ask.kind === 'spec_gap') {
+        note(`question [${n}] on ${ask.ownerKind ?? 'milestone'} ${ask.ownerId ?? ask.taskId} (specification): ${ask.question}`);
+        for (const item of ask.items ?? []) note(`  - ${item.path} (${item.reason})${item.recommend !== undefined ? `: recommended ${JSON.stringify(item.recommend)}` : ': no recommendation, give a value'}`);
+        note(`  answer with: /answer ${n} ${ask.options.length > 0 ? '1   (accept every recommended value and approve)' : '{"values": {"<path>": <value>}}'}`);
+        continue;
+      }
       note(`question [${n}] on task ${ask.taskId} (${ask.kind}): ${ask.question}`);
       if (ask.options.length > 0) note(`  options: ${ask.options.map((x, i) => `${i + 1}) ${x}`).join('  ')}${ask.recommend ? `  (recommended: ${ask.recommend})` : ''}`);
       note(`  answer with: /answer ${n} ${ask.options.length > 0 ? '<option>' : '<words>'}`);
       // What was open before this session started is history: it does not take the next lines.
-      if (!first) switchTo(ask.taskId);
+      if (!first && ask.taskId !== null) switchTo(ask.taskId);
     }
     const inbox = await b.ledger.inbox({ statuses: ['clarifying'], limit: 200 });
     for (const e of inbox) {

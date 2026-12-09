@@ -138,7 +138,7 @@ describe('J1: the inbox site', () => {
   });
 
   it('an invalid reply twice falls back to the code default (a failure, the entry stays as it is)', async () => {
-    const p = provider(['not json at all', { summary: 'x', actions: [{ ...complete, body: { ...complete.body, purpose: '' } }] }]);
+    const p = provider(['not json at all', { summary: 'x', actions: [{ ...complete, title: '' }] }]);
     const out = await runJudgment(deps(await engine(), p), inboxInput(), facts);
     expect(out).toMatchObject({ ok: false, reason: 'invalid-reply', tries: 2 });
     expect(p.specs).toHaveLength(2);
@@ -260,7 +260,7 @@ describe('failures leave the entry as it is', () => {
 
 describe('the persona and the start context budget', () => {
   it('identity and rules stay within 2K tokens and each site prompt within 1K', () => {
-    for (const site of ['inbox', 'thread'] as const) {
+    for (const site of ['inbox', 'thread', 'spec'] as const) {
       const persona = resolvePersona(site);
       expect(estimateTokens(persona.identity + persona.rules)).toBeLessThanOrEqual(2000);
       expect(estimateTokens(persona.sitePrompt)).toBeLessThanOrEqual(1000);
@@ -389,5 +389,56 @@ describe('J1 reads the recent conversation of the author', () => {
     const tokens = estimateTokens(p.specs[0]!.prompt);
     expect([...p.specs[0]!.prompt].some((c) => (c.codePointAt(0) as number) > 127)).toBe(true);
     expect(tokens).toBeLessThanOrEqual(profile.startBudget!);
+  });
+});
+
+describe('SP1b: J1 create by kind of work, and the J4 spec site', () => {
+  const base: SiteFacts = { projects: ['alpha'], openTaskIds: [], entryIds: ['p1', 'p2'], milestones: ['m1'] };
+  const change = { goal: 'fix the retry', detail: 'bounded retry', output: { artifactKind: 'change', target: ['src/sync.ts'] }, scope: { allow: ['src'], forbid: [] } };
+
+  it('a request that only reads needs the title and the project and nothing else (kim chat "read X")', () => {
+    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'Read X', project: 'alpha' }], base)).toEqual([]);
+  });
+
+  it('a task of a milestone or a change needs a goal, a milestone must exist, a change declares its output', () => {
+    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', milestone: 'm1' }], base).join(';')).toContain('spec.goal is required');
+    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', milestone: 'nope', spec: { goal: 'g' } }], base).join(';')).toContain('milestone must be one of the milestone ids');
+    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', spec: { output: { artifactKind: 'change' } } }], base).join(';')).toContain('spec.goal is required');
+    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', spec: change, recommend: { budget: { maxTurns: 20, maxMinutes: 60 } } }], base)).toEqual([]);
+    expect(validateSiteActions('inbox', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha', recommend: [] }], base).join(';')).toContain('recommend must be an object');
+  });
+
+  const owners: SiteFacts = { ...base, specOwners: [{ ownerKind: 'milestone', ownerId: 'm1', specRev: 3, splitRequested: false }, { ownerKind: 'task', ownerId: 't9', specRev: 1, splitRequested: true }] };
+
+  it('draft names an owner the code gave and the revision the code gave; propose-split only an owner that used its questions', () => {
+    const draft = { op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 3, spec: { goal: 'g' } };
+    expect(validateSiteActions('spec', [draft], owners)).toEqual([]);
+    expect(validateSiteActions('spec', [{ ...draft, expectSpecRev: 2 }], owners).join(';')).toContain('expectSpecRev must be 3');
+    expect(validateSiteActions('spec', [{ ...draft, ownerId: 'zz' }], owners).join(';')).toContain('owner must be one of the specification drafts');
+    expect(validateSiteActions('spec', [draft, draft], owners).join(';')).toContain('already used');
+    const parts = [{ title: 'a', goal: 'g' }, { title: 'b', goal: 'h' }];
+    expect(validateSiteActions('spec', [{ op: 'propose-split', ownerKind: 'milestone', ownerId: 'm1', reason: 'r', parts }], owners).join(';')).toContain('used its questions');
+    expect(validateSiteActions('spec', [{ op: 'propose-split', ownerKind: 'task', ownerId: 't9', reason: 'r', parts }], owners)).toEqual([]);
+    expect(validateSiteActions('spec', [{ op: 'propose-split', ownerKind: 'task', ownerId: 't9', reason: 'r', parts: [parts[0]] }], owners).join(';')).toContain('parts must be 2 to 8');
+    expect(validateSiteActions('spec', [{ op: 'create', via: 'p1', title: 'T', project: 'alpha' }], owners)[0]).toContain('op not allowed at site spec');
+    expect(validateSiteActions('inbox', [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 3, spec: {} }], owners)[0]).toContain('op not allowed at site inbox');
+  });
+
+  it('the J4 prompt carries the owner, the paths the code found and its own site prompt, and a full prompt of the site fits the start budget', async () => {
+    const owner = { ownerKind: 'milestone', ownerId: 'm1', title: 'Sync retry', specRev: 3, spec: { goal: 'g' }, missing: [{ path: 'budget', reason: 'empty' }], risk: ['scope.forbid'], questionsUsed: 0, splitRequested: false };
+    const input: JudgmentInput = { site: 'spec' as never, persona: resolvePersona('spec'), bundle: { entries: [{ id: 'milestone:m1', by: 'code', text: 'Sync retry', at: '2030-01-01T00:00:00.000Z', taskId: null }], context: { specOwners: [owner] } }, resultSchema: {} };
+    const p = provider([{ summary: 'drafts it', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 3, spec: { goal: 'g', detail: 'd' } }] }]);
+    const out = await runJudgment(deps(await engine(), p), input, { projects: [], openTaskIds: [], entryIds: [], specOwners: [{ ownerKind: 'milestone', ownerId: 'm1', specRev: 3, splitRequested: false }] });
+    expect(out).toMatchObject({ ok: true, tries: 1 });
+    const prompt = p.specs[0]!.prompt;
+    expect(prompt).toContain('Site J4');
+    expect(prompt).toContain('scope.forbid');
+    expect(estimateTokens(prompt)).toBeLessThanOrEqual(profile.startBudget!);
+    expect(resolvePersona('spec').allowedOps).toEqual(['draft', 'propose-split']);
+  });
+
+  it('the larger J1 prompt still fits the start budget with the biggest batch', () => {
+    const persona = resolvePersona('inbox');
+    expect(estimateTokens(persona.identity + persona.rules + persona.sitePrompt)).toBeLessThanOrEqual(3000);
   });
 });

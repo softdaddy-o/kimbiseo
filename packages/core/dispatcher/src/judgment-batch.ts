@@ -69,7 +69,11 @@ const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
 
 type Candidate =
   | { site: 'inbox'; key: string; by: string; channel: string; rows: InboxView[] }
-  | { site: 'thread'; key: string; taskId: string; entry: ThreadView };
+  | { site: 'thread'; key: string; taskId: string; entry: ThreadView }
+  | { site: 'spec'; key: string; owner: SpecDraftView };
+
+/** One owner whose specification a J4 run may draft or split (`ledger.specDrafts`). */
+type SpecDraftView = Awaited<ReturnType<ContractClient<typeof ledgerContract>['specDrafts']>>[number];
 
 export interface JudgmentBatch {
   /** One look at the ledger. Starts at most one judgment run, in the background; never throws. */
@@ -271,6 +275,16 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     return best ? { site: 'thread', key: `thread:${best.entry.seq}`, taskId: best.taskId, entry: best.entry } : null;
   }
 
+  /** J4 (SP1b): the first owner whose specification is a draft that nobody has asked about yet. It has the lowest priority: it runs only when no entry waits at J1 or J2. */
+  async function specCandidate(nowMs: number): Promise<Candidate | null> {
+    for (const owner of await ledger.specDrafts({ limit: 20 })) {
+      const key = `spec:${owner.ownerKind}:${owner.ownerId}:${owner.specRev}:${owner.splitRequested ? 'split' : 'draft'}`;
+      if (standing(key, nowMs) !== 'ready' || isCapped(key, nowMs)) continue;
+      return { site: 'spec', key, owner };
+    }
+    return null;
+  }
+
   // ---- the run -------------------------------------------------------------------------------------------------------------
 
   async function gate(nowMs: number): Promise<string | null> {
@@ -283,23 +297,41 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   function entriesOf(c: Candidate): JudgmentEntry[] {
     if (c.site === 'inbox') return c.rows.map((r) => ({ id: r.id, by: r.by, text: r.text, at: r.at, taskId: null, status: r.status }));
+    if (c.site === 'spec') return [{ id: `${c.owner.ownerKind}:${c.owner.ownerId}`, by: 'code', text: c.owner.title, at: iso(clock.now()), taskId: null }];
     return [{ id: `thread:${c.entry.seq}`, by: c.entry.by, text: c.entry.text, at: c.entry.at, taskId: c.taskId }];
   }
 
   async function bundleOf(c: Candidate): Promise<{ context: Record<string, unknown>; facts: SiteFacts }> {
+    if (c.site === 'spec') {
+      const o = c.owner;
+      return {
+        context: { specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, title: o.title, specRev: o.specRev, spec: o.spec ?? {}, missing: o.missing, risk: o.risk, questionsUsed: o.questionsUsed, splitRequested: o.splitRequested }] },
+        facts: { projects: [], openTaskIds: [], entryIds: [], specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, specRev: o.specRev, splitRequested: o.splitRequested }] },
+      };
+    }
     if (c.site === 'inbox') {
       const projects = (await ledger.projects({})).map((p) => p.id);
+      // The open milestones the model may name in `create` (a task of a milestone is light): the same ids are the facts the answer is checked against.
+      const milestones: Array<{ id: string; title: string; project: string }> = [];
+      for (const p of projects) {
+        for (const m of await ledger.milestones({ projectId: p })) {
+          if (m.status === 'done' || m.status === 'dropped') continue;
+          const title = (m.goal as { title?: unknown } | null)?.title;
+          milestones.push({ id: m.id, title: typeof title === 'string' ? title : m.id, project: p });
+        }
+      }
       const open = await ledger.find({ states: [...OPEN_STATES], limit: 50 });
       const recent = await recentFor(ledger, c.by, c.channel, recentCountOf(opts.persona));
       const asks = await ledger.asks({ status: 'open', limit: 50 });
       return {
         context: {
           projects,
+          milestones,
           openTasks: open.map((t) => ({ id: t.id, title: t.title, state: t.state, project: t.project })),
           openQuestions: asks.map((a) => ({ id: a.id, taskId: a.taskId, question: a.question })),
           recent,
         },
-        facts: { projects, openTaskIds: open.map((t) => t.id), entryIds: c.rows.map((r) => r.id) },
+        facts: { projects, openTaskIds: open.map((t) => t.id), entryIds: c.rows.map((r) => r.id), milestones: milestones.map((m) => m.id) },
       };
     }
     const task = await ledger.get({ id: c.taskId });
@@ -404,7 +436,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     await storage.transaction((tx) => tx.append('judgment_log', { at: nowIso, site: c.site, outcome: 'started', detail: c.key }));
     starts.push(clock.now().getTime());
     // The proof must be newer than the previous try on this entry, or, for a first try, than the arrival of the entry.
-    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
+    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : c.site === 'spec' ? iso(clock.now()) : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
     if (isCapped(c.key, clock.now().getTime())) {
       lastProbeMs = clock.now().getTime();
       await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'probe', detail: c.key }));
@@ -455,7 +487,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       const rejected = results.filter((r) => !r.ok).length;
       const refused = results.length > 0 && rejected === results.length;
       // A reply of which every action was refused is a content failure: the entry (or the comment) is asked again after the wait and the cursor stays. An empty reply is a decision of J2 (nothing to do), but for J1 it leaves the entry `new`, so it counts there.
-      if (refused || (results.length === 0 && c.site === 'inbox')) await countAttempt();
+      if (refused || (results.length === 0 && c.site !== 'thread')) await countAttempt();
       if (c.site === 'thread' && !refused) await setCursor(c.taskId, c.entry.seq);
       await outcome('action', 'dispatcher.judgment.applied', out.result.summary.slice(0, 200), { actions: results.length, rejected, tries: out.tries }, rejected === 0 ? 'applied' : 'partial');
     } catch (e) {
@@ -516,6 +548,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         const thread = await threadCandidate(nowMs);
         if (thread && betterThan(thread, inbox, nowMs)) c = thread;
       }
+      // J4 has the lowest priority: it is asked only when no entry waits at J1 or J2.
+      if (!c) c = await specCandidate(nowMs);
       if (!c) return;
       const why = await gate(nowMs);
       if (why) {

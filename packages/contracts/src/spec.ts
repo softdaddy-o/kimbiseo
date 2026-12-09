@@ -36,14 +36,17 @@ export const SpecCheck = z
   .strict();
 export type SpecCheck = z.infer<typeof SpecCheck>;
 
-export const SpecCriterion = z.object({ id: z.string().min(1), text: z.string(), required: z.boolean(), check: SpecCheck }).strict();
+/** A row id is part of a path (`exceptions.<id>`, split at dots), so it has no dot or other separator (review of SP1, P3-4). */
+export const SpecRowId = z.string().regex(/^[A-Za-z0-9_-]+$/, 'letters, digits, _ and - only');
+
+export const SpecCriterion = z.object({ id: SpecRowId, text: z.string(), required: z.boolean(), check: SpecCheck }).strict();
 export type SpecCriterion = z.infer<typeof SpecCriterion>;
 
 export const ExceptionKind = z.enum(['tool-fail', 'timeout', 'missing-input', 'out-of-scope', 'budget', 'conflict', 'other']);
 export const ExceptionAction = z.enum(['retry', 'fallback', 'skip-record', 'hold', 'fail', 'ask']);
 export const SpecException = z
   .object({
-    id: z.string().min(1),
+    id: SpecRowId,
     when: z.object({ kind: ExceptionKind, match: z.string().optional() }).strict(),
     action: ExceptionAction,
     params: z.record(z.string(), z.unknown()).optional(),
@@ -448,4 +451,138 @@ export function claimBasis(next: Spec, stored: Spec | null | undefined, isUser: 
     basis[path] = keeps ? b : { ...b, source: 'inferred' };
   }
   return { ...next, basis };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Elicitation (SV2 to SV7): the questions about a milestone (a task is not asked, SP1e), and how an answer is written into the specification
+
+/** An owner is asked at most this many `spec_gap` questions (SV6); after that it is split instead of asked again. */
+export const SPEC_GAP_QUESTION_LIMIT = 2;
+
+/** What code recommends for a path that a model did not fill, when a safe value exists (the rest has no recommendation and must be answered). */
+export const SPEC_RECOMMENDED = {
+  /** The mandatory `other` exception row: stop and wait for a person, the safest of the three allowed actions. */
+  exceptionOther: { id: 'other-fallback', when: { kind: 'other' as const }, action: 'hold' as const, reversible: true },
+  budget: { maxTurns: 30, maxMinutes: 120 },
+  output: { artifactKind: 'result' as const },
+} as const;
+
+export const SpecGapItem = z
+  .object({
+    path: z.string().min(1),
+    /** `missing`, `risk` (written by a model and risky), `approve` (the person's approval itself). */
+    reason: z.string().min(1),
+    /** The value the question proposes; the answer `accept-recommended` writes it. Absent: it must be answered. */
+    recommend: z.unknown().optional(),
+  })
+  .strict();
+export type SpecGapItem = z.infer<typeof SpecGapItem>;
+
+/** The answer to a `spec_gap` question (SV5): accept every recommendation, or give a value for every item; `approve` approves a milestone. */
+export const SpecGapAnswer = z
+  .object({
+    choice: z.literal('accept-recommended').optional(),
+    values: z.record(z.string(), z.unknown()).optional(),
+    approve: z.boolean().optional(),
+  })
+  .strict()
+  .refine((a) => a.choice !== undefined || a.values !== undefined, { message: 'give choice or values' });
+export type SpecGapAnswer = z.infer<typeof SpecGapAnswer>;
+
+/** Maps a gate refusal to the item a person is asked about. `recommend` is the model's value for that path when it gave one. */
+export function specGapItems(missing: readonly GateMissing[], risk: readonly string[], spec: Spec | null | undefined, recommend: Record<string, unknown> = {}): SpecGapItem[] {
+  const items: SpecGapItem[] = [];
+  const seen = new Set<string>();
+  const add = (path: string, reason: string, value: unknown): void => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    items.push(value === undefined ? { path, reason } : { path, reason, recommend: value });
+  };
+  for (const m of missing) {
+    let value: unknown = recommend[m.path];
+    if (value === undefined) {
+      if (m.path === 'exceptions.other') value = SPEC_RECOMMENDED.exceptionOther;
+      else if (m.path === 'budget') value = SPEC_RECOMMENDED.budget;
+      else if (m.path === 'output') value = SPEC_RECOMMENDED.output;
+    }
+    add(m.path, m.reason === 'tbd' ? 'tbd' : 'missing', value);
+  }
+  // A risky path that a model wrote: the recommendation is the value as it stands, so accepting it is the person's approval of it.
+  for (const p of risk) add(p, 'risk', recommend[p] ?? specValueAt(spec, p));
+  return items;
+}
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Writes `value` at a dotted path of a specification and returns the new specification and the path the value now has (a row added to
+ * `exceptions.other` has the path `exceptions.<its id>`); null when the path is not one a question can ask about. Rows of `successCriteria`,
+ * `exceptions` and `defaults` are addressed by their id (or key); an unknown id adds a row when the value is a whole row. Never changes `spec`.
+ */
+export function setSpecValueAt(spec: Spec | null | undefined, path: string, value: unknown): { spec: Spec; path: string } | null {
+  const out = structuredClone(spec ?? {}) as Obj;
+  const segs = path.split('.');
+  const top = segs[0] as string;
+  const LISTS: Record<string, string> = { successCriteria: 'id', exceptions: 'id', defaults: 'key' };
+  if (!['goal', 'detail', 'check', 'scope', 'output', 'budget', 'successCriteria', 'exceptions', 'defaults'].includes(top)) return null;
+  if (segs.length === 1) {
+    if (top in LISTS && !Array.isArray(value)) {
+      if (!isObj(value)) return null;
+      const list = (Array.isArray(out[top]) ? (out[top] as Obj[]) : []).filter((r) => r[LISTS[top] as string] !== value[LISTS[top] as string]);
+      out[top] = [...list, value];
+      return { spec: out as Spec, path: `${top}.${String(value[LISTS[top] as string])}` };
+    }
+    out[top] = value;
+    return { spec: out as Spec, path };
+  }
+  if (top in LISTS) {
+    const key = LISTS[top] as string;
+    const list = Array.isArray(out[top]) ? (out[top] as Obj[]) : [];
+    let id = segs[1] as string;
+    if (top === 'exceptions' && id === 'other') {
+      const row = list.find((r) => isObj(r.when) && r.when.kind === 'other');
+      if (!row) {
+        if (segs.length !== 2 || !isObj(value)) return null;
+        out[top] = [...list, value];
+        return { spec: out as Spec, path: `exceptions.${String(value.id)}` };
+      }
+      id = String(row.id);
+    }
+    const at = list.findIndex((r) => r[key] === id);
+    if (segs.length === 2) {
+      if (!isObj(value)) return null;
+      const next = [...list];
+      if (at >= 0) next[at] = value;
+      else next.push(value);
+      out[top] = next;
+      return { spec: out as Spec, path: `${top}.${id}` };
+    }
+    if (at < 0) return null;
+    const row = structuredClone(list[at]) as Obj;
+    let cur: Obj = row;
+    for (const seg of segs.slice(2, -1)) {
+      if (!isObj(cur[seg])) cur[seg] = {};
+      cur = cur[seg] as Obj;
+    }
+    cur[segs[segs.length - 1] as string] = value;
+    const next = [...list];
+    next[at] = row;
+    out[top] = next;
+    return { spec: out as Spec, path: [top, id, ...segs.slice(2)].join('.') };
+  }
+  let cur: Obj = out;
+  for (const seg of segs.slice(0, -1)) {
+    if (!isObj(cur[seg])) cur[seg] = {};
+    cur = cur[seg] as Obj;
+  }
+  cur[segs[segs.length - 1] as string] = value;
+  return { spec: out as Spec, path };
+}
+
+/** Marks paths as written by a user (the person answered or approved them). */
+export function markUser(spec: Spec, paths: readonly string[]): Spec {
+  const basis = { ...(spec.basis ?? {}) };
+  for (const p of paths) basis[p] = { ...(basis[p] ?? {}), source: 'user' };
+  return { ...spec, basis };
 }

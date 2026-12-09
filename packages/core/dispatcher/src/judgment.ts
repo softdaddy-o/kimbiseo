@@ -68,6 +68,10 @@ export interface SiteFacts {
   entryIds: string[];
   /** The ids of the open questions the code gave (thread site). An `answer` may name only one of them. */
   openAskIds?: string[];
+  /** The ids of the milestones of the projects (J1 `create` may name one). */
+  milestones?: string[];
+  /** The owners a `spec` site run may draft or split, with the `specRev` the code gave and whether the owner used its questions (J4). */
+  specOwners?: Array<{ ownerKind: 'task' | 'milestone'; ownerId: string; specRev: number; splitRequested: boolean }>;
 }
 
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
@@ -111,12 +115,44 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
       case 'create':
         entry('via');
         need('title');
-        if (typeof a.body !== 'object' || a.body === null || Array.isArray(a.body)) bad('body must be an object with purpose, successDefinition and detail');
-        else for (const k of ['purpose', 'successDefinition', 'detail']) if (!text((a.body as Record<string, unknown>)[k])) bad(`body.${k} is required`);
+        if (a.body !== undefined && (typeof a.body !== 'object' || a.body === null || Array.isArray(a.body))) bad('body must be an object');
         if (!text(a.project) || !facts.projects.includes(a.project)) bad('project must be one of the project names');
         sentence();
         if (a.tier !== undefined && a.tier !== 'small' && a.tier !== 'large') bad('tier must be small or large');
+        // Specification (core-schema 5.3b). A request that only reads or asks needs the title and the project (micro). One that starts a change
+        // declares it up front (`spec.output.artifactKind: "change"`) with a goal; one that belongs to a milestone gives a goal.
+        {
+          const spec = a.spec;
+          const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+          if (spec !== undefined && spec !== null && !isObj(spec)) bad('spec must be an object');
+          const milestone = a.milestone ?? null;
+          if (milestone !== null && (!text(milestone) || (facts.milestones !== undefined && !facts.milestones.includes(milestone)))) bad('milestone must be one of the milestone ids');
+          const change = isObj(spec) && isObj(spec.output) && spec.output.artifactKind === 'change';
+          if ((milestone !== null || change) && !(isObj(spec) && text(spec.goal))) bad('spec.goal is required for a task of a milestone or a change');
+          if (change && milestone === null && !(isObj(spec) && isObj(spec.output))) bad('spec.output is required');
+          if (a.kind !== undefined && !text(a.kind)) bad('kind must be a non-empty string');
+          if (a.recommend !== undefined && !isObj(a.recommend)) bad('recommend must be an object of path to value');
+        }
         break;
+      case 'draft': {
+        const o = (facts.specOwners ?? []).find((x) => x.ownerKind === a.ownerKind && x.ownerId === a.ownerId);
+        if (!o) return bad('owner must be one of the specification drafts the code gave');
+        if (a.expectSpecRev !== o.specRev) bad(`expectSpecRev must be ${o.specRev}`);
+        if (typeof a.spec !== 'object' || a.spec === null || Array.isArray(a.spec)) bad('spec must be an object');
+        if (a.recommend !== undefined && (typeof a.recommend !== 'object' || a.recommend === null || Array.isArray(a.recommend))) bad('recommend must be an object of path to value');
+        const key = `${String(a.ownerKind)}:${String(a.ownerId)}`;
+        if (used.has(key)) return bad(`owner ${key} is already used by another action`);
+        used.add(key);
+        break;
+      }
+      case 'propose-split': {
+        const o = (facts.specOwners ?? []).find((x) => x.ownerKind === a.ownerKind && x.ownerId === a.ownerId);
+        if (!o || !o.splitRequested) return bad('owner must be one that used its questions and is to be split');
+        need('reason');
+        if (!Array.isArray(a.parts) || a.parts.length < 2 || a.parts.length > 8) bad('parts must be 2 to 8 items');
+        else for (const p of a.parts as unknown[]) if (typeof p !== 'object' || p === null || !text((p as Record<string, unknown>).title) || !text((p as Record<string, unknown>).goal)) bad('each part needs a title and a goal');
+        break;
+      }
       case 'clarify':
         entry('via');
         if (!text(a.reply) || /[\r\n]/.test(a.reply) || a.reply.length > 300) bad('reply must be one short line');
@@ -263,7 +299,7 @@ export async function runJudgment(deps: RunJudgmentDeps, input: JudgmentInput, f
 
 export interface ApplySiteRequest {
   commandId: string;
-  site: 'inbox' | 'thread' | 'wait';
+  site: 'inbox' | 'thread' | 'wait' | 'spec';
   runId?: string | null;
   actions: Array<Record<string, unknown> & { op: string }>;
 }

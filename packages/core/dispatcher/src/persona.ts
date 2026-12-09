@@ -20,7 +20,7 @@ export interface PersonaSettings {
 const DEFAULT_NAME = 'KimBiseo';
 
 /** The persona for one site, with the settings applied. The wait site (J3) and roles of packs are not built yet. */
-export function resolvePersona(site: 'inbox' | 'thread', settings: PersonaSettings = {}): ResolvedPersona {
+export function resolvePersona(site: 'inbox' | 'thread' | 'spec', settings: PersonaSettings = {}): ResolvedPersona {
   const name = settings.name?.trim() || DEFAULT_NAME;
   const identity = read('identity.md').replaceAll(DEFAULT_NAME, name);
   return {

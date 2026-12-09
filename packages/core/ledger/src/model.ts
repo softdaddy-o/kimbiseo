@@ -112,6 +112,8 @@ export const ledgerSchema: CollectionSchema[] = [
       kind: { type: 'string', enum: ['direction', 'decision', 'user_action', 'result_review', 'spec_gap'] },
       ownerKind: { type: 'string', enum: ['task', 'milestone'], nullable: true },
       ownerId: { type: 'string', nullable: true },
+      // The paths of a `spec_gap` question with the value each recommends (SP1b).
+      items: { type: 'json', nullable: true },
       subject: { type: 'string' },
       question: { type: 'string' },
       options: { type: 'json' },
@@ -440,7 +442,7 @@ export const ESCALATION_OPTIONS = ['keep-waiting', 'hold', 'close', 'proceed'] a
 
 export const JudgmentOps = {
   // `title` and `project` default to empty text, and the fields of `body` are read by the code, so a missing one is refused as `create-incomplete` with the field names, not as an invalid action.
-  create: z.object({ op: z.literal('create'), via: z.string().min(1), reply: z.string().default(''), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]), kind: z.string().min(1).default('default'), milestone: z.string().nullable().default(null), spec: z.record(z.string(), z.unknown()).nullable().default(null) }),
+  create: z.object({ op: z.literal('create'), via: z.string().min(1), reply: z.string().default(''), title: z.string().default(''), project: z.string().default(''), body: z.record(z.string(), z.unknown()).default({}), lane: z.literal('normal').default('normal'), tier: z.enum(['small', 'large']).default('small'), blockedBy: z.array(z.string()).default([]), kind: z.string().min(1).default('default'), milestone: z.string().nullable().default(null), spec: z.record(z.string(), z.unknown()).nullable().default(null), recommend: z.record(z.string(), z.unknown()).default({}) }),
   clarify: z.object({ op: z.literal('clarify'), via: z.string().min(1), reply: z.string().default('') }),
   promote: z.object({ op: z.literal('promote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
   demote: z.object({ op: z.literal('demote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
@@ -451,6 +453,9 @@ export const JudgmentOps = {
   note: z.object({ op: z.literal('note'), taskId: z.string().min(1), text: z.string().min(1) }),
   route: z.object({ op: z.literal('route'), inboxId: z.string().min(1), taskId: z.string().min(1), reply: z.string().default('') }),
   drop: z.object({ op: z.literal('drop'), inboxId: z.string().min(1), reason: z.string().min(1), reply: z.string().default('') }),
+  // J4 (SP1b): a model drafts the specification of a milestone or a full task, and proposes a split. Code gates the draft and asks the person.
+  draft: z.object({ op: z.literal('draft'), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string().min(1), expectSpecRev: z.number().int().min(0), spec: z.record(z.string(), z.unknown()), recommend: z.record(z.string(), z.unknown()).default({}) }),
+  'propose-split': z.object({ op: z.literal('propose-split'), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string().min(1), reason: z.string().min(1), parts: z.array(z.object({ title: z.string().min(1), goal: z.string().min(1) })).min(2).max(8) }),
   assign: z.object({ op: z.literal('assign'), via: z.string().min(1), tracker: z.string().min(1), externalId: z.string().min(1) }),
 } as const;
 

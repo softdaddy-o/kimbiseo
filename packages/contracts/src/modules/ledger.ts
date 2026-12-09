@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
-import { Spec, SpecDefaultsList, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
+import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
 export type TaskState = z.infer<typeof TaskState>;
@@ -103,6 +103,8 @@ export const AskView = z.object({
   kind: AskKind,
   ownerKind: z.enum(['task', 'milestone']).nullable().default(null),
   ownerId: z.string().nullable().default(null),
+  /** The paths a `spec_gap` question asks about, each with the value it recommends (core-schema 5.3b); null for every other kind. */
+  items: z.array(SpecGapItem).nullable().default(null),
   subject: z.string(),
   question: z.string(),
   options: z.array(z.string()),
@@ -360,6 +362,12 @@ export const SetSpecRes = z.union([
   z.object({ ok: z.literal(true), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string(), specRev: z.number().int(), specState: SpecState, changed: z.boolean() }),
   Rejected,
 ]);
+/** `ledger.answerSpecGap` (SV5): the person's answer to a `spec_gap` question. It fills the items, writes the specification (SV1) and approves a milestone when `approve` is set. */
+export const AnswerSpecGapReq = z.object({ commandId: z.string(), askId: z.string().min(1), answer: SpecGapAnswer, actor: z.string(), via: z.string().optional() });
+export const AnswerSpecGapRes = z.union([
+  z.object({ ok: z.literal(true), ownerKind: z.enum(['task', 'milestone']), ownerId: z.string(), specRev: z.number().int(), specState: SpecState, outcome: z.string() }),
+  Rejected,
+]);
 export const SetMilestoneReq = z.object({ commandId: z.string(), taskId: z.string(), rev: z.number().int(), actor: z.string(), milestone: z.string().nullable() });
 export const SetMilestoneRes = z.union([z.object({ ok: z.literal(true), taskId: z.string(), rev: z.number().int(), specTier: SpecTier }), Rejected]);
 
@@ -387,7 +395,7 @@ export const SyncUpdateReq = z.object({
   version: z.string().optional(),
 });
 
-export const JudgmentSite = z.enum(['inbox', 'thread', 'wait']);
+export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
 
 /**
  * One requested action. `op` stays a plain string so that an action outside the allowed set is rejected
@@ -402,6 +410,8 @@ export const JudgmentResult = z.object({
   ok: z.boolean(),
   reason: z.string().optional(),
   taskId: z.string().optional(),
+  /** What the code did with a specification draft (`proposed`, `asked`, `split-requested`, `none`). */
+  outcome: z.string().optional(),
 });
 
 /** The fields of one imported task: the request of `ledger.importTask` (with a `commandId`) and of `ledger.verifyImport` (without). */
@@ -436,6 +446,8 @@ export const ledgerContract = defineContract({
     setBlockedBy: { req: SetBlockedByReq, res: TransitionRes },
     /** SV1: writes the specification of a task or a milestone; `specRev` +1 when it changes, `specState` kept for a compatible change and `draft` otherwise. Refused while the task runs and for the run that holds it. */
     setSpec: { req: SetSpecReq, res: SetSpecRes },
+    /** SV5: the person's answer to a `spec_gap` question, matched by `askId`, not by the task's `rev`. */
+    answerSpecGap: { req: AnswerSpecGapReq, res: AnswerSpecGapRes },
     /** Sets or clears the milestone of a task (`rev` +1). */
     setMilestone: { req: SetMilestoneReq, res: SetMilestoneRes },
     syncUpdate: { req: SyncUpdateReq, res: TransitionRes },
@@ -566,6 +578,28 @@ export const ledgerContract = defineContract({
     /** `artifacts.get` of 09 4.15.11. */
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },
     projects: { req: z.object({ id: z.string().optional() }), res: z.array(ProjectView) },
+    /**
+     * The milestones whose specification is a draft that a judgment run may fill in (J4): per project the active ones, or the first open one when none is active, `draft`,
+     * not done, with no open `spec_gap` question and none asked yet for this `specRev`, and either fewer than the limit of questions used or (`splitRequested`) all of them used and no split proposed for this `specRev`. Computed, never stored.
+     */
+    specDrafts: {
+      req: z.object({ limit: z.number().int().min(1).max(200).default(20) }).default({ limit: 20 }),
+      res: z.array(
+        z.object({
+          ownerKind: z.literal('milestone'),
+          ownerId: z.string(),
+          title: z.string(),
+          project: z.string().nullable(),
+          specRev: z.number().int(),
+          spec: Spec.nullable(),
+          missing: z.array(z.object({ path: z.string(), reason: z.string() })),
+          risk: z.array(z.string()),
+          questionsUsed: z.number().int(),
+          /** The owner used its questions and is to be split: a model may `propose-split` (J4). */
+          splitRequested: z.boolean(),
+        }),
+      ),
+    },
     /** The specification tier of a task, what a worker is to follow (inherited, merged) and whether the gate passes (core-schema 5.3b). Computed, never stored. */
     spec: {
       req: z.object({ taskId: z.string() }),

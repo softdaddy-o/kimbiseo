@@ -38,4 +38,26 @@ describe('the specification on the real database', () => {
     const risky = { id: 'x3', when: { kind: 'conflict' as const }, action: 'fallback' as const, reversible: false };
     expect(await c.setSpec({ commandId: 's3', ownerKind: 'task', ownerId: made.id, spec: spec([safe, risky]), expectSpecRev: 1, actor: 'judgment' })).toMatchObject({ ok: true, specRev: 2, specState: 'draft' });
   });
+
+  it('a milestone draft is asked once and answered "as recommended" on the real database (items, a null task id, the answer and the approval)', async () => {
+    const storage = await createDatabaseStorage({ options: {}, clock: systemClock, logger: nullLogger });
+    open.push(storage);
+    const ledger = await createLedger({ storage: storage.namespace('ledger'), clock: fixedClock(AT, 0) });
+    const t = createInprocTransport({ validateResponses: true });
+    t.mount(ledgerContract, ledger.handlers);
+    const c = client(ledgerContract, t);
+    await c.putProject({ commandId: 'p', id: 'alpha', title: 'Alpha', status: 'active' });
+    await c.putMilestone({ commandId: 'm', id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } });
+    expect(await c.specDrafts({ limit: 5 })).toMatchObject([{ ownerKind: 'milestone', ownerId: 'm1', questionsUsed: 0 }]);
+    const draft = { goal: 'a failed sync is retried', detail: 'bounded retry', output: { artifactKind: 'result' }, successCriteria: spec().successCriteria, scope: { allow: ['src'], forbid: ['secrets'] } };
+    const r = await c.applyJudgment({ commandId: 'j', site: 'spec', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec: draft }] } as never);
+    expect(r.results[0]).toMatchObject({ ok: true, outcome: 'asked' });
+    const asks = (await c.asks({ status: 'open' })).filter((a) => a.kind === 'spec_gap');
+    expect(asks).toHaveLength(1);
+    expect(asks[0]).toMatchObject({ taskId: null, ownerKind: 'milestone', ownerId: 'm1' });
+    expect(asks[0]!.items!.map((i) => i.path)).toEqual(['budget', 'exceptions.other', 'scope.forbid', 'approve']);
+    expect(await c.specDrafts({ limit: 5 })).toEqual([]);
+    expect(await c.answerSpecGap({ commandId: 'a', askId: asks[0]!.id, answer: { choice: 'accept-recommended' }, actor: 'user' })).toMatchObject({ ok: true, specState: 'approved' });
+    expect((await c.milestones({ projectId: 'alpha' }))[0]).toMatchObject({ specState: 'approved', spec: { budget: { maxTurns: 30, maxMinutes: 120 }, basis: { budget: { source: 'user' } } } });
+  });
 });

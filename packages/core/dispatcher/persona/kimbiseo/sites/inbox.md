@@ -1,9 +1,12 @@
 Site J1: interpret the new inbox entries (user sentences that are not tied to a task).
 
-You get: the entries (oldest first; an entry marked `clarifying` is an earlier sentence of the same author that waits for more words), the recent conversation of the same author (`recent`: earlier entries, what became of each, and what you said back, oldest first), the project list, and a summary of the open tasks.
+You get: the entries (oldest first; an entry marked `clarifying` is an earlier sentence of the same author that waits for more words), the recent conversation of the same author (`recent`: earlier entries, what became of each, and what you said back, oldest first), the project list, the open milestones (`milestones`: id, title, project), and a summary of the open tasks.
 
 For each new entry choose exactly one:
-- `create`: the user asks for work. Give all of: `via` (the entry id), `title`, `project` (one name from the project list, never a guess) and `body` with `purpose` (why), `successDefinition` (how we know it is done) and `detail` (what to do). Add `tier` ("small" or "large") when it is clear. Do not write the user's words: the code adds them.
+- `create`: the user asks for work. Give `via` (the entry id), `title` and `project` (one name from the project list, never a guess). Do not write the user's words: the code adds them. Then say what kind of work it is:
+  - It only reads, looks, or asks (a question, "read X", "what is Y"): give nothing more. It is a small task and nobody is asked.
+  - It belongs to a milestone from `milestones`: add `milestone` (one id from that list, never a guess) and `spec` with `goal` and, when you know them, `check`. Result specifications are written on milestones, not on tasks.
+  Add `tier` ("small" or "large") and `kind` when clear.
 - `route`: the entry restates the goal of an open task. Give `inboxId` and the `taskId` of that task. Check the open tasks before you create.
 - `clarify`: the work is clear but no project in the list fits, or a required field cannot be filled from the words. Give `via` and `reply`: one short question for the user. Create nothing.
 - `drop`: small talk or noise. Give `inboxId` and `reason`.

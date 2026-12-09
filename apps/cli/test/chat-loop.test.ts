@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { AskView, InboxView, RecentExchange } from '@kimbiseo/contracts';
-import { MAX_ENTRY_CHARS, answerFor, bareChatArgv, chatLoop } from '../src/chat.js';
+import { MAX_ENTRY_CHARS, answerFor, bareChatArgv, chatLoop, specGapAnswerFor } from '../src/chat.js';
 import type { Backend } from '../src/backend.js';
 
 // The conversation loop and the argument rules against a stand-in ledger: no process, no socket, no database.
@@ -76,6 +76,7 @@ function stub() {
     written: [] as Array<{ kind: 'inbox' | 'thread'; commandId: string; text: string; taskId?: string }>,
     transitions: [] as Array<{ commandId: string; evidence: Record<string, unknown>; taskId: string; rev: number }>,
     answered: new Set<string>(),
+    specAnswers: [] as Array<{ commandId: string; askId: string; answer: Record<string, unknown>; actor: string }>,
   };
   const ledger = {
     async asks(r?: { status?: string }) {
@@ -106,6 +107,12 @@ function stub() {
       if (a) Object.assign(a, { status: 'answered', answer: r.evidence.answer, answeredBy: 'user' });
       return { ok: true as const, taskId: r.taskId, state: 'ready' };
     },
+    async answerSpecGap(r: { commandId: string; askId: string; answer: Record<string, unknown>; actor: string }) {
+      state.specAnswers.push(r);
+      const a = state.asks.find((x) => x.id === r.askId);
+      if (a) Object.assign(a, { status: 'answered', answer: r.answer, answeredBy: r.actor });
+      return { ok: true as const, ownerKind: (a?.ownerKind ?? 'milestone') as 'task' | 'milestone', ownerId: a?.ownerId ?? 'm1', specRev: 2, specState: 'approved' as const, outcome: 'approved' };
+    },
   };
   return { state, backend: { ledger } as unknown as Backend };
 }
@@ -123,6 +130,17 @@ function run(backend: Backend, o: { task?: string; hasJudgment?: boolean } = {})
   };
   return { input, lines, done, until, type: (t: string) => input.write(`${t}\n`), end: () => input.end() };
 }
+
+describe('specGapAnswerFor: the answer to a specification question', () => {
+  it('takes the one option as accept-recommended, a JSON object as it is, and refuses the rest', () => {
+    expect(specGapAnswerFor({ options: ['accept-recommended'] }, '1')).toEqual({ ok: true, answer: { choice: 'accept-recommended' } });
+    expect(specGapAnswerFor({ options: ['accept-recommended'] }, 'accept-recommended')).toEqual({ ok: true, answer: { choice: 'accept-recommended' } });
+    expect(specGapAnswerFor({ options: ['accept-recommended'] }, '2')).toMatchObject({ ok: false });
+    expect(specGapAnswerFor({ options: [] }, '{"values": {"budget": {"maxTurns": 5, "maxMinutes": 9}}, "approve": true}')).toEqual({ ok: true, answer: { values: { budget: { maxTurns: 5, maxMinutes: 9 } }, approve: true } });
+    expect(specGapAnswerFor({ options: [] }, 'yes')).toMatchObject({ ok: false });
+    expect(specGapAnswerFor({ options: ['accept-recommended'] }, '{oops')).toMatchObject({ ok: false, reason: 'the answer is not a JSON object' });
+  });
+});
 
 describe('kim chat conversation loop', () => {
   it('an open clarifying question is shown on the first look, and an entry closed for lack of an answer is told once', async () => {
@@ -230,6 +248,33 @@ describe('kim chat conversation loop', () => {
     c.type('/answer 1 2');
     await c.until('second answer', () => c.lines.filter((l) => /^answered:/.test(l)).length === 2);
     expect(state.transitions).toHaveLength(1);
+    c.end();
+    await c.done;
+  });
+
+  it('a specification question of a milestone is shown with its items and answered by accept-recommended through answerSpecGap', async () => {
+    const { state, backend } = stub();
+    const c = run(backend);
+    await c.until('started', () => c.lines.some((l) => /^kim chat:/.test(l)));
+    state.asks.push(
+      ask('gap-1', {
+        taskId: null,
+        kind: 'spec_gap',
+        ownerKind: 'milestone',
+        ownerId: 'm1',
+        options: ['accept-recommended'],
+        recommend: 'accept-recommended',
+        question: 'Specification of "Sync retry": 2 item(s) need your answer.',
+        items: [{ path: 'budget', reason: 'missing', recommend: { maxTurns: 30, maxMinutes: 120 } }, { path: 'approve', reason: 'approve', recommend: true }],
+      }),
+    );
+    await c.until('question', () => c.lines.some((l) => /^question \[1\] on milestone m1 \(specification\)/.test(l)));
+    expect(c.lines.some((l) => l.includes('- budget (missing): recommended {"maxTurns":30,"maxMinutes":120}'))).toBe(true);
+    // a milestone question does not take the next lines
+    expect(c.lines.some((l) => l.startsWith('the next lines are comments on task'))).toBe(false);
+    c.type('/answer 1 1');
+    await c.until('answered', () => c.lines.some((l) => /^answered: the specification of milestone m1 is now approved/.test(l)));
+    expect(state.specAnswers).toEqual([{ commandId: 'chat-answer:gap-1', askId: 'gap-1', answer: { choice: 'accept-recommended' }, actor: 'user' }]);
     c.end();
     await c.done;
   });

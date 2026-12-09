@@ -1,8 +1,9 @@
 import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, ProjectSettings, SHIPPED_SPEC_TEMPLATES, Spec, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import { ContractError, ProjectSettings, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
+import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, assertMilestone, assertTask, externalFieldViolations } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
@@ -52,6 +53,13 @@ const MIGRATIONS = [
     name: 'specification fields',
     run: async () => {},
   },
+  {
+    // SP1b: `asks.items` (the paths of a `spec_gap` question) is added by `define`; a question written before has no items and reads as null.
+    from: 3,
+    to: 4,
+    name: 'spec_gap question items',
+    run: async () => {},
+  },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -93,7 +101,7 @@ const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 const view = (r: Rec): TaskView =>
   ({ ...r, importOutcome: r.importOutcome ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
-const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null });
+const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null });
 const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null });
 /**
  * The kind inside an import entry key. A V2 file may refine a legacy `comment` into `decision`, `question`, `answer` or `result`; those four
@@ -126,7 +134,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   await storage.define(ledgerSchema);
   await ensureSchema({ storage, namespace: 'ledger', migrations: MIGRATIONS, current: LEDGER_SCHEMA_VERSION, appVersion: ledgerContract.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
-  const templates = opts.templates ?? SHIPPED_SPEC_TEMPLATES;
+  // A template file that is not valid is refused here, not at the first task that reads it (review of SP1, P3).
+  const templates = opts.templates ? SpecTemplatesSchema.parse(opts.templates) : SHIPPED_SPEC_TEMPLATES;
 
   const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates });
   const stamp = (env: Env): string => iso(new Date(env.now));
@@ -338,6 +347,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     return out;
   }
 
+  const elicit = createElicitation({ rowV: ROW_V, ids });
+
   /** One transition in its own transaction. `quiet` leaves the rejection trace to the caller. */
   async function transitionCore(req: { commandId: string; taskId: string; event: EventName; rev: number; actor: string; evidence: Rec }, quiet = false): Promise<Result> {
     type Out = { kind: 'done'; result: Result } | { kind: 'rejected'; reason: string; state: TaskView['state'] | null; rev: number | null };
@@ -379,7 +390,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   const normalizeTitle = (t: string): string => t.trim().replace(/\s+/g, ' ').toLowerCase();
 
-  type JResult = { index: number; op: string; ok: boolean; reason?: string; taskId?: string };
+  type JResult = { index: number; op: string; ok: boolean; reason?: string; taskId?: string; outcome?: string };
 
   async function postOf(tx: Tx, via: string): Promise<{ by: string; at: string } | null> {
     if (via.startsWith('thread:')) {
@@ -437,6 +448,22 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       case 'promote':
       case 'demote':
         return viaTransition(op, a.rev as number, 'judgment', { reason: a.reason }, a.taskId as string);
+      case 'draft': {
+        const out = await storage.transaction(async (tx) => {
+          const prev = await replayed(tx, subId);
+          if (prev) return prev as { ok: true; outcome: string } | { ok: false; reason: string };
+          const env = mkEnv(tx);
+          const r = await elicit.draft(tx, env, { ownerKind: a.ownerKind as 'task' | 'milestone', ownerId: a.ownerId as string, expectSpecRev: a.expectSpecRev as number, spec: a.spec, recommend: (a.recommend ?? {}) as Rec });
+          return r.ok ? { ok: true as const, outcome: r.outcome } : r;
+        });
+        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, a.ownerKind === 'task' ? (a.ownerId as string) : null);
+        return remember1(subId, { index, op, ok: true, outcome: out.outcome, ...(a.ownerKind === 'task' ? { taskId: a.ownerId as string } : {}) });
+      }
+      case 'propose-split': {
+        const out = await storage.transaction((tx) => elicit.proposeSplit(tx, mkEnv(tx), { ownerKind: a.ownerKind as 'task' | 'milestone', ownerId: a.ownerId as string, reason: a.reason as string, parts: a.parts as unknown[] }));
+        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, a.ownerKind === 'task' ? (a.ownerId as string) : null);
+        return remember1(subId, { index, op, ok: true, ...(a.ownerKind === 'task' ? { taskId: a.ownerId as string } : {}) });
+      }
       case 'hold':
         return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, until: a.until }, a.taskId as string);
       case 'close':
@@ -521,7 +548,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           }
           const milestone = a.milestone as string | null;
           const tier = await tierOfTask(tx, { id: null, milestone, spec });
-          const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']])].filter(([, v]) => !v).map(([k]) => k);
+          // A task that starts a change (`full`) declares its output up front (review of SP1, P3-1): its own, not one inherited from a milestone.
+          const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']]), ...(tier === 'full' ? [['spec.output', spec?.output ? 'x' : '']] : [])].filter(([, v]) => !v).map(([k]) => k);
           if (missing.length > 0) return { reason: `create-incomplete:${missing.join(',')}` };
           if (!(await tx.get('projects', project))) return { reason: 'create-project-unknown' };
           const same = normalizeTitle(title);
@@ -636,6 +664,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const coll = req.ownerKind === 'task' ? 'tasks' : 'milestones';
         const row = await tx.get(coll, req.ownerId);
         if (!row) return bad(req.ownerKind === 'task' ? 'no-such-task' : 'no-such-milestone');
+        // A milestone that is done or dropped is no longer written (review of SP1, P3-2).
+        if (req.ownerKind === 'milestone' && (row.status === 'done' || row.status === 'dropped')) return bad('milestone-closed');
         const env = mkEnv(tx);
         const at = stamp(env);
         let task: TaskView | null = null;
@@ -692,6 +722,19 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const result = { ok: true as const, ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed };
         await remember(tx, req.commandId, result, at);
         return result;
+      });
+      return out as never;
+    },
+
+    async answerSpecGap(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const env = mkEnv(tx);
+        const r = await elicit.answer(tx, env, { askId: req.askId, answer: req.answer, actor: req.actor, via: req.via });
+        if (!r.ok) return r;
+        await remember(tx, req.commandId, r, stamp(env));
+        return r;
       });
       return out as never;
     },
@@ -1124,6 +1167,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('milestones', { where: { projectId }, orderBy: [{ field: 'order' }] }))).map(milestoneView) as never;
     },
 
+    async specDrafts({ limit }) {
+      return (await storage.transaction((tx) => elicit.drafts(tx, limit))) as never;
+    },
+
     async spec({ taskId }) {
       return storage.transaction(async (tx) => {
         const row = await tx.get('tasks', taskId);
@@ -1156,7 +1203,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 export const module: ModulePlugin<typeof ledgerContract> = {
   contract: ledgerContract,
   async create(ctx) {
-    const o = ctx.options as { deterministic?: { start?: string; stepMs?: number; idPrefix?: string }; exhaustion?: Exhaustion; waits?: Partial<WaitPolicy>; retry?: Partial<RetryPolicy> };
+    const o = ctx.options as { deterministic?: { start?: string; stepMs?: number; idPrefix?: string }; exhaustion?: Exhaustion; waits?: Partial<WaitPolicy>; retry?: Partial<RetryPolicy>; templates?: unknown };
     let clock: Clock = ctx.clock;
     let ids: IdFactory = newId;
     if (o.deterministic) {
@@ -1167,6 +1214,6 @@ export const module: ModulePlugin<typeof ledgerContract> = {
       const prefix = o.deterministic.idPrefix ?? 'task';
       ids = () => `${prefix}-${String(++n).padStart(4, '0')}`;
     }
-    return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion });
+    return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion, templates: o.templates as never });
   },
 };
