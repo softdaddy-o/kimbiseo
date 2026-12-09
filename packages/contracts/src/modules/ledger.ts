@@ -572,6 +572,8 @@ export const ledgerContract = defineContract({
     recentExchanges: { req: z.object({ by: z.string().min(1), channel: z.string().default('cli'), limit: z.number().int().min(1).max(50).default(12) }), res: z.array(RecentExchange) },
     /** `order: 'desc'` returns the newest `limit` entries (newest first), for a reader that wants the tail of a long thread. */
     thread: { req: z.object({ taskId: z.string(), afterSeq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).default(200), order: z.enum(['asc', 'desc']).default('asc') }), res: z.array(ThreadView) },
+    /** The thread entries of every task written at or after `since`, oldest sequence first (`afterSeq` pages). A read for `kim export --since`: a post writes no ledger event. */
+    threadSince: { req: z.object({ since: z.string(), afterSeq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
     /** `artifacts.list` of 09 4.15.11. */
     artifactsList: {
       req: z.object({ taskId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),

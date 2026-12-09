@@ -8,6 +8,7 @@ import { openBackend } from './backend.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
 import { importBatch } from './import-batch.js';
+import { exportSince, outFolderProblem, parseSince } from './export-since.js';
 import { verifyFiles } from './import-verify.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
@@ -42,16 +43,19 @@ function reportFailure(io: Io, e: unknown): number {
   return 3;
 }
 
-interface BackendOpts extends Pick<OpenOptions, 'serverOnly'> {
+interface BackendOpts extends Pick<OpenOptions, 'serverOnly' | 'readOnly'> {
   quiet?: boolean;
   json?: boolean;
 }
+
+/** The function that opens the backend: the real one, or the one a test passes to `main`. */
+let openImpl: typeof openBackend = openBackend;
 
 /** Opens the server or an in-process host, sends what was queued while the server was down, then runs `fn`. */
 async function withBackend<T>(io: Io, fn: (b: Backend) => Promise<T>, o: BackendOpts = {}): Promise<T | undefined> {
   let opened;
   try {
-    opened = await openBackend({ ...(o.quiet || o.json ? {} : { onProgress: (l: string) => io.err(l) }), ...(o.serverOnly ? { serverOnly: true } : {}) });
+    opened = await openImpl({ ...(o.quiet || o.json ? {} : { onProgress: (l: string) => io.err(l) }), ...(o.serverOnly ? { serverOnly: true } : {}), ...(o.readOnly ? { readOnly: true } : {}) });
   } catch (e) {
     process.exitCode = reportFailure(io, e);
     return undefined;
@@ -64,7 +68,8 @@ async function withBackend<T>(io: Io, fn: (b: Backend) => Promise<T>, o: Backend
   const b = opened.backend;
   try {
     try {
-      const sent = await b.flushOutbox();
+      // A read-only command sends nothing: a queued transition would become an event of this very export.
+      const sent = o.readOnly ? { sent: 0, refused: [], warnings: [] } : await b.flushOutbox();
       if (sent.sent > 0) io.err(`sent ${sent.sent} command(s) that were queued while the server was down`);
       for (const r of sent.refused) io.err(`queued command ${r.commandId} was refused: ${r.reason}`);
       for (const w of sent.warnings) io.err(`warning: ${w}`);
@@ -176,7 +181,8 @@ function renderTrace(events: Awaited<ReturnType<typeof traceEvents>>, io: Io): v
 
 const newCommandId = (prefix: string) => `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
 
-export async function main(argv: string[], io: Io = stdio): Promise<void> {
+export async function main(argv: string[], io: Io = stdio, deps: { openBackend?: typeof openBackend } = {}): Promise<void> {
+  openImpl = deps.openBackend ?? openBackend;
   const program = new Command();
   program.name('kim').description('KimBiseo: run supervised agent CLI sessions from a task ledger').exitOverride();
   program.configureOutput({ writeOut: (s) => process.stdout.write(s), writeErr: (s) => process.stderr.write(s) });
@@ -702,6 +708,29 @@ export async function main(argv: string[], io: Io = stdio): Promise<void> {
       } catch (e) {
         process.exitCode = reportFailure(io, e);
       }
+    });
+
+  program
+    .command('export')
+    .description('write the work done since a time as portable task files (for handing it back to the system it was imported from); changes nothing')
+    .requiredOption('--since <iso>', 'only tasks with a ledger event at or after this ISO-8601 time (with a zone)')
+    .requiredOption('--out <dir>', 'folder to write into; it must not exist or be empty')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { since: string; out: string; json?: boolean }) => {
+      const problem = !parseSince(o.since) ? '--since must be an ISO-8601 time with a zone, for example 2029-06-02T10:00:00Z' : outFolderProblem(o.out);
+      if (problem) {
+        emit(io, o.json, { ok: false, reason: problem }, () => io.err(`error: ${problem}`));
+        process.exitCode = 2;
+        return;
+      }
+      const r = await withBackend(io, (b) => exportSince(b, o.since, o.out), { quiet: true, json: o.json ?? false, readOnly: true });
+      if (r === undefined) return;
+      emit(io, o.json, r, () => {
+        for (const w of r.warnings) io.err(`warning: ${w}`);
+        io.out(`${r.written} task file(s) written to ${o.out}: ${r.newTasks} new, ${r.changedTasks} changed; ${r.threadEntries} thread entries, ${r.artifacts} report files since ${r.since}`);
+        if (r.invalid > 0) io.out(`${r.invalid} task(s) were not valid portable tasks and are not written`);
+      });
+      if (!r.ok || r.invalid > 0) process.exitCode = 1;
     });
 
   program
