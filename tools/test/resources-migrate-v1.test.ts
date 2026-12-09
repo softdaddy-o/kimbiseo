@@ -74,7 +74,7 @@ describe('resources data 1 -> 2 on a version 1 pglite database', () => {
 
     const ns2 = await boot(dir);
     const mod = await createResources({ storage: ns2, plugins: { get: () => undefined } });
-    expect(await readSchemaVersion(ns2, 'resources')).toBe(2);
+    expect(await readSchemaVersion(ns2, 'resources')).toBe(3);
     const rows = await ns2.transaction((tx) => tx.find('leases', { orderBy: [{ field: 'id' }] }));
     expect(rows.map((r) => [r.id, r.mode, r.endReason, r.blockedReason, r.holdDetail ?? null])).toEqual([
       ['l1', 'read', null, 'capacity', null],
