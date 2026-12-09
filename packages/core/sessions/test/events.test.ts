@@ -88,10 +88,21 @@ describe('sessions.run.idle', () => {
     const h = await setup({ idleAfterMs: 150 });
     const run = await h.reserve('[sleep=5000]');
     await h.sessions.start({ commandId: 's1', runId: run.id });
+    // The idle watch looks only at a run whose start receipt has arrived (status running). Under load the process start alone can take longer
+    // than any fixed idle wait, so wait for that readiness first, and give the idle event its own wait from there.
+    const readyBy = Date.now() + 60_000;
+    for (;;) {
+      const { run: now } = await h.sessions.refresh({ runId: run.id });
+      if (now?.status === 'running') break;
+      // Any other status than reserved or launching means the run is over before it was seen running: say so, instead of waiting for a timeout.
+      if (!now || (now.status !== 'reserved' && now.status !== 'launching')) throw new Error(`the run ended before it was seen running: status ${now?.status ?? 'missing'}`);
+      if (Date.now() > readyBy) throw new Error(`the run did not start within 60 s: status ${now.status}`);
+      await sleep(50);
+    }
     const end = Date.now() + 10_000;
     while ((await h.events('sessions.run.idle')).length === 0) {
-      await h.sessions.refresh({ runId: run.id });
-      if (Date.now() > end) throw new Error('no idle event');
+      const { run: now } = await h.sessions.refresh({ runId: run.id });
+      if (Date.now() > end) throw new Error(`no idle event within 10 s of the run being seen running: status ${now?.status}`);
       await sleep(50);
     }
     for (let i = 0; i < 5; i++) {
@@ -107,7 +118,7 @@ describe('sessions.run.idle', () => {
     const [ended] = await h.events('sessions.run.ended');
     expect((ended!.inputs as { idleMs: number }).idleMs).toBeGreaterThan(0);
     expect(await h.events('sessions.run.idle')).toHaveLength(1);
-  });
+  }, 90_000);
 
   it('a run that keeps producing output is never idle', async () => {
     const h = await setup({ idleAfterMs: 60_000 });

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { client, contractMajors, serverContract } from '@kimbiseo/contracts';
 import { ConfigError } from '@kimbiseo/contracts';
+import { createHost } from '@kimbiseo/host';
 import { startServer } from '@kimbiseo/server';
 import type { RunningServer } from '@kimbiseo/server';
 import { createTestRegistry } from '@kimbiseo/sdk/testing';
@@ -136,6 +137,29 @@ describe('the chat page of the http entrance (CH3)', () => {
     const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: Array<Record<string, unknown>> };
     plugins.plugins.push({ id: 'judgment-llm', enabled: false });
     writeFileSync(pluginsFile, JSON.stringify(plugins));
+    // A running task is settled by a live server's rounds (it has no real run), so the question is seeded before the server starts: the task
+    // ends the seed waiting with an open question, a state no round touches.
+    const host = await createHost({ home: home.home, env: home.env });
+    let taskId = '';
+    try {
+      const created = await host.ledger.create({ commandId: 'seed', title: 'say hello', body: { prompt: 'say hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      if (!created.ok) throw new Error('seed refused');
+      taskId = created.id;
+      const started = await host.ledger.transition({ commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+      if (!started.ok) throw new Error(`seed start refused: ${started.reason}`);
+      const t = await host.ledger.get({ id: taskId });
+      const asked = await host.ledger.transition({
+        commandId: 'seed-ask',
+        taskId,
+        event: 'run-end:ask',
+        rev: t!.rev,
+        actor: 'dispatcher',
+        evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which-way', question: 'Which way?', options: ['a', 'b'] } },
+      });
+      if (!asked.ok) throw new Error(`seed ask refused: ${asked.reason}`);
+    } finally {
+      await host.close();
+    }
     withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
     await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
     const base = `http://127.0.0.1:${port}`;
@@ -168,20 +192,7 @@ describe('the chat page of the http entrance (CH3)', () => {
     expect(((await core.call('inbox', { statuses: ['new'] })) as Array<{ text: string }>).filter((r) => r.text === 'once')).toHaveLength(1);
     expect(await core.send('x'.repeat(4001), null)).toMatchObject({ ok: false });
 
-    // a task with an open question: shown, one press answers, a second press writes nothing
-    const created = await core.call('create', { commandId: 'seed', title: 'say hello', body: { prompt: 'say hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
-    const taskId = created.id as string;
-    await core.call('transition', { commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
-    const t = await core.call('get', { id: taskId });
-    const asked = await core.call('transition', {
-      commandId: 'seed-ask',
-      taskId,
-      event: 'run-end:ask',
-      rev: t.rev,
-      actor: 'dispatcher',
-      evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which-way', question: 'Which way?', options: ['a', 'b'] } },
-    });
-    expect(asked.ok).toBe(true);
+    // the task with the open question was seeded before the server started: shown, one press answers, a second press writes nothing
     const state = await core.load();
     expect(state.questions).toHaveLength(1);
     expect(state.questions[0]).toMatchObject({ question: 'Which way?', options: ['a', 'b'] });

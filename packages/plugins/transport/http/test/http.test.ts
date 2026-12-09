@@ -383,4 +383,23 @@ describe('http transport: fixed pages', () => {
       await server.close();
     }
   });
+
+  it('a malformed request path with the token is refused with 400 by the handler (the BadRequest body), and a bad percent-encoding too', async () => {
+    // Explicit CRLF: with bare LF Node would refuse the request itself with its own empty 400 and the handler would never be reached.
+    const raw = (port: number, line: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const s = connect(port, '127.0.0.1', () => s.write(`${line} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`));
+        let data = '';
+        s.on('data', (d) => (data += d));
+        s.on('end', () => resolve({ status: Number(/^HTTP\/1\.1 (\d+)/.exec(data)![1]), body: data.split('\r\n\r\n')[1] ?? '' }));
+        s.on('error', reject);
+      });
+    await withPage(async (_e, port) => {
+      for (const target of ['GET //', 'POST //', 'POST /api/%E0%A4%A/v1/get']) {
+        const r = await raw(port, target);
+        expect([target, r.status]).toEqual([target, 400]);
+        expect(JSON.parse(r.body)).toMatchObject({ ok: false, error: { name: 'BadRequest' } });
+      }
+    });
+  });
 });

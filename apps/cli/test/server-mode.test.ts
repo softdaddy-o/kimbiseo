@@ -149,9 +149,8 @@ describe('kim chat with a resident server', { timeout: 180_000 }, () => {
     const doc = JSON.parse(readFileSync(file, 'utf8')) as { plugins: Array<Record<string, unknown>> };
     doc.plugins.push({ id: 'judgment-llm', enabled: false });
     writeFileSync(file, JSON.stringify(doc));
-    await startServerProc(home);
-
-    // a running task with an open question (the state a run leaves when it asks the user), written through the server
+    // A running task is settled by a live server's rounds (it has no real run), so the question is seeded before the server starts: the task
+    // ends the seed waiting with an open question, a state no round touches.
     const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
     if (!opened.ok) throw new Error(opened.reason);
     const be = opened.backend;
@@ -177,6 +176,7 @@ describe('kim chat with a resident server', { timeout: 180_000 }, () => {
     } finally {
       await be.close();
     }
+    await startServerProc(home);
 
     // `kim chat` as a process: the question is shown, the typed /answer is one V14 answer, and the end of input ends it
     const child = spawn(process.execPath, [kimBin, 'chat'], { env: home.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
