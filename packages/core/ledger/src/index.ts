@@ -204,6 +204,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   }
 
   /** Creates a task inside the caller's transaction (V1). Returns the reason when the row is refused. */
+  /**
+   * The earlier `clarifying` entries of the same author and channel that `post` answers. An entry the judgment already handled (dropped, routed, created) between the question and `post`
+   * breaks the pair: the user wrote something else in between (such as "ok thanks"), so `post` is not read as the answer and the question is neither closed nor mixed into the new task.
+   */
+  async function pairedQuestions(tx: Tx, post: Record<string, unknown>): Promise<Array<Record<string, unknown>>> {
+    const mine = await tx.find('inbox', { where: { by: post.by, channel: post.channel }, orderBy: [{ field: 'at' }] });
+    return mine.filter((q) => q.status === 'clarifying' && q.id !== post.id && (q.at as string) <= (post.at as string) && !mine.some((o) => o.id !== q.id && o.id !== post.id && o.status !== 'new' && o.status !== 'clarifying' && (o.at as string) > (q.at as string) && (o.at as string) < (post.at as string)));
+  }
+
   async function createTask(tx: Tx, env: Env, req: CreateInput): Promise<{ ok: true; id: string; state: TaskView['state']; rev: number } | { ok: false; reason: string }> {
     if (!req.title.trim()) return { ok: false, reason: 'title-required' };
     if (req.lane === 'fast' && req.actor !== 'user') return { ok: false, reason: 'fast-lane-requires-user' };
@@ -473,7 +482,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (said === undefined) return { reason: 'reply-invalid' };
           const at = stamp(env);
           // An earlier entry of the same author and channel that waits for more words ends with this answer (as with `create`). Only an answer that is routed closes it: a `drop` is no answer (it may be "ok thanks"), so J1 names the question in its own `drop` when it should close.
-          const earlier = (await tx.find('inbox', { where: { status: 'clarifying' }, orderBy: [{ field: 'at' }] })).filter((r) => r.id !== row.id && r.by === row.by && r.channel === row.channel && (r.at as string) <= (row.at as string));
+          const earlier = await pairedQuestions(tx, row);
           if (op === 'route') {
             if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
             await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId, reply: said });
@@ -520,7 +529,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const repeat = open.find((t) => t.state !== 'done' && normalizeTitle(t.title as string) === same);
           if (repeat) return { reason: `create-duplicate:${repeat.id as string}` };
           // An earlier entry of the same author on the same channel that waits for more words is part of this request: its words come first, and it ends with the task.
-          const earlier = (await tx.find('inbox', { where: { status: 'clarifying' }, orderBy: [{ field: 'at' }] })).filter((r) => r.by === post.by && r.channel === post.channel && (r.at as string) <= (post.at as string));
+          const earlier = await pairedQuestions(tx, post);
           const userWords = [...earlier.map((r) => r.text as string), post.text as string].join('\n');
           const purpose = field('purpose');
           const successDefinition = field('successDefinition');

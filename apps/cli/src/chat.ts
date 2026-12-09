@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
@@ -147,7 +147,9 @@ function readTold(file: string): string[] {
 
 function writeTold(file: string, ids: Set<string>): void {
   try {
-    writeFileSync(file, JSON.stringify([...ids].slice(-100)));
+    const tmp = `${file}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify([...ids].slice(-100)));
+    renameSync(tmp, file); // whole or not at all
   } catch {
     // a display memory only: when it cannot be written the line may repeat
   }

@@ -102,6 +102,21 @@ describe('create is complete or refused', () => {
 });
 
 describe('clarify', () => {
+  it('an entry handled between the question and a new request breaks the pair: the question is not closed and its words are not added', async () => {
+    const h = await world();
+    const q = await post(h, 'fix the thing');
+    await judge(h, [{ op: 'clarify', via: q.id, reply: 'Which thing?' }]);
+    h.clock.advance(1000);
+    const ack = await post(h, 'ok thanks');
+    await judge(h, [{ op: 'drop', inboxId: ack.id, reason: 'acknowledgement' }]);
+    h.clock.advance(1000);
+    const n = await post(h, 'add a retry to the uploader');
+    const r = (await judge(h, [full(n.id)])).results[0]!;
+    expect(r).toMatchObject({ ok: true });
+    expect((await get(h, r.taskId!)).body.userWords).toBe('add a retry to the uploader');
+    expect((await h.c.inbox({ status: 'clarifying' })).map((x) => x.id)).toEqual([q.id]);
+  });
+
   it('route of the answer closes the earlier question of the same author; a drop does not (it may be "ok thanks")', async () => {
     const h = await world();
     const other = await post(h, 'seed', 'other');

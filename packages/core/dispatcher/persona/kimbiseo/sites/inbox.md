@@ -13,4 +13,4 @@ Judge from `recent` (the author's earlier entries, what became of each, and what
 
 Every `create`, `route` and `drop` may carry `reply`: one short sentence for the user. It is recorded with the entry and you read it back in `recent`. A report or a question that is not a request is `drop`ped with `reason`; put what you suggest in `reply`.
 
-When an earlier `clarifying` entry and this entry together make a complete request, create the task from both and name both entries (`via` is this entry; the earlier one is closed by the same task).
+When an earlier `clarifying` entry and this entry together make a complete request, create the task from both and name both entries (`via` is this entry; the earlier one is closed by the same task). When a new entry is not the answer to an earlier `clarifying` entry (a different request, or the user cancels it), `drop` that `clarifying` entry first in the same reply (reason `superseded` or `cancelled`), then handle the new entry.

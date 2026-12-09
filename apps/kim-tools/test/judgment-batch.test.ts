@@ -774,6 +774,31 @@ describe('judgment batch: expiry of clarifying entries (CH2b-3)', () => {
     expect((await w.c.inbox({ status: 'dropped' })).map((r) => r.reason).sort()).toEqual(['acknowledgement', 'clarify-expired']);
   });
 
+  it('E1: an unrelated request after an acknowledgement does not take the open question into its words, and the question stays open', async () => {
+    const { engine } = engineOf((i) => {
+      const v = i.bundle.entries.find((e) => e.text === 'fix the thing');
+      const a = i.bundle.entries.find((e) => e.text === 'ok thanks');
+      const n = i.bundle.entries.find((e) => e.text === 'add a retry to the uploader');
+      if (n) return { actions: [{ op: 'create', via: n.id, title: 'retry in uploader', project: 'alpha', body: { purpose: 'p', successDefinition: 's', detail: 'd' }, reply: 'Created.' }] };
+      if (a) return { actions: [{ op: 'drop', inboxId: a.id, reason: 'acknowledgement', reply: 'Noted.' }] };
+      if (v) return { actions: [{ op: 'clarify', via: v.id, reply: 'Which thing?' }] };
+      return { actions: [] };
+    });
+    const w = await world({ engine });
+    await w.c.addInbox({ commandId: 'a', by: 'user', text: 'fix the thing' });
+    await w.round();
+    w.advance(60 * 1000);
+    await w.c.addInbox({ commandId: 'b', by: 'user', text: 'ok thanks' });
+    await w.round();
+    w.advance(60 * 1000);
+    await w.c.addInbox({ commandId: 'c', by: 'user', text: 'add a retry to the uploader' });
+    await w.round();
+    const tasks = await w.c.find({ states: ['backlog', 'ready'] });
+    expect(tasks).toHaveLength(1);
+    expect((tasks[0] as unknown as { body: { userWords?: string } }).body.userWords).toBe('add a retry to the uploader');
+    expect((await w.c.inbox({ status: 'clarifying' })).map((r) => r.text)).toEqual(['fix the thing']);
+  });
+
   it('B3: when the answer is routed or dropped together with the question by J1, the question does not expire later', async () => {
     const { engine } = engineOf((i) => {
       const q = i.bundle.entries.find((e) => e.text === 'vague');
