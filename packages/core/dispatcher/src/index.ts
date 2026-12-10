@@ -615,7 +615,10 @@ ${history.text}` : basePrompt;
       }
       const ageMs = Math.max(0, nowMs - Date.parse(basis ?? task.updatedAt));
       now.push({ row: d.row as Inconsistency['row'], taskId: task.id, runId: run?.id ?? null, ageMs });
-      if (!due(d, ageMs, graceMs)) continue;
+      // A person's stop (hold, close, back to backlog) is not a crash to wait out: the run is cancelled in this round. Only a revision drift
+      // without a stop keeps the grace period, which exists for a start that is still being applied.
+      const explicitStop = d.row === 'S3-cancel' && (task.state === 'held' || task.state === 'done' || task.state === 'backlog');
+      if (!explicitStop && !due(d, ageMs, graceMs)) continue;
       await trace({ kind: 'action', name: 'dispatcher.reconcile.acted', taskId: task.id, ...(run ? { runId: run.id } : {}), reason: d.row as string, inputs: { action: d.action, ageSec: Math.round(ageMs / 1000), graceSec: Math.round(graceMs / 1000) }, outcome: d.action });
       switch (d.action) {
         case 'repair-v4':

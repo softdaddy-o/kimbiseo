@@ -137,9 +137,17 @@ describe('coordinator', () => {
     expect((await d.handlers.status({})).oldestInconsistencyAgeSec).toBe(119);
   });
 
-  it('S3: does nothing before G has passed, but the inconsistency is already counted', async () => {
+  it('S3: a person\'s stop (held) cancels the live run in the same round, without waiting for G', async () => {
     const t = taskOf({ state: 'held', rev: 3 });
     const { d, calls } = await coordinator({ task: t, run: runOf({ taskRev: 2 }), transitions: [{ event: 'hold', rev: 3, at: at(1_000), evidence: {} }], nowMs: 30_000 });
+    await d.tick();
+    expect(calls).toContain('cancel cancel:r1');
+    expect(calls).toContain('release release:r1');
+  });
+
+  it('S3: a revision drift without a stop keeps the grace period, but the inconsistency is already counted', async () => {
+    const t = taskOf({ state: 'running', rev: 3, runId: 'r1' });
+    const { d, calls } = await coordinator({ task: t, run: runOf({ taskRev: 2 }), transitions: [{ event: 'run-start', rev: 2, at: at(100), evidence: { runId: 'other' } }, { event: 'note', rev: 3, at: at(1_000), evidence: {} }], nowMs: 30_000 });
     await d.tick();
     expect(calls.filter((c) => c.startsWith('cancel'))).toEqual([]);
     const s = await d.handlers.status({});
