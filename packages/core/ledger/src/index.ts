@@ -550,7 +550,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const tier = await tierOfTask(tx, { id: null, milestone, spec });
           const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']])].filter(([, v]) => !v).map(([k]) => k);
           if (missing.length > 0) return { reason: `create-incomplete:${missing.join(',')}` };
-          if (!(await tx.get('projects', project))) return { reason: 'create-project-unknown' };
+          const projectRow = await tx.get('projects', project);
+          if (!projectRow) return { reason: 'create-project-unknown' };
+          // A project with a privileged profile (e.g. code changes) is assigned by code or a person, never by an LLM classification.
+          if (((projectRow.settings as Rec | undefined)?.judgmentAssignable) === false) return { reason: 'create-project-not-assignable' };
           const same = normalizeTitle(title);
           const open = await tx.find('tasks', { where: { project } });
           const repeat = open.find((t) => t.state !== 'done' && normalizeTitle(t.title as string) === same);

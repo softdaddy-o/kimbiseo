@@ -76,6 +76,15 @@ describe('create is complete or refused', () => {
     expect(String(t.body.prompt)).toContain('Goal: retry three times');
   });
 
+  it('a project with judgmentAssignable=false is refused to a judgment run, while an import still reaches it', async () => {
+    const h = await world();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'code', title: 'Code', status: 'active', settings: { judgmentAssignable: false } }));
+    const p = await post(h, 'change the repo');
+    expect((await judge(h, [full(p.id, { project: 'code' })])).results[0]).toMatchObject({ ok: false, reason: 'create-project-not-assignable' });
+    expect(await h.c.find({ states: ['backlog'] })).toEqual([]);
+    expect((await judge(h, [full(p.id, { project: 'alpha' })])).results[0]).toMatchObject({ ok: true });
+  });
+
   it('an unknown project is refused', async () => {
     const h = await world();
     const p = await post(h, 'do it');

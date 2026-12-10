@@ -176,6 +176,8 @@ export const ProjectSettings = z
   .object({
     requireReview: z.boolean(),
     queuePolicy: z.enum(['gate', 'exempt']),
+    /** `false`: a judgment run (an LLM) may not put a new task into this project; only an import or a person's command may. Default: allowed. */
+    judgmentAssignable: z.boolean(),
     onDone: z.array(FollowUp).max(20),
     onResult: z.array(FollowUp).max(20),
     /** Append-only revisions of what milestones and tasks inherit when their own value is absent (core-schema 5.3b). */
