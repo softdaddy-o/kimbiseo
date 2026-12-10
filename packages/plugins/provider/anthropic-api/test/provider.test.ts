@@ -35,10 +35,10 @@ describe('provider-anthropic-api: command', () => {
     expect(c.env).toEqual({});
   });
 
-  it('refuses a missing key and names the variable', () => {
-    expect(() => make({ keyEnv: 'MY_MISSING_KEY' }).command(spec)).toThrow(/MY_MISSING_KEY/);
+  it('refuses a missing key without printing the reference', () => {
+    expect(() => make({ keyEnv: 'MY_MISSING_KEY' }).command(spec)).toThrow(/keyEnv is not set/);
     vi.stubEnv('ANTHROPIC_API_KEY', SECRET);
-    expect(() => make({ headers: { 'x-a': 'MISSING_HDR' } }).command(spec)).toThrow(/MISSING_HDR/);
+    expect(() => make({ headers: { 'x-a': 'MISSING_HDR' } }).command(spec)).toThrow(/header x-a is not set/);
   });
 
   it('refuses unsafe or unsupported settings instead of dropping them', () => {
@@ -49,6 +49,17 @@ describe('provider-anthropic-api: command', () => {
     const withCredentials = new URL('https://proxy.example'); withCredentials.username = 'user'; withCredentials.password = 'pw';
     expect(() => make({ baseUrl: withCredentials.href }).command(spec)).toThrow(/credentials/);
     expect(() => make({ keyEnv: SECRET }).command(spec)).toThrow(/not a key/);
+    // a key typed in place of a variable name that looks like a name must still not be printed
+    vi.stubEnv('ANTHROPIC_API_KEY', 'x');
+    try {
+      make({ keyEnv: 'sk_looks_like_a_name' }).command(spec);
+      expect.unreachable();
+    } catch (e) {
+      expect((e as Error).message).not.toContain('sk_looks_like_a_name');
+    }
+    expect(() => make({ baseUrl: 'https://proxy.example/?api_key=abc' }).command(spec)).toThrow(/query/);
+    expect(() => make({ headers: { Authorization: 'MY_VAR' } }).command(spec)).toThrow(/sets itself/);
+    expect(() => make({ maxTokens: 'many' }).command(spec)).toThrow(/maxTokens/);
     expect(() => make().command({ ...spec, resumeSessionId: 'abc' })).toThrow(/resume/);
     expect(() => make().command({ ...spec, guards: { ...spec.guards, hooks: ['h'] } })).toThrow(/cannot enforce/);
     expect(() => make().command({ ...spec, guards: { ...spec.guards, allowModels: ['other'] } })).toThrow(/allowed model list/);
@@ -80,6 +91,8 @@ describe('provider-anthropic-api: parse and classify', () => {
     expect(err(529)).toBe('api');
     expect(err(400, 'Your credit balance is too low')).toBe('quota');
     expect(err(400, 'bad request')).toBe('crash');
+    expect(err(500, 'permission check failed')).toBe('api');
+    expect(err(429, 'usage limit reached')).toBe('rate');
     expect(classify(parseLines(ok, '', 0), 0).class).toBe('none');
   });
 });
@@ -154,11 +167,17 @@ describe('provider-anthropic-api: runner with a fake fetch', () => {
     expect(cut.lines.at(-1)).toMatchObject({ type: 'error', message: expect.stringMatching(/ended before/) });
   });
 
+  it('fails clearly when the server answers with plain JSON instead of a stream', async () => {
+    const { code, lines } = await run((async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch);
+    expect(code).toBe(1);
+    expect(lines.at(-1)).toMatchObject({ type: 'error', message: expect.stringMatching(/did not stream/) });
+  });
+
   it('stops at once when the key variable is empty', async () => {
     const f = vi.fn();
     const { code, lines } = await run(f as unknown as typeof fetch, {});
     expect(code).toBe(1);
     expect(f).not.toHaveBeenCalled();
-    expect(lines[0]).toMatchObject({ message: expect.stringContaining('K is not set') });
+    expect(lines[0]).toMatchObject({ message: expect.stringContaining('is not set') });
   });
 });

@@ -83,13 +83,13 @@ export async function runRequest(args: RunnerArgs, prompt: string, deps: RunnerD
   for (const h of args.headers) {
     const val = deps.env[h.env];
     if (!val) {
-      deps.emit({ type: 'error', message: `environment variable ${h.env} (header ${h.name}) is not set` });
+      deps.emit({ type: 'error', message: `the environment variable named for header ${h.name} is not set` });
       return 1;
     }
     extra.push([h.name, val]);
   }
   if (!key) {
-    deps.emit({ type: 'error', message: `environment variable ${args.keyEnv} is not set` });
+    deps.emit({ type: 'error', message: 'the environment variable named in keyEnv is not set' });
     return 1;
   }
   const redact = redactor([key, ...extra.map(([, v]) => v)]);
@@ -119,6 +119,7 @@ export async function runRequest(args: RunnerArgs, prompt: string, deps: RunnerD
     return fail(msg, res.status);
   }
   if (!res.body) return fail('the response has no body', res.status);
+  if (!/text\/event-stream/i.test(res.headers.get('content-type') ?? '')) return fail('the server did not stream the answer (content-type is not text/event-stream); check that the address is a Messages API', res.status);
 
   let model: string | undefined;
   let input = 0;
