@@ -19,7 +19,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b are done) |
 | M5D Dashboards | planned, after cutover |
 | RS Resource spec gaps | planned (design only); the decisions that grants need are in RG1a on the path, the rest after cutover |
-| M5C HTTP API provider | C1 and C2 implemented (K-4647), in review |
+| M5C HTTP API provider | C1 and C2 implemented, in review |
 | M5R Report storage interface | planned, after cutover |
 | M5X Import and export plugins | planned, after cutover |
 | M6 to M10 | planned; the part of M7 that RG1a to RG1e deliver is on the path before cutover, the rest after |
