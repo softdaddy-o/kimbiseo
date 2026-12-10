@@ -28,6 +28,7 @@
     "@kimbiseo/provider-anthropic-api": "*",
     "@kimbiseo/workspace-none": "*",
     "@kimbiseo/workspace-git-worktree": "*",
+    "@kimbiseo/workspace-p4": "*",
     "@kimbiseo/storage-pglite": "*",
     "@kimbiseo/usage-claude": "*",
     "@kimbiseo/transport-inproc": "*",
