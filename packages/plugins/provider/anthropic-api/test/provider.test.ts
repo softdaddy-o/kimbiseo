@@ -46,7 +46,8 @@ describe('provider-anthropic-api: command', () => {
     expect(() => make({ baseUrl: 'http://proxy.example' }).command(spec)).toThrow(/without encryption/);
     expect(() => make({ baseUrl: 'http://127.0.0.1:9' }).command(spec)).not.toThrow();
     expect(() => make({ baseUrl: 'http://proxy.example', allowInsecureHttp: true }).command(spec)).not.toThrow();
-    expect(() => make({ baseUrl: 'https://u:p@proxy.example' }).command(spec)).toThrow(/credentials/);
+    const withCredentials = new URL('https://proxy.example'); withCredentials.username = 'user'; withCredentials.password = 'pw';
+    expect(() => make({ baseUrl: withCredentials.href }).command(spec)).toThrow(/credentials/);
     expect(() => make({ keyEnv: SECRET }).command(spec)).toThrow(/not a key/);
     expect(() => make().command({ ...spec, resumeSessionId: 'abc' })).toThrow(/resume/);
     expect(() => make().command({ ...spec, guards: { ...spec.guards, hooks: ['h'] } })).toThrow(/cannot enforce/);
