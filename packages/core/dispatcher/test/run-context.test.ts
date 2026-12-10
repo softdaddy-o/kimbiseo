@@ -88,9 +88,10 @@ describe('dispatcher run prompt', () => {
     await storage.close();
   });
 
-  const task = { id: 't1', rev: 1, state: 'ready', title: 'job', body: { prompt: 'continue the export fix' }, lane: 'fast', tier: 'small', priority: 0, runId: null, nextRunAt: null, ack: 'auto', createdAt: NOW } as unknown as TaskView;
+  const baseTask = { id: 't1', rev: 1, state: 'ready', title: 'job', body: { prompt: 'continue the export fix' }, lane: 'fast', tier: 'small', priority: 0, runId: null, nextRunAt: null, ack: 'auto', createdAt: NOW } as unknown as TaskView;
 
-  async function start(opts: { thread: Row[]; files: ReturnType<typeof file>[]; profile?: Record<string, unknown>; ledgerThrows?: boolean; extra?: Record<string, unknown> }) {
+  async function start(opts: { thread: Row[]; files: ReturnType<typeof file>[]; profile?: Record<string, unknown>; ledgerThrows?: boolean; extra?: Record<string, unknown>; project?: string }) {
+    const task = opts.project ? { ...baseTask, project: opts.project } : baseTask;
     const reserved: Array<{ spec: { prompt: string; startBudget?: number; taskContext?: Record<string, unknown> } }> = [];
     const calls: Array<Record<string, unknown>> = [];
     const ledger = {
@@ -169,6 +170,13 @@ describe('dispatcher run prompt', () => {
     expect(tc.bytes).toBeLessThanOrEqual(tc.cap);
     expect(tc.cap).toBeLessThanOrEqual(800);
     expect(Buffer.byteLength(spec?.prompt ?? '') - Buffer.byteLength('continue the export fix\n\n')).toBe(tc.bytes);
+  });
+
+  it('uses the project profile `<tier profile>@<project>` only when that profile exists', async () => {
+    const profiles = { 'worker-small': { model: 'plain', timeoutSec: 5, prefer: ['fake'] }, 'worker-small@docs-code': { model: 'code', timeoutSec: 5, prefer: ['fake'] } };
+    expect(((await start({ thread: [], files: [], project: 'docs-code', extra: { profiles } })).spec as { model?: string }).model).toBe('code');
+    expect(((await start({ thread: [], files: [], project: 'other', extra: { profiles } })).spec as { model?: string }).model).toBe('plain');
+    expect(((await start({ thread: [], files: [], extra: { profiles } })).spec as { model?: string }).model).toBe('plain');
   });
 
   it('starts the run with the prompt alone when the history cannot be read', async () => {

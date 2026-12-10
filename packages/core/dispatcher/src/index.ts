@@ -414,7 +414,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         continue;
       }
 
-      const profileName = tierProfiles[task.tier] ?? 'worker-small';
+      // A project may carry its own profile (`<tier profile>@<project>`, e.g. one that lets the worker edit files in a git worktree).
+      // Only the profile file decides: a task without that file keeps the tier profile, so no project gets wider tools by accident.
+      const tierProfile = tierProfiles[task.tier] ?? 'worker-small';
+      const profileName = task.project && opts.profiles[`${tierProfile}@${task.project}`] ? `${tierProfile}@${task.project}` : tierProfile;
       const profile = opts.profiles[profileName];
       if (!profile) {
         countSkip('no-profile');
