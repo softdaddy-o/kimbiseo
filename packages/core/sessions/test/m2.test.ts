@@ -351,6 +351,28 @@ describe('workspaces', () => {
   });
 });
 
+describe('workspace integrity', () => {
+  it('ends a run as a policy outcome when it edited the repository hooks, and not when it did not', async () => {
+    const repo = join(dir, 'repo-int');
+    mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+    git('init', '-q');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const options = { repo, root: join(dir, 'worktrees-int') };
+    const clean = await reserve('hi', { workspace: { plugin: 'ws-git', options } });
+    await sessions.start({ commandId: 'si1', runId: clean.id });
+    expect((await until(clean.id, finished)).outcome).toBe('result');
+    const bad = await reserve('[sleep=2000] hi', { workspace: { plugin: 'ws-git', options } });
+    await sessions.start({ commandId: 'si2', runId: bad.id });
+    writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n');
+    const ended = await until(bad.id, finished);
+    expect(ended.outcome).toBe('policy');
+    expect(JSON.stringify(ended.result)).toContain('hooks changed');
+  });
+});
+
 describe('no console window opens during a run (Windows)', () => {
   const ps1 = fileURLToPath(new URL('../../../../tools/win-windows.ps1', import.meta.url));
   const consoleClasses = new Set(['ConsoleWindowClass', 'CASCADIA_HOSTING_WINDOW_CLASS', 'PseudoConsoleWindow']);

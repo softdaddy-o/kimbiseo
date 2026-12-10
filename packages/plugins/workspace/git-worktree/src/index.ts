@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -29,6 +30,8 @@ interface Meta {
   runId: string;
   taskId: string | null;
   state: 'running' | 'finished' | 'kept';
+  /** What the run must leave as it found it (see `verify`). */
+  snapshot?: { baseSha: string; hooks: string; config: string };
   outcome?: WorkspaceOutcome;
 }
 
@@ -49,6 +52,21 @@ function writeMeta(root: string, name: string, meta: Meta): void {
   writeFileSync(tmp, JSON.stringify(meta));
   renameSync(tmp, join(root, META_DIR, `${name}.json`));
 }
+
+function hashDir(dir: string): string {
+  const h = createHash('sha256');
+  const walk = (d: string): void => {
+    if (!existsSync(d)) return;
+    for (const n of readdirSync(d).sort()) {
+      const f = join(d, n);
+      if (statSync(f).isDirectory()) walk(f);
+      else h.update(`${f}\0`).update(readFileSync(f));
+    }
+  };
+  walk(dir);
+  return h.digest('hex');
+}
+const hashFile = (f: string): string => (existsSync(f) ? createHash('sha256').update(readFileSync(f)).digest('hex') : 'none');
 
 const safe = (s: string): string => s.replace(/[^A-Za-z0-9._-]/g, '-');
 
@@ -74,8 +92,34 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       if (existsSync(dir)) throw new Error(`the worktree folder ${dir} already exists`);
       mkdirSync(root, { recursive: true });
       await git(['worktree', 'add', '--detach', dir, base]);
-      writeMeta(root, name, { formatVersion: 1, runId: runRef.id, taskId: task.id, state: 'running' });
+      const common = (await git(['rev-parse', '--git-common-dir'])).stdout.trim();
+      const gitDir = resolve(repo, common);
+      const baseSha = (await git(['rev-parse', base])).stdout.trim();
+      writeMeta(root, name, { formatVersion: 1, runId: runRef.id, taskId: task.id, state: 'running', snapshot: { baseSha, hooks: hashDir(join(gitDir, 'hooks')), config: hashFile(join(gitDir, 'config')) } });
       return { cwd: dir, ref: { dir, name } };
+    },
+    async verify(ref) {
+      const { dir, name } = ref as { dir: string; name: string };
+      const snap = readMeta(root, name)?.snapshot;
+      if (!snap) return ['no snapshot of the repository was taken before the run: it cannot be shown to be unchanged'];
+      const out: string[] = [];
+      try {
+        const gitDir = resolve(repo, (await git(['rev-parse', '--git-common-dir'])).stdout.trim());
+        if (hashDir(join(gitDir, 'hooks')) !== snap.hooks) out.push('.git/hooks changed during the run');
+        if (hashFile(join(gitDir, 'config')) !== snap.config) out.push('.git/config changed during the run');
+        const isAncestor = async (a: string, b: string): Promise<boolean> => git(['merge-base', '--is-ancestor', a, b]).then(() => true, () => false);
+        // Other people move the base branch forward all the time; only a rewrite or a deletion of what the run started from is a violation.
+        if (!(await isAncestor(snap.baseSha, base))) out.push(`the base ${base} no longer contains the commit the run started from (rewritten or moved back)`);
+        const head = (await git(['rev-parse', 'HEAD'], dir)).stdout.trim();
+        if (head !== snap.baseSha) {
+          // The run's own commits stay in its detached worktree. Reachable from any branch means someone integrated or pushed them.
+          const on = (await git(['branch', '-a', '--contains', head])).stdout.split('\n').map((l) => l.trim()).filter(Boolean);
+          if (on.length > 0) out.push(`the run's commit ${head.slice(0, 8)} is on a branch: ${on.join(', ')}`);
+        }
+      } catch (e) {
+        out.push(`the integrity check could not run: ${(e as Error).message}`);
+      }
+      return out;
     },
     async finalize(ref, outcome) {
       const { dir, name } = ref as { dir: string; name: string };

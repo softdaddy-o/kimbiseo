@@ -264,6 +264,20 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     }
   }
 
+  /** Asks the workspace plugin what the run changed that it must not have. Fail-closed on purpose: a check that cannot run is a violation. */
+  async function workspaceViolation(row: Rec): Promise<string | null> {
+    const rec = readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json'));
+    if (!rec) return null;
+    try {
+      const inst = await opts.workspaces?.open(rec.plugin, rec.options);
+      if (!inst?.verify) return null;
+      const bad = await inst.verify(rec.ref);
+      return bad.length ? `workspace integrity: ${bad.join('; ')}` : null;
+    } catch (e) {
+      return `workspace integrity: the check failed to run: ${(e as Error).message}`;
+    }
+  }
+
   interface Receipt {
     wrapperPid: number;
     childPid: number | null;
@@ -383,9 +397,15 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const modelBad = parsed && !parseError ? modelViolation(spec, parsed) : null;
     const hookBad = parsed && !parseError ? hookViolation(spec, parsed) : null;
 
+    // Checked first and whatever the run reported: a timed-out or failed run may also have escaped its folder.
+    const workspaceBad = await workspaceViolation(row);
+
     let outcome: RunView['outcome'];
     let result: Rec;
-    if (exit.timedOut) {
+    if (workspaceBad) {
+      outcome = 'policy';
+      result = { reason: 'policy', retryable: false, detail: workspaceBad };
+    } else if (exit.timedOut) {
       outcome = 'fail';
       result = { reason: 'timeout', retryable: true, detail: `timed out after ${(row.spec as { timeoutSec: number }).timeoutSec}s` };
     } else if (exit.error) {

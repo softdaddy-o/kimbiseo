@@ -21,6 +21,12 @@ export interface WorkspaceInstance {
   prepare(task: TaskRef, run: RunRef): Promise<{ cwd: string; ref: unknown }>;
   /** After a run: clean up or keep. Never an irreversible clean-up: leftovers are only reported by `classify`. */
   finalize(ref: unknown, outcome: WorkspaceOutcome): Promise<{ kept: boolean; detail?: unknown }>;
+  /**
+   * Optional, after a run and before its outcome is decided: what the run changed that it must not have (a rewritten or pushed branch,
+   * edited hooks or config). A non-empty list ends the run as a policy outcome and blocks integration. This is the one fail-closed check:
+   * a check that cannot run counts as a violation, because an isolated worker that may have escaped must not be taken as clean.
+   */
+  verify?(ref: unknown): Promise<string[]>;
   /** Classifies leftover workspaces. A person confirms before anything is deleted. */
   classify(): Promise<Array<{ ref: unknown; state: 'active' | 'idle' | 'orphan' }>>;
 }
