@@ -125,8 +125,14 @@ export function buildArgs(spec: RunSpec): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model, '--no-session-persistence'];
   if (c.bare) args.push('--bare');
   // Tools: an allow list from the guards wins over the profile list; with neither, the provider default applies.
-  const tools = g.allowTools.length ? g.allowTools : c.tools;
+  // An entry with a command pattern, e.g. `Bash(git add:*)`, is a permission rule, not a tool name: it goes to `--allowedTools`
+  // and the run uses `acceptEdits`, so anything not allowed (a command outside the list, an edit outside the folder) is refused
+  // instead of being approved by the user's own default mode.
+  const names = g.allowTools.filter((t) => !t.includes('('));
+  const rules = g.allowTools.filter((t) => t.includes('('));
+  const tools = names.length ? names : c.tools;
   if (tools) args.push('--tools', tools.join(','));
+  if (rules.length) args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...rules);
   if (g.denyCommands.length) args.push('--disallowedTools', ...g.denyCommands);
   if (c.skills === 'none') args.push('--disable-slash-commands');
   // Measured: `--setting-sources user` drops the project instructions (CLAUDE.md) and the project settings.

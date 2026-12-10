@@ -55,6 +55,10 @@ describe('provider-claude', () => {
     expect(p.command({ ...spec, instructions: 'none' }).args).toEqual(expect.arrayContaining(['--setting-sources', 'user']));
     // No context: the provider default tools, nothing removed.
     expect(p.command(spec).args).not.toContain('--tools');
+    const ruled = p.command({ ...spec, guards: { hooks: [], allowTools: ['Read', 'Edit', 'Bash', 'Bash(git add:*)', 'Bash(git commit:*)'], denyCommands: [], allowModels: [] } }).args;
+    expect(ruled.slice(ruled.indexOf('--tools'), ruled.indexOf('--tools') + 2)).toEqual(['--tools', 'Read,Edit,Bash']);
+    expect(ruled).toEqual(expect.arrayContaining(['--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git add:*)', 'Bash(git commit:*)']));
+    expect(p.command(spec).args).not.toContain('--permission-mode');
     const guarded = p.command({ ...spec, guards: { hooks: ['h'], allowTools: ['Read', 'Grep'], denyCommands: ['Bash(rm:*)'], allowModels: ['haiku'] } }).args;
     expect(guarded).toEqual(expect.arrayContaining(['--tools', 'Read,Grep', '--disallowedTools', 'Bash(rm:*)']));
   });
