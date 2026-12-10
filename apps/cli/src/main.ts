@@ -125,7 +125,8 @@ function renderTask(s: Snapshot, io: Io): void {
   io.out(`  state:  ${task.state} (rev ${task.rev}, lane ${task.lane})`);
   if (task.nextRunAt) io.out(`  next run at: ${task.nextRunAt}`);
   if (task.heldFrom) io.out(`  held from ${task.heldFrom} at ${task.heldAt}`);
-  for (const a of s.openAsks) io.out(`  open question ${a.id}: ${a.question}`);
+  for (const a of s.openAsks) io.out(`  open question ${a.id} (${a.kind}): ${a.question}${a.options.length > 0 ? ` [${a.options.join(' / ')}]` : ''}`);
+  if (task.state === 'running' && s.openAsks.some((a) => a.kind === 'result_review')) io.out('  (a result is waiting for your acceptance; the task stays running until you answer)');
   for (const r of runs) {
     io.out(`  run ${r.id}: ${r.status}${r.outcome ? ` / ${r.outcome}` : ''} (attempt ${r.attempt}, ${r.provider} ${r.model})`);
     if (r.result && 'summary' in r.result) io.out(`    result: ${r.result.summary}`);
@@ -150,7 +151,45 @@ function oneLine(text: string, max = 100): string {
   return first.length > max ? `${first.slice(0, max - 3)}...` : first;
 }
 
+/** How many characters of the end of a task id `kim list` shows (the start of an id is a time stamp, so most ids share it). */
+const SHORT_ID = 8;
+
+/** A task id as typed: the whole id, or the end (as `kim list` prints it) or the start of exactly one task. */
+async function resolveTaskId(b: Backend, given: string): Promise<string> {
+  if (await b.ledger.get({ id: given })) return given;
+  const all = await b.ledger.find({ limit: 1000 });
+  const hits = all.filter((t) => t.id.endsWith(given) || t.id.startsWith(given));
+  return hits.length === 1 ? hits[0]!.id : given;
+}
+
+const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
+const LIST_STATES = [...OPEN_STATES, 'done'] as const;
+
+/** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
+async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number }) {
+  const wanted = o.state === undefined ? [...OPEN_STATES] : o.state === 'all' ? [...LIST_STATES] : o.state.split(',').map((x) => x.trim()).filter(Boolean);
+  const bad = wanted.filter((x) => !(LIST_STATES as readonly string[]).includes(x));
+  if (bad.length > 0) return { error: `unknown state: ${bad.join(', ')} (use ${LIST_STATES.join(', ')}, or all)` };
+  const [tasks, asks] = await Promise.all([b.ledger.find({ states: wanted as Array<(typeof LIST_STATES)[number]>, limit: 1000 }), b.ledger.asks({ status: 'open', limit: 1000 })]);
+  const open = new Map<string, { count: number; review: boolean }>();
+  for (const a of asks) {
+    if (a.taskId === null) continue;
+    const cur = open.get(a.taskId) ?? { count: 0, review: false };
+    open.set(a.taskId, { count: cur.count + 1, review: cur.review || a.kind === 'result_review' });
+  }
+  const rows = tasks
+    .filter((t) => o.project === undefined || t.project === o.project)
+    .sort((x, y) => (x.updatedAt < y.updatedAt ? 1 : x.updatedAt > y.updatedAt ? -1 : 0))
+    .slice(0, o.limit)
+    .map((t) => {
+      const q = open.get(t.id) ?? { count: 0, review: false };
+      return { id: t.id, short: t.id.slice(-SHORT_ID), state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, openQuestions: q.count, updatedAt: t.updatedAt };
+    });
+  return { rows };
+}
+
 async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise<boolean> {
+  id = await resolveTaskId(b, id);
   const s = await taskSnapshot(b, id);
   if (!s) {
     if (json) io.out(JSON.stringify({ ok: false, reason: 'no-such-task', taskId: id }));
@@ -222,6 +261,40 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           if (!(await showTask(b, id, io, o.json))) process.exitCode = 1;
         },
         { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  program
+    .command('list')
+    .alias('ls')
+    .description('list tasks, newest change first (default: the open ones); a task that waits for your word on its result shows as "review"')
+    .option('--state <states>', 'comma list of backlog, ready, running, waiting, held, done, or all')
+    .option('--project <id>', 'only this project')
+    .option('--limit <n>', 'at most this many tasks', '100')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { state?: string; project?: string; limit: string; json?: boolean }) => {
+      const limit = Number.parseInt(o.limit, 10);
+      if (!Number.isInteger(limit) || limit < 1) {
+        io.err('error: --limit needs a number of 1 or more');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit });
+          if ('error' in r) {
+            io.err(`error: ${r.error}`);
+            process.exitCode = 2;
+            return;
+          }
+          emit(io, o.json, { ok: true, tasks: r.rows }, () => {
+            if (r.rows.length === 0) io.out('no tasks');
+            for (const t of r.rows) io.out(`${t.short}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${oneLine(t.title, 80)}`);
+            if (r.rows.length > 0) io.out('(kim show <id> accepts the 8 characters printed here)');
+          });
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
       );
     });
 

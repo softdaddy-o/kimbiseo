@@ -14,8 +14,8 @@ export const CHAT_SCRIPT = `
   var STATES = ['running', 'waiting', 'ready', 'backlog', 'held', 'done'];
 
   function makeCore(env) {
-    async function call(op, req) {
-      var res = await env.fetch('/api/ledger/v' + env.major + '/' + op, {
+    async function callMod(mod, major, op, req) {
+      var res = await env.fetch('/api/' + mod + '/v' + major + '/' + op, {
         method: 'POST',
         headers: { authorization: 'Bearer ' + env.token, 'content-type': 'application/json' },
         body: JSON.stringify(req || {}),
@@ -24,6 +24,12 @@ export const CHAT_SCRIPT = `
       try { msg = await res.json(); } catch (e) { msg = null; }
       if (res.ok && msg && msg.ok) return msg.res;
       throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
+    }
+    function call(op, req) { return callMod('ledger', env.major, op, req); }
+    /** The runs of a task (the result summary lives there). The page works without it when the sessions major is not given. */
+    async function runsOf(taskId) {
+      if (!env.sessionsMajor) return [];
+      try { return await callMod('sessions', env.sessionsMajor, 'byTask', { taskId: taskId }); } catch (e) { return []; }
     }
     var pending = null; // the last entry whose send did not finish
     function newCommandId() { return 'web:' + env.now().toString(36) + ':' + env.random().toString(36).slice(2, 8); }
@@ -47,19 +53,20 @@ export const CHAT_SCRIPT = `
     }
 
     /** The answer a pressed option or typed words stand for (as in the command line). */
-    function answerFor(ask, typed) {
+    function answerFor(ask, typed, reason) {
       var text = String(typed).trim();
       if (text === '') return { ok: false, reason: 'an answer is empty' };
       if (ask.options.length === 0) return { ok: true, answer: { text: text } };
       var n = /^\\d+$/.test(text) ? Number(text) : 0;
       var choice = n >= 1 && n <= ask.options.length ? ask.options[n - 1] : ask.options.filter(function (o) { return o.toLowerCase() === text.toLowerCase(); })[0];
       if (choice === undefined) return { ok: false, reason: 'pick one of the options' };
-      return { ok: true, answer: { choice: choice } };
+      var why = reason === undefined ? '' : String(reason).trim();
+      return { ok: true, answer: why !== '' ? { choice: choice, text: why } : { choice: choice } };
     }
 
     /** One V14 answer. The command id is the question (the same as the command line), so a second press or the same answer from the terminal writes nothing. */
-    async function answer(ask, typed) {
-      var a = answerFor(ask, typed);
+    async function answer(ask, typed, reason) {
+      var a = answerFor(ask, typed, reason);
       if (!a.ok) return a.reason;
       if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
       var task = await call('get', { id: ask.taskId });
@@ -71,7 +78,34 @@ export const CHAT_SCRIPT = `
       return 'answered: task ' + r.taskId + ' is now ' + r.state;
     }
 
-    /** Everything the page shows: open questions, the conversation (what became of each entry, and what the assistant said) and the tasks by state. */
+    var GROUPS = ['review', 'asked', 'running', 'waiting', 'ready', 'backlog', 'held', 'done'];
+    var RESULT_PREFIX = 'result-review:';
+
+    /** What an open question is about: its task, and for a result question the run that ended and the files it left. */
+    async function enrich(ask) {
+      var task = await call('get', { id: ask.taskId });
+      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
+      if (ask.kind === 'result_review') {
+        var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
+        var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 20 })]);
+        var run = all[0].filter(function (r) { return r.id === runId; })[0] || all[0].filter(function (r) { return r.result && r.result.summary; }).pop();
+        out.summary = run && run.result && run.result.summary ? String(run.result.summary) : null;
+        out.artifacts = all[1].filter(function (a) { return !runId || a.runId === runId || a.runId === null; }).map(function (a) { return { kind: a.kind, path: a.path }; });
+      }
+      return out;
+    }
+
+    /** One task opened up: its state, open questions, the last runs with their result, the last thread lines and its files. */
+    async function detail(taskId) {
+      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 20 })]);
+      var runs = all[2].slice(-3).reverse().map(function (r) {
+        var res = r.result || {};
+        return { id: r.id, status: r.status, outcome: r.outcome, summary: res.summary || null, failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
+      });
+      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), artifacts: all[4].map(function (a) { return { kind: a.kind, path: a.path }; }) };
+    }
+
+    /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
     async function load() {
       var results = await Promise.all([
         call('asks', { status: 'open', limit: 200 }),
@@ -80,18 +114,20 @@ export const CHAT_SCRIPT = `
         call('find', { limit: 200 }),
       ]);
       var inbox = results[1].filter(function (e) { return e.by === AUTHOR && e.channel === CHANNEL; });
+      var open = results[0].filter(function (a) { return a.taskId !== null; });
+      var review = {}; var asked = {};
+      open.forEach(function (a) { if (a.kind === 'result_review') review[a.taskId] = true; else asked[a.taskId] = true; });
       var groups = {};
-      STATES.forEach(function (s) { groups[s] = []; });
-      results[3].forEach(function (t) { (groups[t.state] || (groups[t.state] = [])).push({ id: t.id, title: t.title, project: t.project }); });
-      return {
-        questions: results[0].filter(function (a) { return a.taskId !== null; }),
-        waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }),
-        conversation: results[2],
-        tasks: groups,
-      };
+      GROUPS.forEach(function (g) { groups[g] = []; });
+      results[3].forEach(function (t) {
+        var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
+        (groups[g] || (groups[g] = [])).push({ id: t.id, title: t.title, project: t.project, state: t.state, updatedAt: t.updatedAt });
+      });
+      var questions = await Promise.all(open.map(enrich));
+      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups };
     }
 
-    return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES };
+    return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore };
@@ -116,33 +152,62 @@ export const CHAT_SCRIPT = `
   }
   function note(text, bad) { var n = $('note'); n.textContent = text; n.className = bad ? 'note bad' : 'note'; }
 
+  var KIND_LABEL = { result_review: '결과 확인', direction: '방향 결정', decision: '결정', user_action: '직접 할 일', spec_gap: '명세 보강' };
+  var STATE_LABEL = { review: '결과 검토 대기', asked: '답변 대기', running: '진행 중', waiting: '대기', ready: '다음', backlog: '백로그', held: '보류', done: '완료' };
+  var COLLAPSED = { backlog: true, held: true, done: true };
+  var expanded = {};
+  var details = {};
+  function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
+
   function renderQuestions(list) {
     var box = $('questions');
     box.textContent = '';
     $('questions-head').hidden = list.length === 0;
     list.forEach(function (ask) {
       var card = el('li', 'card');
-      card.appendChild(el('p', 'q', ask.question));
-      card.appendChild(el('p', 'meta', 'task ' + ask.taskId + ' (' + ask.kind + ')'));
+      var review = ask.kind === 'result_review';
+      card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
+      card.appendChild(el('p', 'q', ask.title || ('일감 ' + ask.taskId)));
+      if (review) {
+        card.appendChild(el('p', '', ask.summary ? lines(ask.summary, 6) : '결과 요약이 없습니다. 일감을 눌러 상세를 보세요.'));
+        if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', '파일: ' + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
+      } else {
+        card.appendChild(el('p', '', ask.question));
+      }
       var actions = el('div', 'actions');
-      var press = function (typed) {
-        Array.prototype.forEach.call(actions.querySelectorAll('button'), function (b) { b.disabled = true; });
-        core.answer(ask, typed).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
+      var lock = function () { Array.prototype.forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; }); };
+      var press = function (typed, reason) {
+        lock();
+        core.answer(ask, typed, reason).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
       };
-      if (ask.options.length > 0) {
+      if (review) {
+        var ok = el('button', 'primary', '수락'); ok.type = 'button';
+        ok.addEventListener('click', function () { press('approve'); });
+        var why = el('textarea'); why.hidden = true; why.placeholder = '무엇을 고쳐야 하는지 적어 주세요'; why.setAttribute('aria-label', '수정 요청 이유');
+        var ch = el('button', '', '수정 요청'); ch.type = 'button';
+        ch.addEventListener('click', function () {
+          if (why.hidden) { why.hidden = false; why.focus(); ch.textContent = '수정 요청 보내기'; return; }
+          press('changes', why.value);
+        });
+        actions.appendChild(ok); actions.appendChild(ch);
+        card.appendChild(actions);
+        card.appendChild(why);
+        card.appendChild(el('p', 'meta', '수락: 일감을 완료로 닫습니다. 수정 요청: 적은 내용으로 일감을 다시 작업합니다.'));
+      } else if (ask.options.length > 0) {
         ask.options.forEach(function (o) {
           var b = el('button', ask.recommend === o ? 'primary' : '', o);
           b.type = 'button';
           b.addEventListener('click', function () { press(o); });
           actions.appendChild(b);
         });
+        card.appendChild(actions);
       } else {
-        var input = el('input'); input.type = 'text'; input.placeholder = 'your answer'; input.setAttribute('aria-label', 'answer to ' + ask.question);
-        var go = el('button', 'primary', 'Answer'); go.type = 'button';
+        var input = el('input'); input.type = 'text'; input.placeholder = '답변'; input.setAttribute('aria-label', 'answer to ' + ask.question);
+        var go = el('button', 'primary', '답하기'); go.type = 'button';
         go.addEventListener('click', function () { if (input.value.trim() !== '') press(input.value); });
         actions.appendChild(input); actions.appendChild(go);
+        card.appendChild(actions);
       }
-      card.appendChild(actions);
       box.appendChild(card);
     });
   }
@@ -155,50 +220,87 @@ export const CHAT_SCRIPT = `
       item.appendChild(el('p', 'me', x.text));
       if (x.assistant) item.appendChild(el('p', 'bot', x.assistant));
       var o = x.outcome;
-      if (o.taskId) item.appendChild(el('p', 'meta', (o.status === 'created' ? 'created' : o.status === 'routed' ? 'added to' : 'dropped:') + ' task ' + o.taskId));
-      else if (o.reason) item.appendChild(el('p', 'meta', 'dropped: ' + o.reason));
+      if (o.taskId) item.appendChild(el('p', 'meta', (o.status === 'created' ? '일감 생성' : o.status === 'routed' ? '일감에 추가' : '버림') + ': ' + o.taskId));
+      else if (o.reason) item.appendChild(el('p', 'meta', '버림: ' + o.reason));
       box.appendChild(item);
     });
     state.waiting.forEach(function (w) {
       var item = el('li', 'turn');
       item.appendChild(el('p', 'me', w.text));
-      item.appendChild(el('p', w.reply ? 'bot' : 'meta', w.reply ? w.reply : 'waiting for the assistant'));
+      item.appendChild(el('p', w.reply ? 'bot' : 'meta', w.reply ? w.reply : '비서가 읽는 중'));
       box.appendChild(item);
     });
     if (box.lastChild) box.lastChild.scrollIntoView({ block: 'nearest' });
   }
 
+  function renderDetail(box, d) {
+    box.textContent = '';
+    if (!d) { box.appendChild(el('p', 'meta', '불러오는 중...')); return; }
+    box.appendChild(el('p', 'meta', '상태: ' + (STATE_LABEL[d.task.state] || d.task.state) + (d.task.project ? ' · ' + d.task.project : '') + ' · ' + d.task.id));
+    d.asks.forEach(function (a) { box.appendChild(el('p', 'q', '열린 질문: ' + a.question)); });
+    d.runs.forEach(function (r) {
+      var t = r.failure ? '실패: ' + r.failure : r.summary ? lines(r.summary, 6) : (r.outcome || r.status);
+      box.appendChild(el('p', '', '실행 ' + r.id.slice(-6) + ' (' + r.status + '): ' + t));
+    });
+    if (d.artifacts.length > 0) box.appendChild(el('p', 'meta', '파일: ' + d.artifacts.map(function (a) { return a.path; }).join(', ')));
+    d.thread.forEach(function (e) { box.appendChild(el('p', 'meta', e.by + ': ' + lines(e.text, 2))); });
+    if (d.runs.length === 0 && d.thread.length === 0 && d.asks.length === 0) box.appendChild(el('p', 'meta', '아직 기록이 없습니다.'));
+  }
+
+  function loadDetail(id, box) {
+    core.detail(id).then(function (d) { details[id] = d; renderDetail(box, d); }, function (e) { box.textContent = ''; box.appendChild(el('p', 'bad', e.message)); });
+  }
+
   function renderTasks(groups) {
     var box = $('tasks');
     box.textContent = '';
-    core.STATES.forEach(function (s) {
-      var list = groups[s] || [];
+    core.GROUPS.forEach(function (g) {
+      var list = groups[g] || [];
       if (list.length === 0) return;
       var sec = el('li', 'group');
-      sec.appendChild(el('h3', '', s + ' (' + list.length + ')'));
+      var wrap = COLLAPSED[g] ? el('details') : el('div');
+      var head = el(COLLAPSED[g] ? 'summary' : 'h3', '', (STATE_LABEL[g] || g) + ' (' + list.length + ')');
+      wrap.appendChild(head);
       var ul = el('ul', 'tasklist');
       list.forEach(function (t) {
         var row = el('li');
-        var b = el('button', chosenTask === t.id ? 'task chosen' : 'task', t.title);
+        var line = el('div', 'row');
+        var b = el('button', expanded[t.id] ? 'task open' : 'task', t.title);
         b.type = 'button';
         b.title = t.id;
-        b.addEventListener('click', function () { chosenTask = chosenTask === t.id ? null : t.id; showTarget(); renderTasks(groups); });
-        row.appendChild(b);
+        var body = el('div', 'detail');
+        body.hidden = !expanded[t.id];
+        if (expanded[t.id]) renderDetail(body, details[t.id] || null);
+        b.addEventListener('click', function () {
+          expanded[t.id] = !expanded[t.id];
+          body.hidden = !expanded[t.id];
+          b.className = expanded[t.id] ? 'task open' : 'task';
+          if (expanded[t.id]) { renderDetail(body, details[t.id] || null); loadDetail(t.id, body); }
+        });
+        var c = el('button', chosenTask === t.id ? 'pick chosen' : 'pick', chosenTask === t.id ? '댓글 대상 해제' : '댓글 달기');
+        c.type = 'button';
+        c.addEventListener('click', function () { chosenTask = chosenTask === t.id ? null : t.id; showTarget(); renderTasks(groups); });
+        line.appendChild(b); line.appendChild(c);
+        row.appendChild(line);
+        row.appendChild(body);
         ul.appendChild(row);
+        if (expanded[t.id] && !details[t.id]) loadDetail(t.id, body);
       });
-      sec.appendChild(ul);
+      wrap.appendChild(ul);
+      sec.appendChild(wrap);
       box.appendChild(sec);
     });
-    if (!box.firstChild) box.appendChild(el('li', 'meta', 'no tasks yet'));
+    if (!box.firstChild) box.appendChild(el('li', 'meta', '일감이 아직 없습니다'));
   }
 
   function showTarget() {
-    $('target').textContent = chosenTask ? 'comment on task ' + chosenTask + ' (tap it again for a new request)' : 'a new request';
+    $('target').textContent = chosenTask ? '일감 ' + chosenTask + ' 에 댓글 (해제하면 새 요청)' : '새 요청';
   }
 
   function refresh() {
     if (!core) return Promise.resolve();
     return core.load().then(function (state) {
+      Object.keys(expanded).forEach(function (id) { if (expanded[id]) delete details[id]; });
       renderQuestions(state.questions);
       renderConversation(state);
       renderTasks(state.tasks);
@@ -207,7 +309,7 @@ export const CHAT_SCRIPT = `
     }, function (e) {
       $('status').textContent = e.message;
       $('status').className = 'bad';
-      if (/Unauthorized|bearer token/.test(e.message)) signOut('The token was not accepted.');
+      if (/Unauthorized|bearer token/.test(e.message)) signOut('토큰이 받아들여지지 않았습니다.');
     });
   }
 
@@ -218,7 +320,7 @@ export const CHAT_SCRIPT = `
   }
 
   function signIn(token) {
-    core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, now: Date.now, random: Math.random });
+    core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, now: Date.now, random: Math.random });
     $('login').hidden = true;
     $('app').hidden = false;
     showTarget();
@@ -241,7 +343,7 @@ export const CHAT_SCRIPT = `
     if ($('remember').checked) store.set('kim.token', token);
     signIn(token);
   });
-  $('forget').addEventListener('click', function () { signOut('Signed out; the token is forgotten on this device.'); });
+  $('forget').addEventListener('click', function () { signOut('로그아웃했고 이 기기의 토큰을 지웠습니다.'); });
   $('send-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var box = $('text');
@@ -249,7 +351,7 @@ export const CHAT_SCRIPT = `
     if (!core || text.trim() === '') return;
     $('send').disabled = true;
     core.send(text, chosenTask).then(function (r) {
-      if (r.ok) { box.value = ''; note(r.entry === 'inbox' ? 'sent' : 'sent as a comment on ' + r.taskId, false); } else note(r.reason, true);
+      if (r.ok) { box.value = ''; note(r.entry === 'inbox' ? '보냈습니다' : '댓글로 보냈습니다: ' + r.taskId, false); } else note(r.reason, true);
     }, function (err) { note(err.message, true); }).then(function () { $('send').disabled = false; return refresh(); });
   });
   $('text').addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('send-form').requestSubmit(); });
@@ -269,7 +371,7 @@ main, header { max-width: 40rem; margin: 0 auto; padding: 0 16px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
 h1 { font-size: 1.1rem; margin: 0; }
 h2 { font-size: 1rem; margin: 20px 0 8px; }
-h3 { font-size: .9rem; margin: 12px 0 4px; color: var(--muted); text-transform: capitalize; }
+h3 { font-size: .9rem; margin: 12px 0 4px; color: var(--muted); }
 ul { list-style: none; margin: 0; padding: 0; }
 p { margin: 0 0 4px; overflow-wrap: anywhere; }
 .meta { color: var(--muted); font-size: .85rem; }
@@ -283,7 +385,12 @@ button { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px so
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
 button.task { width: 100%; text-align: left; margin-bottom: 4px; min-height: 40px; }
-button.task.chosen { border-color: var(--accent); outline: 2px solid var(--accent); }
+button.task { flex: 1 1 12rem; }
+button.task.open { border-color: var(--accent); }
+button.pick { min-height: 40px; font-size: .85rem; }
+button.pick.chosen { border-color: var(--accent); outline: 2px solid var(--accent); }
+.detail { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; }
+summary { cursor: pointer; padding: 8px 0; color: var(--muted); font-size: .9rem; }
 input[type=text], input[type=password], textarea { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
 textarea { min-height: 5.5rem; resize: vertical; }
 form { display: grid; gap: 8px; }
@@ -298,41 +405,41 @@ const BODY = `
 <header><h1>KimBiseo</h1><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
-    <h2>Sign in</h2>
-    <p class="meta">Enter the access token of this server. It stays in this browser only and is sent only to this server.</p>
+    <h2>로그인</h2>
+    <p class="meta">이 서버의 접속 토큰을 입력하세요. 이 브라우저에만 저장되고 이 서버로만 전송됩니다.</p>
     <form id="login-form" autocomplete="off">
-      <input id="token" type="password" placeholder="access token" aria-label="access token" autocomplete="off">
-      <label class="row"><input id="remember" type="checkbox"> <span>Remember on this device</span></label>
-      <button class="primary" type="submit">Connect</button>
+      <input id="token" type="password" placeholder="접속 토큰" aria-label="접속 토큰" autocomplete="off">
+      <label class="row"><input id="remember" type="checkbox"> <span>이 기기에 기억</span></label>
+      <button class="primary" type="submit">연결</button>
     </form>
     <p id="login-note" class="note bad" role="alert"></p>
   </section>
   <div id="app" hidden>
-    <h2 id="questions-head" hidden>Questions for you</h2>
+    <h2 id="questions-head" hidden>의장님 차례: 답을 기다리는 질문</h2>
     <ul id="questions"></ul>
-    <h2>Conversation</h2>
+    <h2>대화</h2>
     <ul id="log"></ul>
     <form id="send-form">
-      <p class="meta">Sending: <span id="target"></span></p>
-      <textarea id="text" aria-label="your sentence" placeholder="What do you want done?" maxlength="4000"></textarea>
-      <div class="row"><button id="send" class="primary" type="submit">Send</button><button id="forget" type="button">Sign out</button></div>
+      <p class="meta">보내는 곳: <span id="target"></span></p>
+      <textarea id="text" aria-label="your sentence" placeholder="무엇을 할까요?" maxlength="4000"></textarea>
+      <div class="row"><button id="send" class="primary" type="submit">보내기</button><button id="forget" type="button">로그아웃</button></div>
       <p id="note" class="note" role="status"></p>
     </form>
-    <h2>Tasks</h2>
+    <h2>일감</h2>
     <ul id="tasks"></ul>
   </div>
 </main>`;
 
 /** The page, with the contract major of the ledger put in and the nonce of this response on its inline style and script. */
-export function chatPageHtml(nonce: string, ledgerMajor: number): string {
+export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor = 0): string {
   return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>KimBiseo chat</title>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>김비서</title>
 <style nonce="${nonce}">${STYLE}</style></head><body>${BODY}
-<script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};</script>
+<script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
 
 /** What the server gives the http transport: the page at `/`. */
 export const chatPages: Record<string, HttpPage> = {
-  '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1) },
+  '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0) },
 };

@@ -75,4 +75,48 @@ describe('the chat page', () => {
     await core.send('another', null); // other text: another id
     expect(seen[4]).not.toBe(seen[3]);
   });
+  it('a result question shows its task, the result summary and the files; its task stands in the review group; a task opens up with runs and thread; changes carries the reason', async () => {
+    const ctx: Record<string, unknown> = {};
+    runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
+    const calls: string[] = [];
+    const task = { id: 'T1', title: 'Fix the parser', project: 'docs-code', state: 'running', rev: 3, updatedAt: '2026-12-10T00:00:00Z' };
+    const ask = { id: 'A1', taskId: 'T1', kind: 'result_review', subject: 'result-review:R1', question: 'A run finished with a result. Do you accept it?', options: ['approve', 'changes'], recommend: 'approve', status: 'open', createdAt: '2026-12-10T00:00:00Z' };
+    const answers: Record<string, unknown> = {
+      'ledger/asks': [ask],
+      'ledger/inbox': [],
+      'ledger/recentExchanges': [],
+      'ledger/find': [task, { id: 'T2', title: 'Other', project: null, state: 'ready', rev: 1, updatedAt: '2026-12-09T00:00:00Z' }],
+      'ledger/get': task,
+      'ledger/artifactsList': [{ kind: 'file', path: 'out/summary.txt', runId: 'R1' }],
+      'ledger/thread': [{ by: 'user', kind: 'comment', text: 'go', at: 'x' }],
+      'sessions/byTask': [{ id: 'R1', status: 'ended', outcome: 'result', result: { summary: 'Fixed it in two files.' } }],
+    };
+    const fetch = async (p: string, init: { body: string }) => {
+      const m = /^\/api\/(\w+)\/v(\d+)\/(\w+)$/.exec(p)!;
+      calls.push(m[1] + '/' + m[3]);
+      return { ok: true, json: async () => ({ ok: true, res: answers[m[1] + '/' + m[3]] ?? { ok: true, taskId: 'T1', state: 'done', body: init.body } }) };
+    };
+    type Core = { load(): Promise<any>; detail(id: string): Promise<any>; answer(a: unknown, typed: string, reason?: string): Promise<string>; answerFor(a: unknown, typed: string, reason?: string): any };
+    const core = (ctx.KimChat as { makeCore(env: unknown): Core }).makeCore({ fetch, token: 't', major: 2, sessionsMajor: 1, now: Date.now, random: Math.random });
+    const state = await core.load();
+    expect(state.questions[0]).toMatchObject({ title: 'Fix the parser', project: 'docs-code', summary: 'Fixed it in two files.', artifacts: [{ path: 'out/summary.txt' }] });
+    expect(state.tasks.review.map((x: { id: string }) => x.id)).toEqual(['T1']);
+    expect(state.tasks.ready.map((x: { id: string }) => x.id)).toEqual(['T2']);
+    expect(state.tasks.running).toEqual([]);
+    const d = await core.detail('T1');
+    expect(d.runs[0]).toMatchObject({ summary: 'Fixed it in two files.' });
+    expect(d.thread).toHaveLength(1);
+    expect(d.artifacts[0].path).toBe('out/summary.txt');
+    expect(core.answerFor(ask, 'changes', ' split it ')).toEqual({ ok: true, answer: { choice: 'changes', text: 'split it' } });
+    expect(core.answerFor(ask, 'approve')).toEqual({ ok: true, answer: { choice: 'approve' } });
+  });
+
+  it('without the sessions major the page still works and shows no result summary', async () => {
+    const ctx: Record<string, unknown> = {};
+    runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
+    const fetch = async (p: string) => ({ ok: true, json: async () => ({ ok: true, res: p.includes('/ledger/') && p.endsWith('/get') ? { id: 'T1', title: 't', project: null, state: 'running' } : p.endsWith('/asks') ? [{ id: 'A1', taskId: 'T1', kind: 'result_review', subject: 'result-review:R1', question: 'q', options: ['approve', 'changes'], recommend: null }] : [] }) });
+    const core = (ctx.KimChat as { makeCore(env: unknown): { load(): Promise<any> } }).makeCore({ fetch, token: 't', major: 2, now: Date.now, random: Math.random });
+    const state = await core.load();
+    expect(state.questions[0].summary).toBeNull();
+  });
 });
