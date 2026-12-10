@@ -298,6 +298,7 @@ interface ParsedRun { text: string; structured?: unknown; sessionId?: string;
 | `provider-claude` | `claude -p --output-format json --json-schema <f> ...` | native | `--resume <id>` | `usage`, `total_cost_usd` (a client-side estimate) |
 | `provider-codex` | `codex exec --json --output-schema <f> ...` | native | `codex exec resume <id>` | `turn.completed.usage` (no USD; computed from a price table) |
 | `provider-gemini` | `gemini -p -o stream-json --approval-mode <m> ...` | validated (core validation + one re-request) | `-r <id>` (session id or index) | `stats` |
+| `provider-anthropic-api` (available, not on by default) | the bundled one-request runner (`node runner-main.js`) sends the prompt from stdin to `<baseUrl>/v1/messages` with streaming | validated | none (one request is one run) | `message_start` and `message_delta` usage, cached input kept apart; no USD |
 
 - The table above lists implementation facts of each default plugin. The core does not know this table and looks only at the `manifest` capabilities (4.12).
 - `provider-gemini` uses `stream-json` from the start. The session id is not in `-o json` output and appears only in the `init` event of `stream-json`.
@@ -883,3 +884,19 @@ export const ledgerContract = defineContract({
 - Health signal `saga.inconsistency_age` (4.9): the age of the oldest unresolved cross-module inconsistency. Yellow > 2 minutes, red > 15 minutes. The reasons are the task, run, reservation and lease ids.
 - What still holds unchanged: in step 8 of 5.6, "reservation is serial, so two runs do not pass the same remaining budget together" is a transaction inside the `tokens` namespace, so it holds. Invariants I1 to I9 of 5.3a are also all inside the `ledger` namespace, so they hold.
 
+
+### provider-anthropic-api settings (plugins.json entry)
+
+```json
+{ "id": "anthropic-api", "package": "@kimbiseo/provider-anthropic-api", "options": {
+  "baseUrl": "https://api.anthropic.com",
+  "keyEnv": "ANTHROPIC_API_KEY",
+  "defaultModel": "claude-sonnet-5-5",
+  "maxTokens": 8192
+} }
+```
+
+- Through a proxy such as TeamClaude: set `baseUrl` to the proxy address, `keyEnv` to the variable that holds the proxy key, and `authHeader: "bearer"` when the proxy wants `Authorization: Bearer`. Extra headers go in `headers` as header name to environment variable name.
+- Only names of environment variables are accepted, never key values. The key is read by the runner from its inherited environment and is not in the run folder command, a trace event or an error line (errors are redacted).
+- `http://` is accepted only for this machine, or with `allowInsecureHttp: true` for a trusted network. A base URL with credentials, a missing key variable and unsupported guards or start-context items refuse at command assembly.
+- The model the response reports is returned as the model used, so the allowed-model check also catches a proxy that swaps the model.

@@ -1,0 +1,30 @@
+{
+  "name": "@kimbiseo/provider-anthropic-api",
+  "version": "0.0.0",
+  "description": "Anthropic Messages API provider plugin (HTTP, also through a proxy)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./runner": {
+      "types": "./dist/runner.d.ts",
+      "default": "./dist/runner.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "provider",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  }
+}

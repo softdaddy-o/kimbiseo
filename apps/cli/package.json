@@ -25,6 +25,7 @@
     "@kimbiseo/provider-claude": "*",
     "@kimbiseo/provider-codex": "*",
     "@kimbiseo/provider-gemini": "*",
+    "@kimbiseo/provider-anthropic-api": "*",
     "@kimbiseo/workspace-none": "*",
     "@kimbiseo/workspace-git-worktree": "*",
     "@kimbiseo/storage-pglite": "*",

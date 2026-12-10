@@ -41,6 +41,9 @@
       "path": "./packages/plugins/provider/gemini"
     },
     {
+      "path": "./packages/plugins/provider/anthropic-api"
+    },
+    {
       "path": "./packages/plugins/workspace/none"
     },
     {
