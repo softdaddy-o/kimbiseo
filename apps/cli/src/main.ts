@@ -151,19 +151,26 @@ function oneLine(text: string, max = 100): string {
   return first.length > max ? `${first.slice(0, max - 3)}...` : first;
 }
 
+const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
+const LIST_STATES = [...OPEN_STATES, 'done'] as const;
+
 /** How many characters of the end of a task id `kim list` shows (the start of an id is a time stamp, so most ids share it). */
 const SHORT_ID = 8;
 
 /** A task id as typed: the whole id, or the end (as `kim list` prints it) or the start of exactly one task. */
 async function resolveTaskId(b: Backend, given: string): Promise<string> {
   if (await b.ledger.get({ id: given })) return given;
-  const all = await b.ledger.find({ limit: 1000 });
-  const hits = all.filter((t) => t.id.endsWith(given) || t.id.startsWith(given));
-  return hits.length === 1 ? hits[0]!.id : given;
+  if (given === '') return given;
+  // The ledger reads the oldest 1000 of a set: the open tasks (what `kim list` prints) first, then every task.
+  for (const states of [[...OPEN_STATES], undefined]) {
+    const all = await b.ledger.find({ ...(states ? { states } : {}), limit: 1000 });
+    const hits = all.filter((t) => t.id.endsWith(given) || t.id.startsWith(given));
+    if (hits.length === 1) return hits[0]!.id;
+    if (hits.length > 1) return given;
+  }
+  return given;
 }
 
-const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
-const LIST_STATES = [...OPEN_STATES, 'done'] as const;
 
 /** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
 async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number }) {
@@ -268,7 +275,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('list')
     .alias('ls')
     .description('list tasks, newest change first (default: the open ones); a task that waits for your word on its result shows as "review"')
-    .option('--state <states>', 'comma list of backlog, ready, running, waiting, held, done, or all')
+    .option('--state <states>', 'comma list of backlog, ready, running, waiting, held, done, or all (the ledger reads the oldest 1000 tasks of the chosen states)')
     .option('--project <id>', 'only this project')
     .option('--limit <n>', 'at most this many tasks', '100')
     .option('--json', 'print one JSON document')

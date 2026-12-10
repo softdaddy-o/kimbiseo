@@ -87,22 +87,22 @@ export const CHAT_SCRIPT = `
       var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
       if (ask.kind === 'result_review') {
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
-        var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 20 })]);
+        var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
         var run = all[0].filter(function (r) { return r.id === runId; })[0] || all[0].filter(function (r) { return r.result && r.result.summary; }).pop();
         out.summary = run && run.result && run.result.summary ? String(run.result.summary) : null;
-        out.artifacts = all[1].filter(function (a) { return !runId || a.runId === runId || a.runId === null; }).map(function (a) { return { kind: a.kind, path: a.path }; });
+        out.artifacts = all[1].filter(function (a) { return !runId || a.runId === runId || a.runId === null; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; });
       }
       return out;
     }
 
     /** One task opened up: its state, open questions, the last runs with their result, the last thread lines and its files. */
     async function detail(taskId) {
-      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 20 })]);
+      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 200 })]);
       var runs = all[2].slice(-3).reverse().map(function (r) {
         var res = r.result || {};
         return { id: r.id, status: r.status, outcome: r.outcome, summary: res.summary || null, failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
       });
-      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), artifacts: all[4].map(function (a) { return { kind: a.kind, path: a.path }; }) };
+      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), artifacts: all[4].slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
 
     /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
@@ -111,7 +111,8 @@ export const CHAT_SCRIPT = `
         call('asks', { status: 'open', limit: 200 }),
         call('inbox', { statuses: ['new', 'clarifying'], limit: 50 }),
         call('recentExchanges', { by: AUTHOR, channel: CHANNEL, limit: 20 }),
-        call('find', { limit: 200 }),
+        call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], limit: 1000 }),
+        call('find', { states: ['done'], limit: 1000 }),
       ]);
       var inbox = results[1].filter(function (e) { return e.by === AUTHOR && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
@@ -119,7 +120,7 @@ export const CHAT_SCRIPT = `
       open.forEach(function (a) { if (a.kind === 'result_review') review[a.taskId] = true; else asked[a.taskId] = true; });
       var groups = {};
       GROUPS.forEach(function (g) { groups[g] = []; });
-      results[3].forEach(function (t) {
+      results[3].concat(results[4].slice(-20)).forEach(function (t) {
         var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
         (groups[g] || (groups[g] = [])).push({ id: t.id, title: t.title, project: t.project, state: t.state, updatedAt: t.updatedAt });
       });
@@ -157,6 +158,7 @@ export const CHAT_SCRIPT = `
   var COLLAPSED = { backlog: true, held: true, done: true };
   var expanded = {};
   var details = {};
+  var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
   function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
 
   function renderQuestions(list) {
@@ -183,10 +185,11 @@ export const CHAT_SCRIPT = `
       if (review) {
         var ok = el('button', 'primary', '수락'); ok.type = 'button';
         ok.addEventListener('click', function () { press('approve'); });
-        var why = el('textarea'); why.hidden = true; why.placeholder = '무엇을 고쳐야 하는지 적어 주세요'; why.setAttribute('aria-label', '수정 요청 이유');
-        var ch = el('button', '', '수정 요청'); ch.type = 'button';
+        var dr = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
+        var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = '무엇을 고쳐야 하는지 적어 주세요'; why.setAttribute('aria-label', '수정 요청 이유');
+        var ch = el('button', '', dr.open ? '수정 요청 보내기' : '수정 요청'); ch.type = 'button';
         ch.addEventListener('click', function () {
-          if (why.hidden) { why.hidden = false; why.focus(); ch.textContent = '수정 요청 보내기'; return; }
+          if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = '수정 요청 보내기'; return; }
           press('changes', why.value);
         });
         actions.appendChild(ok); actions.appendChild(ch);
@@ -202,7 +205,7 @@ export const CHAT_SCRIPT = `
         });
         card.appendChild(actions);
       } else {
-        var input = el('input'); input.type = 'text'; input.placeholder = '답변'; input.setAttribute('aria-label', 'answer to ' + ask.question);
+        var input = el('input'); input.type = 'text'; input.placeholder = '답변'; input.value = (drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' })).text; input.addEventListener('input', function () { drafts[ask.id].text = input.value; }); input.setAttribute('aria-label', 'answer to ' + ask.question);
         var go = el('button', 'primary', '답하기'); go.type = 'button';
         go.addEventListener('click', function () { if (input.value.trim() !== '') press(input.value); });
         actions.appendChild(input); actions.appendChild(go);
@@ -269,6 +272,7 @@ export const CHAT_SCRIPT = `
         b.type = 'button';
         b.title = t.id;
         var body = el('div', 'detail');
+        body.id = 'detail-' + t.id;
         body.hidden = !expanded[t.id];
         if (expanded[t.id]) renderDetail(body, details[t.id] || null);
         b.addEventListener('click', function () {
@@ -284,7 +288,7 @@ export const CHAT_SCRIPT = `
         row.appendChild(line);
         row.appendChild(body);
         ul.appendChild(row);
-        if (expanded[t.id] && !details[t.id]) loadDetail(t.id, body);
+        if (expanded[t.id]) loadDetail(t.id, body);
       });
       wrap.appendChild(ul);
       sec.appendChild(wrap);
@@ -300,8 +304,9 @@ export const CHAT_SCRIPT = `
   function refresh() {
     if (!core) return Promise.resolve();
     return core.load().then(function (state) {
-      Object.keys(expanded).forEach(function (id) { if (expanded[id]) delete details[id]; });
-      renderQuestions(state.questions);
+      var active = document.activeElement;
+      var typing = active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') && $('questions').contains(active);
+      if (!typing) renderQuestions(state.questions); // never redraw a card while its text box is being typed in
       renderConversation(state);
       renderTasks(state.tasks);
       $('status').textContent = 'connected';
@@ -373,7 +378,7 @@ h1 { font-size: 1.1rem; margin: 0; }
 h2 { font-size: 1rem; margin: 20px 0 8px; }
 h3 { font-size: .9rem; margin: 12px 0 4px; color: var(--muted); }
 ul { list-style: none; margin: 0; padding: 0; }
-p { margin: 0 0 4px; overflow-wrap: anywhere; }
+p { margin: 0 0 4px; overflow-wrap: anywhere; white-space: pre-line; }
 .meta { color: var(--muted); font-size: .85rem; }
 .card, .turn { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
 .me { font-weight: 600; }

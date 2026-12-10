@@ -94,6 +94,8 @@ describe('the chat page', () => {
     const fetch = async (p: string, init: { body: string }) => {
       const m = /^\/api\/(\w+)\/v(\d+)\/(\w+)$/.exec(p)!;
       calls.push(m[1] + '/' + m[3]);
+      const states = (JSON.parse(init.body) as { states?: string[] }).states;
+      if (m[3] === 'find' && states?.[0] === 'done') return { ok: true, json: async () => ({ ok: true, res: [{ id: 'T3', title: 'Old', project: null, state: 'done', rev: 1, updatedAt: 'x' }] }) };
       return { ok: true, json: async () => ({ ok: true, res: answers[m[1] + '/' + m[3]] ?? { ok: true, taskId: 'T1', state: 'done', body: init.body } }) };
     };
     type Core = { load(): Promise<any>; detail(id: string): Promise<any>; answer(a: unknown, typed: string, reason?: string): Promise<string>; answerFor(a: unknown, typed: string, reason?: string): any };
@@ -103,6 +105,7 @@ describe('the chat page', () => {
     expect(state.tasks.review.map((x: { id: string }) => x.id)).toEqual(['T1']);
     expect(state.tasks.ready.map((x: { id: string }) => x.id)).toEqual(['T2']);
     expect(state.tasks.running).toEqual([]);
+    expect(state.tasks.done.map((x: { id: string }) => x.id)).toEqual(['T3']);
     const d = await core.detail('T1');
     expect(d.runs[0]).toMatchObject({ summary: 'Fixed it in two files.' });
     expect(d.thread).toHaveLength(1);
