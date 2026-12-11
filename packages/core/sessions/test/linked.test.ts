@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -87,7 +87,7 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
     });
   };
   const start = (runId: string) => sessions.start({ commandId: `s-${runId}`, runId });
-  return { sessions, reserve, start, world: fake.world, link: fake, dir, specs, opened, sstorage: storage.namespace('sessions') };
+  return { sessions, reserve, start, world: fake.world, link: fake, dir, specs, opened, sstorage: storage.namespace('sessions'), mod };
 }
 
 const folder = (id: string) => `runs/${id}`;
@@ -406,9 +406,10 @@ describe('cancel and refresh of a run on a linked machine', () => {
   });
 
   it('refresh leaves a run on a linked machine as it is: this machine\'s files and processes say nothing about it', async () => {
-    const { sessions, reserve, start } = await setup();
+    const { sessions, reserve, start, world } = await setup();
     const { run } = await reserve();
-    await start(run.id);
+    const started = await start(run.id);
+    world.processes.get(started.run.pid as number)!.alive = true;
     await new Promise((r) => setTimeout(r, 120)); // past the receipt timeout
     const { run: after } = await sessions.refresh({ runId: run.id });
     expect(after).toMatchObject({ status: 'launching', step: 'awaiting-receipt' });
@@ -540,7 +541,8 @@ describe('the status poll of a run on a linked machine (machine-transport.md, 4.
     expect(world.calls.filter((c) => c.op === 'removeRun')).toHaveLength(0);
     // A poll that finds the machine asks again (a poll needs a live run to ask about, so another run is started on it).
     const other = await ctx.reserve();
-    await ctx.start(other.run.id);
+    const otherStarted = await ctx.start(other.run.id);
+    world.processes.get(otherStarted.run.pid as number)!.alive = true;
     await sessions.refresh({ runId: other.run.id });
     expect(n).toBe(2);
     expect(world.calls.filter((c) => c.op === 'removeRun').map((c) => c.target)).toContain(runId);
@@ -609,5 +611,87 @@ describe('the status poll of a run on a linked machine (machine-transport.md, 4.
     expect(after?.status).toBe('launching');
     await asStaging();
     expect((await ctx.sessions.refresh({ runId: run.id })).run?.status).toBe('lost');
+  });
+
+  const SLOW = { sessionsOpts: { linkPollMs: 60_000, linkReceiptTimeoutMs: 60_000, cancelGraceMs: 0 } };
+
+  it('one status answer is applied once: refreshes inside the poll time do not repeat a launch or put a cancel marker on a run just launched', async () => {
+    const { sessions, runId, world } = await started(SLOW);
+    world.files.delete(`${folder(runId)}/launch.json`);
+    for (let i = 0; i < 3; i++) await sessions.refresh({ runId });
+    // One repeat of the launch (the first answer), and nothing more from the two cached reads.
+    expect(world.calls.filter((c) => c.op === 'spawnDetached')).toHaveLength(2);
+    expect(world.files.has(`${folder(runId)}/cancel`)).toBe(false);
+    expect(world.calls.some((c) => c.op === 'removeRun')).toBe(false);
+    expect((await sessions.get({ runId }))?.status).toBe('launching');
+    expect(world.calls.filter((c) => c.op === 'status')).toHaveLength(1);
+  });
+
+  it('a restage after a restart is done once per answer, and a staging run is not judged by a cached answer', async () => {
+    const ctx = await setup({ ...POLL, ...SLOW });
+    const { run } = await ctx.reserve();
+    await ctx.start(run.id);
+    await ctx.sstorage.transaction((tx) => tx.update('runs', run.id, { status: 'launching', step: 'staging', pid: null }, {}));
+    await ctx.sessions.refresh({ runId: run.id });
+    const puts = ctx.world.calls.filter((c) => c.op === 'put').length;
+    await ctx.sessions.refresh({ runId: run.id });
+    await ctx.sessions.refresh({ runId: run.id });
+    expect(ctx.world.calls.filter((c) => c.op === 'put')).toHaveLength(puts);
+    expect((await ctx.sessions.get({ runId: run.id }))?.status).toBe('launching');
+  });
+
+  it('a cancel calls stop at most once per poll', async () => {
+    const { sessions, runId, pid, world } = await started(SLOW);
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    await sessions.refresh({ runId });
+    await sessions.cancel({ commandId: 'c', runId, reason: 'x' });
+    for (let i = 0; i < 4; i++) await sessions.refresh({ runId });
+    expect(world.calls.filter((c) => c.op === 'stop').length).toBeLessThanOrEqual(1);
+    expect(world.calls.filter((c) => c.op === 'status')).toHaveLength(1);
+  });
+
+  it('a workspace finalize that could not be made is kept on disk and made again by the sweep, also when no run of the machine is live any more', async () => {
+    let n = 0;
+    const ctx = await started({
+      workspaceFinalize: async () => {
+        if (n++ === 0) throw new LinkError('unreachable', 'gone');
+        return { kept: true };
+      },
+    });
+    const { sessions, runId, pid, world, dir, mod } = ctx;
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    put(world, runId, 'exit.json', exitDoc());
+    expect((await sessions.refresh({ runId })).run?.status).toBe('ended');
+    const marker = join(dir, 'runs', '.finalize-pending', runId);
+    expect(existsSync(marker)).toBe(true);
+    // Nothing else is live on the machine, so no poll would ask again: the sweep does.
+    await mod.retryPendingFinalize();
+    expect(n).toBe(2);
+    expect(existsSync(marker)).toBe(false);
+    expect(world.calls.filter((c) => c.op === 'removeRun').map((c) => c.target)).toContain(runId);
+  });
+
+  it('a run at finalizing whose folder is gone from the machine finishes from the local copy', async () => {
+    let calls = 0;
+    const { sessions, runId, pid, world } = await started({
+      workspaceVerify: async () => {
+        if (calls++ === 0) throw new LinkError('unreachable', 'cannot connect');
+        return [];
+      },
+    });
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    put(world, runId, 'exit.json', exitDoc());
+    expect((await sessions.refresh({ runId })).run).toMatchObject({ status: 'running', step: 'finalizing' });
+    for (const k of [...world.files.keys()]) if (k.startsWith(`${folder(runId)}/`)) world.files.delete(k);
+    expect((await sessions.refresh({ runId })).run).toMatchObject({ status: 'ended', outcome: 'result' });
+  });
+
+  it('a process that is dead before any receipt, with a finished answer in its output, ends the run from the output at once', async () => {
+    const { sessions, runId, pid, world } = await started();
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    world.processes.get(pid)!.alive = false;
+    expect((await sessions.refresh({ runId })).run).toMatchObject({ status: 'ended', outcome: 'result' });
   });
 });

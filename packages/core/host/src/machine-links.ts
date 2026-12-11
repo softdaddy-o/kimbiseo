@@ -77,6 +77,7 @@ export function createProbeCache(
       ok = p.reachable && p.node !== null && p.workRootWritable && p.canSpawnDetached && isAbsoluteTargetPath(p.workRoot);
       report.reachable = p.reachable;
       report.latencyMs = p.latencyMs;
+      if (p.failure) report.errorKind = p.failure;
       if (!ok) report.excerpt = p.limits.join('; ').slice(0, LINK_EXCERPT_MAX) || null;
     } catch (e) {
       ok = false;

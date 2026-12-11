@@ -375,7 +375,13 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     holder.pull = trace.pull;
     // Every linked machine is probed every five minutes (and before a placement when the last answer is older than ten): one trace event each.
     recordProbe = (r) => void serverOutbox.recordAlone({ component: 'server', actor: 'server', kind: r.ok ? 'action' : 'failure', name: 'link.probe', reason: r.ok ? 'ready' : 'not-ready', inputs: { machine: r.machine, reachable: r.reachable, latencyMs: r.latencyMs, errorKind: r.errorKind, excerpt: r.excerpt }, outcome: r.ok ? 'ready' : 'not-ready' });
-    const probeTimer = probeCache ? setInterval(() => void probeCache.refreshAll().catch(() => {}), BACKGROUND_PROBE_MS) : null;
+    // The same timer asks again for a workspace finalize of an ended run that its machine could not take (kept on disk, so a restart does not lose it).
+    const probeTimer = probeCache
+      ? setInterval(() => {
+          void probeCache.refreshAll().catch(() => {});
+          void sessions.retryPendingFinalize().catch(() => {});
+        }, BACKGROUND_PROBE_MS)
+      : null;
     probeTimer?.unref();
     transport.mount(traceContract, trace.handlers);
 

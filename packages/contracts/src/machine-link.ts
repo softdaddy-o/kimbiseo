@@ -106,6 +106,8 @@ export interface LinkProbe {
   /** Conditions that make the machine unfit, such as an execution policy or a restricted language mode. Empty when none. */
   limits: string[];
   latencyMs: number;
+  /** When the probe could not be made: `unreachable` (no connection) or `failed` (the connection worked and the operation did not). Absent otherwise. */
+  failure?: 'unreachable' | 'failed';
 }
 
 /**

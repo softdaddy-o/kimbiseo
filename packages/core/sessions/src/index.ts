@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADOPT_UNVERSIONED, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
@@ -166,6 +166,8 @@ interface MachinePoll {
   at: number;
   ok: boolean;
   byRun: Map<string, LinkRunStatus>;
+  /** Counts the polls that finished: an answer is applied to a run once (a cached answer must not repeat a step it already caused). */
+  seq: number;
   lastSeenAt: string | null;
   inflight: Promise<void> | null;
 }
@@ -315,7 +317,7 @@ export function policyViolation(spec: RunSpec, parsed: ParsedRun): string | null
   return modelViolation(spec, parsed) ?? hookViolation(spec, parsed);
 }
 
-export async function createSessions(opts: SessionsOptions): Promise<{ handlers: Handlers<typeof sessionsContract> }> {
+export async function createSessions(opts: SessionsOptions): Promise<{ handlers: Handlers<typeof sessionsContract>; retryPendingFinalize: () => Promise<void> }> {
   const { storage, providers, runRoot } = opts;
   const clock = opts.clock ?? systemClock;
   const ids = opts.ids ?? newId;
@@ -413,8 +415,33 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     if (row.machine) await cleanLinkedRun(row);
   }
 
-  /** Workspace finalize of ended runs on a machine that could not be reached: asked again at each poll that finds the machine. */
-  const pendingFinalize = new Map<string, 'done' | 'fail'>();
+  /**
+   * A workspace finalize of an ended run on a machine that could not be reached is kept on disk, one small file per run (its outcome as the text), so a
+   * restart does not forget it: `retryPendingFinalize` asks again at each poll that reaches the machine and at the host's periodic sweep.
+   */
+  const pendingDir = join(runRoot, '.finalize-pending');
+  const setPending = (runId: string, outcome: 'done' | 'fail'): void => {
+    try {
+      mkdirSync(pendingDir, { recursive: true });
+      writeFileSync(join(pendingDir, runId), outcome);
+    } catch (e) {
+      logger.warn('a pending workspace finalize could not be recorded', { runId, error: (e as Error).message });
+    }
+  };
+  const clearPending = (runId: string): void => {
+    try {
+      unlinkSync(join(pendingDir, runId));
+    } catch {
+      // not pending
+    }
+  };
+  const pendingRuns = (): Array<{ runId: string; outcome: 'done' | 'fail' }> => {
+    try {
+      return readdirSync(pendingDir).map((runId) => ({ runId, outcome: readFileSync(join(pendingDir, runId), 'utf8') === 'done' ? ('done' as const) : ('fail' as const) }));
+    } catch {
+      return [];
+    }
+  };
 
   /**
    * The folder of an ended run on a linked machine is removed once its workspace is finalized (4.3, clean). A failure is only logged: the leftover is
@@ -456,11 +483,11 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // A workspace that hands the run's work back (a landing) reports its state in `detail.landing`; the trace carries a copy.
       const landing = (r.detail as { landing?: unknown } | undefined)?.landing;
       await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.finalized', reason: outcome, inputs: { plugin: rec.plugin, kept: r.kept, ...(landing !== undefined ? { landing } : {}) }, outcome: r.kept ? 'kept' : 'cleaned' })));
-      pendingFinalize.delete(row.id as string);
+      clearPending(row.id as string);
     } catch (e) {
       logger.warn('workspace finalize failed', { runId: row.id as string, error: (e as Error).message });
       // On a machine that did not answer, the finalize is asked again at the next poll (4.3, finalize).
-      if (row.machine) pendingFinalize.set(row.id as string, outcome);
+      if (row.machine) setPending(row.id as string, outcome);
     }
   }
 
@@ -1144,6 +1171,13 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
 
   /** Runs whose start is being made by this process right now: the poll leaves them alone (they are not "found mid-staging"). */
   const startingNow = new Set<string>();
+  /** The poll (by its number) whose answer was last applied to a run, or that the run's own action made out of date. */
+  const appliedSeq = new Map<string, number>();
+  /** An action on the machine (a start, a launch repeat, a marker, a stop) makes the answer of a poll that was already taken, or is in flight, out of date for that run. */
+  const markActed = (id: string, machine: unknown): void => {
+    const p = polls.get(String(machine));
+    appliedSeq.set(id, p ? (p.inflight ? p.seq + 1 : p.seq) : 0);
+  };
   /** Runs whose staging was repeated once after a restart. */
   const restaged = new Set<string>();
   /** The launch retries of a run whose launch left no `launch.json` (`neverLaunched`): the one repeat, then the cancel marker, then lost. */
@@ -1161,7 +1195,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     if (!link) return null;
     let p = polls.get(machine);
     if (!p) {
-      p = { at: 0, ok: false, byRun: new Map(), lastSeenAt: null, inflight: null };
+      p = { at: 0, ok: false, byRun: new Map(), lastSeenAt: null, inflight: null, seq: 0 };
       polls.set(machine, p);
     }
     if (p.inflight) {
@@ -1186,7 +1220,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         poll.byRun = new Map();
         logger.warn('the status poll of a linked machine failed', { machine, error: (e as Error).message });
       }
+      // A run whose start was being made while the poll was taken has a half-staged answer: it is not applied.
+      for (const id of startingNow) poll.byRun.delete(id);
       poll.at = clock.now().getTime();
+      poll.seq++;
     })().finally(() => {
       poll.inflight = null;
     });
@@ -1196,12 +1233,20 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   }
 
   /** The workspace finalize that could not be made when a run ended is made again once its machine answers. */
-  async function retryPendingFinalize(machine: string): Promise<void> {
-    for (const [runId, outcome] of [...pendingFinalize]) {
+  async function retryPendingFinalize(machine?: string): Promise<void> {
+    for (const { runId, outcome } of pendingRuns()) {
       const row = await getRow(runId);
-      if (!row || row.machine !== machine) continue;
+      if (!row) {
+        clearPending(runId);
+        continue;
+      }
+      if (!row.machine || (machine !== undefined && row.machine !== machine)) continue;
       await closeWorkspace(row, outcome);
-      if (!pendingFinalize.has(runId)) await cleanLinkedRun(row);
+      // Finalized, or nothing left to finalize (no workspace record): the marker goes and the folder on the machine is removed.
+      const done = existsSync(join(row.runDir as string, 'workspace.finalized')) || !existsSync(join(row.runDir as string, 'workspace.json'));
+      if (!done) continue;
+      clearPending(runId);
+      await cleanLinkedRun(row);
     }
   }
 
@@ -1252,6 +1297,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     if (!poll || !poll.ok) return (await markUnknown(cur, poll ? 'unreachable' : 'link-unavailable')) ?? cur;
     const st = poll.byRun.get(cur.id);
     if (!st) return cur; // started after the poll was taken: the next poll sees it
+    // One answer is applied once. A refresh inside the poll time reads the same answer again, and repeating a step it already caused (a second launch
+    // repeat, a cancel marker after a launch) would act on the machine's old state.
+    if (appliedSeq.get(cur.id) === poll.seq) return cur;
+    appliedSeq.set(cur.id, poll.seq);
     try {
       return await applyStatus(cur, st);
     } catch (e) {
@@ -1274,6 +1323,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       if (restaged.has(id)) return (await markLost(cur, 'start-failed')) ?? (await reload());
       restaged.add(id);
       const r = await continueLinked(cur, cur);
+      markActed(id, cur.machine);
       return ((await getRow(r.run.id)) ?? cur) as RunRow;
     }
 
@@ -1284,6 +1334,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     }
 
     if (!st.folder) {
+      // A run that was already being finalized has its files in the local mirror: it finishes from the copy.
+      if (cur.step === 'finalizing' && existsSync(join(cur.runDir as string, 'exit.json'))) return collectAndFinalize(cur, st);
       if (cur.step === 'spawning' || cur.step === 'staging') return (await markLost(cur, 'start-failed')) ?? (await reload());
       return (await markLost(cur, 'run-folder-missing')) ?? (await reload());
     }
@@ -1306,20 +1358,17 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         // One repeat: safe, because the launch script returns an earlier `launch.json` instead of starting a second process.
         t.respawned = true;
         await spawnLinked(cur, cur);
+        markActed(id, cur.machine);
         return reload();
       }
       if (!t.cancelPut) {
         // A delayed launch script then refuses at its first step; the next status call decides.
         if (await putCancelMarker(cur)) t.cancelPut = true;
+        markActed(id, cur.machine);
         return reload();
       }
-      const lost = await markLost(cur, 'start-failed');
-      try {
-        await link.removeRun(id);
-      } catch {
-        // the folder is removed at a later reachable call
-      }
-      return lost ?? (await reload());
+      // The folder on the machine is removed when the run ends (`runEnded`).
+      return (await markLost(cur, 'start-failed')) ?? (await reload());
     }
     if (st.verdict === 'notStarted') {
       if (!(await putCancelMarker(cur))) return (await markUnknown(cur, 'cancel-marker-not-put')) ?? (await reload());
@@ -1362,29 +1411,32 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
             (await advance(id, ['launching'], { status: 'running', step: null, pid: st.launch?.pid ?? cur.pid, bornAt: st.launch?.bornAt ?? cur.bornAt, heartbeatAt: heartbeatOf(st) }, traceFor(cur, { kind: 'action', name: 'sessions.run.adopted', reason: 'receipt-timeout-alive', inputs: { machine: cur.machine }, outcome: 'running' }))) ?? (await reload())
           );
         }
-        if (st.proc === 'dead') return (await markLost(cur, 'start-failed')) ?? (await reload());
       }
+      // Both processes are gone and no exit file was left, before or after the receipt: what the output holds decides (the row of `dead` in section 5).
+      if (st.proc === 'dead' && !st.exit.present) return endDeadRun(cur, st);
       return cur;
     }
 
     // Running.
-    if (st.proc === 'dead' && !st.exit.present) {
-      // Both processes are gone and no exit file was left: what the output holds decides, as it does for a local run.
-      try {
-        await collectFiles(cur, [], ['stdout.jsonl', 'stderr.log']);
-      } catch {
-        return cur; // the machine stopped answering: held
-      }
-      const recovered = await recoverFromOutput(cur);
-      if (recovered) return recovered;
-      return (await markLost(cur, st.receipt.present ? 'wrapper-gone' : 'start-failed')) ?? (await reload());
-    }
+    if (st.proc === 'dead' && !st.exit.present) return endDeadRun(cur, st);
     const hb = heartbeatOf(st);
     if (hb && hb !== cur.heartbeatAt) {
       await storage.transaction((tx) => tx.update('runs', id, { heartbeatAt: hb }, { status: 'running' }));
       return reload();
     }
     return cur;
+  }
+
+  /** Both processes are gone and no exit file was left: the output is collected, and a finished answer in it is applied as for a local run; otherwise the run is lost. */
+  async function endDeadRun(row: RunRow, st: LinkRunStatus): Promise<RunRow> {
+    try {
+      await collectFiles(row, [], ['stdout.jsonl', 'stderr.log']);
+    } catch {
+      return row; // the machine stopped answering: held
+    }
+    const recovered = await recoverFromOutput(row);
+    if (recovered) return recovered;
+    return (await markLost(row, st.receipt.present ? 'wrapper-gone' : 'start-failed')) ?? (((await getRow(row.id)) ?? row) as RunRow);
   }
 
   /** When the heartbeat file was last written, from its age on the machine (computed there, so the two clocks never meet). */
@@ -1455,6 +1507,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       } catch (e) {
         logger.warn('a run on a linked machine could not be stopped; it is tried again at the next poll', { runId: id, error: (e as Error).message });
       }
+      markActed(id, row.machine);
     }
     return row;
   }
@@ -1591,6 +1644,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
           return await startLinked(row, spec, executable ? { ...cmd, file: executable } : cmd, commandId);
         } finally {
           startingNow.delete(runId);
+          markActed(runId, row.machine);
         }
       }
       try {
@@ -1703,5 +1757,5 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     },
   };
 
-  return { handlers };
+  return { handlers, retryPendingFinalize: () => retryPendingFinalize() };
 }
