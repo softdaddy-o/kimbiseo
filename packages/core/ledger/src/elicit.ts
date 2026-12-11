@@ -143,7 +143,7 @@ export function createElicitation(d: ElicitDeps) {
     if (changed) {
       o.specRev += 1;
       o.spec = next;
-      await tx.update('milestones', o.id, { spec: next, specRev: o.specRev, specState: 'draft' });
+      await tx.update('milestones', o.id, { spec: next, specRev: o.specRev, specState: 'draft', importedBy: null });
     }
     await event(tx, o, env, 'spec.drafted', 'judgment', { changed });
     return { ok: true, ...(await gateEval(tx, env, o.id, a.recommend)) };
@@ -181,7 +181,7 @@ export function createElicitation(d: ElicitDeps) {
     const changed = !sameSpec(o.spec, valid.data);
     if (changed) o.specRev += 1;
     o.spec = valid.data;
-    await tx.update('milestones', o.id, { spec: valid.data, specRev: o.specRev, specState: 'draft' });
+    await tx.update('milestones', o.id, { spec: valid.data, specRev: o.specRev, specState: 'draft', importedBy: null });
     o.specState = 'draft';
     await tx.update('asks', req.askId, { status: 'answered', answeredAt: at, answer: ans as unknown as Rec, answeredBy: req.actor });
     await event(tx, o, env, 'spec.set', req.actor, { changed, askId: req.askId, ...(req.via ? { via: req.via } : {}) });
@@ -190,7 +190,7 @@ export function createElicitation(d: ElicitDeps) {
     if (a.missing.length === 0 && a.risk.length === 0) {
       // A milestone is approved when the person said so (`approve` or accept-recommended), otherwise proposed.
       const to = ans.approve === true || ans.choice === 'accept-recommended' ? 'approved' : 'proposed';
-      await tx.update('milestones', o.id, { specState: to });
+      await tx.update('milestones', o.id, { specState: to, importedBy: null });
       o.specState = to;
       await event(tx, o, env, to === 'approved' ? 'spec.approved' : 'spec.proposed', req.actor, { by: 'answer', askId: req.askId });
       outcome = to;
@@ -233,7 +233,9 @@ export function createElicitation(d: ElicitDeps) {
       out.push({ ownerKind: 'milestone', ownerId: o.id, title: o.title, project: o.project, specRev: o.specRev, spec: o.spec, missing: a.missing, risk: a.risk, questionsUsed: used, splitRequested });
     };
     for (const p of await tx.find('projects', { limit: 1000 })) {
-      const open = (await tx.find('milestones', { where: { projectId: p.id }, orderBy: [{ field: 'order' }], limit: 1000 })).filter((m) => m.status !== 'done' && m.status !== 'dropped');
+      // A project that is retired, done or parked is not worked on, and a milestone that an import wrote and nobody changed since (`importedBy`) is not drafted: its text is the old system's.
+      if (p.status === 'retired' || p.status === 'done' || p.status === 'parked') continue;
+      const open = (await tx.find('milestones', { where: { projectId: p.id }, orderBy: [{ field: 'order' }], limit: 1000 })).filter((m) => m.status !== 'done' && m.status !== 'dropped' && (m.importedBy === null || m.importedBy === undefined));
       const active = open.filter((m) => m.status === 'active');
       for (const m of active.length > 0 ? active : open.slice(0, 1)) {
         const o = await owner(tx, m.id as string);

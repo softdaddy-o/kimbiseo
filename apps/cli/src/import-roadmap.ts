@@ -27,6 +27,8 @@ import type { Backend } from './backend.js';
  */
 
 export const ROADMAP_FORMAT = 'song-roadmap-export/1';
+/** The origin the import gives its writes: milestones carry it as `importedBy`, report events as their actor. */
+export const IMPORT_ORIGIN = 'import:roadmap';
 
 export interface RoadmapProject {
   id: string;
@@ -307,20 +309,24 @@ export interface Failure {
 export interface RoadmapResult {
   /** `applied`: the writes were made; `dry-run`: nothing was written on request; `refused`: nothing was written and the plan says why. */
   outcome: 'applied' | 'dry-run' | 'refused';
-  refusal: 'unresolved-task-ids' | 'project-status' | null;
+  refusal: 'unresolved-task-ids' | 'project-status' | 'spec-defaults' | null;
   counts: { projects: Counts; milestones: Counts; reports: Counts };
   /** Legacy task ids of reports (not skipped) that `--task-map` does not resolve to a task that exists. */
   unresolved: string[];
   /** A dry run (or a refusal) that would be refused when applied, and why. */
-  wouldRefuse: 'unresolved-task-ids' | 'project-status' | null;
+  wouldRefuse: 'unresolved-task-ids' | 'project-status' | 'spec-defaults' | null;
   blocked: Array<{ project: string; from: string; to: string }>;
+  /** Milestones that differ from the file but carry no import mark (changed live since): left as they are. */
+  keptLive: string[];
+  /** Projects whose stored `specDefaults` revisions the file's settings would not keep (the ledger only lets them grow at the end). */
+  specDefaultsConflicts: string[];
   failed: Failure[];
   warnings: string[];
   /** legacy id -> KimBiseo id. Projects and milestones are the identity. A report gets the id of its artifact once it exists. */
   idMap: { projects: Record<string, string>; milestones: Record<string, string>; tasks: Record<string, number>; reports: Record<string, string> };
 }
 
-type L = Pick<Backend['ledger'], 'projects' | 'milestones' | 'get' | 'artifactsList' | 'putProject' | 'putMilestone' | 'registerArtifact'>;
+type L = Pick<Backend['ledger'], 'projects' | 'milestones' | 'get' | 'artifactsList' | 'putProject' | 'putMilestone' | 'registerArtifact' | 'releaseImported'>;
 
 interface ReportJob {
   row: RoadmapReportRow;
@@ -337,6 +343,8 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
     unresolved: [],
     wouldRefuse: null,
     blocked: [],
+    specDefaultsConflicts: [],
+    keptLive: [],
     failed: [],
     warnings: [],
     idMap: { projects: {}, milestones: {}, tasks: {}, reports: {} },
@@ -354,14 +362,21 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
       projectWrites.push({ p, want, commandId: `import-roadmap:project:${p.id}:${digest(want)}:none`, action: 'insert' });
       continue;
     }
-    const same = have.title === want.title && have.status === want.status && stable(have.goal) === stable(want.goal) && stable(have.settings) === stable(want.settings);
+    // `putProject` replaces settings and goal as a whole, so for a project that exists the file's values are laid over what is stored: a setting or goal key
+    // that only the ledger has stays. What is compared, and what is written, is this merged value.
+    const merged = { title: want.title, status: want.status, goal: { ...have.goal, ...want.goal }, settings: { ...have.settings, ...want.settings } };
+    const same = have.title === merged.title && have.status === merged.status && stable(have.goal) === stable(merged.goal) && stable(have.settings) === stable(merged.settings);
     if (same) {
       result.counts.projects.unchanged++;
       continue;
     }
-    if (!projectMayChange(have.status, want.status)) result.blocked.push({ project: p.id, from: have.status, to: want.status });
+    if (!projectMayChange(have.status, merged.status)) result.blocked.push({ project: p.id, from: have.status, to: merged.status });
+    // The ledger refuses a change that is not an append to the stored `specDefaults` revisions; the run is refused here, before the first write.
+    const oldDefaults = (have.settings.specDefaults as unknown[] | undefined) ?? [];
+    const newDefaults = (merged.settings.specDefaults as unknown[] | undefined) ?? [];
+    if (oldDefaults.length > 0 && !oldDefaults.every((r, i) => stable(r ?? null) === stable(newDefaults[i] ?? null))) result.specDefaultsConflicts.push(p.id);
     result.counts.projects.update++;
-    projectWrites.push({ p, want, commandId: `import-roadmap:project:${p.id}:${digest(want)}:${digest({ title: have.title, status: have.status, goal: have.goal, settings: have.settings })}`, action: 'update' });
+    projectWrites.push({ p, want: merged, commandId: `import-roadmap:project:${p.id}:${digest(merged)}:${digest({ title: have.title, status: have.status, goal: have.goal, settings: have.settings })}`, action: 'update' });
   }
 
   // Milestones, in dependency order
@@ -382,6 +397,11 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
     const same = have.projectId === m.projectId && have.order === m.order && have.status === m.status && stable(have.goal) === stable(m.goal) && stable(have.dependsOn) === stable(m.dependsOn);
     if (same) {
       result.counts.milestones.unchanged++;
+      continue;
+    }
+    // A milestone without the import's mark was written or changed by someone since: it is live, and the import leaves it alone.
+    if (have.importedBy === null) {
+      result.keptLive.push(m.id);
       continue;
     }
     result.counts.milestones.update++;
@@ -448,6 +468,7 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
 
   // Decide
   if (result.blocked.length > 0) result.wouldRefuse = 'project-status';
+  else if (result.specDefaultsConflicts.length > 0) result.wouldRefuse = 'spec-defaults';
   else if (result.unresolved.length > 0 && !o.allowUnresolved) result.wouldRefuse = 'unresolved-task-ids';
   if (o.dryRun) return result;
   if (result.wouldRefuse !== null) {
@@ -468,14 +489,14 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
   }
   for (const w of milestoneWrites) {
     const m = w.m;
-    const r = await ledger.putMilestone({ commandId: w.commandId, id: m.id, projectId: m.projectId, order: m.order, status: m.status, goal: m.goal, dependsOn: m.dependsOn });
+    const r = await ledger.putMilestone({ commandId: w.commandId, id: m.id, projectId: m.projectId, order: m.order, status: m.status, goal: m.goal, dependsOn: m.dependsOn, origin: IMPORT_ORIGIN });
     if (!r.ok) {
       result.failed.push({ kind: 'milestone', id: m.id, reason: r.reason });
       return result;
     }
   }
   for (const j of reportWrites) {
-    const r = await ledger.registerArtifact({ commandId: `import-roadmap:report:${j.row.legacyId}:${j.ownerKey}`, ...j.owner, kind: 'report', path: j.row.ref, hash: '', meta: reportMeta(j.row) });
+    const r = await ledger.registerArtifact({ commandId: `import-roadmap:report:${j.row.legacyId}:${j.ownerKey}`, ...j.owner, kind: 'report', path: j.row.ref, hash: '', meta: reportMeta(j.row), origin: IMPORT_ORIGIN });
     if (!r.ok) {
       result.failed.push({ kind: 'report', id: j.row.legacyId, reason: r.reason });
       return result;
@@ -494,12 +515,20 @@ export function renderResult(r: RoadmapResult, o: { dryRun: boolean }): string[]
     const shown = r.unresolved.slice(0, 50);
     out.push(`unresolved task ids (${r.unresolved.length}): ${shown.join(', ')}${r.unresolved.length > shown.length ? `, and ${r.unresolved.length - shown.length} more (--json lists all)` : ''}`);
   }
+  if (r.keptLive.length > 0) out.push(`milestones kept live (changed since the import, left as they are): ${r.keptLive.length}${r.keptLive.length <= 20 ? ` (${r.keptLive.join(', ')})` : ''}`);
   for (const b of r.blocked) out.push(`project ${b.project}: ${b.from} cannot change to ${b.to} (a project that is retired or done does not change status; retired may become done)`);
+  for (const id of r.specDefaultsConflicts) out.push(`project ${id}: the file's settings would not keep its stored specDefaults revisions (they only grow at the end)`);
   for (const w of r.warnings) out.push(`warning: ${w}`);
   for (const f of r.failed) out.push(`refused ${f.kind} ${f.id}: ${f.reason}`);
-  if (r.outcome === 'refused') out.push(`refused: ${r.refusal === 'unresolved-task-ids' ? 'some reports name a task that --task-map does not give (use --allow-unresolved to skip them)' : 'a project status change is not allowed'}; nothing was written`);
+  if (r.outcome === 'refused') out.push(`refused: ${r.refusal === 'unresolved-task-ids' ? 'some reports name a task that --task-map does not give (use --allow-unresolved to skip them)' : r.refusal === 'spec-defaults' ? 'a project would lose stored specDefaults revisions' : 'a project status change is not allowed'}; nothing was written`);
   else if (o.dryRun) out.push(`dry run: nothing was written${r.wouldRefuse ? `; applying would be refused (${r.wouldRefuse})` : ''}`);
   else if (r.failed.length > 0) out.push('the import stopped at the first refusal; running it again is safe');
   else out.push('imported; running the same file again changes nothing');
   return out;
+}
+
+/** `--release`: clears the import mark of every milestone of the projects, so that J4 may draft them. Returns how many were released. */
+export async function releaseProjects(ledger: Pick<L, 'releaseImported'>, projectIds: readonly string[], commandId: string): Promise<{ ok: true; released: number } | { ok: false; reason: string }> {
+  const r = await ledger.releaseImported({ commandId, projectIds: [...new Set(projectIds)] });
+  return r.ok ? { ok: true, released: r.released } : { ok: false, reason: r.reason };
 }

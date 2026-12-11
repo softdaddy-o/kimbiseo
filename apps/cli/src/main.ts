@@ -12,7 +12,7 @@ import { importBatch } from './import-batch.js';
 import { exportSince, outFolderProblem, parseSince } from './export-since.js';
 import { verifyFiles } from './import-verify.js';
 import { countPlan, missingProjects, parseProjectsFile, planProjects } from './import-projects.js';
-import { parseRoadmap, parseTaskMap, renderResult, runRoadmapImport } from './import-roadmap.js';
+import { parseRoadmap, parseTaskMap, releaseProjects, renderResult, runRoadmapImport } from './import-roadmap.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
@@ -914,14 +914,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   importCmd
     .command('roadmap')
-    .argument('<file>', 'the roadmap export (format song-roadmap-export/1): projects, milestones and report pointers')
+    .argument('[file]', 'the roadmap export (format song-roadmap-export/1): projects, milestones and report pointers; not used with --release')
     .description('write the projects, milestones and report pointers of the frozen roadmap into the ledger; running it again changes nothing')
     .option('--task-map <file>', 'JSON { "<legacy task id>": { "taskId": <number> } }: the task a task-level report belongs to')
     .option('--allow-unresolved', 'skip the reports whose task the task map does not give (they are listed); without it such a file is refused')
     .option('--map-out <file>', 'write the table of legacy id -> KimBiseo id (projects, milestones, tasks, reports) to this JSON file')
+    .option('--release <projectIds...>', 'instead of importing: clear the import mark of every milestone of these projects, so that specification drafting (J4) may start for them')
     .option('--dry-run', 'check the file and print what would change; write nothing')
     .option('--json', 'print one JSON document (with the id table)')
-    .action(async (file: string, o: { taskMap?: string; allowUnresolved?: boolean; mapOut?: string; dryRun?: boolean; json?: boolean }) => {
+    .action(async (fileArg: string | undefined, o: { taskMap?: string; allowUnresolved?: boolean; mapOut?: string; release?: string[]; dryRun?: boolean; json?: boolean }) => {
       const refuse = (reason: string, problems: string[]): void => {
         emit(io, o.json, { ok: false, reason, problems }, () => {
           io.err(`refused ${file}: ${reason}`);
@@ -931,6 +932,25 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         });
         process.exitCode = 1;
       };
+      if (o.release !== undefined) {
+        const ids = o.release;
+        await withBackend(
+          io,
+          async (b) => {
+            const r = await releaseProjects(b.ledger, ids, `import-roadmap:release:${[...new Set(ids)].sort().join(',')}:${Date.now().toString(36)}`);
+            if (!r.ok) process.exitCode = 1;
+            emit(io, o.json, r, () => io.out(r.ok ? `released ${r.released} milestone(s) of ${ids.length} project(s)` : `refused: ${r.reason}`));
+          },
+          { quiet: true, json: o.json ?? false },
+        );
+        return;
+      }
+      if (fileArg === undefined) {
+        process.exitCode = 1;
+        io.err('error: a roadmap file is needed (or --release <projectId...>)');
+        return;
+      }
+      const file = fileArg;
       let doc: unknown;
       try {
         doc = JSON.parse(readFileSync(file, 'utf8'));

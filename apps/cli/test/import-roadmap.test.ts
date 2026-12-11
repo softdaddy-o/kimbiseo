@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createLedger } from '@kimbiseo/ledger';
-import { dependencyOrder, parseRoadmap, parseTaskMap, reportMeta, runRoadmapImport } from '../src/import-roadmap.js';
+import { dependencyOrder, parseRoadmap, parseTaskMap, releaseProjects, reportMeta, runRoadmapImport } from '../src/import-roadmap.js';
 import type { RoadmapFile } from '../src/import-roadmap.js';
 
 // `kim import roadmap` against a real ledger on memory storage. The data is made up.
@@ -243,5 +243,70 @@ describe('runRoadmapImport', () => {
     expect(r.outcome).toBe('applied');
     expect(r.counts.projects).toMatchObject({ insert: 1, update: 1 });
     expect((await c.projects({ id: 'beta' }))[0]!.status).toBe('done');
+  });
+
+  it('lays the file over a project that exists: a live setting and a live goal key survive, and the merged value is what is compared', async () => {
+    const c = await boot();
+    await c.putProject({ commandId: 'seed', id: 'alpha', title: 'Alpha', status: 'active', goal: { liveKey: 'kept' }, settings: { judgmentAssignable: false } });
+    const r = await runRoadmapImport(c, parsed(doc()), opts({}, { allowUnresolved: true }));
+    expect(r.outcome).toBe('applied');
+    const alpha = (await c.projects({ id: 'alpha' }))[0]!;
+    expect(alpha.settings).toEqual({ judgmentAssignable: false, requireReview: true });
+    expect(alpha.goal).toMatchObject({ liveKey: 'kept', text: 'Build alpha', order: 0 });
+    const again = await runRoadmapImport(c, parsed(doc()), opts({}, { allowUnresolved: true }));
+    expect(again.counts.projects).toMatchObject({ insert: 0, update: 0, unchanged: 2 });
+  });
+
+  it('refuses up front, in a dry run and before any write, a file that would drop stored specDefaults revisions', async () => {
+    const c = await boot();
+    const rev = { rev: 1, spec: { budget: { maxTurns: 3, maxMinutes: 10 } } };
+    const seeded = await c.putProject({ commandId: 'seed', id: 'alpha', title: 'Alpha', status: 'active', settings: { specDefaults: [rev] } as never });
+    expect(seeded.ok).toBe(true);
+    const d = doc();
+    (d.projects[0] as { settings: Record<string, unknown> }).settings = { specDefaults: [{ rev: 1, spec: { budget: { maxTurns: 9, maxMinutes: 10 } } }] };
+    const dry = await runRoadmapImport(c, parsed(d), opts({}, { dryRun: true, allowUnresolved: true }));
+    expect(dry.wouldRefuse).toBe('spec-defaults');
+    expect(dry.specDefaultsConflicts).toEqual(['alpha']);
+    const r = await runRoadmapImport(c, parsed(d), opts({}, { allowUnresolved: true }));
+    expect(r.outcome).toBe('refused');
+    expect(r.refusal).toBe('spec-defaults');
+    expect(await c.projects({ id: 'beta' })).toEqual([]);
+    // a file without specDefaults keeps the stored ones
+    const ok = await runRoadmapImport(c, parsed(doc()), opts({}, { allowUnresolved: true }));
+    expect(ok.outcome).toBe('applied');
+    expect(((await c.projects({ id: 'alpha' }))[0]!.settings as { specDefaults: unknown[] }).specDefaults).toHaveLength(1);
+  });
+
+  it('marks imported milestones, so J4 drafts none; a milestone changed live is kept live and not re-marked; --release lets J4 start', async () => {
+    const c = await boot();
+    await runRoadmapImport(c, parsed(doc()), opts({}, { allowUnresolved: true }));
+    const ms = await c.milestones({ projectId: 'alpha' });
+    expect(ms.map((m) => m.importedBy)).toEqual(['import:roadmap', 'import:roadmap']);
+    expect(await c.specDrafts({})).toEqual([]);
+
+    // someone edits M2 (no import mark), then the file says something else about it
+    await c.putMilestone({ commandId: 'edit', id: 'alpha/M2', projectId: 'alpha', order: 2, status: 'active', goal: { title: 'Second, edited' }, dependsOn: ['alpha/M1'] });
+    const d = doc();
+    (d.milestones[0] as { goal: Record<string, unknown> }).goal = { title: 'Second, from the file' };
+    const r = await runRoadmapImport(c, parsed(d), opts({}, { allowUnresolved: true }));
+    expect(r.keptLive).toEqual(['alpha/M2']);
+    expect(r.counts.milestones).toMatchObject({ insert: 0, update: 0, unchanged: 2 });
+    const after = (await c.milestones({ projectId: 'alpha' })).find((m) => m.id === 'alpha/M2')!;
+    expect(after).toMatchObject({ importedBy: null, status: 'active', goal: { title: 'Second, edited' } });
+    expect((await c.specDrafts({})).map((x) => x.ownerId)).toEqual(['alpha/M2']);
+
+    const rel = await releaseProjects(c, ['alpha'], 'rel-1');
+    expect(rel).toEqual({ ok: true, released: 1 });
+    // M1 is done, so it is not drafted whether or not it is marked
+    expect((await c.milestones({ projectId: 'alpha' })).map((m) => m.importedBy)).toEqual([null, null]);
+  });
+
+  it('writes the report events with the import as actor', async () => {
+    const c = await boot();
+    const t = await newTask(c);
+    await runRoadmapImport(c, parsed(doc()), opts({ 'T-1': { taskId: t } }));
+    const actors = (await c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.type === 'artifact.registered').map((e) => e.actor);
+    expect(actors.length).toBe(4);
+    expect(new Set(actors)).toEqual(new Set(['import:roadmap']));
   });
 });

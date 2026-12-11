@@ -182,6 +182,8 @@ export const ledgerSchema: CollectionSchema[] = [
       specRev: { type: 'int', nullable: true },
       specState: { type: 'string', enum: ['draft', 'proposed', 'approved'], nullable: true },
       pin: { type: 'json', nullable: true },
+      // Set only by an import (`import:<source>`); any other write of the milestone clears it. J4 drafts no specification for a milestone that has it.
+      importedBy: { type: 'string', nullable: true },
     },
     indexes: [['projectId']],
   },

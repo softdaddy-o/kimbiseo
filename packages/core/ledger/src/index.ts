@@ -128,7 +128,7 @@ const view = (r: Rec): TaskView =>
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
 const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
-const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null });
+const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null, importedBy: r.importedBy ?? null });
 /**
  * The kind inside an import entry key. A V2 file may refine a legacy `comment` into `decision`, `question`, `answer` or `result`; those four
  * count as `comment` here, so importing the same task again from a V2 file adds nothing the V1 import already stored. `note` and `system`
@@ -792,7 +792,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           await remember(tx, req.commandId, result, at);
           return result;
         }
-        await tx.update(coll, req.ownerId, { spec, specRev, specState, ...(task ? { updatedAt: at } : {}) });
+        // A specification written for a milestone ends the import's hold on it (`importedBy`, J4).
+        await tx.update(coll, req.ownerId, { spec, specRev, specState, ...(task ? { updatedAt: at } : { importedBy: null }) });
         const subjectId = req.ownerKind === 'task' ? req.ownerId : `milestone:${req.ownerId}`;
         await tx.append('events', { v: ROW_V, type: 'spec.set', taskId: subjectId, actor: req.actor, payload: { ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed, approve: req.approve }, at });
         for (const e of events) await tx.append('events', { v: ROW_V, type: e.type, taskId: subjectId, actor: req.actor, payload: e.payload, at });
@@ -918,7 +919,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         await tx.insert('artifacts', { id, taskId: req.taskId ?? null, projectId: req.projectId ?? null, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: stored, registeredAt: at });
         await assertArtifact(tx, id);
         // The events log is keyed by a subject text, as for a milestone (`milestone:<id>`): a project report has no task.
-        await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId ?? `project:${req.projectId}`, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
+        await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId ?? `project:${req.projectId}`, actor: req.origin ?? 'ledger', payload: { artifactId: id, kind: req.kind }, at });
         const result = { ok: true as const, id };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -1144,7 +1145,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const m = await tx.get('milestones', id);
           if (m) stack.push(...((m.dependsOn as string[]) ?? []));
         }
-        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps };
+        // Only an import keeps the mark; every other write clears it (an edit or a status change ends the import's hold on J4).
+        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: req.origin ?? null };
         if (await tx.get('milestones', req.id)) await tx.update('milestones', req.id, row);
         else await tx.insert('milestones', { id: req.id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
         // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
@@ -1155,6 +1157,24 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return result;
       });
       return out as never;
+    },
+
+    async releaseImported(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev as never;
+        let released = 0;
+        for (const projectId of new Set(req.projectIds)) {
+          for (const m of await tx.find('milestones', { where: { projectId }, limit: 5000 })) {
+            if (m.importedBy === null || m.importedBy === undefined) continue;
+            await tx.update('milestones', m.id as string, { importedBy: null });
+            released++;
+          }
+        }
+        const result = { ok: true as const, released };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result as never;
+      });
     },
 
     async healthSignals() {

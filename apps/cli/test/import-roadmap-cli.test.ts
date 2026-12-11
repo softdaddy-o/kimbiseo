@@ -54,6 +54,13 @@ describe('kim import roadmap', () => {
     expect(JSON.parse(first.stdout)).toMatchObject({ ok: true, outcome: 'applied', counts: { projects: { insert: 2 }, milestones: { insert: 2 }, reports: { insert: 2, skipped: 2 } } });
     expect(JSON.parse(readFileSync(mapOut, 'utf8'))).toMatchObject({ projects: { alpha: 'alpha', beta: 'beta' }, milestones: { 'alpha/M2': 'alpha/M2' } });
 
+    const released = await kim(home, ['import', 'roadmap', '--release', 'alpha', 'beta', '--json']);
+    expect(released.code, released.stderr).toBe(0);
+    expect(JSON.parse(released.stdout)).toEqual({ ok: true, released: 2 });
+    const none = await kim(home, ['import', 'roadmap']);
+    expect(none.code).toBe(1);
+    expect(none.stderr).toMatch(/a roadmap file is needed/);
+
     const again = await kim(home, ['import', 'roadmap', file, '--allow-unresolved', '--json']);
     expect(JSON.parse(again.stdout)).toMatchObject({ outcome: 'applied', counts: { projects: { insert: 0, update: 0, unchanged: 2 }, milestones: { insert: 0, unchanged: 2 }, reports: { insert: 0, unchanged: 2 } } });
   });

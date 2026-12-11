@@ -250,6 +250,8 @@ export const MilestoneView = z.object({
   specRev: z.number().int(),
   specState: SpecState,
   pin: SpecPin.nullable(),
+  /** `import:<source>` while the milestone is as an import wrote it and nobody has changed it since; null otherwise. J4 drafts no specification for a milestone with a value here. */
+  importedBy: z.string().nullable().default(null),
 });
 export type MilestoneView = z.infer<typeof MilestoneView>;
 
@@ -518,6 +520,8 @@ export const ledgerContract = defineContract({
         /** Exactly one of `taskId` and `projectId`. A `projectId` is accepted only for kind `report` (the report of a project, not of a task). */
         taskId: z.string().optional(),
         projectId: z.string().min(1).optional(),
+        /** Names an import (`import:<source>`) as the cause of the write: its `artifact.registered` event then has this actor, so the tracker and `export --since` do not count it as work on the task. Default: `ledger`. */
+        origin: z.string().regex(/^import:[A-Za-z0-9._-]+$/).optional(),
         runId: z.string().nullable().default(null),
         kind: ArtifactKind,
         path: z.string().min(1),
@@ -573,8 +577,15 @@ export const ledgerContract = defineContract({
         status: MilestoneView.shape.status.default('pending'),
         goal: json.default({}),
         dependsOn: z.array(z.string()).default([]),
+        /** `import:<source>` marks the milestone as imported (`importedBy`). A write without it clears the mark: a person's or a session's edit ends the import's hold. */
+        origin: z.string().regex(/^import:[A-Za-z0-9._-]+$/).optional(),
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
+    },
+    /** Clears `importedBy` on every milestone of the given projects, so that J4 may draft their specifications. Returns how many milestones were released. */
+    releaseImported: {
+      req: z.object({ commandId: z.string(), projectIds: z.array(z.string().min(1)).min(1).max(100) }),
+      res: z.union([z.object({ ok: z.literal(true), released: z.number().int() }), Rejected]),
     },
     ...traceOutboxOps.commands,
   },

@@ -22,6 +22,10 @@ describe('a database from before the roadmap import', () => {
         const { projectId: _p, ...fields } = c.fields;
         return { ...c, fields: { ...fields, taskId: { type: 'intid' as const } }, indexes: [['taskId'], ['kind']] };
       }
+      if (c.name === 'milestones') {
+        const { importedBy: _i, ...fields } = c.fields;
+        return { ...c, fields };
+      }
       return c;
     });
     await space.define([...before, schemaCollection]);
@@ -39,6 +43,8 @@ describe('a database from before the roadmap import', () => {
     expect(await c.registerArtifact({ commandId: 'a2', projectId: 'p', kind: 'report', path: '/r.md', meta: { legacyId: '1' } })).toMatchObject({ ok: true });
     expect(await c.artifactsList({ projectId: 'p' })).toMatchObject([{ taskId: null, projectId: 'p', path: '/r.md' }]);
     expect(await c.artifactsList({ taskId: made.id })).toMatchObject([{ taskId: made.id, projectId: null }]);
+    expect(await c.putMilestone({ commandId: 'm1', id: 'm', projectId: 'p', order: 1, origin: 'import:roadmap' })).toMatchObject({ ok: true });
+    expect(await c.milestones({ projectId: 'p' })).toMatchObject([{ id: 'm', importedBy: 'import:roadmap' }]);
     expect(await c.putProject({ commandId: 'p1', id: 'p', title: 'P', status: 'done' })).toMatchObject({ ok: true });
     expect(await space.storedType?.('artifacts', 'taskId')).toBe('bigint');
   });

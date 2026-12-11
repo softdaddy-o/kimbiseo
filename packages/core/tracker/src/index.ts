@@ -506,7 +506,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     for (;;) {
       const rows = await ledger.events({ afterSeq: after, limit: 500 });
       if (rows.length === 0) break;
-      for (const e of rows) if (e.actor !== actorOf(tracker)) dirtyTasks.add(e.taskId);
+      // An import (`import:<source>`) writes history, not work on the task: it does not make a link dirty (no outward sync).
+      for (const e of rows) if (e.actor !== actorOf(tracker) && !e.actor.startsWith('import:')) dirtyTasks.add(e.taskId);
       after = rows[rows.length - 1]!.seq;
       if (rows.length < 500) break;
     }
