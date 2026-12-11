@@ -1,4 +1,4 @@
-import { ConfigError, isAbsoluteTargetPath } from '@kimbiseo/contracts';
+import { ConfigError, LINK_EXCERPT_MAX, isAbsoluteTargetPath } from '@kimbiseo/contracts';
 import type { Clock, ConfigProblem, MachineLink, MachinesFile, Manifest } from '@kimbiseo/contracts';
 
 /** How old the last probe of a linked machine may be before a placement asks again (machine-transport.md, 4.1). */
@@ -47,8 +47,50 @@ export function requireValidMachines(file: string, machines: MachinesFile, local
  * and a writable work folder, and showed that a detached process can be started. A probe that fails for any reason makes the machine not ready, never
  * an error: the dispatcher simply does not place there.
  */
-export function createProbeCache(links: ReadonlyMap<string, MachineLink>, clock: Clock, maxAgeMs = PROBE_MAX_AGE_MS, retryFailedMs = 60_000): { ready(machineId: string): Promise<boolean> } {
+/** What one probe showed, as the trace event `link.probe` carries it (allowlisted fields only: no value of the machine's environment). */
+export interface ProbeReport {
+  machine: string;
+  ok: boolean;
+  reachable: boolean;
+  latencyMs: number | null;
+  /** `unreachable` or `failed` when the probe could not be made; null otherwise. */
+  errorKind: string | null;
+  excerpt: string | null;
+}
+
+/** The background probe of every linked machine (section 4.1): how often it runs. */
+export const BACKGROUND_PROBE_MS = 5 * 60 * 1000;
+
+export function createProbeCache(
+  links: ReadonlyMap<string, MachineLink>,
+  clock: Clock,
+  maxAgeMs = PROBE_MAX_AGE_MS,
+  retryFailedMs = 60_000,
+  onProbe?: (report: ProbeReport) => void,
+): { ready(machineId: string): Promise<boolean>; refreshAll(): Promise<void> } {
   const last = new Map<string, { at: number; ok: boolean }>();
+  async function probeNow(machineId: string, link: MachineLink): Promise<boolean> {
+    let ok = false;
+    const report: ProbeReport = { machine: machineId, ok: false, reachable: false, latencyMs: null, errorKind: null, excerpt: null };
+    try {
+      const p = await link.probe();
+      ok = p.reachable && p.node !== null && p.workRootWritable && p.canSpawnDetached && isAbsoluteTargetPath(p.workRoot);
+      report.reachable = p.reachable;
+      report.latencyMs = p.latencyMs;
+      if (!ok) report.excerpt = p.limits.join('; ').slice(0, LINK_EXCERPT_MAX) || null;
+    } catch (e) {
+      ok = false;
+      report.errorKind = (e as { kind?: string }).kind ?? 'failed';
+    }
+    report.ok = ok;
+    last.set(machineId, { at: clock.now().getTime(), ok });
+    try {
+      onProbe?.(report);
+    } catch {
+      // a recording failure never changes what the probe found
+    }
+    return ok;
+  }
   return {
     async ready(machineId) {
       const link = links.get(machineId);
@@ -57,15 +99,11 @@ export function createProbeCache(links: ReadonlyMap<string, MachineLink>, clock:
       const seen = last.get(machineId);
       // A good answer holds for the full age; a bad one is asked again soon, so a machine that came back is used without a ten minute wait.
       if (seen && now - seen.at <= (seen.ok ? maxAgeMs : retryFailedMs)) return seen.ok;
-      let ok = false;
-      try {
-        const p = await link.probe();
-        ok = p.reachable && p.node !== null && p.workRootWritable && p.canSpawnDetached && isAbsoluteTargetPath(p.workRoot);
-      } catch {
-        ok = false;
-      }
-      last.set(machineId, { at: now, ok });
-      return ok;
+      return probeNow(machineId, link);
+    },
+    /** Probes every linked machine now, whatever the age of the last answer (the background probe, every five minutes). */
+    async refreshAll() {
+      for (const [id, link] of links) await probeNow(id, link);
     },
   };
 }

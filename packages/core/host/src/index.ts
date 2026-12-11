@@ -23,7 +23,8 @@ import type { Notifier, OpenChannel } from '@kimbiseo/notify';
 import { backupFromStorage, resolveStorage } from './backup.js';
 import type { BackupOptions, BackupResult } from './backup.js';
 import { loadConfig } from './config.js';
-import { createProbeCache, requireValidMachines } from './machine-links.js';
+import { BACKGROUND_PROBE_MS, createProbeCache, requireValidMachines } from './machine-links.js';
+import type { ProbeReport } from './machine-links.js';
 import { makeLogger } from './logger.js';
 import { readSecrets, secretsAsEnv } from './secrets-file.js';
 import type { SecretReader } from './secrets-file.js';
@@ -67,7 +68,8 @@ export * from './topology.js';
 export * from './server-file.js';
 export * from './credentials.js';
 export * from './secrets-file.js';
-export { PROBE_MAX_AGE_MS, checkMachines, createProbeCache, requireValidMachines } from './machine-links.js';
+export { BACKGROUND_PROBE_MS, PROBE_MAX_AGE_MS, checkMachines, createProbeCache, requireValidMachines } from './machine-links.js';
+export type { ProbeReport } from './machine-links.js';
 export * from './server-events.js';
 export { appVersion } from './app-version.js';
 
@@ -215,6 +217,9 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         links.set(id, link);
       }
     }
+    // The probe of a linked machine is a trace event of the server (`link.probe`); the sink is set once the server outbox exists, and an early probe is dropped.
+    let recordProbe: (r: ProbeReport) => void = () => {};
+    const probeCache = links.size > 0 ? createProbeCache(links, clock, undefined, undefined, (r) => recordProbe(r)) : null;
     const sessions = await createSessions({
       storage: scoped('sessions'),
       providers: registry.providers,
@@ -305,7 +310,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       providers: () => registry.providers.list(),
       profiles: loaded.profiles as Record<string, Profile>,
       workDir,
-      placement: { machineId: localMachineId, machines: loaded.machines, ...(links.size > 0 ? { linked: createProbeCache(links, clock) } : {}) },
+      placement: { machineId: localMachineId, machines: loaded.machines, ...(probeCache ? { linked: probeCache } : {}) },
       clock,
       logger,
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
@@ -368,6 +373,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     };
     const trace = await createTrace({ storage: scoped('trace'), sources, clock });
     holder.pull = trace.pull;
+    // Every linked machine is probed every five minutes (and before a placement when the last answer is older than ten): one trace event each.
+    recordProbe = (r) => void serverOutbox.recordAlone({ component: 'server', actor: 'server', kind: r.ok ? 'action' : 'failure', name: 'link.probe', reason: r.ok ? 'ready' : 'not-ready', inputs: { machine: r.machine, reachable: r.reachable, latencyMs: r.latencyMs, errorKind: r.errorKind, excerpt: r.excerpt }, outcome: r.ok ? 'ready' : 'not-ready' });
+    const probeTimer = probeCache ? setInterval(() => void probeCache.refreshAll().catch(() => {}), BACKGROUND_PROBE_MS) : null;
+    probeTimer?.unref();
     transport.mount(traceContract, trace.handlers);
 
     return {
@@ -402,6 +411,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         setTaskChannel: (taskId, channelId) => notifier.setTaskChannel(taskId, channelId),
       },
       close: async () => {
+        if (probeTimer) clearInterval(probeTimer);
         await notifyRun;
         for (const c of openChannels) await c.channel.close?.().catch(() => {});
         await storage.close();

@@ -77,4 +77,19 @@ describe('the probe cache of linked machines', () => {
     const cache = createProbeCache(new Map(), clockAt({ now: 0 }));
     expect(await cache.ready('nobody')).toBe(false);
   });
+
+  it('refreshAll probes every machine now whatever the age, and each probe is reported with allowlisted fields only', async () => {
+    const link = await createFakeLink();
+    const t = { now: Date.UTC(2030, 0, 1) };
+    const reports: Array<Record<string, unknown>> = [];
+    const cache = createProbeCache(new Map([['b2', link]]), clockAt(t), undefined, undefined, (r) => reports.push(r as never));
+    await cache.ready('b2');
+    await cache.refreshAll();
+    expect(link.world.calls.filter((c) => c.op === 'probe')).toHaveLength(2);
+    expect(reports).toHaveLength(2);
+    expect(Object.keys(reports[0]!).sort()).toEqual(['errorKind', 'excerpt', 'latencyMs', 'machine', 'ok', 'reachable']);
+    link.world.reachable = false;
+    await cache.refreshAll();
+    expect(reports[2]).toMatchObject({ machine: 'b2', ok: false, reachable: false });
+  });
 });
