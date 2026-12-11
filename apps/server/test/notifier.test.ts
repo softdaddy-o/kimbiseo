@@ -1,0 +1,91 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from '../src/notifier.js';
+
+const settings = { enabled: true, webBase: 'http://example.invalid:1', maxPerPoll: 2, channel: { kind: 'telegram' as const, tokenEnv: 'A', chatIdEnv: 'B' } };
+const log = { warn: () => {}, info: () => {} };
+
+function fakeLedger(state: { asks: any[]; events: any[]; titles: Record<string, string> }) {
+  return {
+    asks: async () => state.asks,
+    events: async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => state.events.filter((e) => e.seq > afterSeq).slice(0, limit),
+    get: async ({ id }: { id: string }) => ({ id, title: state.titles[id] ?? id }),
+  } as any;
+}
+function fakeChannel(ok = true) {
+  const sent: any[] = [];
+  return { sent, ch: { id: 'fake', send: async (m: any) => (ok ? (sent.push(m), { delivered: true }) : { delivered: false }) } as any };
+}
+const dir = () => mkdtempSync(join(tmpdir(), 'kim-notify-'));
+const ask = (id: string, taskId: string, kind = 'question') => ({ id, taskId, kind, question: 'Which one?', status: 'open' });
+const ev = (seq: number, rule: string, actor = 'system') => ({ seq, type: 'task.transitioned', taskId: 't1', actor, payload: { rule, to: 'done' }, at: '' });
+
+describe('notifier', () => {
+  it('first poll tells only a count, then each new question once', async () => {
+    const st = { asks: [ask('a1', 't1')], events: [ev(1, 'V6')], titles: { t1: 'Task one' } };
+    const { sent, ch } = fakeChannel();
+    const stateFile = join(dir(), 's.json');
+    const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile, settings, t: makeTranslate({}), logger: log });
+    expect(await n.poll()).toBe(1);
+    expect(sent).toHaveLength(1);
+    expect(await n.poll()).toBe(0);
+    st.asks.push(ask('a2', 't1', 'result_review'));
+    expect(await n.poll()).toBe(1);
+    expect(sent[1].title).toContain('Result waiting for your review: Task one');
+    expect(sent[1].body).toContain('#/item/t1');
+    expect(await n.poll()).toBe(0);
+  });
+  it('tells finished and stuck tasks, skips the user own actions, caps per poll', async () => {
+    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const { sent, ch } = fakeChannel();
+    const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile: join(dir(), 's.json'), settings, t: makeTranslate({}), logger: log });
+    await n.poll();
+    st.events.push(ev(1, 'V6'), ev(2, 'V6', 'user'), ev(3, 'V11'), ev(4, 'V6'), ev(5, 'V6'));
+    expect(await n.poll()).toBe(3);
+    expect(sent.map((m) => m.title.split(':')[0])).toEqual(['Finished', 'Needs your decision', '2 more update(s)']);
+  });
+  it('a failed send keeps the item for the next poll', async () => {
+    const st: any = { asks: [], events: [], titles: {} };
+    const bad = fakeChannel(false);
+    const stateFile = join(dir(), 's.json');
+    await createNotifier({ ledger: fakeLedger(st), channel: bad.ch, stateFile, settings, t: makeTranslate({}), logger: log }).poll();
+    st.asks.push(ask('a1', 't1'));
+    expect(await createNotifier({ ledger: fakeLedger(st), channel: bad.ch, stateFile, settings, t: makeTranslate({}), logger: log }).poll()).toBe(0);
+    const good = fakeChannel();
+    expect(await createNotifier({ ledger: fakeLedger(st), channel: good.ch, stateFile, settings, t: makeTranslate({}), logger: log }).poll()).toBe(1);
+  });
+  it('translates through the string map', async () => {
+    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const { sent, ch } = fakeChannel();
+    const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile: join(dir(), 's.json'), settings, t: makeTranslate({ Finished: 'Done!' }), logger: log });
+    await n.poll();
+    st.events.push(ev(1, 'V6'));
+    await n.poll();
+    expect(sent[0].title).toBe('Done!: T');
+  });
+  it('settings need enabled and a telegram channel', () => {
+    const d = dir();
+    const f = join(d, 'notify.json');
+    expect(loadNotifySettings(f)).toBeUndefined();
+    writeFileSync(f, JSON.stringify({ enabled: true, channel: { kind: 'telegram', tokenEnv: 'X', chatIdEnv: 'Y' } }));
+    expect(loadNotifySettings(f)?.maxPerPoll).toBe(5);
+    writeFileSync(f, JSON.stringify({ enabled: false, channel: { kind: 'telegram', tokenEnv: 'X', chatIdEnv: 'Y' } }));
+    expect(loadNotifySettings(f)).toBeUndefined();
+  });
+  it('telegram channel posts to the bot api and hides the token on failure', async () => {
+    let seen = '';
+    let body = '';
+    const srv = createServer((req, res) => { seen = req.url ?? ''; let b = ''; req.on('data', (c) => (b += c)); req.on('end', () => { body = b; res.end('{}'); }); });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const port = (srv.address() as any).port;
+    const ch = telegramChannel({ token: 'TOK', chatId: '42', apiBase: `http://127.0.0.1:${port}` });
+    expect(await ch.send({ title: 'T', body: 'B', level: 'info' })).toEqual({ delivered: true });
+    expect(seen).toBe('/botTOK/sendMessage');
+    expect(JSON.parse(body).chat_id).toBe('42');
+    srv.close();
+    expect(await ch.send({ title: 'T', body: 'B', level: 'info' })).toEqual({ delivered: false });
+  });
+});

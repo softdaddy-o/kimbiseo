@@ -8,6 +8,7 @@ import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
 import { createHealthService, loadHealthRules } from './health.js';
+import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from './notifier.js';
 import type { BackupJob } from './backup-job.js';
 
 export interface ServerOptions {
@@ -396,6 +397,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   /** A start that fails gives back what it holds: the load timer and the database lock. */
   const failStart = async (e: unknown): Promise<never> => {
     clearInterval(loadTimer);
+    if (notifyTimer) clearInterval(notifyTimer);
     await httpListener?.close();
     await listener?.close();
     await host.close();
@@ -443,6 +445,25 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   };
   const healthTimer = setInterval(() => void evaluateHealth(), opts.healthIntervalMs ?? 60_000);
   healthTimer.unref();
+
+  // M18: push a message to the user when a question opens or a task finishes. Off unless notify.json enables it and the channel secrets are in the environment.
+  let notifyTimer: NodeJS.Timeout | undefined;
+  const notifySettings = loadNotifySettings(join(host.configDir, 'notify.json'));
+  if (notifySettings) {
+    const token = process.env[notifySettings.channel.tokenEnv];
+    const chatId = process.env[notifySettings.channel.chatIdEnv];
+    if (!token || !chatId) host.logger.warn('notifications are enabled but the channel secrets are not in the environment', { event: 'notify.no_secrets' });
+    else {
+      const notifier = createNotifier({ ledger: host.ledger, channel: telegramChannel({ token, chatId, apiBase: notifySettings.channel.apiBase }), stateFile: join(host.home, 'notify-state.json'), settings: notifySettings, t: makeTranslate(readWebStrings(join(host.configDir, 'web-strings.json'))), logger: host.logger });
+      let busy = false;
+      notifyTimer = setInterval(() => {
+        if (busy) return;
+        busy = true;
+        notifier.poll().catch((e) => host.logger.warn('notification poll failed', { event: 'notify.poll_failed', error: (e as Error).message.slice(0, 200) })).finally(() => { busy = false; });
+      }, 15_000);
+      notifyTimer.unref();
+    }
+  }
 
   async function stop(): Promise<void> {
     if (stopping) return whenStopped;
