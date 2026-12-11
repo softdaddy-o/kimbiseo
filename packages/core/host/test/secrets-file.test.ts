@@ -118,10 +118,21 @@ describe('server secrets file', () => {
       expect(leftovers(h)).toEqual([]);
     });
 
-    it('a failing rename removes the temporary file and throws', () => {
+    it('a failing rename removes the temporary file and throws, without the value in the error', () => {
       const h = home();
-      mkdirSync(secretsPath(h), { recursive: true }); // the target is a directory: the rename fails
-      expect(() => storeSecrets(h, ['A'], { A: 'value-9f3' }, ok)).toThrow();
+      // The restriction succeeds and then a directory takes the target's place, so the values are written and the rename itself fails.
+      const blockTarget = () => {
+        mkdirSync(secretsPath(h), { recursive: true });
+        return ok();
+      };
+      let thrown: unknown = null;
+      try {
+        storeSecrets(h, ['A'], { A: 'value-9f3' }, blockTarget);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toBeInstanceOf(Error);
+      expect(String((thrown as Error).message)).not.toContain('value-9f3');
       expect(statSync(secretsPath(h)).isDirectory()).toBe(true);
       expect(leftovers(h)).toEqual([]);
     });
