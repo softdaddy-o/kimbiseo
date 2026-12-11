@@ -82,7 +82,15 @@ export interface DispatcherOptions {
    * Which machine this dispatcher places runs on and what `machines.json` says about its workspaces (core 4.15.1).
    * Without it every run starts in `workDir`, as on a machine with no mapping at all.
    */
-  placement?: { machineId: string; machines: MachinesFile };
+  placement?: {
+    machineId: string;
+    machines: MachinesFile;
+    /**
+     * The linked machines of `machines` (the entries with a `link`), when the host has links for them. `ready` says whether the machine's last probe
+     * (kept fresh by the host) reached it and found it able to start a detached process. Without it every run stays on this machine.
+     */
+    linked?: { ready(machineId: string): Promise<boolean> };
+  };
   clock?: Clock;
   logger?: Logger;
   pollIntervalMs?: number;
@@ -407,6 +415,35 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   /** How long a task has been `ready`, from the time of its last ledger change. */
   const readyMs = (task: TaskView): number => Math.max(0, clock.now().getTime() - Date.parse(task.updatedAt));
 
+  /** Live runs (judgment runs excluded) placed on a machine: `null` is this machine. Counted from the stored runs at the moment of the call. */
+  async function liveOn(machine: string | null): Promise<number> {
+    return (await sessions.active({})).filter((r) => r.kind !== 'judgment' && (r.machine ?? null) === machine).length;
+  }
+
+  /**
+   * The first linked machine, in `machines.json` order, that can take this task (machine-transport.md, 5.1): it has a mapping for the project (a task
+   * without a project uses the shared folder of `workspace-none` there), the host says its link is ready, it is below its `maxRuns` (default 1), and at
+   * least one of the fitting providers can run remotely (only those are tried). Undefined when there is none: the task is then skipped as before.
+   */
+  async function chooseLinked(task: TaskView, fitting: ProviderCatalogEntry[]): Promise<{ machine: string; workspace: { plugin: string; options: Record<string, unknown>; project: string | null }; providers: ProviderCatalogEntry[] } | undefined> {
+    const placement = opts.placement;
+    if (!placement?.linked) return undefined;
+    const remote = fitting.filter((p) => p.capabilities.remote === true);
+    if (remote.length === 0) {
+      countSkip('provider-not-remote');
+      return undefined;
+    }
+    for (const [id, m] of Object.entries(placement.machines.machines)) {
+      if (id === placement.machineId || !m.link) continue;
+      const mapped = m.workspaces[task.project ?? '*'];
+      if (task.project != null && !mapped) continue;
+      if ((await liveOn(id)) >= (m.maxRuns ?? 1)) continue;
+      if (!(await placement.linked.ready(id))) continue;
+      return { machine: id, workspace: mapped ? { plugin: mapped.plugin, options: mapped.options, project: task.project ?? null } : { plugin: 'workspace-none', options: {}, project: task.project ?? null }, providers: remote };
+    }
+    return undefined;
+  }
+
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
     const due = [...(await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 }))];
     roundCandidates = due.length;
@@ -445,9 +482,28 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
       // Where the run starts is a property of this machine (machines.json), decided by code. An unmapped project never starts in a guessed folder.
       let workspace: { plugin: string; options: Record<string, unknown>; project: string | null } | null = null;
+      let machine: string | null = null;
+      let providersToTry = providers;
       if (opts.placement) {
         const res = resolveWorkspace(opts.placement.machines, opts.placement.machineId, task.project ?? null);
-        if (res.kind === 'unmapped') {
+        const localCap = opts.placement.machines.machines[opts.placement.machineId]?.maxRuns;
+        // Without a cap this machine keeps its old limit of one live run.
+        const localFull = (await liveOn(null)) >= (localCap ?? 1);
+        // Only a profile that says `any` may leave this machine, and only when this one cannot take the run (no mapping for the project, or its own cap reached).
+        if ((res.kind === 'unmapped' || localFull) && profile.placement === 'any') {
+          const chosen = await chooseLinked(task, providers);
+          if (chosen) {
+            machine = chosen.machine;
+            workspace = chosen.workspace;
+            providersToTry = chosen.providers;
+          }
+        }
+        if (machine === null && localFull && res.kind !== 'unmapped') {
+          countSkip('machine-full');
+          stalled = `machine ${opts.placement.machineId} is at its maxRuns`;
+          continue;
+        }
+        if (machine === null && res.kind === 'unmapped') {
           countSkip('workspace-unmapped');
           const key = `${task.id}|${res.project}|${machinesStamp}`;
           if (!reportedUnmapped.has(key)) {
@@ -457,7 +513,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           stalled = `no workspace for project ${res.project} on machine ${res.machineId}`;
           continue;
         }
-        if (res.kind === 'mapped') workspace = { plugin: res.entry.plugin, options: res.entry.options, project: task.project ?? null };
+        if (machine === null && res.kind === 'mapped') workspace = { plugin: res.entry.plugin, options: res.entry.options, project: task.project ?? null };
       }
 
       const attempt = runs.length + 1;
@@ -466,7 +522,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const runKey = `${task.id}:${task.rev}:${sameRev.length}`;
       const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled')).length;
       let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
-      for (const provider of providers) {
+      for (const provider of providersToTry) {
         const r = await tokens.reserve({
           commandId: `reserve:${runKey}:${provider.id}`,
           runKey: `${runKey}:${provider.id}`,
@@ -514,6 +570,7 @@ ${history.text}` : basePrompt;
         reservationId: reservation.reservationId,
         attempt,
         workspace,
+        ...(machine !== null ? { machine } : {}),
         spec: {
           prompt,
           cwd: opts.workDir,
@@ -827,7 +884,10 @@ ${history.text}` : basePrompt;
       let stalled: string | null = null;
       await step('start', async () => {
         const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
-        if (active.length === 0 && (opts.acceptNew?.() ?? true)) {
+        // One live run at a time, as before, unless the owner set up several places to run (a `maxRuns` or a linked machine in machines.json):
+        // then a start is tried while others live, and `startOne` keeps each machine within its own cap.
+        const several = Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
+        if ((active.length === 0 || several) && (opts.acceptNew?.() ?? true)) {
           const r = await startOne();
           applied += r.applied;
           if (r.started) started = 1;

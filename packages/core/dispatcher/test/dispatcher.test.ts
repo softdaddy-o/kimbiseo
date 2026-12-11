@@ -298,8 +298,8 @@ describe('dispatcher: runs on linked machines (start contract)', () => {
 
 describe('dispatcher placement (machines.json)', () => {
   const machines = (m: Record<string, Record<string, { plugin: string; options?: Record<string, unknown> }>>) => ({
-    schemaVersion: 1,
-    machines: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).map(([p, e]) => [p, { plugin: e.plugin, options: e.options ?? {} }]))])),
+    schemaVersion: 2 as const,
+    machines: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, { workspaces: Object.fromEntries(Object.entries(v).map(([p, e]) => [p, { plugin: e.plugin, options: e.options ?? {} }])) }])),
   });
 
   it('does not start a task whose project has no workspace on this machine, and says so once per change', async () => {
@@ -325,6 +325,106 @@ describe('dispatcher placement (machines.json)', () => {
     const d2 = await build(w2, 3, { placement: { machineId: 'm1', machines: machines({}) } });
     await d2.tick();
     expect(w2.reserveRequests[0]).toMatchObject({ workspace: null });
+  });
+});
+
+describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', () => {
+  type Entry = { link?: { plugin: string }; maxRuns?: number; workspaces?: Record<string, { plugin: string; options?: Record<string, unknown> }> };
+  const file = (m: Record<string, Entry>) => ({
+    schemaVersion: 2 as const,
+    machines: Object.fromEntries(
+      Object.entries(m).map(([k, v]) => [
+        k,
+        {
+          ...(v.link ? { link: { plugin: v.link.plugin, options: {} } } : {}),
+          ...(v.maxRuns !== undefined ? { maxRuns: v.maxRuns } : {}),
+          workspaces: Object.fromEntries(Object.entries(v.workspaces ?? {}).map(([pr, e]) => [pr, { plugin: e.plugin, options: e.options ?? {} }])),
+        },
+      ]),
+    ),
+  });
+  const LINK = { plugin: 'link-ssh' };
+  const remoteProvider = { id: 'fake', capabilities: { structuredOutput: 'none', remote: true } };
+  const localProvider = { id: 'fake', capabilities: { structuredOutput: 'none' } };
+  const any = { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'], placement: 'any' } };
+  const ready = (ids: string[]) => ({ ready: async (id: string) => ids.includes(id) });
+  const setup = (machines: Record<string, Entry>, o: { provider?: unknown; profiles?: unknown; ready?: string[] } = {}) => ({
+    placement: { machineId: 'm1', machines: file(machines), linked: ready(o.ready ?? ['b2']) },
+    providers: () => [o.provider ?? remoteProvider],
+    profiles: o.profiles ?? any,
+  });
+
+  it('keeps a run local when this machine has a mapping, even for a profile that says any', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, setup({ m1: { workspaces: { p1: { plugin: 'workspace-none' } } }, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }));
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ workspace: { plugin: 'workspace-none' } });
+    expect(w.reserveRequests[0]).not.toHaveProperty('machine');
+  });
+
+  it('places the run on the first ready linked machine that maps the project when this machine does not, passing machine and its workspace', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(
+      w,
+      3,
+      setup(
+        { m1: {}, b1: { link: LINK, workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/r1' } } } }, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/r2' } } } } },
+        { ready: ['b2'] },
+      ),
+    );
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ machine: 'b2', workspace: { plugin: 'workspace-git-worktree', options: { repo: '/r2' }, project: 'p1' } });
+  });
+
+  it('a profile that keeps its runs local never leaves this machine', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }, { profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } } }));
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toMatch(/no workspace for project p1 on machine m1/);
+  });
+
+  it('a task without a project goes to a linked machine, with the shared folder there, when this machine is at its own cap', async () => {
+    const w = world({ tasks: [task()], runs: [run({ id: 'local-1', taskId: 'other', status: 'running' })] });
+    const d = await build(w, 3, setup({ m1: { maxRuns: 1 }, b2: { link: LINK } }));
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ machine: 'b2', workspace: { plugin: 'workspace-none', options: {}, project: null } });
+  });
+
+  it('skips a task when this machine is full and no linked machine can take it, saying machine-full', async () => {
+    const w = world({ tasks: [task()], runs: [run({ id: 'local-1', taskId: 'other', status: 'running' })] });
+    const d = await build(w, 3, setup({ m1: { maxRuns: 1 } }));
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toMatch(/at its maxRuns/);
+  });
+
+  it('respects maxRuns of a linked machine (default 1) and skips one whose link is not ready', async () => {
+    const busy = run({ id: 'r-b2', taskId: 'other', status: 'launching', machine: 'b2' } as Partial<RunView>);
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [busy] });
+    const d = await build(w, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } }, b3: { link: LINK, maxRuns: 2, workspaces: { p1: { plugin: 'workspace-none' } } } }, { ready: ['b2', 'b3'] }));
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ machine: 'b3' });
+    const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d2 = await build(w2, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }, { ready: [] }));
+    await d2.tick();
+    expect(w2.reserveRunKeys).toEqual([]);
+  });
+
+  it('never places a run whose providers cannot run remotely, and tries only remote providers on a linked machine', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }, { provider: localProvider }));
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+  });
+
+  it('without linked machines in the host (no links), a profile that says any behaves exactly like local', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const cfg = setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } });
+    delete (cfg.placement as { linked?: unknown }).linked;
+    const d = await build(w, 3, cfg);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
   });
 });
 
