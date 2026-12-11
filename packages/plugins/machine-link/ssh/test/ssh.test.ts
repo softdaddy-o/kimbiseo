@@ -1,0 +1,185 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { LinkError, killTree, newId } from '@kimbiseo/contracts';
+import type { MachineLink } from '@kimbiseo/contracts';
+import { createTestRegistry, removeDirPatiently, runConformance } from '@kimbiseo/sdk/testing';
+
+// Integration level: a fake ssh and scp pair (fixtures/) makes a local folder "the target". The operations really run there, under a separate node.
+
+const dirs: string[] = [];
+const runIds: string[] = [];
+afterEach(async () => {
+  for (const d of dirs.splice(0)) {
+    for (const f of ['.kimbiseo-runs/runs']) {
+      try {
+        for (const id of readdirSync(join(d, f))) {
+          const launch = join(d, f, id, 'launch.json');
+          if (existsSync(launch)) {
+            const pid = (JSON.parse(readFileSync(launch, 'utf8')) as { pid?: number }).pid;
+            if (pid) killTree(pid);
+          }
+        }
+      } catch {
+        // no runs
+      }
+    }
+    await removeDirPatiently(d);
+  }
+  runIds.length = 0;
+});
+
+const fixture = (name: string): string => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
+const registry = createTestRegistry({ plugins: [{ id: 'ssh', package: '@kimbiseo/link-ssh' }] });
+
+/** The options of a link whose "target" is a fresh local folder (its home). */
+function options(home: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    host: 'fake-target',
+    shell: 'sh',
+    workRoot: '.kimbiseo-runs',
+    sshPath: process.execPath,
+    scpPath: process.execPath,
+    sshPrefixArgs: [fixture('fake-ssh.mjs'), '--home', home],
+    scpPrefixArgs: [fixture('fake-scp.mjs'), '--home', home],
+    connectTimeoutSec: 5,
+    ...extra,
+  };
+}
+
+function newHome(): string {
+  const d = mkdtempSync(join(tmpdir(), 'kb-link-ssh-'));
+  dirs.push(d);
+  return d;
+}
+
+async function open(extra: Record<string, unknown> = {}): Promise<{ link: MachineLink; home: string }> {
+  const home = newHome();
+  const link = await (await registry).links.open('ssh', options(home, extra));
+  if (!link) throw new Error('link-ssh did not load');
+  return { link, home };
+}
+
+const control = (home: string, body: Record<string, unknown>): void => writeFileSync(join(home, '.fake-ssh.json'), JSON.stringify(body));
+
+describe('link-ssh conformance (machine-transport.md, section 1)', () => {
+  it('passes the machine-link suite against the fake ssh and scp pair', async () => {
+    const r = await registry;
+    expect(r.failures).toEqual([]);
+    const results = await runConformance(r, 'ssh', {
+      linkOptions: () => {
+        const home = newHome();
+        return options(home);
+      },
+    });
+    expect(results.length).toBeGreaterThanOrEqual(14);
+    expect(results.filter((x) => x.status !== 'pass')).toEqual([]);
+  });
+});
+
+describe('link-ssh options', () => {
+  const bad = async (extra: Record<string, unknown>): Promise<unknown> => {
+    const home = newHome();
+    return (await registry).links.open('ssh', options(home, extra));
+  };
+  it('refuses a host that could be read as an option, a work folder that is not plain, and programs that are not full paths', async () => {
+    await expect(bad({ host: '-oProxyCommand=x' })).rejects.toThrow(/host/);
+    await expect(bad({ host: 'a b' })).rejects.toThrow(/host/);
+    await expect(bad({ workRoot: '../x' })).rejects.toThrow(/workRoot/);
+    await expect(bad({ workRoot: '/abs' })).rejects.toThrow(/workRoot/);
+    await expect(bad({ shell: 'fish' })).rejects.toThrow(/shell/);
+    await expect(bad({ sshPath: 'ssh' })).rejects.toThrow(/sshPath/);
+    await expect(bad({ scpPath: 'scp' })).rejects.toThrow(/scpPath/);
+    await expect(bad({ nodePath: 'node; rm x' })).rejects.toThrow(/nodePath/);
+  });
+});
+
+describe('link-ssh operations', () => {
+  it('copies the ops script once under ops by the hash of its text, and the values file is gone after each call', async () => {
+    const { link, home } = await open();
+    await link.exec('echo', { a: 1 }, { timeoutSec: 10 });
+    await link.exec('echo', { a: 2 }, { timeoutSec: 10 });
+    const ops = readdirSync(join(home, '.kimbiseo-runs', 'ops'));
+    expect(ops.filter((n) => n.endsWith('.cjs'))).toHaveLength(1);
+    expect(ops.filter((n) => n.startsWith('v-'))).toEqual([]);
+  });
+
+  it('puts the ops script again when it went missing from the target, and repeats the call once', async () => {
+    const { link, home } = await open();
+    await link.exec('echo', {}, { timeoutSec: 10 });
+    const ops = join(home, '.kimbiseo-runs', 'ops');
+    const script = readdirSync(ops).find((n) => n.endsWith('.cjs')) as string;
+    await removeDirPatiently(ops);
+    mkdirSync(ops, { recursive: true });
+    const r = await link.exec('echo', { b: 2 }, { timeoutSec: 10 });
+    expect(r.result).toEqual({ b: 2 });
+    expect(existsSync(join(ops, script))).toBe(true);
+  });
+
+  it('an unreachable machine is the error kind unreachable, and probe never throws', async () => {
+    const { link, home } = await open();
+    control(home, { unreachable: true });
+    await expect(link.exec('echo', {}, { timeoutSec: 10 })).rejects.toMatchObject({ kind: 'unreachable' });
+    const p = await link.probe();
+    expect(p.reachable).toBe(false);
+    expect(p.limits.length).toBeGreaterThan(0);
+    control(home, {});
+    expect((await link.probe()).reachable).toBe(true);
+  });
+
+  it('runs a plugin script on the target with the work folder as its working folder', async () => {
+    const { link, home } = await open();
+    const script = { name: 't', node: `const fs=require('fs');const v=JSON.parse(fs.readFileSync(process.argv[2],'utf8'));process.stdout.write('\\n@@KB-RESULT-BEGIN@@\\n'+JSON.stringify({ok:true,cwd:process.cwd(),v})+'\\n@@KB-RESULT-END@@\\n');` };
+    const r = await link.exec('t.op', { x: 'y' }, { timeoutSec: 20, script });
+    expect(r.exitCode).toBe(0);
+    const res = r.result as { cwd: string; v: { x: string } };
+    expect(res.v).toEqual({ x: 'y' });
+    expect(res.cwd.replace(/\\/g, '/').toLowerCase().endsWith('/.kimbiseo-runs')).toBe(true);
+    expect(home.length).toBeGreaterThan(0);
+  });
+
+  it('a launch whose answer is dropped after the process was created is repeated safely: the earlier launch is returned and no second process starts', async () => {
+    const { link, home } = await open();
+    const runId = newId();
+    const stageDir = mkdtempSync(join(tmpdir(), 'kb-link-ssh-stage-'));
+    dirs.push(stageDir);
+    writeFileSync(join(stageDir, 'spec.json'), JSON.stringify({ formatVersion: 1, timeoutSec: 600 }));
+    await link.put([join(stageDir, 'spec.json')], link.runRel(runId));
+    control(home, { dropAfterOp: { op: 'spawn', times: 1 } });
+    const input = { runId, file: process.execPath, args: ['-e', 'setInterval(function(){},1000)'] };
+    await expect(link.spawnDetached(input)).rejects.toMatchObject({ kind: 'unreachable' });
+    // The process exists on the target although the answer was lost.
+    const s = (await link.status([{ runId }]))[0]!;
+    expect(s.launch?.state).toBe('created');
+    expect(s.wrapper).toBe('alive');
+    const again = await link.spawnDetached(input);
+    expect(again.state).toBe('created');
+    if (again.state === 'created') {
+      expect(again.existing).toBe(true);
+      expect(again.pid).toBe(s.launch?.pid);
+    }
+    expect((await link.stop(runId)).stopped).toBe(true);
+  });
+
+  it('refuses an environment for a launch, and takes a run id for removeRun only', async () => {
+    const { link } = await open();
+    await expect(link.spawnDetached({ runId: newId(), file: 'node', args: [], env: { A: 'b' } })).rejects.toBeInstanceOf(LinkError);
+    await expect(link.removeRun('../x')).rejects.toBeInstanceOf(LinkError);
+  });
+
+  it('puts the layout of a remote machine: the run folder is runs/<id> under the work folder in the home of the user', async () => {
+    const { link, home } = await open();
+    const runId = newId();
+    const stageDir = mkdtempSync(join(tmpdir(), 'kb-link-ssh-stage-'));
+    dirs.push(stageDir);
+    writeFileSync(join(stageDir, 'a.txt'), 'hello');
+    await link.put([join(stageDir, 'a.txt')], link.runRel(runId));
+    expect(readFileSync(join(home, '.kimbiseo-runs', 'runs', runId, 'a.txt'), 'utf8')).toBe('hello');
+    const back = mkdtempSync(join(tmpdir(), 'kb-link-ssh-back-'));
+    dirs.push(back);
+    await link.get(link.runRel(runId), back, ['a.txt']);
+    expect(readFileSync(join(back, 'a.txt'), 'utf8')).toBe('hello');
+  });
+});

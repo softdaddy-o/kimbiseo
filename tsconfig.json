@@ -50,6 +50,9 @@
       "path": "./packages/plugins/machine-link/fake"
     },
     {
+      "path": "./packages/plugins/machine-link/ssh"
+    },
+    {
       "path": "./packages/plugins/workspace/none"
     },
     {

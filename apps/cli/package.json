@@ -22,6 +22,7 @@
     "@kimbiseo/contracts": "*",
     "@kimbiseo/host": "*",
     "@kimbiseo/link-local": "*",
+    "@kimbiseo/link-ssh": "*",
     "@kimbiseo/packs": "*",
     "@kimbiseo/provider-claude": "*",
     "@kimbiseo/provider-codex": "*",

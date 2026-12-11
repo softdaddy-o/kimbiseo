@@ -9,6 +9,7 @@
     { "id": "codex", "package": "@kimbiseo/provider-codex" },
     { "id": "gemini", "package": "@kimbiseo/provider-gemini" },
     { "id": "link-local", "package": "@kimbiseo/link-local" },
+    { "id": "link-ssh", "package": "@kimbiseo/link-ssh" },
     { "id": "workspace-none", "package": "@kimbiseo/workspace-none" },
     { "id": "workspace-git-worktree", "package": "@kimbiseo/workspace-git-worktree" },
     { "id": "workspace-git-clone", "package": "@kimbiseo/workspace-git-clone" },
