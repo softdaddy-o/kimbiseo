@@ -20,6 +20,7 @@
     "@kimbiseo/contracts": "*",
     "@kimbiseo/dispatcher": "*",
     "@kimbiseo/ledger": "*",
+    "@kimbiseo/notify": "*",
     "@kimbiseo/packs": "*",
     "@kimbiseo/registry": "*",
     "@kimbiseo/resources": "*",

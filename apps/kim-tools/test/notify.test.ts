@@ -1,0 +1,168 @@
+import { describe, expect, it } from 'vitest';
+import type { ChannelFile, ChannelInbound, ChannelMessage } from '@kimbiseo/contracts';
+import { ChannelFileSchema, ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { createLedger } from '@kimbiseo/ledger';
+import { createNotifier, kindOf, messageText } from '@kimbiseo/notify';
+import type { OpenChannel } from '@kimbiseo/notify';
+import { client, createInprocTransport, createTestRegistry, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
+
+// The notify module (M6 6.3) against a real ledger and the scripted channel plugin: which events are told, once per channel, retries, inbound entries.
+
+/** The options object of `@kimbiseo/channel-fake` (loaded through the registry, so the test does not import the plugin). */
+interface FakeChannelScript {
+  sent: ChannelMessage[];
+  fail: Array<{ retryable: boolean }>;
+  deliver?: (m: ChannelInbound) => Promise<void>;
+}
+
+async function fakeChannel(o: { fail?: Array<{ retryable: boolean }> } = {}) {
+  const script: FakeChannelScript = { sent: [], fail: [...(o.fail ?? [])] };
+  const reg = await createTestRegistry({ plugins: [{ id: 'fake', package: '@kimbiseo/channel-fake' }] });
+  const channel = await reg.channels.get('fake')!.open({ id: 'fake', options: { script }, secrets: reg.secrets });
+  return { channel, sent: script.sent, deliver: (m: ChannelInbound) => script.deliver?.(m) };
+}
+
+const file = (o: Partial<ChannelFile> = {}): ChannelFile => ChannelFileSchema.parse({ plugin: 'fake', ...o });
+
+async function world(chans: OpenChannel[]) {
+  const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+  const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
+  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id'), exhaustion: 'judgment', retry: { maxAttempts: 1 } });
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(ledgerContract, ledger.handlers);
+  const c = client(ledgerContract, t);
+  const warnings: Array<Record<string, unknown>> = [];
+  const make = () => createNotifier({ ledger: c, storage: storage.namespace('notify'), clock, logger: { info() {}, warn: (_m: string, d?: Record<string, unknown>) => void warnings.push(d ?? {}) }, channels: () => chans, backoffSec: 60 });
+  const n = await make();
+  let k = 0;
+  const cid = () => `c${++k}`;
+  async function mk(title = 'job') {
+    const r = await c.create({ commandId: cid(), title, lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' });
+    if (!r.ok) throw new Error(r.reason);
+    return r.id;
+  }
+  const rev = async (id: string) => (await c.get({ id }))!.rev;
+  async function run(id: string) {
+    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-start', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}` } });
+    if (!r.ok) throw new Error(r.reason);
+  }
+  async function finish(id: string) {
+    await run(id);
+    const a = await c.registerArtifact({ commandId: cid(), taskId: id, runId: `r-${id}`, kind: 'result', path: 'out.md' });
+    if (!a.ok) throw new Error(a.reason);
+    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:result', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, artifactId: a.id, summary: 's' } });
+    if (!r.ok) throw new Error(r.reason);
+  }
+  async function ask(id: string) {
+    await run(id);
+    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:ask', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, ask: { kind: 'direction', subject: 'way', question: 'Which way?', options: ['left', 'right'] } } });
+    if (!r.ok) throw new Error(r.reason);
+    return (r as unknown as { askId: string }).askId;
+  }
+  async function fail(id: string) {
+    await run(id);
+    const r = await c.transition({ commandId: cid(), taskId: id, event: 'run-end:fail', rev: await rev(id), actor: 'dispatcher', evidence: { runId: `r-${id}`, attempt: 1, retryable: false, reason: 'boom' } });
+    if (!r.ok) throw new Error(r.reason);
+  }
+  return { c, n, make, clock, mk, finish, ask, fail, warnings };
+}
+
+describe('notify: which events are told', () => {
+  it('maps transitions to kinds; the user\'s own transitions are never told', () => {
+    const e = (rule: string, to: string, actor = 'dispatcher') => ({ type: 'task.transitioned', actor, payload: { rule, to } });
+    expect(kindOf(e('V6', 'done'))).toBe('done');
+    expect(kindOf(e('V5', 'running'))).toBe('result');
+    expect(kindOf(e('V9', 'running'))).toBe('question');
+    expect(kindOf(e('V13e', 'running'))).toBe('question');
+    expect(kindOf(e('V11', 'waiting'))).toBe('failed');
+    expect(kindOf(e('V15', 'held'))).toBe('failed');
+    expect(kindOf(e('V15', 'held', 'user'))).toBeNull();
+    expect(kindOf(e('V14', 'done', 'user'))).toBeNull();
+    expect(kindOf(e('V4', 'running'))).toBeNull();
+    expect(kindOf({ type: 'inbox.routed', actor: 'judgment', payload: {} })).toBeNull();
+  });
+
+  it('the first start tells nothing old; then done, question and failure are each sent once to the channels that ask for them', async () => {
+    const all = await fakeChannel();
+    const quiet = await fakeChannel();
+    const w = await world([{ id: 'all', file: file({ events: ['done', 'question', 'failed'] }), channel: all.channel }, { id: 'quiet', file: file(), channel: quiet.channel }]);
+    const old = await w.mk('old');
+    await w.finish(old);
+    // A fresh notifier starts at the end of the log.
+    const n = await w.make();
+    expect(await n.tick()).toBe(0);
+    const a = await w.mk('a');
+    await w.finish(a);
+    const b = await w.mk('b');
+    await w.ask(b);
+    const d = await w.mk('d');
+    await w.fail(d);
+    expect(await n.tick()).toBe(3);
+    expect(all.sent.map((m) => m.text.split('\n')[0])).toEqual([`Done: a (${a})`, `A question on b (${b})`, `The runs failed and the task waits for a decision: d (${d})`]);
+    expect(all.sent[1]).toMatchObject({ options: ['left', 'right'], taskId: b });
+    expect(quiet.sent).toHaveLength(0);
+    expect(await n.tick()).toBe(0);
+  });
+
+  it('a task\'s own channel (--notify) gets its notifications even without events; an unknown channel is refused', async () => {
+    const mine = await fakeChannel();
+    const w = await world([{ id: 'mine', file: file(), channel: mine.channel }]);
+    await w.n.tick();
+    const a = await w.mk();
+    expect(await w.n.setTaskChannel(a, 'nope')).toMatchObject({ ok: false, reason: 'unknown-channel' });
+    expect(await w.n.setTaskChannel(a, 'mine')).toEqual({ ok: true });
+    const b = await w.mk();
+    await w.finish(a);
+    await w.finish(b);
+    await w.n.tick();
+    expect(mine.sent.map((m) => m.taskId)).toEqual([a]);
+  });
+});
+
+describe('notify: retries', () => {
+  it('a retryable failure is tried again after the backoff; the last attempt or a final failure marks it failed with one warning', async () => {
+    const flaky = await fakeChannel({ fail: [{ retryable: true }] });
+    const broken = await fakeChannel({ fail: [{ retryable: false }] });
+    const w = await world([{ id: 'flaky', file: file({ events: ['done'] }), channel: flaky.channel }, { id: 'broken', file: file({ events: ['done'] }), channel: broken.channel }]);
+    await w.n.tick();
+    await w.finish(await w.mk());
+    expect(await w.n.tick()).toBe(0);
+    expect(await w.n.tick()).toBe(0);
+    w.clock.advance(60_000);
+    expect(await w.n.tick()).toBe(1);
+    expect(flaky.sent).toHaveLength(1);
+    expect(broken.sent).toHaveLength(0);
+    expect(w.warnings.filter((x) => x.event === 'notify.delivery.failed')).toHaveLength(1);
+  });
+});
+
+describe('notify: inbound entries from a conversation channel', () => {
+  it('a disallowed sender is discarded; a new entry goes to the inbox; a reply goes to the task thread; a pressed option answers the question', async () => {
+    const chat = await fakeChannel();
+    const w = await world([{ id: 'chat', file: file({ events: ['question', 'done'], allowFrom: ['42'] }), channel: chat.channel }]);
+    await w.n.tick();
+    expect(await w.n.inbound('chat', { from: '99', text: 'hi', at: '2030-01-01T00:00:00.000Z' })).toMatchObject({ outcome: 'dropped', reason: 'sender-not-allowed' });
+    expect(await w.c.inbox({ status: 'new' })).toHaveLength(0);
+
+    expect(await w.n.inbound('chat', { from: '42', text: 'do X', at: '2030-01-01T00:00:01.000Z', externalId: 'm1' })).toEqual({ outcome: 'inbox' });
+    expect((await w.c.inbox({ status: 'new' }))[0]).toMatchObject({ text: 'do X', channel: 'chat', by: 'user' });
+
+    const t = await w.mk('t');
+    const askId = await w.ask(t);
+    await w.n.tick();
+    const told = chat.sent.at(-1)!;
+    expect(told.askId).toBe(askId);
+    expect(await w.n.inbound('chat', { from: '42', text: 'more detail', replyTo: `fake-${chat.sent.length}`, at: '2030-01-01T00:00:02.000Z', externalId: 'm2' })).toEqual({ outcome: 'thread' });
+    expect((await w.c.thread({ taskId: t })).some((e) => e.by === 'user' && e.text === 'more detail')).toBe(true);
+    expect(await w.n.inbound('chat', { from: '42', text: '', option: 'left', replyTo: `fake-${chat.sent.length}`, at: '2030-01-01T00:00:03.000Z', externalId: 'm3' })).toEqual({ outcome: 'answer' });
+    const a = (await w.c.asks({ taskId: t })).find((x) => x.id === askId)!;
+    expect(a).toMatchObject({ status: 'answered', answer: { choice: 'left' } });
+  });
+});
+
+describe('messageText', () => {
+  it('uses a translation map when one is given', () => {
+    const t = (en: string, v?: Record<string, string | number>) => (en.startsWith('Done') ? `DONE ${v?.title}` : en);
+    expect(messageText('done', { id: 'i', title: 'x' }, null, t, 'http://host/t/i')).toBe('DONE x\nhttp://host/t/i');
+  });
+});

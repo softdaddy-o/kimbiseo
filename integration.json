@@ -25,6 +25,7 @@
     "apps/kim-tools/test/tracker-db.test.ts",
     "apps/runner/test/runner.test.ts",
     "apps/server/test/backup.test.ts",
+    "apps/server/test/channels.test.ts",
     "apps/server/test/events.test.ts",
     "apps/server/test/health.test.ts",
     "apps/server/test/http.test.ts",

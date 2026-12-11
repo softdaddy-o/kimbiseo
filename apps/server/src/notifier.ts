@@ -1,5 +1,17 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import type { Channel, ChannelMessage, ContractClient, Logger, ledgerContract } from '@kimbiseo/contracts';
+import type { ContractClient, Logger, ledgerContract } from '@kimbiseo/contracts';
+
+/** The stop-gap's own send-only channel shape (the `channel` slot of 6.3 replaces it; see docs/architecture/notify-migration.md). */
+export interface ChannelMessage {
+  title: string;
+  body: string;
+  level: 'info' | 'warn' | 'error';
+  dedupeKey?: string;
+}
+export interface Channel {
+  id: string;
+  send(message: ChannelMessage): Promise<{ delivered: boolean; ref?: string }>;
+}
 
 // M18: tell the user when something needs them or something finished, through one Channel (send-only). It reads the ledger only (open questions and the
 // ledger events), keeps a cursor and the questions it already told about in one small file, and never sends twice for the same thing. Nothing here is

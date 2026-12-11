@@ -34,6 +34,12 @@ import type {
   JudgmentLookup,
   JudgmentPlugin,
   JudgmentEngine,
+  ChannelKit,
+  ChannelLookup,
+  ChannelCapabilities,
+  ChannelPlugin,
+  SecretResolver,
+  SecretsPlugin,
   UsagePlugin,
   UsageReader,
 } from '@kimbiseo/contracts';
@@ -143,6 +149,10 @@ export interface Registry {
   usage: UsageLookup;
   /** Loaded judgment engines (core-extensions 4.17.3). */
   judgment: JudgmentLookup;
+  /** Loaded channel plugins (core-extensions 4.15.7); each opens one channel per `channels/<id>.json`. */
+  channels: ChannelLookup;
+  /** The secret resolver (4.15.14): the loaded `secrets` plugins, asked in load order; the first value found wins. With none loaded, no secret resolves. */
+  secrets: SecretResolver;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
   openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
   /** The transport kit of the plugin with this id. */
@@ -286,6 +296,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const providers = new Map<string, Provider>();
   const usageReaders = new Map<string, UsageReader>();
   const judgmentEngines = new Map<string, JudgmentEngine>();
+  const channelKits = new Map<string, { kit: ChannelKit; capabilities: ChannelCapabilities }>();
+  const secretResolvers: SecretResolver[] = [];
   const usageCatalog = new Map<string, { providers: string[]; windows: string[] }>();
   const storagePlugins = new Map<string, { plugin: StoragePlugin; options: Record<string, unknown> }>();
   const transportKits = new Map<string, TransportKit>();
@@ -450,6 +462,14 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         if (typeof engine.prepare !== 'function') throw new Error('judgment plugin does not implement prepare');
         if (Boolean(engine.capabilities?.llm) !== manifest.capabilities.llm) throw new Error('judgment capability "llm" differs from its manifest');
         judgmentEngines.set(id, engine);
+      } else if (manifest.slot === 'channel') {
+        const kit = await ({ manifest, create: mod.create } as unknown as ChannelPlugin).create(ctx);
+        if (typeof kit.open !== 'function') throw new Error('channel plugin does not implement open');
+        channelKits.set(id, { kit, capabilities: manifest.capabilities });
+      } else if (manifest.slot === 'secrets') {
+        const resolver = await ({ manifest, create: mod.create } as unknown as SecretsPlugin).create(ctx);
+        if (typeof resolver.resolve !== 'function') throw new Error('secrets plugin does not implement resolve');
+        secretResolvers.push(resolver);
       } else if (manifest.slot === 'storage') {
         storagePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as StoragePlugin, options });
       } else if (manifest.slot === 'tracker') {
@@ -527,6 +547,19 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
     judgment: {
       get: (id) => judgmentEngines.get(id),
       list: () => [...judgmentEngines.entries()].map(([id, e]) => ({ id, llm: e.capabilities.llm })),
+    },
+    channels: {
+      get: (id) => channelKits.get(id)?.kit,
+      list: () => [...channelKits.entries()].map(([id, c]) => ({ id, capabilities: { ...c.capabilities } })),
+    },
+    secrets: {
+      async resolve(name) {
+        for (const r of secretResolvers) {
+          const v = await r.resolve(name);
+          if (v !== undefined) return v;
+        }
+        return undefined;
+      },
     },
     async openStorage(id, extraOptions) {
       const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.entries()][0]?.[1] : undefined;

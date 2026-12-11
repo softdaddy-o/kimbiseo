@@ -10,7 +10,7 @@ import type { UsagePlugin } from './usage.js';
 import type { JudgmentPlugin } from './judgment.js';
 
 /** The slots the registry can load today. Slot names belong to core features; kinds inside a slot are open. */
-export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace', 'resource', 'usage', 'judgment']);
+export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace', 'resource', 'usage', 'judgment', 'channel', 'secrets']);
 export type PluginSlot = z.infer<typeof PluginSlot>;
 
 /** The `kimbiseo` field every plugin folder's package.json carries; read before the plugin is loaded. */

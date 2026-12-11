@@ -14,6 +14,7 @@ export * from './policy.js';
 export * from './resource.js';
 export * from './usage.js';
 export * from './judgment.js';
+export * from './channel.js';
 export * from './models.js';
 export * from './accounts.js';
 export * from './config.js';

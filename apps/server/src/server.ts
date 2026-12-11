@@ -448,7 +448,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // M18: push a message to the user when a question opens or a task finishes. Off unless notify.json enables it and the channel secrets are in the environment.
   let notifyTimer: NodeJS.Timeout | undefined;
   let notifyRun: Promise<unknown> = Promise.resolve();
-  const notifySettings = loadNotifySettings(join(host.configDir, 'notify.json'));
+  // The M18 stop-gap and the 6.3 notify module never run at once (docs/architecture/notify-migration.md step 1): a channel with events wins.
+  const moduleTells = host.notify.channels().some((c) => c.file.events.length > 0);
+  const notifySettings = moduleTells ? undefined : loadNotifySettings(join(host.configDir, 'notify.json'));
+  if (moduleTells && existsSync(join(host.configDir, 'notify.json'))) host.logger.warn('notify.json is ignored: a channel in channels/ sends the notifications', { event: 'server.notify.stopgap_off' });
   if (notifySettings) {
     const token = process.env[notifySettings.channel.tokenEnv];
     const chatId = process.env[notifySettings.channel.chatIdEnv];

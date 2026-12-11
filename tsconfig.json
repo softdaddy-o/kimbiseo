@@ -71,6 +71,18 @@
       "path": "./packages/plugins/judgment/llm"
     },
     {
+      "path": "./packages/plugins/secrets/env"
+    },
+    {
+      "path": "./packages/plugins/channel/webhook"
+    },
+    {
+      "path": "./packages/plugins/channel/fake"
+    },
+    {
+      "path": "./packages/core/notify"
+    },
+    {
       "path": "./packages/core/ledger"
     },
     {

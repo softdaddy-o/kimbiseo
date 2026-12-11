@@ -14,6 +14,7 @@ import { probeDef, resourceCases } from './resource.js';
 import type { ResourceDef } from '@kimbiseo/contracts';
 import { usageCases } from './usage.js';
 import { judgmentCases } from './judgment.js';
+import { channelCases, secretsCases } from './channel.js';
 import type { ConformanceResult } from './types.js';
 import { runCases } from './types.js';
 
@@ -87,6 +88,12 @@ export async function runConformance(registry: Registry, id: string, extra: { re
     if (!engine) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded judgment engine with id ${id}` }];
     return runCases('judgment', judgmentCases, { engine, llm: manifest.capabilities.llm });
   }
+  if (manifest.slot === 'channel') {
+    const kit = registry.channels.get(id);
+    if (!kit) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded channel plugin with id ${id}` }];
+    return runCases('channel', channelCases, { kit, capabilities: manifest.capabilities });
+  }
+  if (manifest.slot === 'secrets') return runCases('secrets', secretsCases, registry.secrets);
   // The remaining slot is `workspace`. A plugin that needs git gets a throwaway repository and worktree folder.
   const caps = manifest.capabilities;
   let options: Record<string, unknown> = { dir: mkdtempSync(join(tmpdir(), 'kb-conf-ws-')) };

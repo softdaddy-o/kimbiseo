@@ -18,6 +18,8 @@ import {
 import { everyMs } from '@kimbiseo/packs';
 import type { PackLayer } from '@kimbiseo/packs';
 import { loadRegistry } from '@kimbiseo/registry';
+import { createNotifier } from '@kimbiseo/notify';
+import type { Notifier, OpenChannel } from '@kimbiseo/notify';
 import { backupFromStorage, resolveStorage } from './backup.js';
 import type { BackupOptions, BackupResult } from './backup.js';
 import { loadConfig } from './config.js';
@@ -107,6 +109,8 @@ export interface Host {
   flushRounds(): Promise<void>;
   /** Writes an event of the `server` component (it reaches the trace log at the next pull). Never throws. */
   recordServerEvent(event: Pick<TraceInput, 'kind' | 'name' | 'reason' | 'inputs' | 'outcome' | 'durationMs'>): Promise<void>;
+  /** The notifier (roadmap M6 6.3): the channels of `channels/*.json` that opened, and the per-task channel choice. */
+  notify: { channels: () => OpenChannel[]; setTaskChannel: Notifier['setTaskChannel'] };
   /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
   backup(opts?: BackupOptions): Promise<BackupResult>;
   close(): Promise<void>;
@@ -154,7 +158,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     dropInDir: join(home, 'plugins'),
     clock,
     logger,
-    optionDefaults: { [storageId]: { dataDir, strictIndexes: config.strictIndexes }, 'workspace-none': { dir: workDir } },
+    optionDefaults: { [storageId]: { dataDir, strictIndexes: config.strictIndexes }, 'workspace-none': { dir: workDir }, 'secrets-env': { env } },
     resolveFrom: dirname(fileURLToPath(import.meta.url)),
   });
   const { storage } = await registry.openStorage(storageId);
@@ -204,6 +208,28 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     const sessionsC = client(sessionsContract, transport);
 
     const holder: { pull: () => Promise<number> } = { pull: async () => 0 };
+    // Channels (core-extensions 4.15.7): one per `channels/<id>.json`, opened by its plugin with the secret resolver. A channel that cannot
+    // open is left out with a warning; the server still starts (fail-open: notification is not on the work path).
+    const openChannels: OpenChannel[] = [];
+    if (!opts.readOnly) {
+      for (const c of loaded.channels) {
+        if (!c.doc.enabled) continue;
+        const kit = registry.channels.get(c.doc.plugin);
+        if (!kit) {
+          logger.warn('a channel names a plugin that is not loaded', { event: 'server.config.invalid', channel: c.id, plugin: c.doc.plugin });
+          opts.onProgress?.(`warning: channel ${c.id}: plugin ${c.doc.plugin} is not loaded`);
+          continue;
+        }
+        try {
+          openChannels.push({ id: c.id, file: c.doc, channel: await kit.open({ id: c.id, options: c.doc.options, secrets: registry.secrets }) });
+        } catch (e) {
+          logger.warn('a channel could not open', { event: 'server.config.invalid', channel: c.id, reason: (e as Error).message });
+          opts.onProgress?.(`warning: channel ${c.id} could not open: ${(e as Error).message}`);
+        }
+      }
+    }
+    const notifier = await createNotifier({ ledger: ledgerC, storage: scoped('notify'), clock, logger, channels: () => openChannels });
+    for (const c of openChannels) c.channel.onInbound?.(async (m) => void (await notifier.inbound(c.id, m)));
     const dispatcher = await createDispatcher({
       storage: scoped('dispatcher'),
       ledger: ledgerC,
@@ -250,6 +276,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
           logger.warn('resources sweep failed', { error: (e as Error).message });
         }
         await holder.pull();
+        if (openChannels.length > 0) await notifier.tick();
       },
       ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
       ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
@@ -303,7 +330,11 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       },
       recordServerEvent: (e) => serverOutbox.recordAlone({ component: 'server', actor: 'server', ...e }),
       backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),
-      close: () => storage.close(),
+      notify: { channels: () => [...openChannels], setTaskChannel: (taskId, channelId) => notifier.setTaskChannel(taskId, channelId) },
+      close: async () => {
+        for (const c of openChannels) await c.channel.close?.().catch(() => {});
+        await storage.close();
+      },
     };
   } catch (e) {
     await storage.close();

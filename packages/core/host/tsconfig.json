@@ -22,6 +22,9 @@
       "path": "../ledger"
     },
     {
+      "path": "../notify"
+    },
+    {
       "path": "../trace"
     },
     {

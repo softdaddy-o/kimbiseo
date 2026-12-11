@@ -3,8 +3,8 @@ import { estimateTokens } from '@kimbiseo/dispatcher';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { AccountsFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
-import type { AccountConfig, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
+import { AccountsFileSchema, ChannelFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import type { AccountConfig, ChannelFile, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
 import { loadPackLayer } from '@kimbiseo/packs';
 import type { LayerRole, PackLayer } from '@kimbiseo/packs';
 import { loadPluginsFile } from '@kimbiseo/registry';
@@ -108,6 +108,8 @@ export interface LoadedConfig {
   plugins: PluginsFile;
   /** Accounts from `accounts/*.json` (core 4.15.16). */
   accounts: AccountConfig[];
+  /** Notification and chat channels from `channels/*.json` (core-extensions 4.15.7): the file name without `.json` is the channel id. */
+  channels: Array<{ id: string; file: string; doc: ChannelFile }>;
   /** Prices from `prices.json`, overlaid on the shipped table; absent when the file is. */
   prices: PriceTable | undefined;
   /** Path of the topology file when one exists (loaded by `loadTopologyFile`). */
@@ -290,6 +292,14 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     resources.push(r);
   }
 
+  const channels: LoadedConfig['channels'] = [];
+  for (const file of jsonFilesIn(join(configDir, 'channels'))) {
+    const doc = parseWith(file, readJson(file, problems), ChannelFileSchema, problems);
+    const id = basename(file, '.json');
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) problems.push({ file, field: 'id', reason: 'a channel file name uses lowercase letters, digits and dashes' });
+    else if (doc) channels.push({ id, file, doc });
+  }
+
   const warnings: ConfigProblem[] = [];
   for (const r of resources) {
     for (const g of r.gatedBy) {
@@ -364,7 +374,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   if (addTokens > 4_000) warnings.push({ file: personaFile, field: 'persona', reason: `the persona additions of packs and settings are about ${addTokens} tokens, over the 4K budget; judgment runs still start, but each one carries them` });
 
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, persona, shadowed };
+  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, channels, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, persona, shadowed };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

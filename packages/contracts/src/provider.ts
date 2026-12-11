@@ -8,6 +8,7 @@ import { WorkspaceManifestSchema } from './workspace.js';
 import type { ContextItem, Instructions, ProfileContext } from './profile.js';
 import { ResourceManifestSchema } from './resource.js';
 import { JudgmentManifestSchema } from './judgment.js';
+import { ChannelManifestSchema, SecretsManifestSchema } from './channel.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
 
@@ -152,7 +153,7 @@ export const UsageManifestSchema = z.object({
   }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema]);
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema, ChannelManifestSchema, SecretsManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {
