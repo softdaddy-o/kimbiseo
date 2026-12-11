@@ -154,7 +154,6 @@ export const CHAT_SCRIPT = `
 
   var KIND_LABEL = { result_review: '결과 확인', direction: '방향 결정', decision: '결정', user_action: '직접 할 일', spec_gap: '명세 보강' };
   var STATE_LABEL = { review: '결과 검토 대기', asked: '답변 대기', running: '진행 중', waiting: '대기', ready: '다음', backlog: '백로그', held: '보류', done: '완료' };
-  var COLLAPSED = { backlog: true, held: true, done: true };
   var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
   function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
 
@@ -241,7 +240,6 @@ export const CHAT_SCRIPT = `
     { key: 'done', label: '완료 (최근)', groups: ['done'], always: true }
   ];
   var activeCol = 'mine';
-  var lastState = null;
 
   function when(iso) {
     var t = Date.parse(iso);
@@ -293,8 +291,7 @@ export const CHAT_SCRIPT = `
     box.appendChild(el('p', 'meta', '상태: ' + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? ' · 프로젝트 ' + t.project : '') + ' · 갱신 ' + when(t.updatedAt) + ' · ' + t.id));
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
-    var head = el('h3', '', '최근 실행');
-    box.appendChild(head);
+    box.appendChild(el('h3', '', '최근 실행'));
     if (d.runs.length === 0) box.appendChild(el('p', 'meta', '아직 실행이 없습니다.'));
     d.runs.forEach(function (r) {
       var txt = r.failure ? '실패: ' + r.failure : r.summary ? r.summary : (r.outcome || r.status);
@@ -321,7 +318,7 @@ export const CHAT_SCRIPT = `
   function route() {
     var h = location.hash || '#/board';
     var m = /^#\\/item\\/(.+)$/.exec(h);
-    if (m) return { name: 'item', id: decodeURIComponent(m[1]) };
+    if (m) { try { return { name: 'item', id: decodeURIComponent(m[1]) }; } catch (e) { return { name: 'board' }; } }
     return { name: h === '#/chat' ? 'chat' : 'board' };
   }
 
@@ -336,15 +333,24 @@ export const CHAT_SCRIPT = `
     return !!(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && $(id) && $(id).contains(a));
   }
 
+  var seq = 0; // the newest refresh: an older answer that arrives late is dropped
+  var shownItem = null;
   function refresh() {
     if (!core) return Promise.resolve();
     var r = route();
+    var mine = ++seq;
     showView(r);
+    if (r.name === 'item' && shownItem !== r.id) {
+      shownItem = r.id;
+      $('item').textContent = '';
+      $('comment-text').value = '';
+      $('comment-note').textContent = '';
+    }
     var pending = core.load();
-    var itemP = r.name === 'item' ? core.detail(r.id).catch(function () { return { task: null }; }) : null;
+    var itemP = r.name === 'item' ? core.detail(r.id) : null;
     return Promise.all([pending, itemP]).then(function (res) {
+      if (mine !== seq) return;
       var state = res[0];
-      lastState = state;
       var mine = state.questions.length;
       $('nav-badge').textContent = mine > 0 ? String(mine) : '';
       $('nav-badge').hidden = mine === 0;
@@ -360,6 +366,7 @@ export const CHAT_SCRIPT = `
       $('status').textContent = '연결됨';
       $('status').className = 'ok';
     }, function (e) {
+      if (mine !== seq) return;
       $('status').textContent = e.message;
       $('status').className = 'bad';
       if (/Unauthorized|bearer token/.test(e.message)) signOut('토큰이 받아들여지지 않았습니다.');
@@ -369,14 +376,14 @@ export const CHAT_SCRIPT = `
   function loop() {
     clearTimeout(timer);
     if (!core) return;
-    timer = setTimeout(function () { (document.hidden ? Promise.resolve() : refresh()).then(loop); }, 3000);
+    timer = setTimeout(function () { (document.hidden ? Promise.resolve() : refresh()).then(loop, loop); }, 3000);
   }
 
   function signIn(token) {
     core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, now: Date.now, random: Math.random });
     $('login').hidden = true;
     $('app').hidden = false;
-    refresh().then(loop);
+    refresh().then(loop, loop);
   }
   function signOut(message) {
     core = null;

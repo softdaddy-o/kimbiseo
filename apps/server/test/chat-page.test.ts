@@ -122,4 +122,12 @@ describe('the chat page', () => {
     const state = await core.load();
     expect(state.questions[0].summary).toBeNull();
   });
+
+  it('every element the script looks up exists in the page, and no hash can stop the page', () => {
+    const body = html.slice(html.indexOf('<body>'), html.indexOf('<script'));
+    const made = new Set([...CHAT_SCRIPT.matchAll(/\.id = '([\w-]+)'/g)].map((m) => m[1]));
+    for (const m of CHAT_SCRIPT.matchAll(/\$\('([\w-]+)'\)/g)) expect(body.includes(`id="${m[1]}"`) || made.has(m[1]!), m[1]).toBe(true);
+    expect(CHAT_SCRIPT).toMatch(/try \{ return \{ name: 'item', id: decodeURIComponent/);
+    expect(CHAT_SCRIPT).toMatch(/\.then\(loop, loop\)/);
+  });
 });
