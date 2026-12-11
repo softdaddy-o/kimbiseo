@@ -50,7 +50,8 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
 | recurring task templates | `schedules/*.json` (`every` or a five-field `cron`, template, `missedPolicy`), task templates `templates/*.json`. A schedule creates a `normal` lane task (the `fast` lane belongs to the user) by actor `dispatcher`, origin `local`, with `body.schedule` set to `<packId>/<id>` | core 5.1 `schedules`, 5.6, 4.15.10 |
 | run profiles | `profiles/*.json` (model tier, context composition, instructions) | core 4.2 |
 | roles (additional personas) | `provides.roles` (role id, prompt, profile, wake trigger) | core 4.17.4 |
-| overriding judgment site prompts | `provides.judgmentPrompts.<site>` | core 4.17.3 layer 3 |
+| overriding judgment site prompts | `provides.judgmentPrompts.<site>` (one Markdown file per site: `inbox`, `thread`, `wait`) | core 4.17.3 layer 3 |
+| persona defaults | `provides.persona` (`name`, `tone`, `instructions`: Markdown files appended after the common rules) | core 4.17.3 layer 3 |
 | policies | a policy plugin + rule data | core 4.15.4 |
 | channel connections | a channel plugin + a `channels/*.json` skeleton | core 4.15.7 |
 | resource definition skeletons | `resources.d/*.json` skeletons | core 4.6 |

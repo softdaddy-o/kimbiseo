@@ -20,6 +20,15 @@ const ProvidesSchema = z
     instructions: z.array(z.string()).default([]),
     messages: z.array(z.string()).default([]),
     views: z.array(z.string()).default([]),
+    /** Layer 3 of the built-in persona (core-extensions 4.17.3): a site prompt file per site, replacing the built-in one (later pack wins). */
+    judgmentPrompts: z.partialRecord(z.enum(['inbox', 'thread', 'wait']), z.string().min(1)).default({}),
+    /** Layer 3 defaults: display name and tone (a user's `persona.json` wins), and instruction files appended after the common rules. */
+    persona: z
+      .object({ name: z.string().trim().min(1).max(60).optional(), tone: z.string().trim().min(1).max(300).optional(), instructions: z.array(z.string().min(1)).default([]) })
+      .strict()
+      .optional(),
+    /** Role files (`roles/*.json`, core-extensions 4.17.4): additional personas with a site, ops and a wake trigger. */
+    roles: z.array(z.string()).default([]),
   })
   // The keys of `provides` are an open list: unknown keys are warned about and ignored (the minor-version rule).
   .passthrough();
@@ -38,7 +47,7 @@ export const PackManifestSchema = z
     id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'a pack id uses lowercase letters, digits and dashes'),
     apiVersion: z.string().regex(/^\d+(\.\d+)?$/),
     requires: PackRequiresSchema.default({ slots: [], packs: {} }),
-    provides: ProvidesSchema.default({ plugins: [], schedules: [], templates: [], profiles: [], policies: [], channels: [], instructions: [], messages: [], views: [] }),
+    provides: ProvidesSchema.default({ plugins: [], schedules: [], templates: [], profiles: [], policies: [], channels: [], instructions: [], messages: [], views: [], judgmentPrompts: {}, roles: [] }),
     configSchema: z.string().optional(),
     permissions: z
       .object({ exec: z.array(z.string()).default([]), network: z.array(z.string()).default([]), files: z.array(z.string()).default([]) })

@@ -22,7 +22,8 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M5C HTTP API provider | done (C1, C2) |
 | M5R Report storage interface | planned, after cutover |
 | M5X Import and export plugins | planned, after cutover |
-| M6 to M10 | planned; the part of M7 that RG1a to RG1e deliver is on the path before cutover, the rest after |
+| M6 Wait engine, judgment, notification and chat | 6.1 done; 6.2 to 6.5 planned |
+| M7 to M10 | planned; the part of M7 that RG1a to RG1e deliver is on the path before cutover, the rest after |
 
 ## Overview
 
@@ -1032,6 +1033,8 @@ Units CH1a to CH3 of the migration path already deliver the minimum of 6.1 (the 
 | 6.3 Channels and notification | the `Channel` interface, `notify`, the `channel` slot, `channel-webhook`, `channel-telegram`, the per-task `--notify` choice, the `secrets` slot with `secrets-env`, the adapter secret resolver | notification scenarios; disallowed senders discarded |
 | 6.4 Chat entrance and follow-ups (the rest) | channel entries as events, `onDone` / `onResult`, binding a role to a channel, the supervisor judgment run (`kim chat`, the V14 answers on the page and `ledger.inbox_age` are owned by CH2a, CH2b-2 and CH3) | replies enter the task thread; one follow-up task per completion; human question and answer scenarios |
 | 6.5 Packs | the full `secretary`, `supervisor`, `reports`, `roadmap`, `instruction-care`, `knowledge-harvest`, `usage-collectors`, `secretary-kit` | empty settings folder + `kim pack add secretary-kit` + values file works |
+
+6.1 status: done. `persona.json` (name, tone, appended instruction files, `recentCount`) is layer 1; a pack's `provides.persona` (name, tone, instruction files), `provides.judgmentPrompts.<site>` and `provides.roles` are layer 3; the config loader resolves them (`resolvePersonaLayers`), lists every losing value as `server.config.shadowed` and every refused role as `server.config.invalid`, and the dispatcher builds each site's persona from the result. Proven: the name and tone and a pack site prompt reach the prompt while the rules and allowed actions stay the core's; later pack wins; the start context of an inbox run is within the 16K budget. Left to the units that use them: J3 (the `wait` site prompt) comes with 6.2, and pack roles are loaded and checked here but started by 6.4 (schedules, events, bound channels).
 
 After 6.5, and outside any unit's merge, the operation items are checked unchanged: 7 days of all work running to the end in KimBiseo, 7 days of zero double executions, zero cases of `tracker.sync_lag` red for more than an hour, the `escalateAfter` measurement and adjustment, ≥ 90% of non-`judgment` waits released by code, and assistant LLM turns ≤ 300 per day.
 

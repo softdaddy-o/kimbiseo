@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
-import type { ConfigProblem } from '@kimbiseo/contracts';
+import { PackRoleSchema, packRoleProblem, parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
+import type { ConfigProblem, PackRole } from '@kimbiseo/contracts';
 import { dropInDir, readPacksFile, readValuesFile } from './files.js';
 import type { PackEntry, PackPaths } from './files.js';
 import { readPackManifest } from './manifest.js';
@@ -64,8 +64,31 @@ export interface LayerProfile {
   file: string;
 }
 
+/** A pack's persona contribution (layer 3), texts already read. */
+export interface LayerPersona {
+  packId: string;
+  name?: string;
+  tone?: string;
+  /** Appended instruction texts, in the pack's order. */
+  instructions: string[];
+}
+
+/** A pack role that passed its checks, with its prompt text read. */
+export interface LayerRole extends PackRole {
+  packId: string;
+  promptText: string;
+}
+
 export interface PackLayer {
   schedules: LayerSchedule[];
+  /** Persona contributions in application order (a later pack wins for name and tone; instructions add up). */
+  persona: LayerPersona[];
+  /** Site prompt overrides in application order (a later pack wins). */
+  judgmentPrompts: Array<{ packId: string; site: 'inbox' | 'thread' | 'wait'; text: string; file: string }>;
+  /** Pack roles that loaded. A role with ops outside its site, or a duplicate id, is left out and listed in `invalid`. */
+  roles: LayerRole[];
+  /** Settings a pack provides that were refused (`server.config.invalid`); the rest of the pack still applies. */
+  invalid: Array<{ packId: string; what: string; reason: string }>;
   /** Raw profile documents; the host validates them with its profile schema. */
   profiles: LayerProfile[];
   templates: Array<{ name: string; packId: string; doc: unknown }>;
@@ -114,7 +137,7 @@ function order(loaded: Array<{ entry: PackEntry; pack: LoadedPack }>): Array<{ e
  */
 export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLayer {
   const hostId = opts.hostId ?? 'main';
-  const layer: PackLayer = { schedules: [], profiles: [], templates: [], messages: {}, pluginDirs: [], applied: [], failures: [], warnings: [] };
+  const layer: PackLayer = { schedules: [], persona: [], judgmentPrompts: [], roles: [], invalid: [], profiles: [], templates: [], messages: {}, pluginDirs: [], applied: [], failures: [], warnings: [] };
   const file = join(paths.configDir, 'packs.json');
   let entries: PackEntry[];
   try {
@@ -182,6 +205,41 @@ export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLa
       for (const p of pack.manifest.provides.messages) {
         for (const { doc } of read(p)) Object.assign(messages, z.record(z.string(), z.string()).parse(stripVersion(doc)));
       }
+      // Text files of the persona layer (Markdown): read as they are, from inside the pack only.
+      const text = (pattern: string): Array<{ file: string; text: string }> => expandGlob(pack.dir, pattern).map((f) => ({ file: f, text: readFileSync(f, 'utf8').trim() }));
+      const prompts: PackLayer['judgmentPrompts'] = [];
+      for (const [site, p] of Object.entries(pack.manifest.provides.judgmentPrompts) as Array<['inbox' | 'thread' | 'wait', string]>) {
+        const found = text(p);
+        if (found.length !== 1) throw new Error(`judgmentPrompts.${site}: "${p}" must name exactly one file in the pack`);
+        prompts.push({ packId: id, site, text: (found[0] as { text: string }).text, file: (found[0] as { file: string }).file });
+      }
+      const personaDecl = pack.manifest.provides.persona;
+      const personaPart: LayerPersona | null = personaDecl
+        ? { packId: id, ...(personaDecl.name ? { name: personaDecl.name } : {}), ...(personaDecl.tone ? { tone: personaDecl.tone } : {}), instructions: personaDecl.instructions.flatMap((p) => text(p).map((t) => t.text)) }
+        : null;
+      const roles: LayerRole[] = [];
+      const invalid: PackLayer['invalid'] = [];
+      for (const p of pack.manifest.provides.roles) {
+        for (const { file: f, doc } of read(p)) {
+          const parsed = PackRoleSchema.safeParse(stripVersion(doc));
+          if (!parsed.success) {
+            invalid.push({ packId: id, what: `role ${stem(f)}`, reason: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
+            continue;
+          }
+          const problem = packRoleProblem(parsed.data) ?? (layer.roles.some((r) => r.id === parsed.data.id) || roles.some((r) => r.id === parsed.data.id) ? `role id ${parsed.data.id} is already loaded` : null);
+          const promptFile = text(parsed.data.prompt);
+          const reason = problem ?? (promptFile.length !== 1 ? `prompt "${parsed.data.prompt}" must name exactly one file in the pack` : null);
+          if (reason) {
+            invalid.push({ packId: id, what: `role ${parsed.data.id}`, reason });
+            continue;
+          }
+          roles.push({ ...parsed.data, packId: id, promptText: (promptFile[0] as { text: string }).text });
+        }
+      }
+      layer.judgmentPrompts.push(...prompts);
+      if (personaPart) layer.persona.push(personaPart);
+      layer.roles.push(...roles);
+      layer.invalid.push(...invalid);
       layer.schedules.push(...mine);
       layer.profiles.push(...profiles);
       layer.templates.push(...templates);

@@ -84,6 +84,37 @@ describe('judgment-llm', () => {
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(prompt).toContain('fix the login page');
   });
+
+  it('persona layers reach the prompt: the name and tone from settings, and a pack site prompt in place of the built-in one', async () => {
+    const p = provider([{ summary: 's', actions: [] }]);
+    const persona = resolvePersona('inbox', { name: 'Jeeves', tone: 'formal and brief', sitePrompts: { inbox: 'PACK SITE PROMPT FOR THE INBOX' } });
+    await runJudgment(deps(await engine(), p), { ...inboxInput(), persona }, facts);
+    const prompt = p.specs[0]!.prompt;
+    expect(prompt).toContain('You are Jeeves');
+    expect(prompt).not.toContain('You are KimBiseo');
+    expect(prompt).toContain('formal and brief');
+    expect(prompt).toContain('PACK SITE PROMPT FOR THE INBOX');
+    expect(prompt).not.toContain('Site J1');
+    // The rules and the allowed actions stay the core's.
+    expect(prompt).toContain('Rules for every answer');
+    expect(prompt).toContain('Allowed actions at this site: create, route, drop, assign, clarify.');
+    // A thread prompt from a pack does not touch the inbox site.
+    expect(resolvePersona('thread', { sitePrompts: { inbox: 'x' } }).sitePrompt).not.toBe('x');
+  });
+
+  it('the start context of a judgment run with the built-in persona stays within the judgment start budget (16K, measured)', async () => {
+    for (const site of ['inbox', 'thread'] as const) {
+      const persona = resolvePersona(site);
+      const fixed = estimateTokens([persona.identity, persona.rules, persona.sitePrompt].join('\n'));
+      // core-extensions 4.17.3: identity and rules at most 2K, a site prompt at most 1K.
+      expect(estimateTokens(persona.identity + persona.rules), site).toBeLessThanOrEqual(2_000);
+      expect(estimateTokens(persona.sitePrompt), site).toBeLessThanOrEqual(1_000);
+      expect(fixed, site).toBeLessThan(16_000);
+    }
+    const p = provider([{ summary: 's', actions: [] }]);
+    await runJudgment(deps(await engine(), p), inboxInput(), facts);
+    expect(estimateTokens(p.specs[0]!.prompt)).toBeLessThanOrEqual(profile.startBudget as number);
+  });
 });
 
 describe('J1: the inbox site', () => {

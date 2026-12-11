@@ -138,6 +138,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
   }
   for (const w of loaded.packLayer.warnings) logger.warn(w);
   for (const sh of loaded.shadowed) logger.warn('a setting was overridden by a later layer', { event: 'server.config.shadowed', ...sh });
+  for (const bad of loaded.packLayer.invalid) {
+    logger.warn('a pack setting was refused', { event: 'server.config.invalid', pack: bad.packId, what: bad.what, reason: bad.reason });
+    opts.onProgress?.(`warning: pack ${bad.packId}: ${bad.what} was not loaded: ${bad.reason}`);
+  }
 
   const registry = await loadRegistry({
     explicit: pluginsFile.plugins,
@@ -219,7 +223,14 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         ...(config.judgment?.backoffBaseSec !== undefined ? { backoffBaseSec: config.judgment.backoffBaseSec } : {}),
         ...(config.judgment?.backoffMaxSec !== undefined ? { backoffMaxSec: config.judgment.backoffMaxSec } : {}),
         ...(config.judgment?.clarifyExpireHours !== undefined ? { clarifyExpireHours: config.judgment.clarifyExpireHours } : {}),
-        ...(config.judgment?.recentCount !== undefined ? { persona: { recentCount: config.judgment.recentCount } } : {}),
+        // Layers 1 (`persona.json`) and 3 (packs) of the built-in persona, resolved by the config loader.
+        persona: {
+          ...(loaded.persona.name ? { name: loaded.persona.name } : {}),
+          ...(loaded.persona.tone ? { tone: loaded.persona.tone } : {}),
+          appended: loaded.persona.appended,
+          sitePrompts: loaded.persona.sitePrompts,
+          ...((loaded.persona.recentCount ?? config.judgment?.recentCount) !== undefined ? { recentCount: (loaded.persona.recentCount ?? config.judgment?.recentCount) as number } : {}),
+        },
       },
       afterTick: async () => {
         // One round of lease cleanup (grants, expiry, reclaim). A failure here must not stop the dispatcher round.

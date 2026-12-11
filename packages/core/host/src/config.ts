@@ -2,10 +2,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { AccountsFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import { AccountsFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
 import type { AccountConfig, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
 import { loadPackLayer } from '@kimbiseo/packs';
-import type { PackLayer } from '@kimbiseo/packs';
+import type { LayerRole, PackLayer } from '@kimbiseo/packs';
 import { loadPluginsFile } from '@kimbiseo/registry';
 import type { PluginsFile } from '@kimbiseo/registry';
 import { PriceTableSchema } from '@kimbiseo/tokens';
@@ -111,9 +111,59 @@ export interface LoadedConfig {
   packLayer: PackLayer;
   /** Display wording: the packs' message lists, then the user's `messages/*.json` on top. */
   messages: Record<string, string>;
+  /** The built-in persona's layers 1 and 3 resolved (core-extensions 4.17.3), and the pack roles that loaded (4.17.4). */
+  persona: PersonaLayers;
   /** Pack settings that a user file of the same name hides (the user file wins). */
   /** Overlapping keys (core 4.7): `by` is the layer that won, `over` the layer that lost. */
-  shadowed: Array<{ kind: 'profile' | 'message'; name: string; by: 'user' | 'pack'; over: 'core' | 'pack'; pack: string }>;
+  shadowed: Array<{ kind: 'profile' | 'message' | 'persona' | 'judgmentPrompt'; name: string; by: 'user' | 'pack'; over: 'core' | 'pack'; pack: string }>;
+}
+
+/** The persona values after layers 1 (`persona.json`) and 3 (packs) are applied over the built-in persona. */
+export interface PersonaLayers {
+  /** Absent when no layer sets it: the built-in value applies. */
+  name?: string;
+  tone?: string;
+  /** Pack instructions in pack order, then the `persona.json` files. */
+  appended: string[];
+  /** Site prompts that replace the built-in ones (the last pack that sets a site wins). */
+  sitePrompts: Partial<Record<'inbox' | 'thread' | 'wait', string>>;
+  roles: LayerRole[];
+  /** From `persona.json` when it sets one. */
+  recentCount?: number;
+}
+
+/**
+ * Applies the persona layers (core-extensions 4.17.3, decided by code): name and tone built-in < packs (later wins) < `persona.json`;
+ * site prompts built-in < packs (later wins), never changed by settings; appended instructions packs first, then settings. Every
+ * value that loses is listed in `shadowed`.
+ */
+export function resolvePersonaLayers(layer: Pick<PackLayer, 'persona' | 'judgmentPrompts' | 'roles'>, file: { name?: string; tone?: string } | undefined, fileInstructions: string[], shadowed: LoadedConfig['shadowed']): PersonaLayers {
+  const out: PersonaLayers = { appended: [], sitePrompts: {}, roles: [...layer.roles] };
+  const owner: Record<string, string> = {};
+  for (const p of layer.persona) {
+    for (const key of ['name', 'tone'] as const) {
+      const v = p[key];
+      if (v === undefined) continue;
+      shadowed.push({ kind: 'persona', name: key, by: 'pack', over: owner[key] ? 'pack' : 'core', pack: owner[key] ?? p.packId });
+      out[key] = v;
+      owner[key] = p.packId;
+    }
+    out.appended.push(...p.instructions);
+  }
+  for (const key of ['name', 'tone'] as const) {
+    const v = file?.[key];
+    if (v === undefined) continue;
+    shadowed.push({ kind: 'persona', name: key, by: 'user', over: owner[key] ? 'pack' : 'core', pack: owner[key] ?? '' });
+    out[key] = v;
+  }
+  out.appended.push(...fileInstructions);
+  const siteOwner: Record<string, string> = {};
+  for (const jp of layer.judgmentPrompts) {
+    shadowed.push({ kind: 'judgmentPrompt', name: jp.site, by: 'pack', over: siteOwner[jp.site] ? 'pack' : 'core', pack: siteOwner[jp.site] ?? jp.packId });
+    out.sitePrompts[jp.site] = jp.text;
+    siteOwner[jp.site] = jp.packId;
+  }
+  return out;
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -286,8 +336,22 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     }
   }
 
+  const personaFile = join(configDir, 'persona.json');
+  const personaDoc = existsSync(personaFile) ? parseWith(personaFile, readJson(personaFile, problems), PersonaFileSchema, problems) : undefined;
+  const personaInstructions: string[] = [];
+  for (const rel of personaDoc?.instructions ?? []) {
+    const p = resolve(configDir, rel);
+    try {
+      personaInstructions.push(readFileSync(p, 'utf8').trim());
+    } catch (e) {
+      problems.push({ file: personaFile, field: 'instructions', reason: `cannot read ${rel}: ${(e as Error).message}` });
+    }
+  }
+  const persona = resolvePersonaLayers(packLayer, personaDoc, personaInstructions, shadowed);
+  if (personaDoc?.recentCount !== undefined) persona.recentCount = personaDoc.recentCount;
+
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, shadowed };
+  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, persona, shadowed };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

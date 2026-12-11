@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { PluginContext } from './provider.js';
 import { JudgmentAction, JudgmentSite } from './modules/ledger.js';
+import { FORMAT_VERSIONS } from './version.js';
 
 // ---- The `judgment` slot: the one way the core asks for actions from a judgment run (core-extensions 4.17.3) ----
 
@@ -23,6 +24,51 @@ export const JUDGMENT_SITE_OPS = {
 /** The ops of a site; empty for a role (its ops come from its manifest). */
 export function judgmentSiteOps(site: JudgmentSiteName): readonly string[] {
   return site in JUDGMENT_SITE_OPS ? JUDGMENT_SITE_OPS[site as keyof typeof JUDGMENT_SITE_OPS] : [];
+}
+
+// ---- Persona layers 1 and 3 and pack roles (core-extensions 4.17.3, 4.17.4) -------------------------------------------
+
+/** Layer 1, `<configDir>/persona.json`: the display name, the tone and instruction files appended after the common rules. */
+export const PersonaFileSchema = z
+  .object({
+    schemaVersion: z.literal(FORMAT_VERSIONS.config).optional(),
+    name: z.string().trim().min(1).max(60).optional(),
+    tone: z.string().trim().min(1).max(300).optional(),
+    /** Files appended after the pack instructions, relative to the settings folder (or absolute). They never replace a rule or a site prompt. */
+    instructions: z.array(z.string().min(1)).default([]),
+    /** How many recent exchanges of the author J1 reads (0 to 50); `judgment.recentCount` of `kimbiseo.json` is the older place. */
+    recentCount: z.number().int().min(0).max(50).optional(),
+  })
+  .strict();
+export type PersonaFile = z.output<typeof PersonaFileSchema>;
+
+/** A pack role (an additional persona). Its `ops` must be a subset of its site's set; code checks that at load. */
+export const PackRoleSchema = z
+  .object({
+    id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'a role id uses lowercase letters, digits and dashes'),
+    /** The role's prompt file, inside the pack. */
+    prompt: z.string().min(1),
+    profile: z.string().min(1).default('judgment'),
+    /** The site the role handles; a role bound to a channel is `inbox`. */
+    site: z.enum(['inbox', 'thread', 'wait']),
+    ops: z.array(z.string().min(1)).min(1),
+    /** What starts the role: a recurring task of the pack, an event it subscribes to, or a channel the user binds it to. */
+    wake: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('schedule'), schedule: z.string().min(1) }).strict(),
+      z.object({ kind: z.literal('event'), event: z.string().min(1) }).strict(),
+      z.object({ kind: z.literal('channel') }).strict(),
+    ]),
+  })
+  .strict();
+export type PackRole = z.output<typeof PackRoleSchema>;
+
+/** Why a role cannot be loaded (null when it can): an op outside its site's set, or a channel role on a site other than `inbox`. */
+export function packRoleProblem(role: PackRole): string | null {
+  const allowed = judgmentSiteOps(role.site);
+  const extra = role.ops.filter((op) => !allowed.includes(op));
+  if (extra.length) return `ops ${extra.join(', ')} are not allowed at site ${role.site} (allowed: ${allowed.join(', ')})`;
+  if (role.wake.kind === 'channel' && role.site !== 'inbox') return 'a role bound to a channel handles the inbox site';
+  return null;
 }
 
 /** The persona after the layers are applied. The engine decides whether to use it. */
