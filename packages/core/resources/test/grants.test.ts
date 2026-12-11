@@ -437,15 +437,25 @@ describe('R9 request changes and replies', () => {
     expect((await b.c.amend({ commandId: cid(), leaseId: l.id, caller: { sessionId: 'stranger' }, changes: { etaMin: 40 } })).refusal).toBe('not-holder');
   });
 
-  it('R9-c: a new request id of the same work item and session supersedes the older one that waits', async () => {
+  it('R9-c: a new request id of the same family, work item and session supersedes the older one that waits', async () => {
     const b = await make();
     await sync(b, def('m'));
     await one(b, { key: 'holder', resource: 'm' });
-    const old = await one(b, { key: 'old', resource: 'm', workItem: 'w1', session: 's1' });
-    const fresh = await one(b, { key: 'new', resource: 'm', workItem: 'w1', session: 's1' });
+    const old = await one(b, { key: 'k1-build-1-bin', resource: 'm', workItem: 'w1', session: 's1' });
+    const fresh = await one(b, { key: 'k1-build-2-bin', resource: 'm', workItem: 'w1', session: 's1' });
     expect(await get(b, old.id)).toMatchObject({ state: 'released', endReason: 'superseded' });
     expect(fresh.state).toBe('requested');
     expect(await traceNames(b)).toContain('resources.lease.superseded');
+  });
+
+  it('R9-f: a request of another family under the same work item and session (another subagent) waits beside the older one', async () => {
+    const b = await make();
+    await sync(b, def('m', { readCapacity: 2 }));
+    await one(b, { key: 'holder', resource: 'm', mode: 'exclusive' });
+    const stone = await one(b, { key: 'k7-stone-1-bin', resource: 'm', mode: 'read', workItem: 'w1', session: 's1' });
+    const pp = await one(b, { key: 'k7-pp-2-bin', resource: 'm', mode: 'read', workItem: 'w1', session: 's1' });
+    expect([(await get(b, stone.id)).state, pp.state]).toEqual(['requested', 'requested']);
+    expect(await traceNames(b)).not.toContain('resources.lease.superseded');
   });
 
   it('R9: an additional request of the same work item does not supersede', async () => {

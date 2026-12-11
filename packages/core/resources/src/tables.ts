@@ -27,7 +27,7 @@ export const LEASE_TRANSITIONS: readonly LeaseRow[] = [
   // Grant decisions (grant-decisions.md, unit RG1a). Hold and yield notices change no state, so they are events of the lease, not rows.
   { from: 'requested', event: 'amend', to: 'requested', when: 'only reference, resources, etaMin, need, priority or note change; same id and queue position' },
   { from: 'granted', event: 'requeue', to: 'requested', when: 'the lease was never started and the holder asks; the original queue position is kept' },
-  { from: 'requested', event: 'supersede', to: 'released', when: 'the same work item and session send a new request id', endReason: 'superseded' },
+  { from: 'requested', event: 'supersede', to: 'released', when: 'the same work item and session send a new request id of the same family (requestFamily)', endReason: 'superseded' },
   { from: 'granted', event: 'extend', to: 'granted', when: 'the owner raises etaMin' },
   { from: 'granted', event: 'reclaim', to: 'released', when: 'overdue, no evidence of use for inactiveMin minutes and the conditions of reclaimDecision hold', endReason: 'inactive' },
   { from: 'requested', event: 'deny', to: 'released', when: 'the manager refuses: invalid request at entry, unknown resource, approval wait over', endReason: 'denied' },

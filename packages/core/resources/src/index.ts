@@ -55,6 +55,8 @@ import type { AccessDecision, AccessMode, AdmissionDecision, HeldLease, HoldReas
 export * from './tables.js';
 export * from './grant.js';
 export * from './decisions.js';
+export * from './request-family.js';
+import { supersedes } from './request-family.js';
 export * from './review-note.js';
 
 /** Version 3: the lease row carries `evidenceSource`; a row written before it stays null (unknown), which a reader treats as substituted (the safe side: no made-up use). */
@@ -1180,10 +1182,11 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           return { leaseIds: [], rejected, errors, refusal: null, requestKey: req.requestKey };
         }
 
-        // R9 supersede: a new request id from the same work item and session closes the older request that still waits.
+        // R9 supersede: a new request id of the same family from the same work item and session closes the older request that
+        // still waits. Another family (a subagent's own request under the shared session id) waits beside it.
         if (!req.additional && req.holder.taskId !== null) {
           for (const old of await tx.find('leases', { where: { taskId: req.holder.taskId, holder: req.holder.key, state: 'requested' } })) {
-            if (old.requestKey === req.requestKey) continue;
+            if (!supersedes(req.requestKey, old.requestKey as string)) continue;
             const step = stepLease('requested', 'supersede');
             await tx.update('leases', old.id as string, { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'requested' });
             await recordLease(tx, 'resources.lease.superseded', old, { kind: 'decision', commandId: req.commandId, reason: 'superseded', inputs: { by: req.requestKey }, outcome: 'released' });
