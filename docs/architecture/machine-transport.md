@@ -92,7 +92,7 @@ A run's folder on the target is prepared there, not on the server.
 }
 ```
 
-- `machines.json` moves off the shared `FORMAT_VERSIONS.config` to its own constant `FORMAT_VERSIONS.machines = 2`. The machine entry becomes `{ link?, workspaces }`. Version 1 (project ids directly under the machine) is migrated on read and written back in the new shape.
+- `machines.json` moves off the shared `FORMAT_VERSIONS.config` to its own constant `FORMAT_VERSIONS.machines = 2`. The machine entry becomes `{ link?, workspaces }`. Version 1 (project ids directly under the machine) is migrated in memory on read and written to disk only by `kim config migrate` (after a backup copy).
 - `host` is an ssh host alias or `user@address`. Authentication is the ssh key of the account the server runs as (its `~/.ssh`); host keys come from that account's `known_hosts`, which the owner prepares once (`StrictHostKeyChecking=yes`). No secret is in this file and none is ever logged.
 - `sshPath` and `scpPath` are full paths (on Windows the OpenSSH client in the system folder; a bare `ssh` may resolve to another program).
 - `shell` is `cmd` or `powershell` (both mean Windows PowerShell 5.1, `powershell.exe`) or `sh`.

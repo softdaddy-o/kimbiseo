@@ -135,6 +135,8 @@ export interface ExecResult {
   /** The JSON the script printed between its two sentinel lines (`null` when it printed none). */
   result: unknown;
   timedOut: boolean;
+  /** The last 2 KB the script wrote to stderr, for an error message (absent when it wrote none). */
+  stderrTail?: string;
 }
 
 export interface SpawnInput {

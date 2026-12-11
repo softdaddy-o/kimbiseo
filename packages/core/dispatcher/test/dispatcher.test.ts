@@ -328,6 +328,20 @@ describe('dispatcher placement (machines.json)', () => {
   });
 });
 
+describe('dispatcher without links or maxRuns', () => {
+  it('a stuck reserved run never makes the next candidate skip as machine-full, and sessions.active is not read per candidate', async () => {
+    const w = world({ tasks: [task({ id: 't1' }), task({ id: 't2', createdAt: '2030-01-01T00:00:01.000Z' } as Partial<TaskView>)], runs: [] });
+    w.startResult = { ok: false, reason: 'weird', run: run({ id: 'new-1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null }) };
+    const machines = { schemaVersion: 2 as const, machines: { m1: { workspaces: { '*': { plugin: 'workspace-none', options: {} } } } } };
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines } });
+    const r = await d.tick();
+    expect(r.stalled ?? '').not.toMatch(/maxRuns/);
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.some((e) => e.reason === 'machine-full')).toBe(false);
+    expect(w.reserveRunKeys.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
 describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', () => {
   type Entry = { link?: { plugin: string }; maxRuns?: number; workspaces?: Record<string, { plugin: string; options?: Record<string, unknown> }> };
   const file = (m: Record<string, Entry>) => ({

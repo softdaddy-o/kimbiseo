@@ -415,6 +415,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   /** How long a task has been `ready`, from the time of its last ledger change. */
   const readyMs = (task: TaskView): number => Math.max(0, clock.now().getTime() - Date.parse(task.updatedAt));
 
+  /** True when machines.json sets a `link` or a `maxRuns` anywhere: only then may several runs be live, each machine within its own cap. */
+  const severalPlaces = (): boolean => Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
+
   /** Live runs (judgment runs excluded) placed on a machine: `null` is this machine. Counted from the stored runs at the moment of the call. */
   async function liveOn(machine: string | null): Promise<number> {
     return (await sessions.active({})).filter((r) => r.kind !== 'judgment' && (r.machine ?? null) === machine).length;
@@ -488,7 +491,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         const res = resolveWorkspace(opts.placement.machines, opts.placement.machineId, task.project ?? null);
         const localCap = opts.placement.machines.machines[opts.placement.machineId]?.maxRuns;
         // Without a cap this machine keeps its old limit of one live run.
-        const localFull = (await liveOn(null)) >= (localCap ?? 1);
+        const localFull = severalPlaces() ? (await liveOn(null)) >= (localCap ?? 1) : false;
         // Only a profile that says `any` may leave this machine, and only when this one cannot take the run (no mapping for the project, or its own cap reached).
         if ((res.kind === 'unmapped' || localFull) && profile.placement === 'any') {
           const chosen = await chooseLinked(task, providers);
@@ -886,8 +889,7 @@ ${history.text}` : basePrompt;
         const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
         // One live run at a time, as before, unless the owner set up several places to run (a `maxRuns` or a linked machine in machines.json):
         // then a start is tried while others live, and `startOne` keeps each machine within its own cap.
-        const several = Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
-        if ((active.length === 0 || several) && (opts.acceptNew?.() ?? true)) {
+        if ((active.length === 0 || severalPlaces()) && (opts.acceptNew?.() ?? true)) {
           const r = await startOne();
           applied += r.applied;
           if (r.started) started = 1;

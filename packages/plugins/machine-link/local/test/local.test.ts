@@ -259,6 +259,22 @@ describe('exec of a plugin script (machine-transport.md, 4.2)', () => {
     expect(bad).toMatchObject({ exitCode: 3, result: null });
   });
 
+  it('takes the markers only as whole lines: marker text inside the payload or in other output is not a marker', async () => {
+    const { link } = await open();
+    const r = await link.exec('t.op', {}, { timeoutSec: 20, script: script(`console.log('noise @@KB-RESULT-BEGIN@@ {"ok":false}'); ${print('{ ok: true, text: "a @@KB-RESULT-END@@ b\\n@@KB-RESULT-END@@ c" }')} console.log('@@KB-RESULT-END@@ trailing');`) });
+    expect(r.result).toEqual({ ok: true, text: 'a @@KB-RESULT-END@@ b\n@@KB-RESULT-END@@ c' });
+  });
+
+  it('keeps the last 2 KB of stderr', async () => {
+    const { link } = await open();
+    const r = await link.exec('t.op', {}, { timeoutSec: 20, script: script(`process.stderr.write('x'.repeat(5000) + 'THE-END'); process.exit(2);`) });
+    expect(r.exitCode).toBe(2);
+    expect(r.stderrTail?.length).toBe(2048);
+    expect(r.stderrTail?.endsWith('THE-END')).toBe(true);
+    const quiet = await link.exec('t.op', {}, { timeoutSec: 20, script: script(print('{ ok: true }')) });
+    expect(quiet.stderrTail).toBeUndefined();
+  });
+
   it('ends a script that runs past its timeout, and says so', async () => {
     const { link } = await open();
     const t0 = Date.now();

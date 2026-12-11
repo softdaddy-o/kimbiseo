@@ -1,4 +1,4 @@
-import { ConfigError } from '@kimbiseo/contracts';
+import { ConfigError, isAbsoluteTargetPath } from '@kimbiseo/contracts';
 import type { Clock, ConfigProblem, MachineLink, MachinesFile, Manifest } from '@kimbiseo/contracts';
 
 /** How old the last probe of a linked machine may be before a placement asks again (machine-transport.md, 4.1). */
@@ -60,7 +60,7 @@ export function createProbeCache(links: ReadonlyMap<string, MachineLink>, clock:
       let ok = false;
       try {
         const p = await link.probe();
-        ok = p.reachable && p.node !== null && p.workRootWritable && p.canSpawnDetached;
+        ok = p.reachable && p.node !== null && p.workRootWritable && p.canSpawnDetached && isAbsoluteTargetPath(p.workRoot);
       } catch {
         ok = false;
       }

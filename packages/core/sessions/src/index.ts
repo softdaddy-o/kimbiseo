@@ -417,6 +417,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     if (!rec) return null;
     try {
       const inst = await openWorkspace(row, rec.plugin, rec.options);
+      // A run on a machine whose link is gone has nothing to check it with: that is a violation, not a pass.
+      // TODO (step 5, status poll): an unreachable machine should hold the run (step `finalizing`) and retry instead of failing here.
+      if (!inst && row.machine) return `workspace integrity: the machine ${String(row.machine)} has no usable link or remote workspace plugin to check the run with`;
       if (!inst?.verify) return null;
       const bad = await inst.verify(rec.ref);
       return bad.length ? `workspace integrity: ${bad.join('; ')}` : null;

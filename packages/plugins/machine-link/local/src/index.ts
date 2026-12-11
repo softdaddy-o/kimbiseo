@@ -296,24 +296,39 @@ export function create(ctx: PluginContext): MachineLink {
         let timedOut = false;
         const cap = (s: string): string => (s.length > 4 * 1024 * 1024 ? s.slice(0, 4 * 1024 * 1024) : s);
         child.stdout.setEncoding('utf8').on('data', (d: string) => (out = cap(out + d)));
-        child.stderr.resume();
+        let errTail = '';
+        child.stderr.setEncoding('utf8').on('data', (d: string) => (errTail = (errTail + d).slice(-2048)));
         const timer = setTimeout(() => {
           timedOut = true;
           if (child.pid) killTree(child.pid);
         }, timeoutSec * 1000);
         const done = (exitCode: number): void => {
           clearTimeout(timer);
-          const b = out.lastIndexOf(LINK_RESULT_BEGIN);
-          const e = b >= 0 ? out.indexOf(LINK_RESULT_END, b) : -1;
+          // The markers count only as whole lines, so marker text inside the payload (or in other output) is never taken for one.
+          const text = `\n${out.replace(/\r\n/g, '\n')}`;
+          const bMark = `\n${LINK_RESULT_BEGIN}\n`;
+          const eMark = `\n${LINK_RESULT_END}`;
+          const b = text.lastIndexOf(bMark);
+          let e = -1;
+          for (let from = b >= 0 ? b + bMark.length - 1 : -1; from >= 0; ) {
+            const at = text.indexOf(eMark, from);
+            if (at < 0) break;
+            const after = text.charAt(at + eMark.length);
+            if (after === '' || after === '\n') {
+              e = at;
+              break;
+            }
+            from = at + 1;
+          }
           let result: unknown = null;
           if (b >= 0 && e > b) {
             try {
-              result = JSON.parse(out.slice(b + LINK_RESULT_BEGIN.length, e));
+              result = JSON.parse(text.slice(b + bMark.length, e));
             } catch {
               result = null;
             }
           }
-          resolveRun({ exitCode, result, timedOut });
+          resolveRun({ exitCode, result, timedOut, ...(errTail ? { stderrTail: errTail } : {}) });
         };
         child.once('error', () => done(-1));
         child.once('close', (code) => done(code ?? -1));

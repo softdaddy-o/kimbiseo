@@ -88,7 +88,7 @@ export async function callRemoteWorkspace(link: MachineLink, plugin: { name: str
   if (res.timedOut) throw new LinkError('failed', `${plugin.name} ${op} timed out on the machine`);
   const r = res.result as { ok?: unknown; value?: unknown; error?: unknown } | null;
   if (res.exitCode !== 0 || !r || r.ok !== true) {
-    throw new Error(`${plugin.name} ${op} failed on the machine: ${typeof r?.error === 'string' ? r.error : `exit code ${res.exitCode}, no result`}`);
+    throw new Error(`${plugin.name} ${op} failed on the machine: ${typeof r?.error === 'string' ? r.error : `exit code ${res.exitCode}, no result`}${res.stderrTail ? ` (stderr: ${res.stderrTail.trim()})` : ''}`);
   }
   return r.value;
 }
