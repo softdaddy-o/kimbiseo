@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "ready",
+  "description": "tell whether a pending change list can be handed in now (read only)",
+  "entry": "scripts/submit-ready.mjs",
+  "args": [{ "name": "change", "required": true, "description": "the change list number" }],
+  "options": [
+    { "flag": "--json", "description": "print one JSON document" },
+    { "flag": "--server", "value": "address", "description": "server address", "default": "${values.server}" },
+    { "flag": "--user", "value": "name", "description": "user name (default: the p4 environment)" },
+    { "flag": "--p4", "value": "path", "description": "the p4 executable (default: p4)" },
+    { "flag": "--content-check", "value": "command", "description": "content check command of this installation", "default": "${values.contentCheckCommand}" }
+  ]
+}

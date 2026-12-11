@@ -19,6 +19,7 @@
     },
     "submitClasses": { "type": "array", "items": { "type": "string" }, "description": "Classes a session may submit by itself. A change that touches any other class is not submitted by a session." },
     "unclassified": { "type": "string", "enum": ["deny", "ask"], "default": "deny", "description": "What to do with a path no pattern matches." },
-    "checkCommand": { "type": "string", "default": "", "description": "Command that checks a change list is ready (shelved, resolved, not yet submitted). Empty means no check." }
+    "checkCommand": { "type": "string", "default": "", "description": "Command that checks a change list is ready (shelved, resolved, not yet submitted). Empty means no check. The installer fills it with `node scripts/submit-ready.mjs`." },
+    "contentCheckCommand": { "type": "string", "default": "", "description": "Command that checks the content of the files of a change list (a value, private). It is passed to the check as `--content-check`. Empty: no content check." }
   }
 }
