@@ -347,7 +347,21 @@ describe('pull: the external side is the authority for content and closure', () 
       expect((await task(h, taskId)).priority).toBe(640);
     });
 
-    it('records the baseline and writes nothing when the link has no stored value', async () => {
+    it('with no stored value the task follows the external priority as before, and the baseline is recorded', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.storage.namespace('tracker').transaction(async (tx) => {
+        const [l] = await tx.find('links', { limit: 5 });
+        await tx.update('links', l!.id as string, { fieldHashes: {} });
+      });
+      h.world.edit(ext, { priority: 77 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(77);
+      expect((await links(h))[0]!.fieldHashes.priority).toEqual(expect.any(String));
+    });
+
+    it('with no stored value an owner set (V24) wins, the baseline is recorded and the next external change is followed', async () => {
       const h = await boot();
       const { ext, taskId } = await taken(h, { priority: 321 });
       await h.storage.namespace('tracker').transaction(async (tx) => {

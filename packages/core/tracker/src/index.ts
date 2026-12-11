@@ -324,10 +324,12 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     const fields: Record<string, unknown> = {};
     if (pulls('title') && task.title !== wanted.title) fields.title = wanted.title;
     if (pulls('body') && hashValue(task.body) !== hashValue(wanted.body)) fields.body = wanted.body;
-    // Priority is three-way: the owner may set it locally (V24), so the external value is written only when it moved since the last pull. With no stored value the
-    // current external value becomes the baseline and nothing is written.
+    // Priority is three-way: the owner may set it locally (V24), so the external value is written only when it moved since the last pull. With no stored value
+    // (a link made before the three-way rule) the local copy follows as before, unless the owner already set the priority (a V24 row), which then wins.
     const priorityHash = hashValue(view.priority);
-    const priorityMoved = pulls('priority') && typeof link.fieldHashes.priority === 'string' && link.fieldHashes.priority !== priorityHash;
+    const hasBaseline = typeof link.fieldHashes.priority === 'string';
+    const ownerSet = pulls('priority') && !hasBaseline && task.priority !== wanted.priority && (await ledger.transitions({ taskId: task.id })).some((t) => t.rule === 'V24');
+    const priorityMoved = pulls('priority') && (hasBaseline ? link.fieldHashes.priority !== priorityHash : !ownerSet);
     if (priorityMoved && task.priority !== wanted.priority) fields.priority = wanted.priority;
     let synced = true;
     if (Object.keys(fields).length > 0) {
