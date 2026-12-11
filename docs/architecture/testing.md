@@ -13,6 +13,7 @@ A package test names the fakes of its neighbors and nothing else. Fakes are plug
 | resource | `@kimbiseo/resource-fake` | `world` (what `observe` answers per resource id), `failing` |
 | usage | `@kimbiseo/usage-fake` | `readings` per account id (kinds limited to the manifest windows), `failing`, `empty`; an unscripted account gets one reading per window |
 | judgment | `@kimbiseo/judgment-fake` | `script` (one step per call) |
+| machine-link | `@kimbiseo/link-fake` (run folders in memory, no process starts) | the `world` it exposes on the link: `failNext`, `reachable`, `files`, `processes` |
 
 `tools/test/fakes.test.ts` holds this table as data. It fails when a slot has no row, and for each row it loads the plugin through the registry and runs its conformance suite with nothing skipped.
 

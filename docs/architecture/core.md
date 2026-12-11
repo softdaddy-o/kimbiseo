@@ -708,6 +708,7 @@ Every external dependency has the same shape (NOD 20). The feature package owns 
 | Resource | `resources` (4.6) | `ResourcePlugin` | `resource-process`, `resource-app-editor` | machine registration in an adapter |
 | Channel (notification, chat) | `notify`, the chat entrance (`inbox`, `thread`) | `Channel` (4.15.7) | `channel-webhook` (`send-only`), `channel-web`, `channel-telegram` (`conversation`) | team-chat channels (packs, 4.16). Values such as chat ids are user settings |
 | Workspace (VCS) | `sessions` (before and after a run) | `WorkspacePlugin` (4.15.1) | `workspace-none`, `workspace-git-worktree`, `workspace-git-clone` | `workspace-p4` (pack `p4`, 4.16) |
+| Machine a run works on | `sessions` (start, stop and watch of a run's process, one code path) | `MachineLink` (machine-transport.md, 1) | `link-local` (the machine the server runs on; on by default); `link-fake` (tests) | `link-ssh` (a machine with nothing installed on it) |
 | Policy decision | check just before an action (`hookd`, `sessions`, `tracker`) | `PolicyPlugin` (4.15.4) | none | submission scope and merge gates (a generic pack policy + private values), tracker content rules (public pack `content-policy` + private pattern values) |
 | Secrets | settings resolution | `SecretResolver` (4.15.14) | `secrets-env` | OS secret store (adapter) |
 | Account usage reading | `tokens` (4.15.16) | `UsageReader` | `usage-claude` (on by default); one for Codex follows `provider-codex` | a reader for an environment that needs its own lookup, for example a team account (adapter) |

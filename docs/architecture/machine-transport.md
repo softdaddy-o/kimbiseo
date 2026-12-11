@@ -36,6 +36,15 @@ Every operation has a timeout. A failure to connect is the error kind `unreachab
 
 `link-local` implements the slot with `fs` and `child_process` (what the sessions module does today); `workRoot` is the server's runs folder. The sessions module has one code path.
 
+Details the first implementation fixed (contracts `machine-link.ts`):
+
+- `runRel(runId)` (pure, no connection) gives the run folder relative to `workRoot`: `<runId>` for `link-local` (the layout of the runs folder before links), `runs/<runId>` for a remote link. The sessions module takes every `remoteRel` from it. `put` and `get` use the base name of each file and a name that is one safe path segment.
+- Every link has the op `echo`, which returns its values: the connectivity check and the subject of the conformance suite for `exec`. Other ops belong to the plugin's script set.
+- `probe({ executables })` resolves the given names (a provider's command) in the environment a run will have and reports each as a path or a reason.
+- `spawnDetached` takes `{ runId, file, args, env?, unsetEnv?, expired?, remainingSec? }` and answers `created` (pid, bornAt, `existing` when it is the earlier launch), `creating` (an earlier launch left no pid), `cancelled` or `expired`. `env` and `unsetEnv` are for a local link only (the server's own environment minus the secrets of a run, plus the run credential); a remote link refuses a non-empty `env`. A launch that finds `wrapper.lock` held fails with the error code `lock-held`. `link-local` records the start time it read from its own clock at creation (within the identity tolerance), not an OS reading.
+- `status` answers per run: `folder`, `lockHeld`, the `launch.json` record, the process state of the wrapper and of the child, the run's process state, `receipt` and `exit` (present, and content when small), the heartbeat age and a `verdict` (`notStarted`, `neverLaunched`, `cancelledBeforeLaunch`). `link-local` writes `launch.json` for local runs too, completes a `creating` one from the receipt or the command line, and ends an overdue orphan child, as 4.5 describes for the remote script.
+- `removeRun` returns nothing and can be repeated; a run folder or `workRoot` that is a link is refused.
+
 ### 1.1 Paths on the target
 
 - `workRoot` is configured relative to the remote user's home, matching `^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$` (no `..`, no drive, no leading slash). The plugin refuses any other value at load.
@@ -124,6 +133,8 @@ The wrapper is invoked as `<nodePath> <runDir>/bundle/wrapper.js --run-id <id> -
 
 The sessions module keeps a local mirror of each remote run folder under the server's runs folder: `spec.json`, `launch.json` as last seen, the last status, and the collected files. Run views read the mirror; the run view gains `machine`, `linkState` (`reachable`, `unreachable`) and `lastSeenAt`.
 
+A local run goes through the same steps with `link-local`: its `launch.json` is written by the link, and the schema re-request pass (local only) moves the first pass's `launch.json` aside as `launch.1.json`, like `exit.json` and `receipt.json`, so the second launch is a new one.
+
 A remote run does not get the schema re-request pass: a result that fails the schema check ends as `invalid`, as when the re-request also fails today. The second pass reuses the run folder and the launch marker, so it is local-only in this unit.
 
 ### 4.4 Detached start without a window (Windows)
@@ -170,6 +181,7 @@ A failed status call marks that machine's runs `unknown` for the poll.
   - Orphan child. When the wrapper is dead and the child alive (the wrapper's timer can no longer end it), the status script itself kills the identity-matched child once the deadline in `launch.json` (or, without a cap, `timeoutSec` plus the kill grace) has passed. This is the remote copy of the local `refreshRow` orphan kill.
   - Residual case: when the target is unreachable at lease expiry, an orphan child may still run. Therefore, for a run on a linked machine, a lease in `reclaim: pending` keeps its resource unavailable to new grants until the reclaim is confirmed by a reachable status (run process state `dead`) or by the owner (5.2). This is the second exception to the existing resources rules. How the resources module knows: whenever a run-bound lease is bound to a run on a linked machine (at reserve, or at a later request with `holder.runId`), sessions calls `resources.attribute({ leaseId, runId, host: <machine> })`, so `host` is not null only for those. The grant pass, and the held set of the cutover import, add to its held set every lease with `state: 'expired'`, `reclaim: 'pending'` and a non-null `host`, until `confirmReclaim`.
   - The lease then expires on the clock with `reclaim: pending` whatever the run status; the wrapper's timer has ended the child by then. For a run on a linked machine the sessions module confirms the reclaim from a reachable status call (run process state `dead`, or run folder gone). While the machine is unreachable, the reclaim stays `pending` and `resources.lease_overrun` warns.
+- Start on a linked machine (first implementation). `sessions.start` writes `spec.json` into the local mirror, `put`s it, and calls `spawnDetached({ runId, file: 'node', args: ['bundle/wrapper.js', '--run-id', <id>] })`: the program and the folder are placed by the link on the target (4.3), and `bundle/wrapper.js` is a name inside the run folder. The command line of the provider is written to `spec.json` as the provider built it (`file` unresolved: the wrapper resolves it on the target, with the bundle of the next step of the order of work). A run that names a workspace on a linked machine is `lost` (`workspace-not-remote`) until the workspace step. No lease cap is sent, because no code requests a run-bound lease yet. A run that is `launching` or `unknown` on a linked machine stays as `start` left it until the status poll is built: `refresh` does not judge it from this machine's files and processes.
 - A run that resumes a provider session (`spec.resumeSessionId`) is placed on the machine of the run it resumes, or stays local when that was local.
 - A run record gains `step` (`staging`, `spawning`, `awaiting-receipt`, `collecting`, `finalizing`, or empty) and `pendingCancel`. `unknown` keeps the `step` it came from, and the run returns to it when it is reachable again.
 - A profile gains `placement: "local" | "any"`, default `"local"`. Only `"any"` lets the dispatcher place the run on a linked machine.
