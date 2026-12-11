@@ -133,6 +133,8 @@ export function createElicitation(d: ElicitDeps) {
     if (!o) return { ok: false, reason: 'no-such-milestone' };
     if (o.closed) return { ok: false, reason: 'owner-closed' };
     if (o.specState !== 'draft') return { ok: false, reason: 'owner-not-draft' };
+    // A milestone that an import wrote and nobody changed since is not drafted (and so never gets a `proposed` or a `spec_gap` from here).
+    if (o.row.importedBy !== null && o.row.importedBy !== undefined) return { ok: false, reason: 'imported' };
     if (o.specRev !== a.expectSpecRev) return { ok: false, reason: 'spec-rev-mismatch' };
     // A milestone that used its questions is to be split, not drafted again.
     if (await splitWanted(tx, o, await gapAsks(tx, o))) return { ok: false, reason: 'split-requested' };
@@ -235,9 +237,11 @@ export function createElicitation(d: ElicitDeps) {
     for (const p of await tx.find('projects', { limit: 1000 })) {
       // A project that is retired, done or parked is not worked on, and a milestone that an import wrote and nobody changed since (`importedBy`) is not drafted: its text is the old system's.
       if (p.status === 'retired' || p.status === 'done' || p.status === 'parked') continue;
-      const open = (await tx.find('milestones', { where: { projectId: p.id }, orderBy: [{ field: 'order' }], limit: 1000 })).filter((m) => m.status !== 'done' && m.status !== 'dropped' && (m.importedBy === null || m.importedBy === undefined));
+      // The candidates are chosen among all open milestones first; a marked one that is chosen is then skipped (dropping it before the choice would pick another milestone in its place).
+      const open = (await tx.find('milestones', { where: { projectId: p.id }, orderBy: [{ field: 'order' }], limit: 1000 })).filter((m) => m.status !== 'done' && m.status !== 'dropped');
       const active = open.filter((m) => m.status === 'active');
       for (const m of active.length > 0 ? active : open.slice(0, 1)) {
+        if (m.importedBy !== null && m.importedBy !== undefined) continue;
         const o = await owner(tx, m.id as string);
         if (o) await consider(o);
       }

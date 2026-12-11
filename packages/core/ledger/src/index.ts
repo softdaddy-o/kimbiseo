@@ -902,6 +902,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (owner.length > 0) return bad(req.taskId !== undefined && req.projectId !== undefined ? 'artifact-owner-both' : req.taskId === undefined && req.projectId === undefined ? 'artifact-owner-missing' : 'artifact-project-needs-report');
         if (req.taskId !== undefined && !(await tx.get('tasks', req.taskId))) return bad('no-such-task');
         if (req.projectId !== undefined && !(await tx.get('projects', req.projectId))) return bad('no-such-project');
+        if (req.origin !== undefined && req.kind !== 'report') return bad('origin-needs-report');
         const meta = req.meta as Rec;
         if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
         if (req.kind === 'change' && !(typeof meta.vcs === 'string' && typeof meta.ref === 'string' && typeof meta.state === 'string')) {
@@ -1164,14 +1165,23 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;
         let released = 0;
+        const unknown: string[] = [];
+        const at = stamp(mkEnv(tx));
         for (const projectId of new Set(req.projectIds)) {
+          if (!(await tx.get('projects', projectId))) {
+            unknown.push(projectId);
+            continue;
+          }
+          let n = 0;
           for (const m of await tx.find('milestones', { where: { projectId }, limit: 5000 })) {
             if (m.importedBy === null || m.importedBy === undefined) continue;
             await tx.update('milestones', m.id as string, { importedBy: null });
-            released++;
+            n++;
           }
+          released += n;
+          await tx.append('events', { v: ROW_V, type: 'milestones.released', taskId: `project:${projectId}`, actor: req.actor, payload: { projectId, released: n }, at });
         }
-        const result = { ok: true as const, released };
+        const result = { ok: true as const, released, unknown };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
         return result as never;
       });
@@ -1376,6 +1386,8 @@ export const module: ModulePlugin<typeof ledgerContract> = {
 
 /** Request fields that name the caller. A caller that is not the host itself cannot set them: they become its principal. */
 const CALLER_FIELDS = ['actor', 'by', 'answeredBy'] as const;
+/** The ops whose `origin` names an import (on `create` and `importTask` the same word is the origin of the task, which is another thing). */
+const ORIGIN_OPS: ReadonlySet<string> = new Set(['registerArtifact', 'putMilestone']);
 const COMMAND_OPS: ReadonlySet<string> = new Set(Object.keys(ledgerContract.commands));
 
 /**
@@ -1392,6 +1404,11 @@ export function bindCaller<H extends Record<string, (req: never, ctx: CallContex
       if (!COMMAND_OPS.has(op) || !ctx || ctx.principal.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
       const me = principalString(ctx.principal);
       const r = { ...(req as Rec) };
+      // `origin` names an import as the cause of a write (it hides the write's event from the tracker and `export --since`, and keeps an imported mark on a milestone): only the host, a person or a coordinator may say it.
+      if (ORIGIN_OPS.has(op) && r.origin !== undefined && r.origin !== null && ctx.principal.kind !== 'user' && ctx.principal.kind !== 'coordinator') {
+        logger?.info('origin refused for the principal', { event: 'identity.origin.refused', op: 'ledger.' + op, principal: me });
+        return Promise.resolve({ ok: false, reason: 'origin-not-allowed', state: null, rev: null });
+      }
       const replace = (target: Rec, field: string, label: string): void => {
         if (!(field in target) || target[field] === null || target[field] === undefined) return;
         if (target[field] !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'ledger.' + op, field: label, claimed: String(target[field]), principal: me });

@@ -938,8 +938,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           io,
           async (b) => {
             const r = await releaseProjects(b.ledger, ids, `import-roadmap:release:${[...new Set(ids)].sort().join(',')}:${Date.now().toString(36)}`);
-            if (!r.ok) process.exitCode = 1;
-            emit(io, o.json, r, () => io.out(r.ok ? `released ${r.released} milestone(s) of ${ids.length} project(s)` : `refused: ${r.reason}`));
+            if (!r.ok || r.unknown.length > 0) process.exitCode = 1;
+            emit(io, o.json, r, () => {
+              if (!r.ok) {
+                io.err(`refused: ${r.reason}`);
+                return;
+              }
+              io.out(`released ${r.released} milestone(s) of ${ids.length - r.unknown.length} project(s)`);
+              if (r.unknown.length > 0) io.err(`unknown project(s), nothing released for them: ${r.unknown.join(', ')}`);
+            });
           },
           { quiet: true, json: o.json ?? false },
         );

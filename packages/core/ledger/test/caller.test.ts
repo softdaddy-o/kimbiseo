@@ -95,4 +95,24 @@ describe('caller identity in the ledger', () => {
     expect(other.map((x) => x.text)).toEqual(['not a person']);
     expect(h.logged.filter((l) => l.event === 'identity.claim.overridden')).toEqual([]);
   });
+
+  it('origin (an import naming itself) is refused for a worker, a session and a declared caller, allowed for the owner, a coordinator and the host; and only for a report', async () => {
+    const h = await boot();
+    await h.host.putProject({ commandId: h.cid(), id: 'p', title: 'P', status: 'active' });
+    const worker: Principal = { kind: 'worker', id: GUID, credentialId: 'c3' };
+    for (const p of [worker, session, declared]) {
+      expect(await h.as(p).registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'report', path: '/a.md', origin: 'import:roadmap' })).toMatchObject({ ok: false, reason: 'origin-not-allowed' });
+      expect(await h.as(p).putMilestone({ commandId: h.cid(), id: 'm', projectId: 'p', order: 1, origin: 'import:roadmap' })).toMatchObject({ ok: false, reason: 'origin-not-allowed' });
+    }
+    expect(await h.as(worker).registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'report', path: '/a.md' })).toMatchObject({ ok: true });
+    for (const p of [USER, coordinator]) {
+      expect(await h.as(p).putMilestone({ commandId: h.cid(), id: `m-${p.kind}`, projectId: 'p', order: 1, origin: 'import:roadmap' })).toMatchObject({ ok: true });
+      expect(await h.as(p).registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'report', path: `/${p.kind}.md`, origin: 'import:roadmap' })).toMatchObject({ ok: true });
+    }
+    expect(await h.host.registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'report', path: '/host.md', origin: 'import:roadmap' })).toMatchObject({ ok: true });
+    expect(await h.as(USER).registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'evidence', path: '/e.md', origin: 'import:roadmap' })).toMatchObject({ ok: false });
+    expect(h.logged).toContainEqual(expect.objectContaining({ event: 'identity.origin.refused', op: 'ledger.putMilestone' }));
+    // nothing the refused calls asked for was stored
+    expect((await h.host.milestones({ projectId: 'p' })).map((m) => m.id).sort()).toEqual(['m-coordinator', 'm-user']);
+  });
 });

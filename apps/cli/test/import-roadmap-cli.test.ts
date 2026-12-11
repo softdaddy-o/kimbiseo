@@ -56,7 +56,10 @@ describe('kim import roadmap', () => {
 
     const released = await kim(home, ['import', 'roadmap', '--release', 'alpha', 'beta', '--json']);
     expect(released.code, released.stderr).toBe(0);
-    expect(JSON.parse(released.stdout)).toEqual({ ok: true, released: 2 });
+    expect(JSON.parse(released.stdout)).toEqual({ ok: true, released: 2, unknown: [] });
+    const unknown = await kim(home, ['import', 'roadmap', '--release', 'alpha', 'nope']);
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toMatch(/unknown project\(s\).*: nope/);
     const none = await kim(home, ['import', 'roadmap']);
     expect(none.code).toBe(1);
     expect(none.stderr).toMatch(/a roadmap file is needed/);

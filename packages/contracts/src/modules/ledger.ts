@@ -582,10 +582,10 @@ export const ledgerContract = defineContract({
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
     },
-    /** Clears `importedBy` on every milestone of the given projects, so that J4 may draft their specifications. Returns how many milestones were released. */
+    /** Clears `importedBy` on every milestone of the given projects, so that J4 may draft their specifications, and writes one `milestones.released` event per project (actor = the caller). Returns how many milestones were released and the project ids that do not exist. */
     releaseImported: {
-      req: z.object({ commandId: z.string(), projectIds: z.array(z.string().min(1)).min(1).max(100) }),
-      res: z.union([z.object({ ok: z.literal(true), released: z.number().int() }), Rejected]),
+      req: z.object({ commandId: z.string(), actor: z.string().default('user'), projectIds: z.array(z.string().min(1)).min(1).max(100) }),
+      res: z.union([z.object({ ok: z.literal(true), released: z.number().int(), unknown: z.array(z.string()).default([]) }), Rejected]),
     },
     ...traceOutboxOps.commands,
   },

@@ -110,6 +110,12 @@ export function parseRoadmap(doc: unknown): Parsed<RoadmapFile> {
     if (p.legacyStatus !== undefined && p.legacyStatus !== null && typeof p.legacyStatus !== 'string') bad(`${w}.legacyStatus`, 'must be a string or null');
     if (!isObj(p.goal)) bad(`${w}.goal`, 'must be an object');
     if (!isObj(p.settings)) bad(`${w}.settings`, 'must be an object');
+    else {
+      // The keys the ledger knows are checked now, so that a bad value is refused here and not half way through the writes.
+      const known = Object.fromEntries(Object.entries(p.settings).filter(([k]) => KNOWN_SETTINGS.has(k)));
+      const checked = ProjectSettings.safeParse(known);
+      if (!checked.success) bad(`${w}.settings`, checked.error.issues.map((i) => `${i.path.join('.') || '(settings)'}: ${i.message}`).join('; '));
+    }
     if (nonEmpty(p.legacyId)) projectIds.add(p.legacyId);
     if (nonEmpty(p.legacyId) && isInt(p.order) && nonEmpty(p.title) && status.success && isObj(p.goal) && isObj(p.settings)) {
       projects.push({ id: p.legacyId, order: p.order, title: p.title, status: status.data, legacyStatus: typeof p.legacyStatus === 'string' ? p.legacyStatus : null, goal: p.goal, settings: p.settings });
@@ -372,8 +378,9 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
     }
     if (!projectMayChange(have.status, merged.status)) result.blocked.push({ project: p.id, from: have.status, to: merged.status });
     // The ledger refuses a change that is not an append to the stored `specDefaults` revisions; the run is refused here, before the first write.
-    const oldDefaults = (have.settings.specDefaults as unknown[] | undefined) ?? [];
-    const newDefaults = (merged.settings.specDefaults as unknown[] | undefined) ?? [];
+    // The merged settings are read through `ProjectSettings` as the ledger reads them, and compared revision by revision as `sameSpec` does (same canonical text).
+    const oldDefaults = (ProjectSettings.safeParse(have.settings).data?.specDefaults as unknown[] | undefined) ?? [];
+    const newDefaults = (ProjectSettings.safeParse(merged.settings).data?.specDefaults as unknown[] | undefined) ?? [];
     if (oldDefaults.length > 0 && !oldDefaults.every((r, i) => stable(r ?? null) === stable(newDefaults[i] ?? null))) result.specDefaultsConflicts.push(p.id);
     result.counts.projects.update++;
     projectWrites.push({ p, want: merged, commandId: `import-roadmap:project:${p.id}:${digest(merged)}:${digest({ title: have.title, status: have.status, goal: have.goal, settings: have.settings })}`, action: 'update' });
@@ -528,7 +535,7 @@ export function renderResult(r: RoadmapResult, o: { dryRun: boolean }): string[]
 }
 
 /** `--release`: clears the import mark of every milestone of the projects, so that J4 may draft them. Returns how many were released. */
-export async function releaseProjects(ledger: Pick<L, 'releaseImported'>, projectIds: readonly string[], commandId: string): Promise<{ ok: true; released: number } | { ok: false; reason: string }> {
-  const r = await ledger.releaseImported({ commandId, projectIds: [...new Set(projectIds)] });
-  return r.ok ? { ok: true, released: r.released } : { ok: false, reason: r.reason };
+export async function releaseProjects(ledger: Pick<L, 'releaseImported'>, projectIds: readonly string[], commandId: string): Promise<{ ok: true; released: number; unknown: string[] } | { ok: false; reason: string }> {
+  const r = await ledger.releaseImported({ commandId, actor: 'user', projectIds: [...new Set(projectIds)] });
+  return r.ok ? { ok: true, released: r.released, unknown: r.unknown } : { ok: false, reason: r.reason };
 }

@@ -133,3 +133,33 @@ describe('the actor of an import write', () => {
     expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'report', path: '/c.md', origin: 'worker' } as never).catch((e: Error) => e.message)).toBeDefined();
   });
 });
+
+describe('J4 candidates are chosen before the marked ones are dropped', () => {
+  it('an active imported milestone and a pending unmarked one: nothing is drafted', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'p', title: 'P', status: 'active' }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'p', order: 1, status: 'active', goal: { title: 'one' }, origin: 'import:roadmap' }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm9', projectId: 'p', order: 9, status: 'pending', goal: { title: 'nine' } }));
+    expect((await h.c.specDrafts({})).map((d) => d.ownerId)).toEqual([]);
+  });
+
+  it('a draft written for a marked milestone is refused as imported and writes nothing', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'p', title: 'P', status: 'active' }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm', projectId: 'p', order: 1, goal: { title: 'one' }, origin: 'import:roadmap' }));
+    const r = await h.c.applyJudgment({ commandId: h.cid(), site: 'spec', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm', expectSpecRev: 0, spec: { goal: 'x' }, recommend: {} }] } as never);
+    expect(r.results[0]).toMatchObject({ op: 'draft', ok: false, reason: 'imported' });
+    expect((await h.c.milestones({ projectId: 'p' }))[0]).toMatchObject({ importedBy: 'import:roadmap', specRev: 0, specState: 'draft' });
+    expect((await h.c.asks({})).filter((a) => a.kind === 'spec_gap')).toEqual([]);
+  });
+
+  it('releaseImported reports unknown projects and writes an event per released project', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'a', title: 'a', status: 'active' }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'a1', projectId: 'a', order: 1, goal: {}, origin: 'import:roadmap' }));
+    const r = await h.c.releaseImported({ commandId: h.cid(), actor: 'user', projectIds: ['a', 'nope'] });
+    expect(r).toEqual({ ok: true, released: 1, unknown: ['nope'] });
+    const ev = (await h.c.events({ afterSeq: 0, limit: 100 })).filter((e) => e.type === 'milestones.released');
+    expect(ev).toMatchObject([{ actor: 'user', taskId: 'project:a', payload: { projectId: 'a', released: 1 } }]);
+  });
+});

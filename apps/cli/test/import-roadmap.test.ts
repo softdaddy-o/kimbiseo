@@ -58,6 +58,14 @@ const newTask = async (c: Awaited<ReturnType<typeof boot>>): Promise<number> => 
 };
 
 describe('parseRoadmap', () => {
+  it('refuses a known setting with a bad value before any write', () => {
+    const d = doc();
+    (d.projects[0] as { settings: Record<string, unknown> }).settings = { requireReview: 'yes' };
+    const r = parseRoadmap(d);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.problems.join('\n')).toMatch(/projects\[0\]\.settings: requireReview/);
+  });
+
   it('reads a valid file', () => {
     const f = parsed(doc());
     expect([f.projects.length, f.milestones.length, f.reports.length]).toEqual([2, 3, 5]);
@@ -296,7 +304,7 @@ describe('runRoadmapImport', () => {
     expect((await c.specDrafts({})).map((x) => x.ownerId)).toEqual(['alpha/M2']);
 
     const rel = await releaseProjects(c, ['alpha'], 'rel-1');
-    expect(rel).toEqual({ ok: true, released: 1 });
+    expect(rel).toEqual({ ok: true, released: 1, unknown: [] });
     // M1 is done, so it is not drafted whether or not it is marked
     expect((await c.milestones({ projectId: 'alpha' })).map((m) => m.importedBy)).toEqual([null, null]);
   });
