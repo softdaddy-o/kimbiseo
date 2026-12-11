@@ -21,7 +21,7 @@ afterEach(async () => {
 
 type Link = MachineLink & { world: FakeLinkWorld };
 
-async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typeof sessionsContract>) => MachineLink; noLink?: boolean; workerCredentials?: WorkerCredentials; notRemote?: boolean; runFiles?: CommandSpec['runFiles']; noBundle?: boolean } = {}) {
+async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typeof sessionsContract>) => MachineLink; noLink?: boolean; workerCredentials?: WorkerCredentials; notRemote?: boolean; runFiles?: CommandSpec['runFiles']; noBundle?: boolean; machineExecutable?: (machine: string, provider: string) => string | undefined; workspaceNotRemote?: boolean } = {}) {
   const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
   storages.push(storage);
   const dir = mkdtempSync(join(tmpdir(), 'kb-linked-'));
@@ -29,6 +29,7 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
   const fakeProvider = await loadFakeProvider({ id: 'p1' });
   // The fake provider builds no paths of its own: it is declared remote here, and records the spec it was asked to build a command for.
   const specs: RunSpec[] = [];
+  const opened: Array<{ plugin: string; options: Record<string, unknown>; machine: string | null }> = [];
   const provider: Provider = {
     ...fakeProvider,
     capabilities: { ...fakeProvider.capabilities, remote: !o.notRemote },
@@ -50,6 +51,15 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
     runRoot: join(dir, 'runs'),
     receiptTimeoutMs: 50,
     wrapperBundlePath: o.noBundle ? join(dir, 'absent.js') : bundleFile,
+    // A linked run always has a workspace on its machine; this one is a folder on the target and touches nothing here.
+    workspaces: {
+      open: async (id, options, machine) => {
+        opened.push({ plugin: id, options, machine: machine?.id ?? null });
+        if (!machine || o.workspaceNotRemote) return undefined;
+        return { prepare: async () => ({ cwd: `/target/work/${id}`, ref: { dir: `/target/work/${id}` }, env: { GIT_CEILING_DIRECTORIES: '/target/work' } }), finalize: async () => ({ kept: true }), classify: async () => [] };
+      },
+    },
+    ...(o.machineExecutable ? { machineExecutable: o.machineExecutable } : {}),
     links: { get: (m) => (m === 'build-2' && !o.noLink ? link : undefined) },
     ...(o.workerCredentials ? { workerCredentials: o.workerCredentials } : {}),
     // The local machine has no link here: nothing in these tests starts a local run.
@@ -76,7 +86,7 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
     });
   };
   const start = (runId: string) => sessions.start({ commandId: `s-${runId}`, runId });
-  return { sessions, reserve, start, world: fake.world, link: fake, dir, specs };
+  return { sessions, reserve, start, world: fake.world, link: fake, dir, specs, opened };
 }
 
 const folder = (id: string) => `runs/${id}`;
@@ -142,7 +152,7 @@ describe('start on a linked machine', () => {
     expect(r.run.pid).toBeGreaterThan(0);
     expect(r.run.bornAt).not.toBeNull();
     const spec = JSON.parse(world.files.get(`${folder(run.id)}/spec.json`) as string) as Record<string, unknown>;
-    expect(spec).toMatchObject({ cwd: '/target/work', timeoutSec: 30 });
+    expect(spec).toMatchObject({ cwd: '/target/work/workspace-none', timeoutSec: 30 });
     expect((spec.env as Record<string, string>).KIM_RUN_ID).toBe(run.id);
     expect(world.calls.map((c) => c.op)).toEqual(['probe', 'put', 'put', 'spawnDetached']);
     expect(world.files.has(`${folder(run.id)}/bundle/wrapper.cjs`)).toBe(true);
@@ -208,13 +218,14 @@ describe('start on a linked machine', () => {
     expect([...world.processes.keys()]).toEqual([]);
   });
 
-  it('a workspace of a linked machine is not prepared here: the run is lost before anything is staged', async () => {
-    const { reserve, start, world } = await setup();
-    const { run } = await reserve({ workspace: { plugin: 'workspace-none', options: {}, project: null } });
+  it('a workspace plugin that cannot work through a link is not used: the run is lost before anything is staged', async () => {
+    const { sessions, reserve, start, world } = await setup({ workspaceNotRemote: true });
+    const { run } = await reserve({ workspace: { plugin: 'workspace-p4', options: {}, project: 'p' } });
     const r = await start(run.id);
     expect(r.ok).toBe(false);
     expect(r.run.status).toBe('lost');
-    expect(world.calls).toEqual([]);
+    expect(world.calls.map((c) => c.op)).toEqual(['probe']);
+    expect((await sessions.traceOutbox({ afterSeq: 0, limit: 50 })).find((e) => e.name === 'sessions.run.lost')).toMatchObject({ reason: 'workspace-not-remote' });
   });
 
   it('a machine with no link is not a place to start: the run is lost', async () => {
@@ -308,6 +319,52 @@ describe('the command of a run on a linked machine (machine-transport.md, 3)', (
     expect(r.run.status).toBe('lost');
     expect(world.calls.filter((c) => c.op !== 'probe')).toEqual([]);
     expect((await sessions.traceOutbox({ afterSeq: 0, limit: 50 })).find((e) => e.name === 'sessions.run.lost')).toMatchObject({ reason });
+  });
+});
+
+describe('the workspace of a run on a linked machine (machine-transport.md, 2)', () => {
+  it('opens the mapped plugin for the machine, and the run starts in the folder it prepared there, not in a server path', async () => {
+    const { reserve, start, specs, opened, world } = await setup();
+    const { run } = await reserve({ workspace: { plugin: 'workspace-git-worktree', options: { repo: '/srv/repo' }, project: 'p1' } });
+    const r = await start(run.id);
+    expect(r.ok).toBe(true);
+    expect(opened).toEqual([{ plugin: 'workspace-git-worktree', options: { repo: '/srv/repo' }, machine: 'build-2' }]);
+    expect(specs[0]?.cwd).toBe('/target/work/workspace-git-worktree');
+    const spec = JSON.parse(world.files.get(`${folder(run.id)}/spec.json`) as string) as { cwd: string; env: Record<string, string> };
+    expect(spec.cwd).toBe('/target/work/workspace-git-worktree');
+    expect(spec.env.GIT_CEILING_DIRECTORIES).toBe('/target/work');
+  });
+
+  it('a run without a mapping uses workspace-none on the machine: its cwd is never the server folder the run was reserved with', async () => {
+    const { reserve, start, specs, opened } = await setup();
+    const { run } = await reserve();
+    expect((await start(run.id)).ok).toBe(true);
+    expect(opened).toEqual([{ plugin: 'workspace-none', options: {}, machine: 'build-2' }]);
+    expect(specs[0]?.cwd).toBe('/target/work/workspace-none');
+  });
+
+  it('the provider is refused and the workspace is never prepared when the machine cannot take the run', async () => {
+    const { reserve, start, opened } = await setup({ notRemote: true });
+    const { run } = await reserve();
+    expect((await start(run.id)).ok).toBe(false);
+    expect(opened).toEqual([]);
+  });
+
+  it('a local run is opened without a machine, as before', async () => {
+    const { reserve, opened } = await setup();
+    await reserve({ machine: null });
+    expect(opened).toEqual([]);
+  });
+
+  it('uses the provider executable the machine entry names, and the provider own name otherwise', async () => {
+    const a = await setup({ machineExecutable: (m, p) => (m === 'build-2' && p === 'p1' ? '/opt/tools/agent' : undefined) });
+    const ra = await a.reserve();
+    await a.start(ra.run.id);
+    expect((JSON.parse(a.world.files.get(`${folder(ra.run.id)}/spec.json`) as string) as { file: string }).file).toBe('/opt/tools/agent');
+    const b = await setup();
+    const rb = await b.reserve();
+    await b.start(rb.run.id);
+    expect((JSON.parse(b.world.files.get(`${folder(rb.run.id)}/spec.json`) as string) as { file: string }).file).not.toBe('/opt/tools/agent');
   });
 });
 

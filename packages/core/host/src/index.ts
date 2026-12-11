@@ -2,7 +2,7 @@ import { dirname, join, resolve } from 'node:path';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { ContractClient, Logger, MountableTransport, Storage, Transport, TransportKit } from '@kimbiseo/contracts';
+import type { ContractClient, Logger, MachineLink, MountableTransport, Storage, Transport, TransportKit } from '@kimbiseo/contracts';
 import {
   client,
   dispatcherContract,
@@ -23,6 +23,7 @@ import type { Notifier, OpenChannel } from '@kimbiseo/notify';
 import { backupFromStorage, resolveStorage } from './backup.js';
 import type { BackupOptions, BackupResult } from './backup.js';
 import { loadConfig } from './config.js';
+import { createProbeCache, requireValidMachines } from './machine-links.js';
 import { makeLogger } from './logger.js';
 import { readSecrets, secretsAsEnv } from './secrets-file.js';
 import type { SecretReader } from './secrets-file.js';
@@ -66,6 +67,7 @@ export * from './topology.js';
 export * from './server-file.js';
 export * from './credentials.js';
 export * from './secrets-file.js';
+export { PROBE_MAX_AGE_MS, checkMachines, createProbeCache, requireValidMachines } from './machine-links.js';
 export * from './server-events.js';
 export { appVersion } from './app-version.js';
 
@@ -201,6 +203,18 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     if (!localLink && !opts.readOnly) {
       throw new Error('the machine-link plugin "link-local" is not loaded, so this host could not start any run; enable it in plugins.json (it is on by default) and check the plugin load warnings');
     }
+    // The linked machines of machines.json. A link or a workspace that cannot work on another machine is refused here, before anything runs.
+    const localMachineId = config.machineId ?? hostname().toLowerCase();
+    const links = new Map<string, MachineLink>();
+    if (!opts.readOnly) {
+      requireValidMachines(join(loaded.configDir, 'machines.json'), loaded.machines, localMachineId, registry);
+      for (const [id, m] of Object.entries(loaded.machines.machines)) {
+        if (!m.link) continue;
+        const link = await registry.links.open(m.link.plugin, m.link.options);
+        if (!link) throw new Error(`machine ${id}: the link plugin "${m.link.plugin}" could not be opened`);
+        links.set(id, link);
+      }
+    }
     const sessions = await createSessions({
       storage: scoped('sessions'),
       providers: registry.providers,
@@ -211,6 +225,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       receiptTimeoutMs: config.receiptTimeoutSec * 1000,
       workspaces: registry.workspaces,
       ...(localLink ? { link: localLink } : {}),
+      ...(links.size > 0 ? { links: { get: (m: string) => links.get(m) } } : {}),
+      machineExecutable: (machine, provider) => loaded.machines.machines[machine]?.providers?.[provider]?.executable,
       // Each run gets its own worker credential (caller-identity.md, ID1d). A host that only reads starts no run and keeps none.
       ...(credentialStore ? { workerCredentials: workerCredentialsOf(credentialStore) } : {}),
     });
@@ -289,7 +305,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       providers: () => registry.providers.list(),
       profiles: loaded.profiles as Record<string, Profile>,
       workDir,
-      placement: { machineId: config.machineId ?? hostname().toLowerCase(), machines: loaded.machines },
+      placement: { machineId: localMachineId, machines: loaded.machines, ...(links.size > 0 ? { linked: createProbeCache(links, clock) } : {}) },
       clock,
       logger,
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),

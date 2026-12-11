@@ -122,6 +122,8 @@ export interface SessionsOptions {
   receiptTimeoutMs?: number;
   /** Override the wrapper script (defaults to the one next to this file). */
   wrapperPath?: string;
+  /** The provider program on a linked machine (`providers.<plugin id>.executable` of its `machines.json` entry), or undefined for the provider's own name. */
+  machineExecutable?: (machine: string, provider: string) => string | undefined;
   /** The single-file wrapper staged to linked machines. Defaults to the one built next to this module. */
   wrapperBundlePath?: string;
   /** Opens workspace plugins for runs that name one. Without it a run that names a workspace cannot start. */
@@ -380,13 +382,24 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     await closeWorkspace(row, outcome);
   }
 
+  /**
+   * The workspace plugin of a run, opened for the machine the run is on: a run on a linked machine gets the instance that works through that
+   * machine's link (a plugin without `remote` is not opened then), never the local one, which would act on this machine's folders.
+   */
+  async function openWorkspace(row: Rec, plugin: string, options: Record<string, unknown>): Promise<ReturnType<NonNullable<typeof opts.workspaces>['open']>> {
+    if (!opts.workspaces) return undefined;
+    if (!row.machine) return opts.workspaces.open(plugin, options);
+    const link = linkOf(row as RunRow);
+    return link ? opts.workspaces.open(plugin, options, { id: String(row.machine), link }) : undefined;
+  }
+
   /** Tells the workspace plugin the run is over (once). Never deletes anything: leftovers are classified, not removed. */
   async function closeWorkspace(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
     const runDir = row.runDir as string;
     const rec = readJson<WorkspaceRecord>(join(runDir, 'workspace.json'));
     if (!rec || existsSync(join(runDir, 'workspace.finalized'))) return;
     try {
-      const inst = await opts.workspaces?.open(rec.plugin, rec.options);
+      const inst = await openWorkspace(row, rec.plugin, rec.options);
       if (!inst) return;
       const r = await inst.finalize(rec.ref, outcome);
       writeFileSync(join(runDir, 'workspace.finalized'), String(Date.now()));
@@ -403,7 +416,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const rec = readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json'));
     if (!rec) return null;
     try {
-      const inst = await opts.workspaces?.open(rec.plugin, rec.options);
+      const inst = await openWorkspace(row, rec.plugin, rec.options);
       if (!inst?.verify) return null;
       const bad = await inst.verify(rec.ref);
       return bad.length ? `workspace integrity: ${bad.join('; ')}` : null;
@@ -1114,20 +1127,23 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       let spec = row.spec as Parameters<Provider['command']>[0];
       const runDir = row.runDir as string;
       mkdirSync(runDir, { recursive: true });
-      const ws = (row.spec as { workspace?: RunWorkspace | null }).workspace ?? null;
+      // A run on a linked machine always has a workspace there: without a mapping it uses the shared folder under that machine's work folder, never a server path.
+      const ws = (row.spec as { workspace?: RunWorkspace | null }).workspace ?? (row.machine ? { plugin: 'workspace-none', options: {}, project: null } : null);
+      let target: RunTarget | undefined;
+      if (row.machine) {
+        // Before anything is prepared there: a machine or a provider that cannot take the run must leave nothing behind on it.
+        const t = await targetOf(row, provider);
+        if ('lost' in t) return t.lost;
+        target = t.target;
+      }
       let workspaceEnv: Record<string, string> = {};
       let workspaceUnset: string[] = [];
-      if (ws && row.machine) {
-        // A workspace of a linked machine is prepared on that machine, through its link; that is not part of this unit.
-        const lost = await markLost(row, 'workspace-not-remote');
-        return { ok: false, reason: `workspace plugin ${ws.plugin} cannot prepare a folder on machine ${String(row.machine)}`, run: toView((lost ?? row) as Rec) };
-      }
       if (ws) {
         // Before the command is built: the run starts in the folder the workspace plugin prepares (core 4.15.1).
-        const inst = await opts.workspaces?.open(ws.plugin, ws.options);
+        const inst = await openWorkspace(row, ws.plugin, ws.options);
         if (!inst) {
-          const lost = await markLost(row, 'workspace-unavailable');
-          return { ok: false, reason: `workspace plugin ${ws.plugin} is not loaded`, run: toView((lost ?? row) as Rec) };
+          const lost = await markLost(row, row.machine ? 'workspace-not-remote' : 'workspace-unavailable');
+          return { ok: false, reason: row.machine ? `workspace plugin ${ws.plugin} is not loaded or cannot work on machine ${String(row.machine)}` : `workspace plugin ${ws.plugin} is not loaded`, run: toView((lost ?? row) as Rec) };
         }
         try {
           const prepared = await inst.prepare({ id: row.taskId as string | null, project: ws.project }, { id: row.id });
@@ -1152,12 +1168,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       }
       let file: string;
       let cmd: ReturnType<Provider['command']>;
-      if (row.machine) {
-        // The provider builds its command for the machine the run will be on, from what a process started there reports.
-        const target = await targetOf(row, provider);
-        if ('lost' in target) return target.lost;
-        spec = { ...spec, target: target.target };
-      }
+      // The provider builds its command for the machine the run will be on, from what a process started there reports.
+      if (target) spec = { ...spec, target };
       try {
         cmd = provider.command(spec);
         // The workspace's environment wins over the provider's: it pins where the run may work.
@@ -1167,7 +1179,11 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         const lost = await markLost(row, 'command-refused');
         return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
       }
-      if (row.machine) return startLinked(row, spec, cmd, commandId);
+      if (row.machine) {
+        // The program of this provider on that machine, when `machines.json` says where it is (`providers.<id>.executable`); else the provider's own name, looked up there.
+        const executable = opts.machineExecutable?.(String(row.machine), provider.id);
+        return startLinked(row, spec, executable ? { ...cmd, file: executable } : cmd, commandId);
+      }
       try {
         file = resolveExecutable(cmd.file);
       } catch (e) {
