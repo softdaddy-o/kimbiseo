@@ -29,12 +29,12 @@ A link reaches one machine. The core calls it only through this interface (contr
 | `put(localFiles, remoteRel)` / `get(remoteRel, localDir, names)` | `remoteRel` is a folder relative to `workRoot` | `{ bytes }` | named files into one folder per call, never a recursive folder copy (`scp -r` nests into an existing folder); 1.1 |
 | `spawnDetached({runId, file, args})` | | `{ pid, bornAt }` or the earlier answer | 4.3 |
 | `status(runs)` | `[{ runId }]` | per run, 4.5 | one call per machine per poll |
-| `stop(runId)` | | `{ stopped }` | identities from `launch.json` (wrapper) and `receipt.json` (child) on the target; tree kill of the wrapper, and of the child when the wrapper is gone, each by pid only after its identity matched; never by name |
+| `stop(runId, hint?)` | optional identity hint of the caller | `{ stopped }` | with a hint (the sessions row's wrapper and child pids and start times) the hint replaces the folder record, and a wrapper pid without a start time ends nothing; without one, identities from `launch.json` (wrapper) and `receipt.json` (child) on the target; tree kill of the wrapper, and of the child when the wrapper is gone, each by pid only after its identity matched; never by name |
 | `removeRun(runId)` | | | 1.1 |
 
 Every operation has a timeout. A failure to connect is the error kind `unreachable`; a failure of the remote command is `failed` with a bounded excerpt of its output. The core reads only structured results.
 
-`link-local` implements the slot with `fs` and `child_process` (what the sessions module does today); `workRoot` is the server's runs folder. The sessions module has one code path.
+`link-local` implements the slot with `fs` and `child_process` (what the sessions module does today); `workRoot` is the server's runs folder. The sessions module starts and stops a run through the slot for every machine, local or linked. Until the status poll of step 5 exists, the local refresh still reads the run folder and the process table directly, and `refresh` does not judge a linked run at all.
 
 Details the first implementation fixed (contracts `machine-link.ts`):
 
@@ -255,5 +255,5 @@ A failed status call marks that machine's runs `unknown` for the poll.
 2. The slot contract, conformance suite, `link-local`; `RunStatus.unknown`, `step`, `pendingCancel`, sessions schema bump; `LIVE_RUN` in `dispatcher/src/reconcile.ts` and the status lists in the sessions module derived from `ACTIVE_RUN_STATUSES`; the `normal` reconcile row including `unknown`, with a test (task started, run `unknown` past the grace time: no action); the start contract of 5.1 (`sessions.start` for linked machines, the dispatcher's failed-start clean-up, `reserveRun` and `startOne` one-run-per-task check); the sessions module moved onto the slot (behaviour unchanged; existing session tests pass).
 3. Wrapper-side executable lookup; provider `remote`, `target` and run files; the bundle build.
 4. Workspace `remote` capability and `open(..., machine)`; `workspace-none` and `workspace-git-worktree` remote scripts; `machines.json` version 2 and migration; profile `placement`.
-5. `link-ssh` against a fake `ssh`/`scp` pair (scripts that act on a local folder), conformance suite run against it, including a launch whose answer is dropped after the process was created.
+5. `link-ssh` against a fake `ssh`/`scp` pair (scripts that act on a local folder), conformance suite run against it, including a launch whose answer is dropped after the process was created. The status poll for linked runs (4.5 and the refresh rows of 5) ships in this step, with `link-ssh` and before any linked run can exist: `refresh` of a linked run, the receipt and heartbeat consumption, `unknown` to `running` or `lost`, and `pendingCancel` completion.
 6. One smoke run on one real machine with the owner's go: probe (detached start, environment, executable), a short read-only run kept alive past the WMI provider host's idle recycle (over 5 minutes), disconnect during the run, reconnect, collect, clean.

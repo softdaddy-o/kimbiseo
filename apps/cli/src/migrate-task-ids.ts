@@ -3,7 +3,7 @@
 // the files outside the database, and the checks of the spec. The database must be offline (no server, no other process).
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { TASK_ID_COLUMNS, StorageLockedError, isRawSqlStorage, ledgerContract, pidExists, sessionsContract, SCHEMA_VERSIONS, tokensContract, trackerContract } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES as CONTRACT_ACTIVE_RUN_STATUSES, TASK_ID_COLUMNS, StorageLockedError, isRawSqlStorage, ledgerContract, pidExists, sessionsContract, SCHEMA_VERSIONS, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import type { RawSqlDb } from '@kimbiseo/contracts';
 import { backupHome, loadConfig, openHomeStorage, readServerInfo, resolveStorage } from '@kimbiseo/host';
 import type { LoadedConfig } from '@kimbiseo/host';
@@ -56,7 +56,8 @@ const EXTERNAL_ITEM_COLUMNS: ReadonlySet<string> = new Set(['resources.leases', 
 
 const tbl = (ns: string, collection: string): string => `${ns}__${collection}`;
 const q = (name: string): string => `"${name.replace(/"/g, '""')}"`;
-const ACTIVE_RUN_STATUSES = ['reserved', 'launching', 'running'];
+/** The migration refuses on every live status, `unknown` included (a run whose process is not known to be gone is still live). */
+const ACTIVE_RUN_STATUSES: string[] = [...CONTRACT_ACTIVE_RUN_STATUSES];
 
 export interface MigrateOptions {
   home?: string;

@@ -10,7 +10,7 @@ import { RunView, sessionsContract } from './sessions.js';
 // adopts it or replaces it; the runner only depends on this file.
 
 /** A run the server wants started on the runner's machine: the same fields `sessions.reserveRun` takes. */
-export const RunAssignment = sessionsContract.commands.reserveRun!.req.omit({ commandId: true });
+export const RunAssignment = sessionsContract.commands.reserveRun!.req.omit({ commandId: true, machine: true });
 
 export const RunnerLiveness = z.enum(['alive', 'dead', 'unknown']);
 

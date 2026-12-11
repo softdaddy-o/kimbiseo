@@ -226,6 +226,65 @@ describe('stop', () => {
   });
 });
 
+describe('stop with an identity hint from the caller', () => {
+  const dead = async (): Promise<number> => {
+    const gone = spawn(process.execPath, ['-e', '0'], { stdio: 'ignore', windowsHide: true });
+    await new Promise<void>((res) => gone.once('exit', () => res()));
+    return gone.pid as number;
+  };
+  const alive = (pid: number): boolean => pidExists(pid);
+
+  it('ends a wrapper whose pid and start time the caller verified, and prefers the hint over the run folder record', async () => {
+    const { link, root } = await open();
+    const a = staged(link, root);
+    const w = longProcess();
+    const other = longProcess();
+    const at = new Date().toISOString();
+    // The run folder names another process; the hint names the wrapper.
+    writeFileSync(join(a.dir, 'receipt.json'), JSON.stringify({ runId: a.runId, wrapperPid: other.pid, wrapperBornAt: at, childPid: null, childBornAt: null }));
+    expect((await link.stop(a.runId, { wrapperPid: w.pid, wrapperBornAt: w.bornAt, childPid: null, childBornAt: null })).stopped).toBe(true);
+    for (let i = 0; i < 60 && alive(w.pid); i++) await sleep(50);
+    expect(alive(w.pid)).toBe(false);
+    expect(alive(other.pid)).toBe(true);
+  });
+
+  it('ends nothing by a wrapper pid that has no start time, even with the run folder on its command line', async () => {
+    const { link, root } = await open();
+    const a = staged(link, root);
+    const wrapper = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)', '--', '--run-dir', a.dir], { stdio: 'ignore', windowsHide: true });
+    wrapper.unref();
+    pids.push(wrapper.pid as number);
+    await sleep(300);
+    expect((await link.stop(a.runId, { wrapperPid: wrapper.pid as number, wrapperBornAt: null, childPid: null, childBornAt: null })).stopped).toBe(false);
+    expect(alive(wrapper.pid as number)).toBe(true);
+  });
+
+  it('ends the orphan child of a dead wrapper by the hint, and a pid with a different start time not at all', async () => {
+    const { link, root } = await open();
+    const a = staged(link, root);
+    const child = longProcess();
+    const gone = await dead();
+    expect((await link.stop(a.runId, { wrapperPid: gone, wrapperBornAt: null, childPid: child.pid, childBornAt: '2001-01-01T00:00:00.000Z' })).stopped).toBe(false);
+    expect(alive(child.pid)).toBe(true);
+    const goneAt = new Date(Date.now() - 60_000).toISOString();
+    expect((await link.stop(a.runId, { wrapperPid: gone, wrapperBornAt: goneAt, childPid: child.pid, childBornAt: child.bornAt })).stopped).toBe(true);
+    for (let i = 0; i < 60 && alive(child.pid); i++) await sleep(50);
+    expect(alive(child.pid)).toBe(false);
+  });
+
+  it('with no recorded wrapper pid it finds the wrapper by the run folder', async () => {
+    const { link, root } = await open();
+    const b = staged(link, root);
+    const wrapper = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)', '--', '--run-dir', b.dir], { stdio: 'ignore', windowsHide: true });
+    wrapper.unref();
+    pids.push(wrapper.pid as number);
+    await sleep(300);
+    expect((await link.stop(b.runId, { wrapperPid: null, wrapperBornAt: null, childPid: null, childBornAt: null })).stopped).toBe(true);
+    for (let i = 0; i < 60 && alive(wrapper.pid as number); i++) await sleep(50);
+    expect(alive(wrapper.pid as number)).toBe(false);
+  });
+});
+
 describe('removeRun', () => {
   it('deletes a link inside the run folder as an entry and never enters it', async () => {
     const { link, root } = await open();

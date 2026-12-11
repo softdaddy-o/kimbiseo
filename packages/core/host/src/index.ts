@@ -197,6 +197,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     const credentialStore = opts.readOnly ? null : openCredentialStore(home);
     // The local machine is reached through `link-local`, whose work folder is the runs folder. Without that plugin no run can start here.
     const localLink = await registry.links.open('link-local', { workRoot: runDir });
+    // A host that can start runs must have it: without a link every local start would fail later as a lost run, so it is refused at boot.
+    if (!localLink && !opts.readOnly) {
+      throw new Error('the machine-link plugin "link-local" is not loaded, so this host could not start any run; enable it in plugins.json (it is on by default) and check the plugin load warnings');
+    }
     const sessions = await createSessions({
       storage: scoped('sessions'),
       providers: registry.providers,

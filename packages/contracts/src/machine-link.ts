@@ -173,6 +173,14 @@ export interface LinkStatusOptions {
   receiptTimeoutSec?: number;
 }
 
+/** The process identity of a run as the caller recorded it. A null pid means no wrapper was ever seen (the run folder's command line is searched). */
+export interface StopHint {
+  wrapperPid: number | null;
+  wrapperBornAt: string | null;
+  childPid: number | null;
+  childBornAt: string | null;
+}
+
 export interface MachineLink {
   /** The folder of a run, relative to `workRoot` (`link-local`: the run id; a remote link: `runs/<runId>`). Pure. */
   runRel(runId: string): string;
@@ -187,8 +195,12 @@ export interface MachineLink {
   spawnDetached(input: SpawnInput): Promise<SpawnResult>;
   /** One call for any number of runs of this machine. Results come in the order asked. */
   status(runs: Array<{ runId: string }>, options?: LinkStatusOptions): Promise<LinkRunStatus[]>;
-  /** Ends the run's processes: the wrapper, and the child when the wrapper is gone, each by pid and only after its identity matched. Never by name. */
-  stop(runId: string): Promise<{ stopped: boolean }>;
+  /**
+   * Ends the run's processes: the wrapper, and the child when the wrapper is gone, each by pid and only after its identity matched. Never by name.
+   * `hint` is an identity the caller verified elsewhere (the sessions row); when given it replaces the run folder's own record, and a wrapper
+   * pid whose start time is missing or cannot be judged ends nothing.
+   */
+  stop(runId: string, hint?: StopHint): Promise<{ stopped: boolean }>;
   /** Removes the run folder (without following links). Takes a run id (a ULID). */
   removeRun(runId: string): Promise<void>;
 }

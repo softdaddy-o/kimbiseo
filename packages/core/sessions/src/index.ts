@@ -1180,9 +1180,14 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         // best effort: the identity checks of the link still apply
       }
       // The link ends only what is positively the recorded process (pid and start time agree), and finds a wrapper that left no identity by its run folder.
-      // A recorded pid without a recorded start time cannot be verified, so nothing is ended by it; the marker stops that wrapper itself.
+      // The row's own record of the processes is the identity: a pid without a verified start time ends nothing, the marker stops that wrapper itself.
       try {
-        if (!row.pid || row.bornAt) await opts.link?.stop(runId);
+        await opts.link?.stop(runId, {
+          wrapperPid: (row.pid as number | null) ?? null,
+          wrapperBornAt: (row.bornAt as string | null) ?? null,
+          childPid: (row.childPid as number | null) ?? null,
+          childBornAt: (row.childBornAt as string | null) ?? null,
+        });
       } catch (e) {
         logger.warn('the processes of a cancelled run could not be stopped through the link', { runId, error: (e as Error).message });
       }

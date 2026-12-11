@@ -28,6 +28,7 @@ import type {
   LinkRunStatus,
   LinkStatusOptions,
   MachineLink,
+  StopHint,
   MachineLinkPlugin,
   PluginContext,
   ProcessState,
@@ -458,9 +459,25 @@ export function create(ctx: PluginContext): MachineLink {
       return out;
     },
 
-    async stop(runId: string): Promise<{ stopped: boolean }> {
+    async stop(runId: string, hint?: StopHint): Promise<{ stopped: boolean }> {
       const dir = runDirOf(runId);
       if (!existsSync(dir)) return { stopped: false };
+      if (hint) {
+        // The caller's own record decides, exactly as the sessions module did before the link: only a verified identity is ended.
+        let ended = false;
+        if (hint.wrapperPid) {
+          const born = hint.wrapperBornAt ? Date.parse(hint.wrapperBornAt) : null;
+          const w = await processState(hint.wrapperPid, Number.isFinite(born) ? born : null);
+          if (w === 'alive') ended = killTree(hint.wrapperPid);
+          else if (w === 'dead' && hint.childPid) {
+            const cb = hint.childBornAt ? Date.parse(hint.childBornAt) : null;
+            if ((await processState(hint.childPid, Number.isFinite(cb) ? cb : null)) === 'alive') ended = killTree(hint.childPid);
+          }
+        } else {
+          for (const p of (await findNodeProcessesByCommandLine(dir).catch(() => null)) ?? []) ended = killTree(p.pid) || ended;
+        }
+        return { stopped: ended };
+      }
       const launch = readLaunch(join(dir, F.launch));
       const receipt = readSmall(join(dir, F.receipt));
       const wid = wrapperIdentity(launch, receipt);

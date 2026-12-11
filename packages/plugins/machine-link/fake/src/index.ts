@@ -22,6 +22,7 @@ import type {
   LinkRunStatus,
   LinkStatusOptions,
   MachineLink,
+  StopHint,
   MachineLinkPlugin,
   PluginContext,
   ProcessState,
@@ -246,7 +247,7 @@ export function create(ctx: PluginContext): MachineLink & { world: FakeLinkWorld
       });
     },
 
-    async stop(runId: string): Promise<{ stopped: boolean }> {
+    async stop(runId: string, _hint?: StopHint): Promise<{ stopped: boolean }> {
       checkLinkRunId(runId);
       enter('stop', runId);
       let stopped = false;
