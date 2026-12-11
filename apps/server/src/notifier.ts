@@ -22,7 +22,7 @@ interface NotifyState {
   told: string[];
 }
 
-const TOLD_KEPT = 500;
+const TOLD_KEPT = 200;
 const EVENT_PAGE = 200;
 
 /** Rules whose transition the user should hear about: V6 (the task finished by itself) and V11 (no retry left: a judgment wait). Everything else is the user's own action or routine. */
@@ -85,8 +85,15 @@ function readState(file: string): NotifyState | undefined {
 
 function writeState(file: string, s: NotifyState): void {
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ ...s, told: s.told.slice(-TOLD_KEPT) }));
+  writeFileSync(tmp, JSON.stringify({ ...s, told: s.told }));
   renameSync(tmp, file);
+}
+
+/** Keeps the questions that are still open (so none is told twice) and only the most recent event keys; closed questions are forgotten. */
+function prune(told: Set<string>, open: Array<{ id: string }>): string[] {
+  const openIds = new Set(open.map((a) => a.id));
+  const events = [...told].filter((k) => k.startsWith('ev:') || k.startsWith('more:')).slice(-TOLD_KEPT);
+  return [...[...told].filter((k) => openIds.has(k)), ...events];
 }
 
 export interface Notifier {
@@ -125,11 +132,13 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
       if (!state) {
         // The first poll tells nothing old: it remembers where the log ends and which questions are open, and says how many wait.
         state = { version: 1, afterSeq: await maxSeq(), told: openAsks.map((a) => a.id) };
-        writeState(stateFile, state);
         if (openAsks.length > 0) {
           const sent = await channel.send({ title: t('KimBiseo is watching'), body: t('{n} question(s) are waiting for you.', { n: openAsks.length }) + (settings.webBase ? `\n${settings.webBase}` : ''), level: 'info', dedupeKey: 'start' });
-          return sent.delivered ? 1 : 0;
+          if (!sent.delivered) return 0;
+          writeState(stateFile, state);
+          return 1;
         }
+        writeState(stateFile, state);
         return 0;
       }
       const told = new Set(state.told);
@@ -152,6 +161,7 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
           if (!p.rule || !EVENT_RULES.has(p.rule) || e.actor === 'user') continue;
           const name = await title(e.taskId);
           const key = `ev:${e.seq}`;
+          if (told.has(key)) continue;
           todo.push(p.rule === 'V6'
             ? { key, message: { title: `${t('Finished')}: ${name}`, body: link(e.taskId).trim(), level: 'info', dedupeKey: key } }
             : { key, message: { title: `${t('Needs your decision')}: ${name}`, body: t('The work stopped and waits for a judgment.') + link(e.taskId), level: 'warn', dedupeKey: key } });
@@ -181,11 +191,11 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
       if (blocked) {
         // A failed send keeps the cursor: the same items are tried at the next poll. One warning per streak, not one per poll.
         if (failures++ === 0) logger.warn('a notification could not be delivered; it is tried again', { event: 'notify.send_failed', channel: channel.id });
-        writeState(stateFile, { version: 1, afterSeq: state.afterSeq, told: [...told] });
+        writeState(stateFile, { version: 1, afterSeq: state.afterSeq, told: prune(told, openAsks) });
         return delivered;
       }
       failures = 0;
-      writeState(stateFile, { version: 1, afterSeq: seq, told: [...told] });
+      writeState(stateFile, { version: 1, afterSeq: seq, told: prune(told, openAsks) });
       return delivered;
     },
   };

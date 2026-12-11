@@ -397,7 +397,6 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   /** A start that fails gives back what it holds: the load timer and the database lock. */
   const failStart = async (e: unknown): Promise<never> => {
     clearInterval(loadTimer);
-    if (notifyTimer) clearInterval(notifyTimer);
     await httpListener?.close();
     await listener?.close();
     await host.close();
@@ -471,6 +470,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     clearTimeout(timer);
     clearInterval(healthTimer);
     clearInterval(loadTimer);
+    if (notifyTimer) clearInterval(notifyTimer);
     try {
       await inRound;
       await backupJob.idle();

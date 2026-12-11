@@ -57,6 +57,23 @@ describe('notifier', () => {
     const good = fakeChannel();
     expect(await createNotifier({ ledger: fakeLedger(st), channel: good.ch, stateFile, settings, t: makeTranslate({}), logger: log }).poll()).toBe(1);
   });
+  it('does not repeat an event after a later send failed', async () => {
+    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const sent: any[] = [];
+    let fail = false;
+    const ch: any = { id: 'f', send: async (m: any) => (fail && sent.length >= 1 ? { delivered: false } : (sent.push(m), { delivered: true })) };
+    const stateFile = join(dir(), 's.json');
+    const mk = () => createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile, settings, t: makeTranslate({}), logger: log });
+    await mk().poll();
+    st.events.push(ev(1, 'V6'), ev(2, 'V6'));
+    sent.length = 0;
+    fail = true;
+    await mk().poll();
+    expect(sent).toHaveLength(1);
+    fail = false;
+    await mk().poll();
+    expect(sent.map((m) => m.title)).toEqual(['Finished: T', 'Finished: T']);
+  });
   it('translates through the string map', async () => {
     const st: any = { asks: [], events: [], titles: { t1: 'T' } };
     const { sent, ch } = fakeChannel();
