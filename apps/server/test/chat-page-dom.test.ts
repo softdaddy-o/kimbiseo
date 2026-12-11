@@ -1,5 +1,5 @@
-import { JSDOM } from 'jsdom';
-import { describe, expect, it } from 'vitest';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { afterEach, describe, expect, it } from 'vitest';
 import { chatPageHtml } from '../src/chat-page.js';
 
 // The page run in a DOM with a fake server: routing, the stale-answer guard, question drafts kept across a refresh, answering and sending.
@@ -15,12 +15,26 @@ interface Fake {
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
 const ask = (id: string, taskId: string, kind = 'result_review') => ({ id, taskId, kind, question: 'Which way?', options: kind === 'result_review' ? ['approve', 'changes'] : ['A', 'B'], status: 'open', subject: 'result-review:r1', createdAt: '' });
 
+const opened: JSDOM[] = [];
+const pageErrors: string[] = [];
+afterEach(() => {
+  for (const d of opened.splice(0)) d.window.close();
+  const errs = pageErrors.splice(0);
+  expect(errs).toEqual([]);
+});
+
 function boot(fake: Fake, hash = '') {
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', (e) => pageErrors.push(String(e.message)));
   const dom = new JSDOM(chatPageHtml('N', 2, 1), {
+    virtualConsole,
     runScripts: 'dangerously',
     pretendToBeVisual: true,
     url: `http://page.invalid/${hash}`,
     beforeParse(win) {
+      // jsdom has no layout: scrolling is a no-op here, not a page error
+      win.scrollTo = () => {};
+      win.Element.prototype.scrollIntoView = () => {};
       (win as any).fetch = async (path: string, init: { body: string }) => {
         const op = path.split('/').pop() as string;
         const req = JSON.parse(init.body);
@@ -32,12 +46,13 @@ function boot(fake: Fake, hash = '') {
         else if (op === 'get') {
           if (fake.delay[req.id]) await fake.delay[req.id];
           res = fake.tasks[req.id] ?? null;
-        } else if (op === 'transition') res = { taskId: req.taskId, state: 'done' };
+        } else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
       };
     },
   });
+  opened.push(dom);
   return dom;
 }
 const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
@@ -58,7 +73,6 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('nav-badge')!.textContent).toBe('1');
     expect(d.getElementById('questions')!.textContent).toContain('First task');
     expect(d.getElementById('board')!.textContent).toContain('Second task');
-    dom.window.close();
   });
 
   it('keeps what is typed in a change request across a refresh', async () => {
@@ -80,9 +94,9 @@ describe('the chat page in a DOM', () => {
     dom.window.dispatchEvent(new dom.window.Event('hashchange'));
     await tick();
     const again = d.querySelector('#questions textarea') as HTMLTextAreaElement;
+    expect(again).not.toBe(box);
     expect(again.value).toBe('please redo');
     expect(again.hidden).toBe(false);
-    dom.window.close();
   });
 
   it('accepting sends one approve answer for the task revision it read', async () => {
@@ -90,12 +104,14 @@ describe('the chat page in a DOM', () => {
     const dom = boot(fake);
     await signIn(dom);
     const d = dom.window.document;
-    (([...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Accept')) as HTMLButtonElement).click();
+    const accept = [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Accept') as HTMLButtonElement;
+    accept.click();
+    accept.click();
+    expect(accept.disabled).toBe(true);
     await tick();
     const t = fake.calls.filter((c) => c.op === 'transition');
     expect(t).toHaveLength(1);
     expect(t[0]!.req).toMatchObject({ taskId: 't1', event: 'answer', rev: 3, evidence: { askId: 'a1', answer: { choice: 'approve' } } });
-    dom.window.close();
   });
 
   it('drops a slow answer for an item the user already left', async () => {
@@ -115,18 +131,19 @@ describe('the chat page in a DOM', () => {
     await tick(60);
     expect(d.getElementById('item')!.textContent).toContain('Second task');
     expect(d.getElementById('item')!.textContent).not.toContain('First task');
-    dom.window.close();
   });
 
   it('falls back to the board on a malformed hash and keeps the page alive', async () => {
     const dom = boot(fresh());
     await signIn(dom);
     const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick();
+    expect(d.getElementById('view-item')!.hidden).toBe(false);
     dom.window.location.hash = '#/item/%E0%A4%A';
     await tick();
     expect(d.getElementById('view-board')!.hidden).toBe(false);
     expect(d.getElementById('view-item')!.hidden).toBe(true);
-    dom.window.close();
   });
 
   it('a failing server shows the error and does not crash the page', async () => {
@@ -142,7 +159,6 @@ describe('the chat page in a DOM', () => {
     dom.window.dispatchEvent(new dom.window.Event('hashchange'));
     await tick();
     expect(d.getElementById('status')!.textContent).toBe('Connected');
-    dom.window.close();
   });
 
   it('sends a chat entry to the inbox and shows the note', async () => {
@@ -155,8 +171,9 @@ describe('the chat page in a DOM', () => {
     (d.getElementById('text') as HTMLTextAreaElement).value = 'hello';
     d.getElementById('send-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
     await tick();
-    expect(fake.calls.filter((c) => c.op === 'addInbox')).toHaveLength(1);
+    const sent = fake.calls.filter((c) => c.op === 'addInbox');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.req).toMatchObject({ text: 'hello', channel: 'cli', by: 'user' });
     expect(d.getElementById('note')!.textContent).toBe('Sent');
-    dom.window.close();
   });
 });
