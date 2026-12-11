@@ -12,8 +12,8 @@ export const SEND_TIMEOUT_MS = 10_000;
 
 /**
  * Options of `channels/<id>.json` for this plugin:
- * - `url`: the address to post to (https; http only for 127.0.0.1 and localhost), or a secret reference `{"env": "NAME"}` that holds it
- *   (a webhook URL with a token in it is a secret);
+ * - `url`: a secret reference `{"env": "NAME"}` that holds the address to post to (https; http only for 127.0.0.1 and localhost). A webhook
+ *   address usually carries its token, so it is a secret; a plain address is taken only for this machine;
  * - `headers`: header name to a secret reference `{"env": "NAME"}`, for a token header.
  * The body is JSON `{dedupeKey, text, taskId?, askId?, options?}`; the receiver drops a `dedupeKey` it has seen. Redirects are refused,
  * so the body and its headers never follow one to another host.
@@ -33,6 +33,7 @@ export function create(): ChannelKit {
       }
       const local = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]';
       if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) throw new Error(`channel ${ctx.id}: the url must be https (http only for this machine)`);
+      if (typeof o.url === 'string' && !local) throw new Error(`channel ${ctx.id}: write the url as a secret reference {"env": "NAME"} (an address for this machine may be plain)`);
       const headers: Record<string, string> = { 'content-type': 'application/json' };
       const hs = (o.headers ?? {}) as Record<string, unknown>;
       for (const [h, ref] of Object.entries(hs)) {

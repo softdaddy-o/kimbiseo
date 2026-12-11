@@ -22,7 +22,7 @@ export interface OpenChannel {
   channel: Channel;
 }
 
-export const NOTIFY_DEFAULTS = { pageSize: 200, maxAttempts: 3, backoffSec: 60, perTick: 20 } as const;
+export const NOTIFY_DEFAULTS = { pageSize: 200, maxAttempts: 3, backoffSec: 60, perTick: 20, tickBudgetMs: 15_000 } as const;
 
 /**
  * State of the module (all derived from the ledger events except what the module itself did):
@@ -113,15 +113,28 @@ export interface NotifierOptions {
   backoffSec?: number;
   /** Messages sent in one tick at most; the rest wait for the next tick. */
   perTick?: number;
+  /** After this long a tick starts no new send (a slow channel never holds the others or the caller for long). */
+  tickBudgetMs?: number;
 }
 
 export interface Notifier {
-  /** Reads new events into deliveries and sends the ones that are due. Returns the number sent. Never throws. */
+  /**
+   * Reads new events into deliveries and sends the ones that are due. Returns the number sent. Never throws. Delivery is at least once:
+   * a stop between a send and its record sends the message again at the next start (the `dedupeKey` lets a receiver drop it).
+   * Channels are sent to side by side; each channel gets its messages in event order.
+   */
   tick(): Promise<number>;
   /** One entry from a conversation channel. Returns what became of it. */
   inbound(channelId: string, m: ChannelInbound): Promise<{ outcome: 'inbox' | 'thread' | 'answer' | 'dropped'; reason?: string }>;
   /** The channel a task chose (`--notify`). Refused for an unknown channel. */
   setTaskChannel(taskId: string, channelId: string): Promise<{ ok: boolean; reason?: string }>;
+}
+
+/** A short, stable digest of a text (FNV-1a), for a replay key; not a secret and not a security check. */
+function fingerprint(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return h.toString(16);
 }
 
 export async function createNotifier(o: NotifierOptions): Promise<Notifier> {
@@ -131,9 +144,12 @@ export async function createNotifier(o: NotifierOptions): Promise<Notifier> {
   const maxAttempts = o.maxAttempts ?? NOTIFY_DEFAULTS.maxAttempts;
   const backoffMs = (o.backoffSec ?? NOTIFY_DEFAULTS.backoffSec) * 1000;
   const perTick = o.perTick ?? NOTIFY_DEFAULTS.perTick;
+  const tickBudgetMs = o.tickBudgetMs ?? NOTIFY_DEFAULTS.tickBudgetMs;
   const warned = new Set<string>();
   const warnOnce = (key: string, msg: string, data: Record<string, unknown>) => {
     if (warned.has(key)) return;
+    // Bounded: an outside sender writing from many ids cannot grow it without end (a cleared key may be said once more).
+    if (warned.size >= 1000) warned.clear();
     warned.add(key);
     o.logger.warn(msg, data);
   };
@@ -190,9 +206,18 @@ export async function createNotifier(o: NotifierOptions): Promise<Notifier> {
     const now = iso(clock.now());
     const due = await storage.transaction((tx) => tx.find('notify_deliveries', { where: { status: 'pending', nextAt: { lte: now } }, orderBy: [{ field: 'eventSeq' }], limit: perTick }));
     const byId = new Map(o.channels().map((c) => [c.id, c]));
+    const started = clock.now().getTime();
+    const lanes = new Map<string, typeof due>();
+    for (const d of due) lanes.set(d.channelId as string, [...(lanes.get(d.channelId as string) ?? []), d]);
+    const counts = await Promise.all([...lanes].map(([channelId, list]) => sendLane(byId.get(channelId), list, started)));
+    return counts.reduce((a, b) => a + b, 0);
+  }
+
+  /** The due messages of one channel, in event order, until the tick's time budget is used. */
+  async function sendLane(ch: OpenChannel | undefined, list: Array<Record<string, unknown>>, started: number): Promise<number> {
     let sent = 0;
-    for (const d of due) {
-      const ch = byId.get(d.channelId as string);
+    for (const d of list) {
+      if (clock.now().getTime() - started >= tickBudgetMs) break;
       const patch = (p: Record<string, unknown>) => storage.transaction((tx) => tx.update('notify_deliveries', d.id as string, { ...p, updatedAt: iso(clock.now()) }));
       if (!ch || !ch.file.enabled) {
         await patch({ status: 'skipped', error: 'the channel is not loaded' });
@@ -238,10 +263,15 @@ export async function createNotifier(o: NotifierOptions): Promise<Notifier> {
         warnOnce(`from:${channelId}:${m.from}`, 'an entry from a sender that is not allowed was discarded', { event: 'notify.inbound.dropped', channel: channelId, from: m.from });
         return { outcome: 'dropped', reason: 'sender-not-allowed' };
       }
-      const key = `channel:${channelId}:${m.externalId ?? m.at}`;
+      // The channel's own message id makes a repeated delivery a replay; without one, the time, sender and content do.
+      const key = `channel:${channelId}:${m.externalId ?? `${m.at}:${m.from}:${m.option ?? ''}:${fingerprint(m.text)}`}`;
       const replied = m.replyTo ? (await storage.transaction((tx) => tx.find('notify_deliveries', { where: { channelId, externalId: m.replyTo }, limit: 1 })))[0] : undefined;
       // A pressed option of a question is the user's answer (V14), with the channel as the evidence.
       if (m.option !== undefined && replied?.askId && replied.taskId) {
+        // Only an option the question offered: a stale or garbled press must not become a different answer (a result review takes
+        // anything but `approve` as "changes").
+        const offered = Array.isArray(replied.options) ? (replied.options as string[]) : [];
+        if (!offered.includes(m.option)) return { outcome: 'dropped', reason: 'not-an-option' };
         const task = await ledger.get({ id: replied.taskId as string });
         if (!task) return { outcome: 'dropped', reason: 'no-such-task' };
         const r = await ledger.transition({ commandId: `${key}:answer`, taskId: task.id, event: 'answer', rev: task.rev, actor: 'user', evidence: { askId: replied.askId, answer: { choice: m.option }, via: `channel:${channelId}`, answeredBy: 'user' } });

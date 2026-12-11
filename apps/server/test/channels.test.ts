@@ -62,4 +62,17 @@ describe('channels', () => {
       await c.remote.close();
     }
   });
+  it('a channel that cannot open is left out with a warning: the server starts, and the stop-gap stays off', async () => {
+    const home = makeHome();
+    homes.push(home);
+    mkdirSync(join(home.home, 'config', 'channels'), { recursive: true });
+    writeFileSync(join(home.home, 'config', 'channels', 'hook.json'), JSON.stringify({ plugin: 'channel-webhook', events: ['done'], options: { url: { env: 'KIM_TEST_UNSET_HOOK_URL' } } }));
+    writeFileSync(join(home.home, 'config', 'notify.json'), JSON.stringify({ enabled: true, channel: { kind: 'telegram', tokenEnv: 'KIM_TEST_TG_TOKEN', chatIdEnv: 'KIM_TEST_TG_CHAT' } }));
+    const server = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20 });
+    servers.push(server);
+    const text = readFileSync(join(home.home, 'logs', 'kim.log'), 'utf8');
+    expect(text).toContain('a channel could not open');
+    expect(text).toContain('server.notify.stopgap_off');
+    expect(text).not.toContain('notify.no_secrets');
+  });
 });

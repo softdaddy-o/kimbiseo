@@ -13,13 +13,14 @@ interface FakeChannelScript {
   sent: ChannelMessage[];
   fail: Array<{ retryable: boolean }>;
   deliver?: (m: ChannelInbound) => Promise<void>;
+  beforeSend?: (m: ChannelMessage) => void | Promise<void>;
 }
 
-async function fakeChannel(o: { fail?: Array<{ retryable: boolean }> } = {}) {
-  const script: FakeChannelScript = { sent: [], fail: [...(o.fail ?? [])] };
+async function fakeChannel(o: { fail?: Array<{ retryable: boolean }>; beforeSend?: FakeChannelScript['beforeSend'] } = {}) {
+  const script: FakeChannelScript = { sent: [], fail: [...(o.fail ?? [])], ...(o.beforeSend ? { beforeSend: o.beforeSend } : {}) };
   const reg = await createTestRegistry({ plugins: [{ id: 'fake', package: '@kimbiseo/channel-fake' }] });
   const channel = await reg.channels.get('fake')!.open({ id: 'fake', options: { script }, secrets: reg.secrets });
-  return { channel, sent: script.sent, deliver: (m: ChannelInbound) => script.deliver?.(m) };
+  return { channel, sent: script.sent, script };
 }
 
 const file = (o: Partial<ChannelFile> = {}): ChannelFile => ChannelFileSchema.parse({ plugin: 'fake', ...o });
@@ -164,5 +165,56 @@ describe('messageText', () => {
   it('uses a translation map when one is given', () => {
     const t = (en: string, v?: Record<string, string | number>) => (en.startsWith('Done') ? `DONE ${v?.title}` : en);
     expect(messageText('done', { id: 'i', title: 'x' }, null, t, 'http://host/t/i')).toBe('DONE x\nhttp://host/t/i');
+  });
+});
+
+describe('notify: review follow-ups', () => {
+  it('a press of an option the question did not offer is dropped; a reply to another channel\'s message is a new inbox entry', async () => {
+    const chat = await fakeChannel();
+    const other = await fakeChannel();
+    const w = await world([{ id: 'chat', file: file({ events: ['question'], allowFrom: ['42'] }), channel: chat.channel }, { id: 'other', file: file({ events: ['question'], allowFrom: ['42'] }), channel: other.channel }]);
+    await w.n.tick();
+    const t = await w.mk('t');
+    const askId = await w.ask(t);
+    await w.n.tick();
+    expect(await w.n.inbound('chat', { from: '42', text: '', option: 'sideways', replyTo: 'fake-1', at: '2030-01-01T00:00:01.000Z', externalId: 'p1' })).toEqual({ outcome: 'dropped', reason: 'not-an-option' });
+    expect((await w.c.asks({ taskId: t })).find((x) => x.id === askId)).toMatchObject({ status: 'open' });
+    // `fake-1` is also the id of other's first message, but a reply is looked up on its own channel only: chat has no `fake-9`.
+    expect(await w.n.inbound('chat', { from: '42', text: 'hello', replyTo: 'fake-9', at: '2030-01-01T00:00:02.000Z', externalId: 'p2' })).toEqual({ outcome: 'inbox' });
+  });
+
+  it('a restart sends nothing twice; a new notifier on the same state goes on from its cursor', async () => {
+    const ch = await fakeChannel();
+    const w = await world([{ id: 'c', file: file({ events: ['done'] }), channel: ch.channel }]);
+    await w.n.tick();
+    await w.finish(await w.mk('one'));
+    expect(await w.n.tick()).toBe(1);
+    const again = await w.make();
+    expect(await again.tick()).toBe(0);
+    await w.finish(await w.mk('two'));
+    expect(await again.tick()).toBe(1);
+    expect(ch.sent.map((m) => m.text.split(':')[1]!.trim().split(' ')[0])).toEqual(['one', 'two']);
+  });
+
+  it('a slow channel uses up the tick budget for itself only; the next tick goes on', async () => {
+    let clockRef: { advance(ms: number): void } | undefined;
+    const fast = await fakeChannel();
+    // The slow receiver answers after the fast channel is through, and takes 20 seconds of the clock.
+    const slow = await fakeChannel({
+      beforeSend: async () => {
+        for (let i = 0; i < 200 && fast.sent.length < 2; i++) await new Promise((r) => setTimeout(r, 1));
+        clockRef?.advance(20_000);
+      },
+    });
+    const w = await world([{ id: 'slow', file: file({ events: ['done'] }), channel: slow.channel }, { id: 'fast', file: file({ events: ['done'] }), channel: fast.channel }]);
+    clockRef = w.clock;
+    await w.n.tick();
+    await w.finish(await w.mk('a'));
+    await w.finish(await w.mk('b'));
+    await w.n.tick();
+    expect(fast.sent).toHaveLength(2);
+    expect(slow.sent).toHaveLength(1);
+    await w.n.tick();
+    expect(slow.sent).toHaveLength(2);
   });
 });

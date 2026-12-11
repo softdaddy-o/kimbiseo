@@ -449,7 +449,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   let notifyTimer: NodeJS.Timeout | undefined;
   let notifyRun: Promise<unknown> = Promise.resolve();
   // The M18 stop-gap and the 6.3 notify module never run at once (docs/architecture/notify-migration.md step 1): a channel with events wins.
-  const moduleTells = host.notify.channels().some((c) => c.file.events.length > 0);
+  // A configured channel with events turns the stop-gap off even while it cannot open, so the two never tell the same event.
+  const moduleTells = host.notify.tells;
   const notifySettings = moduleTells ? undefined : loadNotifySettings(join(host.configDir, 'notify.json'));
   if (moduleTells && existsSync(join(host.configDir, 'notify.json'))) host.logger.warn('notify.json is ignored: a channel in channels/ sends the notifications', { event: 'server.notify.stopgap_off' });
   if (notifySettings) {

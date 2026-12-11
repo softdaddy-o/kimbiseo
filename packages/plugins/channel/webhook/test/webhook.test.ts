@@ -31,8 +31,9 @@ describe('channel-webhook', () => {
   it('refuses plain http to another host, a plain header value, an unset secret and a missing url', async () => {
     const open = (options: Record<string, unknown>, s: Record<string, string> = {}) => create().open({ id: 'hook', options, secrets: secrets(s) });
     await expect(open({ url: 'http://example.invalid/h' })).rejects.toThrow(/https/);
-    await expect(open({ url: 'https://example.invalid', headers: { authorization: 'Bearer plain' } })).rejects.toThrow(/secret reference/);
-    await expect(open({ url: 'https://example.invalid', headers: { authorization: { env: 'UNSET' } } })).rejects.toThrow(/not set/);
+    await expect(open({ url: 'https://example.invalid/h?token=1' })).rejects.toThrow(/secret reference/);
+    await expect(open({ url: { env: 'U' }, headers: { authorization: 'Bearer plain' } }, { U: 'https://example.invalid' })).rejects.toThrow(/secret reference/);
+    await expect(open({ url: { env: 'U' }, headers: { authorization: { env: 'UNSET' } } }, { U: 'https://example.invalid' })).rejects.toThrow(/not set/);
     await expect(open({})).rejects.toThrow(/give url/);
     await expect(open({ url: { env: 'UNSET' } })).rejects.toThrow(/give url/);
     await expect(open({ url: 'http://127.0.0.1:9/h' })).resolves.toBeTruthy();

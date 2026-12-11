@@ -109,8 +109,11 @@ export interface Host {
   flushRounds(): Promise<void>;
   /** Writes an event of the `server` component (it reaches the trace log at the next pull). Never throws. */
   recordServerEvent(event: Pick<TraceInput, 'kind' | 'name' | 'reason' | 'inputs' | 'outcome' | 'durationMs'>): Promise<void>;
-  /** The notifier (roadmap M6 6.3): the channels of `channels/*.json` that opened, and the per-task channel choice. */
-  notify: { channels: () => OpenChannel[]; setTaskChannel: Notifier['setTaskChannel'] };
+  /**
+   * The notifier (roadmap M6 6.3): the channels of `channels/*.json` that opened, the per-task channel choice, and `tells`: an enabled
+   * channel file names events, so the module (not the M18 stop-gap) tells the user, even while that channel cannot open.
+   */
+  notify: { channels: () => OpenChannel[]; tells: boolean; setTaskChannel: Notifier['setTaskChannel'] };
   /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
   backup(opts?: BackupOptions): Promise<BackupResult>;
   close(): Promise<void>;
@@ -229,7 +232,21 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       }
     }
     const notifier = await createNotifier({ ledger: ledgerC, storage: scoped('notify'), clock, logger, channels: () => openChannels });
-    for (const c of openChannels) c.channel.onInbound?.(async (m) => void (await notifier.inbound(c.id, m)));
+    for (const c of openChannels) {
+      c.channel.onInbound?.(async (m) => {
+        try {
+          await notifier.inbound(c.id, m);
+        } catch (e) {
+          logger.warn('an entry from a channel could not be taken', { event: 'notify.inbound.failed', channel: c.id, error: (e as Error).message });
+        }
+      });
+    }
+    // The notifier runs beside the rounds, never inside one: a slow channel cannot hold task starts. One tick at a time; the cursor moves
+    // even with no channel open, so a channel that opens later does not tell old events.
+    let notifyRun: Promise<unknown> | null = null;
+    const kickNotify = () => {
+      if (!notifyRun) notifyRun = notifier.tick().finally(() => (notifyRun = null));
+    };
     const dispatcher = await createDispatcher({
       storage: scoped('dispatcher'),
       ledger: ledgerC,
@@ -276,7 +293,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
           logger.warn('resources sweep failed', { error: (e as Error).message });
         }
         await holder.pull();
-        if (openChannels.length > 0) await notifier.tick();
+        if (!opts.readOnly) kickNotify();
       },
       ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
       ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
@@ -330,8 +347,13 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       },
       recordServerEvent: (e) => serverOutbox.recordAlone({ component: 'server', actor: 'server', ...e }),
       backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),
-      notify: { channels: () => [...openChannels], setTaskChannel: (taskId, channelId) => notifier.setTaskChannel(taskId, channelId) },
+      notify: {
+        channels: () => [...openChannels],
+        tells: loaded.channels.some((c) => c.doc.enabled && c.doc.events.length > 0),
+        setTaskChannel: (taskId, channelId) => notifier.setTaskChannel(taskId, channelId),
+      },
       close: async () => {
+        await notifyRun;
         for (const c of openChannels) await c.channel.close?.().catch(() => {});
         await storage.close();
       },

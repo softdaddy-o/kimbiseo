@@ -11,6 +11,8 @@ export interface FakeChannelScript {
   sent: ChannelMessage[];
   fail: Array<{ retryable: boolean }>;
   deliver?: (m: ChannelInbound) => Promise<void>;
+  /** Called before each send (a test advances its clock here to play a slow receiver). */
+  beforeSend?: (m: ChannelMessage) => void | Promise<void>;
 }
 
 /**
@@ -26,6 +28,7 @@ export function create(): ChannelKit {
       return {
         capabilities: { ...manifest.capabilities },
         async send(m: ChannelMessage): Promise<ChannelSendResult> {
+          await script.beforeSend?.(m);
           const f = script.fail.shift();
           if (f) return { ok: false, retryable: f.retryable, error: 'scripted failure' };
           script.sent.push(m);
