@@ -12,7 +12,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M3 Tokens | done |
 | M4 Dispatcher, server, CLI and packs | done |
 | M5 part A (build) | done |
-| W0 to W6 Work milestones (test infrastructure, migration, observation, chat, specification, resource grants, cutover) | W0 planned, first; W2 done; W1, W3, W4 and W5 partly done or planned (see the Work milestones table); W6 planned, last |
+| W0 to W6 Work milestones (test infrastructure, migration, observation, chat, specification, resource grants, cutover) | W1, W2, W4 and W5 done; W0 and W3 partly done (see the Work milestones table); W6 remaining, last |
 | M4G Follow-through gates | G1 is built on a branch and parked; G2 planned; both after cutover |
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
 | SP2 to SP5 (with SP4a and SP4b) Specification at run time, exception table, check runner, result judgment, measurement | planned, after cutover (baseline collection starts before) |
@@ -44,7 +44,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 | Milestone | Delivers | Units (done / remaining) | Depends on |
 |---|---|---|---|
 | W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b, W0c. Remaining: W0d, W0e | nothing |
-| W1 Migration | open tasks are imported in full and keep progressing, finished tasks are selected (only those with history value are imported, with only the entries the key-entry table selects), and the import is verified | done: MG1, MG2a, MG2b, MG2c, MG3, MG4. Remaining: MG6 | W0 by order; no code dependency |
+| W1 Migration | open tasks are imported in full and keep progressing, finished tasks are selected (only those with history value are imported, with only the entries the key-entry table selects), and the import is verified | done: MG1, MG2a, MG2b, MG2c, MG3, MG4, MG6. Remaining: none | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 (code). Remaining: the phone-browser check of the page (360 px layout and one real send and answer from a phone) | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
 | W4 Specification | a task is micro or light, an imported task gets a draft, and a milestone specification is drafted and asked once | done: SP1, SP1b, SP1c, SP1d, SP1e. | SP1 needs CH2b-1 (done); SP1b needs SP1 and CH2b-2 (W3); SP1c needs SP1 and MG1 (done); SP1d needs SP1 and SP1b |
@@ -72,7 +72,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 - Goal: one real open task from the legacy ledger, with its thread, state, result and report files, is imported and keeps progressing; then all open tasks are imported in full and, of the finished ones, only those with history value (selected by MG6) as history, and the import is checked. The legacy ledger is not ported one to one: finished tasks matter only as history, so only the content that the key-entry table of MG2c selects is kept.
 - Deliverable: the import command and portable task schema (done), `kim import` (done), the typed entry kinds and outcome of the portable schema with the key-entry table (MG2c), the run context of a migrated task (MG3), and the bulk import with a verification report (MG4). Scope: a task is finished when its legacy state maps to `done` (a cancelled task is finished with `importOutcome` `cancelled`); every other state is open. Open tasks are imported in full (every field, thread entry and file). Finished tasks (the ones MG6 selects) are imported as history: title, outcome, the thread entries that the key-entry table of MG2c selects, and the result and report files. Noise is every entry the table does not select.
 - Success definition: as the units MG2c, MG3 and MG4 state; on a copy, every open task is imported in full and every finished task that the selection of MG6 keeps as a history entry, once; a second import changes nothing; and `verify` reports zero differences for the open tasks (checked in full) and for the history entries (checked against the reduced mapping, not a one-to-one field match).
-- Units: MG1 done, MG2a done, MG2b done, MG2c done, MG3 done, MG4 done, MG6 remaining. Finished tasks are selected, not all imported: MG6 decides which finished tasks have history value (the owner, 12-09: not every legacy task needs to be migrated; of the finished ones only those with history value).
+- Units: MG1 done, MG2a done, MG2b done, MG2c done, MG3 done, MG4 done, MG6 done. Finished tasks are selected, not all imported: MG6 decides which finished tasks have history value (the owner, 12-09: not every legacy task needs to be migrated; of the finished ones only those with history value).
 - Depends on: nothing in code.
 
 ### W2. Observation
