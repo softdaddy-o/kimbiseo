@@ -74,6 +74,18 @@ describe('notifier', () => {
     await mk().poll();
     expect(sent.map((m) => m.title)).toEqual(['Finished: T', 'Finished: T']);
   });
+  it('keeps no event keys after a successful poll', async () => {
+    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const { ch } = fakeChannel();
+    const stateFile = join(dir(), 's.json');
+    const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile, settings, t: makeTranslate({}), logger: log });
+    await n.poll();
+    st.events.push(ev(1, 'V6'), ev(2, 'V11'));
+    await n.poll();
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8'));
+    expect(saved.told).toEqual([]);
+    expect(saved.afterSeq).toBe(2);
+  });
   it('translates through the string map', async () => {
     const st: any = { asks: [], events: [], titles: { t1: 'T' } };
     const { sent, ch } = fakeChannel();

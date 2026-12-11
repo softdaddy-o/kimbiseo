@@ -22,7 +22,6 @@ interface NotifyState {
   told: string[];
 }
 
-const TOLD_KEPT = 200;
 const EVENT_PAGE = 200;
 
 /** Rules whose transition the user should hear about: V6 (the task finished by itself) and V11 (no retry left: a judgment wait). Everything else is the user's own action or routine. */
@@ -85,15 +84,14 @@ function readState(file: string): NotifyState | undefined {
 
 function writeState(file: string, s: NotifyState): void {
   const tmp = `${file}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ ...s, told: s.told }));
+  writeFileSync(tmp, JSON.stringify(s));
   renameSync(tmp, file);
 }
 
-/** Keeps the questions that are still open (so none is told twice) and only the most recent event keys; closed questions are forgotten. */
-function prune(told: Set<string>, open: Array<{ id: string }>): string[] {
+/** Keeps the questions that are still open (so none is told twice) and the event keys above the saved cursor (those are re-read next poll); everything else is forgotten. */
+function prune(told: Set<string>, open: Array<{ id: string }>, afterSeq: number): string[] {
   const openIds = new Set(open.map((a) => a.id));
-  const events = [...told].filter((k) => k.startsWith('ev:') || k.startsWith('more:')).slice(-TOLD_KEPT);
-  return [...[...told].filter((k) => openIds.has(k)), ...events];
+  return [...told].filter((k) => (k.startsWith('ev:') ? Number(k.slice(3)) > afterSeq : openIds.has(k)));
 }
 
 export interface Notifier {
@@ -134,7 +132,11 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
         state = { version: 1, afterSeq: await maxSeq(), told: openAsks.map((a) => a.id) };
         if (openAsks.length > 0) {
           const sent = await channel.send({ title: t('KimBiseo is watching'), body: t('{n} question(s) are waiting for you.', { n: openAsks.length }) + (settings.webBase ? `\n${settings.webBase}` : ''), level: 'info', dedupeKey: 'start' });
-          if (!sent.delivered) return 0;
+          if (!sent.delivered) {
+            if (failures++ === 0) logger.warn('a notification could not be delivered; it is tried again', { event: 'notify.send_failed', channel: channel.id });
+            return 0;
+          }
+          failures = 0;
           writeState(stateFile, state);
           return 1;
         }
@@ -191,11 +193,11 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
       if (blocked) {
         // A failed send keeps the cursor: the same items are tried at the next poll. One warning per streak, not one per poll.
         if (failures++ === 0) logger.warn('a notification could not be delivered; it is tried again', { event: 'notify.send_failed', channel: channel.id });
-        writeState(stateFile, { version: 1, afterSeq: state.afterSeq, told: prune(told, openAsks) });
+        writeState(stateFile, { version: 1, afterSeq: state.afterSeq, told: prune(told, openAsks, state.afterSeq) });
         return delivered;
       }
       failures = 0;
-      writeState(stateFile, { version: 1, afterSeq: seq, told: prune(told, openAsks) });
+      writeState(stateFile, { version: 1, afterSeq: seq, told: prune(told, openAsks, seq) });
       return delivered;
     },
   };

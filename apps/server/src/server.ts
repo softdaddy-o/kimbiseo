@@ -447,6 +447,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
   // M18: push a message to the user when a question opens or a task finishes. Off unless notify.json enables it and the channel secrets are in the environment.
   let notifyTimer: NodeJS.Timeout | undefined;
+  let notifyRun: Promise<unknown> = Promise.resolve();
   const notifySettings = loadNotifySettings(join(host.configDir, 'notify.json'));
   if (notifySettings) {
     const token = process.env[notifySettings.channel.tokenEnv];
@@ -458,7 +459,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       notifyTimer = setInterval(() => {
         if (busy) return;
         busy = true;
-        notifier.poll().catch((e) => host.logger.warn('notification poll failed', { event: 'notify.poll_failed', error: (e as Error).message.slice(0, 200) })).finally(() => { busy = false; });
+        notifyRun = notifier.poll().catch((e) => host.logger.warn('notification poll failed', { event: 'notify.poll_failed', error: (e as Error).message.slice(0, 200) })).finally(() => { busy = false; });
       }, 15_000);
       notifyTimer.unref();
     }
@@ -472,6 +473,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     clearInterval(loadTimer);
     if (notifyTimer) clearInterval(notifyTimer);
     try {
+      await notifyRun;
       await inRound;
       await backupJob.idle();
       await httpListener?.close();
