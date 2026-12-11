@@ -532,14 +532,17 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       list: () => [...providers.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })),
     },
     workspaces: {
-      async open(id, extra) {
+      async open(id, extra, machine) {
         const found = workspacePlugins.get(id);
         if (!found) return undefined;
-        const options = { ...found.options, ...extra };
-        const key = `${id} ${stableJson(options)}`;
+        // For a linked machine only a plugin that says it can work through a link is opened; any other would prepare folders on the server.
+        if (machine && found.plugin.manifest.capabilities.remote !== true) return undefined;
+        // The options of a plugin on another machine are only the ones its `machines.json` entry gives: the host's own defaults (a server folder) never travel to a target.
+        const options = machine ? { ...extra } : { ...found.options, ...extra };
+        const key = `${machine ? `machine:${machine.id}` : ''}${id} ${stableJson(options)}`;
         let inst = workspaceInstances.get(key);
         if (!inst) {
-          inst = await found.plugin.create({ id, options, clock: opts.clock, logger: opts.logger });
+          inst = await found.plugin.create({ id, options, clock: opts.clock, logger: opts.logger, ...(machine ? { link: machine.link } : {}) });
           workspaceInstances.set(key, inst);
         }
         return inst;
