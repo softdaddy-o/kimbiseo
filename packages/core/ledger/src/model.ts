@@ -3,7 +3,8 @@
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
-import { OnExpire, WaitKind, isHumanActor, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
+import { OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
+export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
 
 // ---------------------------------------------------------------------------------------------
@@ -164,7 +165,7 @@ export const ledgerSchema: CollectionSchema[] = [
     name: 'projects',
     fields: {
       title: { type: 'string' },
-      status: { type: 'string', enum: ['planned', 'active', 'parked', 'retired'] },
+      status: { type: 'string', enum: ['planned', 'active', 'parked', 'retired', 'done'] },
       goal: { type: 'json' },
       settings: { type: 'json' },
     },
@@ -187,7 +188,9 @@ export const ledgerSchema: CollectionSchema[] = [
   {
     name: 'artifacts',
     fields: {
-      taskId: { type: 'intid' },
+      // Exactly one of `taskId` and `projectId` is set (I12). `projectId` is only for a `report` of a project.
+      taskId: { type: 'intid', nullable: true },
+      projectId: { type: 'string', nullable: true },
       runId: { type: 'string', nullable: true },
       kind: { type: 'string', enum: ['result', 'report', 'evidence', 'change', 'review'] },
       path: { type: 'string' },
@@ -195,7 +198,7 @@ export const ledgerSchema: CollectionSchema[] = [
       meta: { type: 'json' },
       registeredAt: { type: 'timestamp' },
     },
-    indexes: [['taskId'], ['kind']],
+    indexes: [['taskId'], ['projectId'], ['kind']],
   },
   {
     name: 'transitions',

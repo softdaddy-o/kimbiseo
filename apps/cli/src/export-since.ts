@@ -107,7 +107,8 @@ export async function exportSince(b: Pick<Backend, 'home' | 'ledger'>, sinceIso:
     if (rows.length < PAGE) break;
   }
   const newest = await b.ledger.artifactsList({ since, limit: PAGE });
-  for (const a of newest) touched.add(a.taskId);
+  // A report of a project (no task) is not part of a task file.
+  for (const a of newest) if (a.taskId !== null) touched.add(a.taskId);
   if (newest.length >= PAGE) res.warnings.push(`${PAGE} or more report files were registered since ${since}; the events and thread entries name the tasks, so none is lost, but check the count`);
 
   // The folder is written under a temporary name and renamed at the end.

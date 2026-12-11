@@ -5,14 +5,14 @@ import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts
 import { decide } from './decide.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
-import { InvariantError, assertMilestone, assertTask, externalFieldViolations } from './invariants.js';
+import { InvariantError, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
-import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema } from './model.js';
+import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
 export type { Env, Plan, Reject } from './decide.js';
-export { checkTask, checkMilestone, violations, assertTask, assertMilestone, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
+export { checkTask, checkMilestone, violations, assertTask, assertMilestone, artifactViolations, assertArtifact, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
 export { evaluateTaskGate, pinFor, tierOfTask, withTemplateCheck } from './specs.js';
 export {
   DEFAULT_CONFIG,
@@ -22,11 +22,13 @@ export {
   EVENT_ACTORS,
   EVIDENCE,
   JUDGMENT_OPS,
+  PROJECT_TRANSITIONS,
   TRANSITION_TABLE,
   WAIT_ON,
   actorClass,
   isOwnerActor,
   ledgerSchema,
+  projectMayChange,
 } from './model.js';
 export type { ActorClass, EventName, Exhaustion, LedgerConfig, RetryPolicy, TransitionRowDef, WaitPolicy } from './model.js';
 export type { TaskView } from '@kimbiseo/contracts';
@@ -67,6 +69,15 @@ const MIGRATIONS = [
     to: 5,
     name: 'task ids are integers',
     check: requireTaskIdColumns(TASK_ID_COLUMNS.ledger!),
+    run: async () => {},
+  },
+  {
+    // Roadmap import: `artifacts.projectId` (a report of a project) is added, `artifacts.taskId` may be null and `projects.status` takes `done`;
+    // `define` adds the column and the index, drops the NOT NULL and brings the enum CHECK up to the list. A row written before has a task
+    // and no project, which is a valid row of I12, so no row needs rewriting.
+    from: 5,
+    to: 6,
+    name: 'reports of projects, project status done',
     run: async () => {},
   },
 ];
@@ -115,6 +126,8 @@ const view = (r: Rec): TaskView =>
   ({ ...r, importOutcome: r.importOutcome ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null });
+/** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
+const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
 const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null });
 /**
  * The kind inside an import entry key. A V2 file may refine a legacy `comment` into `decision`, `question`, `answer` or `result`; those four
@@ -882,7 +895,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const out = await storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev;
-        if (!(await tx.get('tasks', req.taskId))) return { ok: false as const, reason: 'no-such-task', state: null, rev: null };
+        const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+        // I12 is checked on the request first, so a refusal names the cause; the stored row is checked again after the insert.
+        const owner = artifactViolations({ taskId: req.taskId, projectId: req.projectId, kind: req.kind });
+        if (owner.length > 0) return bad(req.taskId !== undefined && req.projectId !== undefined ? 'artifact-owner-both' : req.taskId === undefined && req.projectId === undefined ? 'artifact-owner-missing' : 'artifact-project-needs-report');
+        if (req.taskId !== undefined && !(await tx.get('tasks', req.taskId))) return bad('no-such-task');
+        if (req.projectId !== undefined && !(await tx.get('projects', req.projectId))) return bad('no-such-project');
         const meta = req.meta as Rec;
         if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
         if (req.kind === 'change' && !(typeof meta.vcs === 'string' && typeof meta.ref === 'string' && typeof meta.state === 'string')) {
@@ -897,8 +915,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const env = mkEnv(tx);
         const at = stamp(env);
         const id = env.ids();
-        await tx.insert('artifacts', { id, taskId: req.taskId, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: stored, registeredAt: at });
-        await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
+        await tx.insert('artifacts', { id, taskId: req.taskId ?? null, projectId: req.projectId ?? null, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: stored, registeredAt: at });
+        await assertArtifact(tx, id);
+        // The events log is keyed by a subject text, as for a milestone (`milestone:<id>`): a project report has no task.
+        await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId ?? `project:${req.projectId}`, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
         const result = { ok: true as const, id };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -1020,7 +1040,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const k = artKey(a);
           if (knownArts.has(k)) continue;
           knownArts.add(k);
-          await tx.insert('artifacts', { id: env.ids(), taskId: id, runId: null, kind: a.kind, path: a.path, hash: a.hash, meta: a.meta, registeredAt: norm(a.at) });
+          await tx.insert('artifacts', { id: env.ids(), taskId: id, projectId: null, runId: null, kind: a.kind, path: a.path, hash: a.hash, meta: a.meta, registeredAt: norm(a.at) });
           artifactsAdded += 1;
         }
         const record = { taskId: id, importedRev, profile, entries: [...knownEntries, ...freshEntries.map((x) => x.key)], artifacts: [...knownArts], at };
@@ -1091,6 +1111,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const old = ((stored?.settings as Rec | undefined)?.specDefaults as unknown[] | undefined) ?? [];
         const now = (settings.specDefaults as unknown[] | undefined) ?? [];
         if (old.length > 0 && !old.every((r, i) => sameSpec(r, now[i]))) return { ok: false as const, reason: 'spec-defaults-not-append-only', state: null, rev: null } as never;
+        // `retired` and `done` end a project (core-schema 5.1): a change of status is checked against the table, a change of title or goal is not.
+        if (stored && !projectMayChange(String(stored.status), req.status)) return { ok: false as const, reason: 'project-status-terminal', state: null, rev: null } as never;
         if (stored) await tx.update('projects', req.id, row);
         else await tx.insert('projects', { id: req.id, ...row });
         const result = { ok: true as const, id: req.id };
@@ -1234,12 +1256,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('thread', { where, orderBy: [{ field: 'seq' }], limit }))) as never;
     },
 
-    async artifactsList({ taskId, kind, since, limit }) {
+    async artifactsList({ taskId, projectId, kind, since, limit }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
+      if (projectId) where.projectId = projectId;
       if (kind) where.kind = kind;
       if (since) where.registeredAt = { gte: since };
-      return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))) as never;
+      return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))).map(artifactView) as never;
     },
 
     async submitRequests({ limit }) {
@@ -1260,7 +1283,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async artifactsGet({ id }) {
-      return ((await storage.transaction((tx) => tx.get('artifacts', id))) ?? null) as never;
+      const row = await storage.transaction((tx) => tx.get('artifacts', id));
+      return (row ? artifactView(row) : null) as never;
     },
 
     async projects({ id }) {

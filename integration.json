@@ -43,6 +43,7 @@
     "packages/core/host/test/starting-marker.test.ts",
     "packages/core/ledger/test/j4-dry-count.test.ts",
     "packages/core/ledger/test/old-database.test.ts",
+    "packages/core/ledger/test/roadmap-database.test.ts",
     "packages/core/ledger/test/spec-database.test.ts",
     "packages/core/ledger/test/task-id-gate.test.ts",
     "packages/core/packs/test/packs.test.ts",

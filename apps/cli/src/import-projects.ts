@@ -4,14 +4,14 @@
  * task whose project does not exist. Pure: parsing and planning read no file and write nothing.
  *
  * File: { schema: 'kimbiseo.import-projects', version: 1, projects: [{ id, title, status }] }, status one of planned, active, parked,
- * retired. Strict: an unknown key, a duplicate id or a status outside the list refuses the whole file.
+ * retired, done. Strict: an unknown key, a duplicate id or a status outside the list refuses the whole file.
  *
  * Plan per entry: `create` when the ledger has no project of that id; `unchanged` when it has one with the same title and status;
  * `differs` when it has one with another title or status. A project that exists is never changed: after the first import the ledger
  * owns it, and a person decides a difference.
  */
 
-export const PROJECT_STATUSES = ['planned', 'active', 'parked', 'retired'] as const;
+export const PROJECT_STATUSES = ['planned', 'active', 'parked', 'retired', 'done'] as const;
 export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 
 export interface ImportProject {

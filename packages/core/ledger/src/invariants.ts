@@ -85,3 +85,23 @@ export function externalFieldViolations(patch: Record<string, unknown>, rule: st
   const guarded = rule === 'V24' ? EXTERNAL_FIELDS.filter((f) => f !== 'priority') : EXTERNAL_FIELDS;
   return guarded.some((f) => f in patch) ? ['I8'] : [];
 }
+
+/**
+ * I12: an artifact belongs to exactly one owner, a task (`taskId`) or a project (`projectId`), and only a `report` may belong to a project.
+ * Pure over the stored row; returns the violated ids.
+ */
+export function artifactViolations(row: { taskId?: unknown; projectId?: unknown; kind?: unknown }): string[] {
+  const task = row.taskId !== null && row.taskId !== undefined;
+  const project = row.projectId !== null && row.projectId !== undefined;
+  if (task === project) return ['I12'];
+  if (project && row.kind !== 'report') return ['I12'];
+  return [];
+}
+
+/** Throws InvariantError (which rolls the transaction back) when the stored artifact breaks I12. */
+export async function assertArtifact(tx: Tx, artifactId: string): Promise<void> {
+  const row = await tx.get('artifacts', artifactId);
+  if (!row) return;
+  const v = artifactViolations(row);
+  if (v.length) throw new InvariantError(artifactId, v);
+}

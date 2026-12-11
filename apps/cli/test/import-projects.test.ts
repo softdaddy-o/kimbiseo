@@ -11,6 +11,10 @@ describe('parseProjectsFile', () => {
     expect(r).toEqual({ ok: true, projects: [{ id: 'P-2', title: 'Two', status: 'active' }, { id: 'P-1', title: 'One', status: 'retired' }] });
   });
 
+  it('accepts the status done', () => {
+    expect(parseProjectsFile(file([{ id: 'P-1', title: 'One', status: 'done' }]))).toEqual({ ok: true, projects: [{ id: 'P-1', title: 'One', status: 'done' }] });
+  });
+
   it('accepts an empty list', () => {
     expect(parseProjectsFile(file([]))).toEqual({ ok: true, projects: [] });
   });
@@ -25,7 +29,7 @@ describe('parseProjectsFile', () => {
     ['unknown entry key', file([{ id: 'P-1', title: 'One', status: 'active', goal: {} }]), /projects\[0\]: unknown key goal/],
     ['empty id', file([{ id: '', title: 'One', status: 'active' }]), /projects\[0\].id/],
     ['missing title', file([{ id: 'P-1', status: 'active' }]), /projects\[0\].title/],
-    ['status outside the list', file([{ id: 'P-1', title: 'One', status: 'done' }]), /projects\[0\].status: must be one of planned, active, parked, retired/],
+    ['status outside the list', file([{ id: 'P-1', title: 'One', status: 'finished' }]), /projects\[0\].status: must be one of planned, active, parked, retired, done/],
     ['duplicate id', file([{ id: 'P-1', title: 'One', status: 'active' }, { id: 'P-1', title: 'Again', status: 'parked' }]), /projects\[1\].id: P-1 is listed twice/],
   ])('refuses %s', (_name, doc, message) => {
     const r = parseProjectsFile(doc);

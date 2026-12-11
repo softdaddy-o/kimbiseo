@@ -191,10 +191,31 @@ export const ProjectSettings = z
   .strict();
 export type ProjectSettings = z.infer<typeof ProjectSettings>;
 
+/** The status of a project. `retired` (given up) and `done` (finished) end it; the transition table is `PROJECT_TRANSITIONS` of the ledger and core-schema 5.1. */
+export const ProjectStatus = z.enum(['planned', 'active', 'parked', 'retired', 'done']);
+export type ProjectStatus = z.infer<typeof ProjectStatus>;
+
+/**
+ * The status changes of a project (core-schema 5.1). A project that is not ended may take any other status. `retired` (given up) and
+ * `done` (finished) end it: neither leaves, with one exception, `retired -> done`, which corrects a project that an older status list
+ * could only record as retired. `putProject` is the only writer; it is reachable by a person's command, a coordinator and an import,
+ * and by no worker run and no judgment op.
+ */
+export const PROJECT_TRANSITIONS: Readonly<Record<ProjectStatus, readonly ProjectStatus[]>> = {
+  planned: ['active', 'parked', 'retired', 'done'],
+  active: ['planned', 'parked', 'retired', 'done'],
+  parked: ['planned', 'active', 'retired', 'done'],
+  retired: ['done'],
+  done: [],
+};
+
+/** True when a project may go from `from` to `to` (the same status is always allowed: a title or goal change). */
+export const projectMayChange = (from: string, to: string): boolean => from === to || (PROJECT_TRANSITIONS[from as ProjectStatus] ?? []).includes(to as ProjectStatus);
+
 export const ProjectView = z.object({
   id: z.string(),
   title: z.string(),
-  status: z.enum(['planned', 'active', 'parked', 'retired']),
+  status: ProjectStatus,
   goal: json,
   /** Per-project settings the ledger reads: `requireReview`. Others (`queuePolicy`, `onDone`) are read by other modules. */
   settings: ProjectSettings,
@@ -235,7 +256,9 @@ export type MilestoneView = z.infer<typeof MilestoneView>;
 export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review']);
 export const ArtifactView = z.object({
   id: z.string(),
-  taskId: z.string(),
+  /** The task the artifact belongs to. Exactly one of `taskId` and `projectId` is set (invariant I12); `projectId` is only for a `report`. */
+  taskId: z.string().nullable(),
+  projectId: z.string().nullable().default(null),
   runId: z.string().nullable(),
   kind: ArtifactKind,
   path: z.string(),
@@ -454,7 +477,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.1.0',
+  version: '2.2.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -492,7 +515,9 @@ export const ledgerContract = defineContract({
     registerArtifact: {
       req: z.object({
         commandId: z.string(),
-        taskId: z.string(),
+        /** Exactly one of `taskId` and `projectId`. A `projectId` is accepted only for kind `report` (the report of a project, not of a task). */
+        taskId: z.string().optional(),
+        projectId: z.string().min(1).optional(),
         runId: z.string().nullable().default(null),
         kind: ArtifactKind,
         path: z.string().min(1),
@@ -597,7 +622,7 @@ export const ledgerContract = defineContract({
     threadSince: { req: z.object({ since: z.string(), afterSeq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
     /** `artifacts.list` of 09 4.15.11. */
     artifactsList: {
-      req: z.object({ taskId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),
+      req: z.object({ taskId: z.string().optional(), projectId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),
       res: z.array(ArtifactView),
     },
     /**
