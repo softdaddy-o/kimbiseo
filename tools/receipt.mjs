@@ -57,7 +57,9 @@ export function planSteps({ baseSha, tests }) {
   const range = `${baseSha}..HEAD`;
   const testCommands = tests.length > 0 ? tests : [`node tools/changed-tests.mjs --base ${baseSha}`];
   return [
-    { name: 'typecheck', command: 'node node_modules/typescript/bin/tsc -b' },
+    // --force: every build output is written again from this commit. `tsc -b` alone trusts its build info and never reads the
+    // outputs, so an ignored `dist` left by another commit or edited by hand would be tested as if it were this one.
+    { name: 'typecheck', command: 'node node_modules/typescript/bin/tsc -b --force' },
     { name: 'boundaries', command: 'node tools/check-boundaries.mjs' },
     { name: 'gate-tree', command: 'node tools/public-gate.mjs --tree' },
     { name: 'gate-commits', command: `node tools/public-gate.mjs --commits ${range}` },
@@ -67,7 +69,10 @@ export function planSteps({ baseSha, tests }) {
 }
 
 /** Splits a command string into a program and arguments (spaces only, no quoting); `node` and `npm` run on the current Node. */
-export function toArgv(command, { execPath = process.execPath, npmCli = process.env.npm_execpath } = {}) {
+export function toArgv(command, opts = {}) {
+  const execPath = opts.execPath ?? process.execPath;
+  // An explicit `npmCli: undefined` means none (a test); only a missing key falls back to the environment that npm and npx set.
+  const npmCli = 'npmCli' in opts ? opts.npmCli : process.env.npm_execpath;
   const words = command.trim().split(/\s+/);
   const [first, ...rest] = words;
   if (first === 'node') return [execPath, rest];
@@ -84,12 +89,15 @@ const tail = (text) => text.split(/\r?\n/).filter((l) => l.trim() !== '').slice(
  * Runs the plan and returns the receipt. `git(args)` returns git output (trimmed); `run(step)` resolves to
  * `{ exitCode, output, durationMs }`. Both are injected so the receipt logic is tested without processes.
  */
-export async function makeReceipt({ base, tests, allowDirty, git, run, now = () => new Date() }) {
+export async function makeReceipt({ base, tests, allowDirty, git, run, deps = () => [], now = () => new Date() }) {
   const commit = git(['rev-parse', 'HEAD']);
   const tree = git(['rev-parse', 'HEAD^{tree}']);
   let baseSha;
   try { baseSha = git(['rev-parse', '--verify', `${base}^{commit}`]); } catch { throw new Error(`the base ${base} does not name a commit; pass --base`); }
-  const dirtyBefore = git(['status', '--porcelain', '--untracked-files=all']);
+  // Ignored files are not in `git status`. The build outputs are rewritten by the typecheck step; the installed packages are
+  // compared with the lock file, and a difference counts as a change. The gate reads no other ignored path.
+  const drift = deps();
+  const dirtyBefore = [git(['status', '--porcelain', '--untracked-files=all']), ...drift.map((d) => `node_modules: ${d}`)].filter(Boolean).join('\n');
   if (dirtyBefore && !allowDirty) throw new Error(`the working tree has changes, so a receipt would not be bound to ${commit.slice(0, 8)}; commit them or pass --allow-dirty:\n${dirtyBefore}`);
   const startedAt = now().toISOString();
   const steps = [];
@@ -142,6 +150,36 @@ export function verifyReceipt(receipt, { commit, tree }) {
   return problems;
 }
 
+/**
+ * The installed packages that differ from the lock file: each `node_modules/...` entry of package-lock.json must be installed
+ * with the same version and integrity (npm keeps what it installed in node_modules/.package-lock.json). Workspace links are
+ * compared by their link target. Empty when they match.
+ */
+export function compareInstalled(lock, installed) {
+  const want = lock?.packages ?? {};
+  const have = installed?.packages ?? {};
+  const out = [];
+  for (const [path, w] of Object.entries(want)) {
+    if (!path.startsWith('node_modules/')) continue;
+    const h = have[path];
+    if (!h) {
+      // An optional package (a binary for another platform) may be left out by npm.
+      if (!w.optional) out.push(`${path} is not installed`);
+      continue;
+    }
+    if (w.link ? h.resolved !== w.resolved : h.version !== w.version) out.push(`${path} is ${h.version ?? h.resolved}, the lock file says ${w.version ?? w.resolved}`);
+    else if (!w.link && w.integrity && h.integrity !== w.integrity) out.push(`${path} ${h.version} has another integrity than the lock file`);
+  }
+  for (const path of Object.keys(have)) if (path.startsWith('node_modules/') && !(path in want)) out.push(`${path} is installed but not in the lock file`);
+  return out;
+}
+
+export function dependencyDrift(root) {
+  const read = (p) => JSON.parse(readFileSync(join(root, p), 'utf8'));
+  if (!existsSync(join(root, 'node_modules', '.package-lock.json'))) return ['nothing is installed (run npm ci)'];
+  return compareInstalled(read('package-lock.json'), read(join('node_modules', '.package-lock.json')));
+}
+
 /** Starts a step without a shell, echoes its output and resolves with the exit code, the output and the time taken. */
 function runStep(root) {
   return (step) => new Promise((done) => {
@@ -183,7 +221,7 @@ async function main() {
     for (const s of receipt.steps) console.log(`  ${s.name}: ${s.command} (${s.durationMs} ms)`);
     return;
   }
-  const receipt = await makeReceipt({ base: o.base, tests: o.tests, allowDirty: o.allowDirty, git, run: runStep(root) });
+  const receipt = await makeReceipt({ base: o.base, tests: o.tests, allowDirty: o.allowDirty, git, run: runStep(root), deps: () => dependencyDrift(root) });
   const out = o.out ? resolve(o.out) : join(root, '.kimbiseo', 'receipts', `${receipt.commit}.json`);
   if (!existsSync(dirname(out))) mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n');

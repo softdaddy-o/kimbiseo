@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GATE_STEPS, makeReceipt, parseArgs, planSteps, toArgv, verifyReceipt } from '../receipt.mjs';
+import { GATE_STEPS, compareInstalled, makeReceipt, parseArgs, planSteps, toArgv, verifyReceipt } from '../receipt.mjs';
 
 const COMMIT = 'c'.repeat(40);
 const TREE = 't'.repeat(40);
@@ -121,5 +121,49 @@ describe('receipt writer', () => {
     const misnamed = { ...r, steps: r.steps.map((s: { name: string }) => (s.name === 'test-1' ? { ...s, name: 'test-7' } : s)) };
     expect(verifyReceipt(misnamed, { commit: COMMIT, tree: TREE })).toEqual(['step 6 is not test-1 with a command']);
     expect(verifyReceipt({ formatVersion: 99 }, { commit: COMMIT, tree: TREE })).toEqual(['unknown receipt format 99']);
+  });
+});
+
+describe('receipt writer: ignored files', () => {
+  it('rebuilds every build output from the commit (tsc -b --force), so a stale ignored dist is never tested', () => {
+    expect(planSteps({ baseSha: BASE, tests: [] })[0]).toEqual({ name: 'typecheck', command: 'node node_modules/typescript/bin/tsc -b --force' });
+  });
+
+  it('installed packages that differ from the lock file make the tree dirty: refused, or written with clean false', async () => {
+    const drift = () => ['node_modules/zod is 4.0.0, the lock file says 4.6.7'];
+    await expect(makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git: fakeGit().git, run: fakeRun().run, deps: drift })).rejects.toThrow(/node_modules\/zod/);
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: true, git: fakeGit().git, run: fakeRun().run, deps: drift });
+    expect(r).toMatchObject({ clean: false, ok: false });
+    expect(r.changes).toContain('node_modules: node_modules/zod is 4.0.0, the lock file says 4.6.7');
+  });
+
+  it('compares each locked package with what is installed: version, integrity, link target, missing and extra; optional ones may be missing', () => {
+    const lock = {
+      packages: {
+        '': { name: 'root' },
+        'node_modules/a': { version: '1.0.0', integrity: 'sha512-a' },
+        'node_modules/b': { version: '2.0.0', integrity: 'sha512-b' },
+        'node_modules/@k/x': { resolved: 'packages/x', link: true },
+        'node_modules/opt': { version: '1.0.0', optional: true },
+        'node_modules/gone': { version: '1.0.0' },
+      },
+    };
+    const same = { packages: { 'node_modules/a': { version: '1.0.0', integrity: 'sha512-a' }, 'node_modules/b': { version: '2.0.0', integrity: 'sha512-b' }, 'node_modules/@k/x': { resolved: 'packages/x', link: true }, 'node_modules/gone': { version: '1.0.0' } } };
+    expect(compareInstalled(lock, same)).toEqual([]);
+    const changed = {
+      packages: {
+        'node_modules/a': { version: '1.0.1', integrity: 'sha512-a2' },
+        'node_modules/b': { version: '2.0.0', integrity: 'sha512-other' },
+        'node_modules/@k/x': { resolved: 'elsewhere/x', link: true },
+        'node_modules/extra': { version: '9.9.9' },
+      },
+    };
+    expect(compareInstalled(lock, changed)).toEqual([
+      'node_modules/a is 1.0.1, the lock file says 1.0.0',
+      'node_modules/b 2.0.0 has another integrity than the lock file',
+      'node_modules/@k/x is elsewhere/x, the lock file says packages/x',
+      'node_modules/gone is not installed',
+      'node_modules/extra is installed but not in the lock file',
+    ]);
   });
 });

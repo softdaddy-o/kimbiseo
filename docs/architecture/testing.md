@@ -75,7 +75,7 @@ A unit is handed to review with a receipt: `npm run receipt` (`tools/receipt.mjs
 
 | Step | Command |
 |---|---|
-| `typecheck` | `tsc -b` |
+| `typecheck` | `tsc -b --force` (every build output is written again from the commit) |
 | `boundaries` | `tools/check-boundaries.mjs` |
 | `gate-tree`, `gate-commits`, `gate-history` | `tools/public-gate.mjs` with `--tree`, and `--commits` and `--history` over `<base>..HEAD` (`--base`, default `origin/main`) |
 | `test-1`, `test-2`, ... | each `--test "<command>"` in order; without one, `tools/changed-tests.mjs --base <base>` |
@@ -83,7 +83,7 @@ A unit is handed to review with a receipt: `npm run receipt` (`tools/receipt.mjs
 - The receipt names the commit, the tree, the base (ref and resolved commit), Node and the platform, and per step the command, exit code, time and the last 30 lines of output. Every step runs even after a failure; `ok` is true only when all passed.
 - `gate-commits` also fails on an author or committer email that is not a GitHub noreply address, so a commit made in a worktree without the repository's `user.email` fails the receipt before it is pushed. Every worker writes a receipt before pushing; no extra hook is needed.
 - A test command is split on spaces and started without a shell; `node` and `npm` run on the current Node. So `--test "npm run test:unit"` and `--test "node tools/changed-tests.mjs --level integration"` both work; a command with quotes is refused.
-- The receipt is bound to the commit only when `git status` shows no change (tracked or untracked, ignored files aside) before and after the run and `HEAD` and its tree are the same at the end. A working tree with changes is refused before the run; a run that changes the tree or moves `HEAD` gives a failed receipt with `clean: false` and the list of changes. `--allow-dirty` writes the receipt anyway; a receipt with `clean: false` is never `ok` and never verifies.
+- The receipt is bound to the commit only when `git status` shows no change (tracked or untracked) before and after the run, the installed packages match `package-lock.json` (`node_modules/.package-lock.json`: version, integrity, workspace link target, nothing missing or extra), and `HEAD` and its tree are the same at the end. Of the ignored files, the build outputs are rewritten by `typecheck` and the packages are compared; the gate reads no other ignored path. A working tree with changes is refused before the run; a run that changes the tree or moves `HEAD` gives a failed receipt with `clean: false` and the list of changes. `--allow-dirty` writes the receipt anyway; a receipt with `clean: false` is never `ok` and never verifies.
 - The reviewer runs `npm run receipt -- --verify <file>` (with `--commit <ref>` for a commit other than `HEAD`): it checks the format, that the commit and tree match, that the tree was clean, that the first steps are exactly the gate rebuilt from the recorded base (names and commands, in order), that the rest are `test-1`, `test-2`, ... with at least one, and that every step passed. Running the writer again on the same commit reproduces the receipt, apart from times and output.
 - `tools/test/receipt.test.ts` checks the plan, the receipt and the verification with a scripted git and runner (unit level).
 
