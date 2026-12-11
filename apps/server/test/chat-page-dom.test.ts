@@ -151,6 +151,20 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('item')!.textContent).not.toContain('First task');
   });
 
+  it('shows the priority of the opened task, read only', async () => {
+    const fake = fresh();
+    fake.tasks['t2'] = { ...fake.tasks['t2'], priority: 730 };
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('priority 730');
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).not.toContain('priority');
+  });
+
   it('falls back to the board on a malformed hash and keeps the page alive', async () => {
     const dom = boot(fresh());
     await signIn(dom);

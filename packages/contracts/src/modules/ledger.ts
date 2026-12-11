@@ -345,6 +345,8 @@ export const TransitionRes = z.union([
     askId: z.string().optional(),
     /** V9: the stored answer when the same question key was already answered. */
     answer: json.optional(),
+    /** V24: the priority before and after (equal for a repeat, which changes nothing). */
+    priority: z.object({ from: z.number().int(), to: z.number().int() }).optional(),
   }),
   Rejected,
 ]);
@@ -399,6 +401,15 @@ export const SyncUpdateReq = z.object({
   version: z.string().optional(),
 });
 
+/** V24: the owner or a coordinator sets the priority of a task (0 to 1000) with a reason. The ledger checks `actor` (the server writes the bound principal there). */
+export const SetPriorityReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  actor: z.string(),
+  priority: z.number().int().min(0).max(1000),
+  reason: z.string(),
+});
+
 export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
 
 /**
@@ -443,7 +454,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.0.0',
+  version: '2.1.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -455,6 +466,8 @@ export const ledgerContract = defineContract({
     /** Sets or clears the milestone of a task (`rev` +1). */
     setMilestone: { req: SetMilestoneReq, res: SetMilestoneRes },
     syncUpdate: { req: SyncUpdateReq, res: TransitionRes },
+    /** V24: sets `priority` with a reason, for the owner or a coordinator; a thread note and an event record it. `rev` is neither compared nor raised. */
+    setPriority: { req: SetPriorityReq, res: TransitionRes },
     /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */
     applyJudgment: {
       req: z.object({ commandId: z.string(), site: JudgmentSite, runId: z.string().nullable().default(null), actions: z.array(JudgmentAction) }),

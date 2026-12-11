@@ -3,7 +3,7 @@
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
 import { canonicalJson } from '@kimbiseo/contracts';
-import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass } from './model.js';
+import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
 import { evaluateTaskGate } from './specs.js';
 
@@ -24,13 +24,13 @@ export interface Reject {
 
 export interface Plan {
   ok: true;
-  /** Row number of the design (V1 ... V22). */
+  /** Row number of the design (V1 ... V24). */
   rule: string;
   /** Which branch of the row ran, for the event log. */
   branch: string;
   to: TaskState;
   patch: Rec;
-  /** Whether `rev` goes up. V21 and V22 keep it. */
+  /** Whether `rev` goes up. V21, V22 and V24 keep it. */
   bump: boolean;
   waitUpdates: Array<{ id: string; patch: Rec }>;
   newWait?: Rec;
@@ -38,7 +38,7 @@ export interface Plan {
   newAsk?: Rec;
   thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null }>;
   events: Array<{ type: string; payload: Rec }>;
-  extra: { waitId?: string; askId?: string; answer?: Rec };
+  extra: { waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number } };
   /** Fields to add to the evidence stored with the transition (for example both artifacts of an approved review). */
   logEvidence?: Rec;
 }
@@ -197,9 +197,11 @@ const isRunning = (t: TaskView): boolean => t.state === 'running' && t.runId !==
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
+  // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
+  if (event === 'set-priority' && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -374,6 +376,20 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const changedText = task.spec === null ? [] : (['title', 'body'] as const).filter((k) => k in f && (k === 'title' ? f.title !== task.title : canonicalJson(f.body) !== canonicalJson(task.body)));
       const events = [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }, ...(changedText.length > 0 ? [{ type: 'spec.source_changed', payload: { fields: changedText, specRev: task.specRev } }] : [])];
       return plan('V22', 'V22', task.state, { ...f }, { bump: false, events });
+    }
+
+    case 'set-priority': {
+      // V24: an absolute set like V22, so `rev` is neither compared nor raised. The value is the ledger's; the tracker pull keeps it (core-schema V24).
+      const to = ev.priority as number;
+      const from = task.priority;
+      if (from === to) return plan('V24', 'V24:same', task.state, {}, { bump: false, extra: { priority: { from, to } } });
+      const p = plan('V24', 'V24', task.state, { priority: to }, {
+        bump: false,
+        extra: { priority: { from, to } },
+        events: [{ type: 'task.priority.changed', payload: { from, to, reason: ev.reason as string } }],
+      });
+      p.thread.push({ by: actor, kind: 'note', text: `priority ${from} -> ${to}: ${ev.reason as string}` });
+      return p;
     }
 
     default:

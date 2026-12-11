@@ -678,7 +678,7 @@ interface TrackerPlugin {
 
 | Fact | Source of truth | Opposite side | Direction |
 |---|---|---|---|
-| Request content (title, description), priority | external tracker | KimBiseo `tasks.title`, `body` and `priority` are read-only copies. In a linked task only synchronization writes them (I8, V22) | pull |
+| Request content (title, description), priority | external tracker | KimBiseo `tasks.title`, `body` and `priority` are read-only copies. In a linked task only synchronization writes them (I8, V22); the one exception is `priority`, which the owner or a coordinator may also set (V24), and a pull then writes it only when the external value changed since the last pull | pull |
 | Request closure or cancellation, reopening | external tracker (a person closes or reopens it) | KimBiseo V17 and V18 (`actor=tracker:<id>`) | pull |
 | Execution state (`state`, waits, questions, runs, deliverables) | KimBiseo | the external state value is a `mapState` projection, the summary is a comment | push |
 | Answer to a question | KimBiseo `asks` | From outside, only an explicit answer command comment (for example `/answer <option>`) counts as an answer. Other comments are just entries | pull → V14 (`via` = external comment id) |

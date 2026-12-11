@@ -324,10 +324,20 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     const fields: Record<string, unknown> = {};
     if (pulls('title') && task.title !== wanted.title) fields.title = wanted.title;
     if (pulls('body') && hashValue(task.body) !== hashValue(wanted.body)) fields.body = wanted.body;
-    if (pulls('priority') && task.priority !== wanted.priority) fields.priority = wanted.priority;
+    // Priority is three-way: the owner may set it locally (V24), so the external value is written only when it moved since the last pull. With no stored value the
+    // current external value becomes the baseline and nothing is written.
+    const priorityHash = hashValue(view.priority);
+    const priorityMoved = pulls('priority') && typeof link.fieldHashes.priority === 'string' && link.fieldHashes.priority !== priorityHash;
+    if (priorityMoved && task.priority !== wanted.priority) fields.priority = wanted.priority;
+    let synced = true;
     if (Object.keys(fields).length > 0) {
       const r = await ledger.syncUpdate({ commandId: `sync:${link.id}:${view.version}:${link.lastPullAt ?? ''}`, taskId: task.id, actor, fields, version: view.version });
       if (r.ok) report.applied += 1;
+      else synced = false;
+    }
+    if (pulls('priority') && synced && link.fieldHashes.priority !== priorityHash) {
+      link.fieldHashes = { ...link.fieldHashes, priority: priorityHash };
+      await patchLink(link.id, { fieldHashes: link.fieldHashes });
     }
 
     // Comments (the side that wrote them): external ones are copied; an explicit `/answer` answers the open question.
@@ -705,7 +715,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
           externalUrl: view.url,
           linkedAt: nowIso(),
           remoteVersion: view.version,
-          fieldHashes: {},
+          // The task was just made with the external priority, so that value is the baseline of the three-way priority pull.
+          fieldHashes: { priority: hashValue(view.priority) },
           syncState: 'ok',
           lastPullAt: null,
           lastPushAt: null,

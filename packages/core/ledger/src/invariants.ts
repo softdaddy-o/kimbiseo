@@ -79,8 +79,9 @@ export async function assertTask(tx: Tx, taskId: string): Promise<void> {
 
 export const EXTERNAL_FIELDS = ['title', 'body', 'priority'] as const;
 
-/** I8: the fields a tracker owns may change only through V22 (and V1 at creation). */
+/** I8: the fields a tracker owns may change only through V22 (and V1 at creation). V24 (the owner sets the priority) may change `priority` only. */
 export function externalFieldViolations(patch: Record<string, unknown>, rule: string): string[] {
   if (rule === 'V22') return [];
-  return EXTERNAL_FIELDS.some((f) => f in patch) ? ['I8'] : [];
+  const guarded = rule === 'V24' ? EXTERNAL_FIELDS.filter((f) => f !== 'priority') : EXTERNAL_FIELDS;
+  return guarded.some((f) => f in patch) ? ['I8'] : [];
 }

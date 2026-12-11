@@ -91,7 +91,7 @@ export interface Ledger {
 }
 
 type Rejected = { ok: false; reason: string; state: TaskView['state'] | null; rev: number | null };
-type Applied = { ok: true; taskId: string; state: TaskView['state']; rev: number; transitionSeq: number; waitId?: string; askId?: string; answer?: Rec };
+type Applied = { ok: true; taskId: string; state: TaskView['state']; rev: number; transitionSeq: number; waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number } };
 type Result = Applied | Rejected;
 
 class RevConflict extends Error {
@@ -400,6 +400,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     if (p.extra.waitId) out.waitId = p.extra.waitId;
     if (p.extra.askId) out.askId = p.extra.askId;
     if (p.extra.answer) out.answer = p.extra.answer;
+    if (p.extra.priority) out.priority = p.extra.priority;
     return out;
   }
 
@@ -707,6 +708,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     setBlockedBy: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev: req.rev, actor: req.actor, evidence: { blockedBy: req.blockedBy } }) as never,
 
     syncUpdate: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'sync-update', rev: 0, actor: req.actor, evidence: { fields: req.fields, version: req.version } }) as never,
+
+    setPriority: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-priority', rev: 0, actor: req.actor, evidence: { priority: req.priority, reason: req.reason } }) as never,
 
     async setSpec(req) {
       // SV1. Only a user or a judgment run writes a specification (a model drafts, code gates); the run that holds a task never rewrites its own brief.

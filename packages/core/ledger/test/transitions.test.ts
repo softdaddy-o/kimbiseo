@@ -301,6 +301,14 @@ const scenarios: Record<string, Scenario> = {
     expect(after).toMatchObject({ title: 'renamed', priority: 900, rev: before.rev });
     return t.id;
   },
+  V24: async (h) => {
+    const t = await mk(h);
+    const before = await get(h, t.id);
+    const r = await ok(h.c.setPriority({ commandId: h.cid(), taskId: t.id, actor: 'user', priority: 900, reason: 'customer is waiting' }));
+    expect(r.priority).toEqual({ from: before.priority, to: 900 });
+    expect(await get(h, t.id)).toMatchObject({ priority: 900, rev: before.rev, state: before.state });
+    return t.id;
+  },
 };
 
 const covered = new Set<string>();

@@ -313,6 +313,62 @@ describe('pull: the external side is the authority for content and closure', () 
     expect(tr.at(-1)).toMatchObject({ rule: 'V22', actor: 'tracker:fake' });
   });
 
+  describe('priority is three-way: the owner may set it (V24), the tracker wins only when it changes', () => {
+    const setByOwner = (h: H, taskId: string, priority: number) => h.ledger.setPriority({ commandId: h.cid(), taskId, actor: 'user', priority, reason: 'owner decision' });
+
+    it('keeps the owner priority when the tracker sends a new version with the same external priority', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.sync();
+      expect(await setByOwner(h, taskId, 900)).toMatchObject({ ok: true });
+      h.world.edit(ext, { title: 'Renamed on the tracker' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect(await task(h, taskId)).toMatchObject({ title: 'Renamed on the tracker', priority: 900 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(900);
+    });
+
+    it('follows the tracker when the external priority changes, even after an owner change', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.sync();
+      await setByOwner(h, taskId, 900);
+      h.world.edit(ext, { priority: 77 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(77);
+      expect((await h.ledger.transitions({ taskId })).at(-1)).toMatchObject({ rule: 'V22', actor: 'tracker:fake' });
+      // and an owner change after that stays again
+      await setByOwner(h, taskId, 640);
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(640);
+    });
+
+    it('records the baseline and writes nothing when the link has no stored value', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.storage.namespace('tracker').transaction(async (tx) => {
+        const [l] = await tx.find('links', { limit: 5 });
+        await tx.update('links', l!.id as string, { fieldHashes: {} });
+      });
+      expect((await links(h))[0]!.fieldHashes.priority).toBeUndefined();
+      await setByOwner(h, taskId, 900);
+      h.world.edit(ext, { priority: 77 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(900);
+      expect((await links(h))[0]!.fieldHashes.priority).toEqual(expect.any(String));
+      // from the baseline on, the next external change is followed
+      h.world.edit(ext, { priority: 55 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(55);
+    });
+  });
+
   it('an external closure closes the task (V17) and is not pushed back', async () => {
     const h = await boot();
     const { ext, taskId } = await taken(h);

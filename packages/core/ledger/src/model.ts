@@ -264,12 +264,12 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
   id: string;
-  /** The design's row number (V1 ... V22). V19a-c and V20 were deleted in design v8. */
+  /** The design's row number (V1 ... V24). V19a-c and V20 were deleted in design v8. */
   rule: string;
   event: EventName;
   /** States the row may start from. `none` is V1. */
@@ -316,6 +316,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V18', rule: 'V18', event: 'reopen', from: ['done'], to: ['ready'], summary: 'reopen by a user post or an external reopen' },
   { id: 'V21', rule: 'V21', event: 'set-blocked-by', from: ['backlog', 'ready', 'waiting', 'held', 'running'], to: 'same', summary: 'replace blockedBy; rev unchanged' },
   { id: 'V22', rule: 'V22', event: 'sync-update', from: OPEN.concat('done'), to: 'same', summary: 'tracker updates title, body or priority; rev unchanged' },
+  { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
 ];
 
 /** Which actor classes may send each event (the "who" column of 09 5.3). */
@@ -345,6 +346,8 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   reopen: ['user', 'tracker'],
   'set-blocked-by': ['user', 'judgment'],
   'sync-update': ['tracker'],
+  // The classes that map to `user` (coordinator, session, declared, unknown) pass here; `decide` then requires `isOwnerActor` and answers `not-owner` otherwise.
+  'set-priority': ['user'],
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -437,6 +440,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   hold: z.object({ reason: z.string().min(1), until: iso.nullable().optional() }).passthrough(),
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
+  'set-priority': z.object({ priority: z.number().int().min(0).max(1000), reason: z.string().trim().min(1).max(500) }),
 };
 
 /** The options of an escalated-wait question (09 5.2 `escalate_user`). */

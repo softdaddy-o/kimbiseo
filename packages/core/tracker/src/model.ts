@@ -23,6 +23,7 @@ export interface FieldRule {
 export const FIELD_RULES: readonly FieldRule[] = [
   { field: 'title', authority: 'external', direction: 'pull', opposite: 'read-only-copy' },
   { field: 'body', authority: 'external', direction: 'pull', opposite: 'read-only-copy' },
+  // Three-way: a pull writes the external priority only when it differs from the value pulled last time (`fieldHashes.priority`), so an owner's V24 stays until the tracker changes the value again.
   { field: 'priority', authority: 'external', direction: 'pull', opposite: 'read-only-copy' },
   { field: 'closure', authority: 'external', direction: 'pull', opposite: 'projection' },
   { field: 'state', authority: 'local', direction: 'push', opposite: 'projection' },

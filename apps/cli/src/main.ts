@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, sleep } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, ledgerContract, sleep } from '@kimbiseo/contracts';
 import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
@@ -307,6 +307,61 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   const taskCmd = program.command('task').description('tasks of the ledger');
   defineList(taskCmd.command('list'));
+
+  // V24: the owner (or a coordinator) sets a task's priority with a reason. The caller named here is `user`; the server replaces it with the bound principal.
+  taskCmd
+    .command('priority')
+    .argument('<taskId>', 'task id (with --http the whole id)')
+    .argument('<priority>', 'a whole number from 0 to 1000')
+    .requiredOption('--reason <text>', 'why (kept on the task thread; at most 500 characters)')
+    .option('--http <url>', 'call the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
+    .option('--json', 'print one JSON document')
+    .description('set the priority of a task (owner or coordinator); the ledger keeps it until the tracker changes its own value')
+    .action(async (taskId: string, priorityText: string, o: { reason: string; http?: string; json?: boolean }) => {
+      const priority = /^\d{1,4}$/.test(priorityText) ? Number(priorityText) : -1;
+      const reason = o.reason.trim();
+      if (priority < 0 || priority > 1000) {
+        io.err('error: the priority must be a whole number from 0 to 1000');
+        process.exitCode = 2;
+        return;
+      }
+      if (reason === '' || reason.length > 500) {
+        io.err('error: --reason must be 1 to 500 characters');
+        process.exitCode = 2;
+        return;
+      }
+      type Out = Awaited<ReturnType<Backend['ledger']['setPriority']>>;
+      const show = (id: string, r: Out): void => {
+        emit(io, o.json, r, () => {
+          if (r.ok) io.out(`priority of ${id}: ${r.priority?.from ?? priority} -> ${r.priority?.to ?? priority}`);
+          else io.err(`refused: ${r.reason}`);
+        });
+        if (!r.ok) process.exitCode = 2;
+      };
+      const req = { commandId: newCommandId('prio'), actor: 'user', priority, reason };
+      if (o.http) {
+        try {
+          const token = process.env.KIM_HTTP_TOKEN ?? '';
+          if (token === '') throw new Error('--http needs the owner token in KIM_HTTP_TOKEN');
+          const major = Number.parseInt(ledgerContract.version.split('.')[0] ?? '', 10);
+          const res = await fetch(new URL(`/api/ledger/v${major}/setPriority`, o.http), { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ...req, taskId }) });
+          const body = (await res.json()) as { ok: boolean; res?: Out; error?: { message?: string } };
+          if (!body.ok || !body.res) throw new Error(body.error?.message ?? `the call failed with HTTP ${res.status}`);
+          show(taskId, body.res);
+        } catch (e) {
+          process.exitCode = reportFailure(io, e);
+        }
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          show(id, await b.ledger.setPriority({ ...req, taskId: id }));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   defineList(program.command('ls'));
   defineList(program.command('list', { hidden: true }));
 

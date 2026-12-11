@@ -333,7 +333,7 @@ export const CHAT_SCRIPT = `
     var t = d.task;
     var review = asks.some(function (a) { return a.kind === 'result_review'; });
     box.appendChild(el('h2', 'item-title', t.title));
-    box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + t.id));
+    box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + t.id));
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
     box.appendChild(el('h3', '', T('Recent runs')));

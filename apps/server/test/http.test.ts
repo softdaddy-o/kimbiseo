@@ -86,6 +86,25 @@ describe('server and the http transport: on only when the placement file says so
     expect(await reachable(port)).toBe(false);
   });
 
+  it('V24 over http: the owner token sets a priority as the user whatever actor the body names, and the note names the principal', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
+    const server = await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
+    const post = async (op: string, body: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/ledger/v2/${op}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return (await r.json()) as { ok: boolean; res: any };
+    };
+    const made = await post('create', { commandId: 'c1', title: 'rank me', actor: 'user', ack: 'auto', state: 'ready' });
+    const id = made.res.id as string;
+    const r = await post('setPriority', { commandId: 'p1', taskId: id, actor: 'dispatcher', priority: 910, reason: 'owner says so' });
+    expect(r.res).toMatchObject({ ok: true, priority: { from: 500, to: 910 } });
+    expect((await post('get', { id })).res).toMatchObject({ priority: 910 });
+    expect((await post('thread', { taskId: id })).res.map((e: { by: string; text: string }) => [e.by, e.text])).toEqual([['user', 'priority 500 -> 910: owner says so']]);
+    await server.stop();
+  }, 150_000);
+
   it('refuses to start, before any round or socket, when the placement asks for a wildcard or public bind or the token is missing', async () => {
     for (const http of ['0.0.0.0:8787', '8.8.8.8:8787']) {
       const home = makeHome();
