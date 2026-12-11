@@ -229,7 +229,8 @@ export async function waitSettled(home: TestHome, id: string, timeoutMs = 90_000
     const r = await kim(home, ['show', id, '--json']);
     if (r.code === 0) {
       const doc = JSON.parse(r.stdout) as { task: { state: string } } & Record<string, unknown>;
-      if (doc.task.state === 'done' || doc.task.state === 'held') return doc;
+      // A task that used its retries waits on a judgment (V11), so 'waiting' is settled too.
+      if (doc.task.state === 'done' || doc.task.state === 'held' || doc.task.state === 'waiting') return doc;
     }
     if (Date.now() > end) throw new Error(`task ${id} did not settle`);
     await new Promise((res) => setTimeout(res, 300));

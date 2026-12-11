@@ -170,6 +170,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       ids,
       submitExclude: readExcludePhrases(join(loaded.configDir, 'submit-exclude.json'), logger),
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },
+      // M6 6.2: with the wait site J3 in place, a task that used its retries goes to a judgment wait (V11) instead of being refused and held.
+      exhaustion: 'judgment',
     });
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });
     const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase() });
@@ -208,6 +210,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       sessions: sessionsC,
       tokens: tokensC,
       tracker: trackerC,
+      resources: resourcesC,
       providers: () => registry.providers.list(),
       profiles: loaded.profiles as Record<string, Profile>,
       workDir,
@@ -228,6 +231,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         ...(config.judgment?.backoffBaseSec !== undefined ? { backoffBaseSec: config.judgment.backoffBaseSec } : {}),
         ...(config.judgment?.backoffMaxSec !== undefined ? { backoffMaxSec: config.judgment.backoffMaxSec } : {}),
         ...(config.judgment?.clarifyExpireHours !== undefined ? { clarifyExpireHours: config.judgment.clarifyExpireHours } : {}),
+        ...(config.judgment?.waitMinGapMin !== undefined ? { waitMinGapMin: config.judgment.waitMinGapMin } : {}),
         // Layers 1 (`persona.json`) and 3 (packs) of the built-in persona, resolved by the config loader.
         persona: {
           ...(loaded.persona.name ? { name: loaded.persona.name } : {}),

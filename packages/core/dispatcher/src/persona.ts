@@ -23,7 +23,7 @@ const DEFAULT_NAME = 'KimBiseo';
 const DEFAULT_TONE = 'conclusion first, short declarative sentences, plain words';
 
 /** The persona for one site, with layers 1 and 3 applied (core-extensions 4.17.3). A pack's site prompt replaces the built-in one. */
-export function resolvePersona(site: 'inbox' | 'thread' | 'spec', settings: PersonaSettings = {}): ResolvedPersona {
+export function resolvePersona(site: 'inbox' | 'thread' | 'wait' | 'spec', settings: PersonaSettings = {}): ResolvedPersona {
   const name = settings.name?.trim() || DEFAULT_NAME;
   const tone = settings.tone?.trim().replace(/\.$/, '') || DEFAULT_TONE;
   const identity = read('identity.md').replaceAll(DEFAULT_NAME, name);

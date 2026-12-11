@@ -68,6 +68,8 @@ export interface SiteFacts {
   entryIds: string[];
   /** The ids of the open questions the code gave (thread site). An `answer` may name only one of them. */
   openAskIds?: string[];
+  /** The ids of the open judgment waits the code gave (wait site J3). A `resolve-judgment` may name only one of them, once. */
+  openWaitIds?: string[];
   /** The ids of the milestones of the projects (J1 `create` may name one). */
   milestones?: string[];
   /** The owners a `spec` site run may draft or split, with the `specRev` the code gave and whether the owner used its questions (J4). */
@@ -180,6 +182,15 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         task('taskId');
         need('text');
         break;
+      case 'resolve-judgment': {
+        if (!text(a.waitId) || !(facts.openWaitIds ?? []).includes(a.waitId)) return bad('waitId must be one of the open wait ids');
+        if (used.has(`wait:${a.waitId}`)) return bad('the wait is already decided by another action');
+        used.add(`wait:${a.waitId}`);
+        if (a.verdict !== 'met' && a.verdict !== 'extend' && a.verdict !== 'escalate') bad('verdict must be met, extend or escalate');
+        if (a.until !== undefined && a.until !== null && (!text(a.until) || !Number.isFinite(Date.parse(a.until)))) bad('until must be a time (ISO 8601) or left out');
+        if (a.verdict !== 'extend' && a.until !== undefined && a.until !== null) bad('until is only for extend');
+        break;
+      }
       case 'promote':
       case 'demote':
       case 'hold':

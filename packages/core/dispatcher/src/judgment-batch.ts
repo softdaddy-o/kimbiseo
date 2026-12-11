@@ -1,4 +1,4 @@
-import type { Clock, CollectionSchema, ContractClient, InboxView, JudgmentEngine, JudgmentEntry, JudgmentLookup, JudgmentSiteName, ProfileBody, ProviderCatalogEntry, RunSpec, RunView, Storage, ThreadView, TraceInput } from '@kimbiseo/contracts';
+import type { Clock, CollectionSchema, ContractClient, InboxView, JudgmentEngine, JudgmentEntry, JudgmentLookup, JudgmentSiteName, ProfileBody, ProviderCatalogEntry, RunSpec, RunView, Storage, ThreadView, TraceInput, WaitView } from '@kimbiseo/contracts';
 import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { iso, sleep } from '@kimbiseo/contracts';
 import { applySiteActions, recentCountOf, recentFor, runJudgment } from './judgment.js';
@@ -21,7 +21,7 @@ export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor',
 export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
 
 /** Defaults. The documents give 10 minutes for the wait site J3 only; the user sites have no stated values, so these are the code defaults (settings `judgmentMinGapSec`, `judgmentDailyMax`). */
-export const JUDGMENT_DEFAULTS = { clarifyExpireHours: 72, minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800,  prepareTimeoutMs: 30_000 } as const;
+export const JUDGMENT_DEFAULTS = { clarifyExpireHours: 72, minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800, prepareTimeoutMs: 30_000, waitMinGapMin: 10 } as const;
 
 export interface JudgmentBatchOptions {
   /** The loaded judgment engines. Looked up at every wake, so a plugin that is switched off stops the batch and entries stay `new`. */
@@ -49,6 +49,8 @@ export interface JudgmentBatchOptions {
   backoffMaxSec?: number;
   /** Hours after which a `clarifying` entry with no follow-up from its author is closed by code (`clarify-expired`). Default 72 (core 4.3). */
   clarifyExpireHours?: number;
+  /** Minutes between the start of one wait-site (J3) run and the next (`judgmentMinGapMin`, core-schema 5.6 step 5). Default 10. J3 runs also count against `dailyMax`. */
+  waitMinGapMin?: number;
 }
 
 interface Deps {
@@ -67,6 +69,8 @@ interface Deps {
 
 /** Id prefix of the row in `judgment_cursor` that marks an inbox entry whose judgment was stopped (seq 1 = stopped, 0 = cleared). */
 const STOP_PREFIX = 'gaveup:inbox:';
+/** Id prefix of the row in `judgment_cursor` that holds, per judgment wait, the sequence of the last `wait.judgment-queued` event J3 has handled. */
+const WAIT_PREFIX = 'wait:';
 const TERMINAL: RunView['status'][] = ['ended', 'lost', 'cancelled'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
@@ -74,7 +78,8 @@ const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
 type Candidate =
   | { site: 'inbox'; key: string; by: string; channel: string; rows: InboxView[] }
   | { site: 'thread'; key: string; taskId: string; entry: ThreadView }
-  | { site: 'spec'; key: string; owner: SpecDraftView };
+  | { site: 'spec'; key: string; owner: SpecDraftView }
+  | { site: 'wait'; key: string; wait: WaitView; queuedSeq: number; queuedAt: string };
 
 /** One owner whose specification a J4 run may draft or split (`ledger.specDrafts`). */
 type SpecDraftView = Awaited<ReturnType<ContractClient<typeof ledgerContract>['specDrafts']>>[number];
@@ -116,6 +121,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   let lastDeferred = '';
   let counter = 0;
   const cursors = new Map<string, number>();
+  /** Per judgment wait: the sequence of the last queue event J3 handled (`judgment_cursor` rows `wait:<waitId>`). */
+  const waitHandled = new Map<string, number>();
+  /** Start times (ms) of the J3 runs, for their own minimum interval. */
+  let waitStarts: number[] = [];
+  const waitGapMs = (opts.waitMinGapMin ?? JUDGMENT_DEFAULTS.waitMinGapMin) * 60_000;
 
   async function load(): Promise<void> {
     if (loaded) return;
@@ -128,6 +138,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       const key = typeof r.detail === 'string' ? r.detail : null;
       if (r.outcome === 'started') {
         starts.push(t);
+        if (r.site === 'wait') waitStarts.push(t);
         if (key) runs.set(key, [...(runs.get(key) ?? []), t]);
       } else if (r.outcome === 'attempt' && key) content.set(key, [...(content.get(key) ?? []), t]);
       else if (r.outcome === 'heavy' && key) heavy.set(key, [...(heavy.get(key) ?? []), t]);
@@ -146,7 +157,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (r.id === '*since') since = Date.parse(r.updatedAt as string);
       else if ((r.id as string).startsWith(STOP_PREFIX)) {
         if (r.seq === 1) stopped.add((r.id as string).slice(STOP_PREFIX.length));
-      } else cursors.set(r.id as string, r.seq as number);
+      } else if ((r.id as string).startsWith(WAIT_PREFIX)) waitHandled.set((r.id as string).slice(WAIT_PREFIX.length), r.seq as number);
+      else cursors.set(r.id as string, r.seq as number);
     }
     if (since === null) {
       since = clock.now().getTime();
@@ -279,6 +291,64 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     return best ? { site: 'thread', key: `thread:${best.entry.seq}`, taskId: best.taskId, entry: best.entry } : null;
   }
 
+  async function setWaitHandled(waitId: string, seq: number): Promise<void> {
+    waitHandled.set(waitId, seq);
+    const id = `${WAIT_PREFIX}${waitId}`;
+    await storage.transaction(async (tx) => {
+      const patch = { seq, updatedAt: iso(clock.now()) };
+      if (!(await tx.update('judgment_cursor', id, patch))) await tx.insert('judgment_cursor', { id, ...patch });
+    });
+  }
+
+  /** The newest `wait.judgment-queued` event of each wait (read from the ledger events, the source; rebuilt from them after a restart). */
+  const queued = new Map<string, { seq: number; at: string }>();
+  let queueSeq = 0;
+  async function readQueued(): Promise<void> {
+    for (;;) {
+      const page = await ledger.events({ afterSeq: queueSeq, limit: 1000 });
+      for (const e of page) {
+        queueSeq = e.seq;
+        const id = (e.payload as { waitId?: unknown } | null)?.waitId;
+        if (e.type === 'wait.judgment-queued' && typeof id === 'string') queued.set(id, { seq: e.seq, at: e.at });
+      }
+      if (page.length < 1000) return;
+    }
+  }
+
+  /**
+   * J3 (core-extensions 4.17, core-schema 5.2): the oldest judgment wait that the ledger queued at its `until` and J3 has not handled since.
+   * Only an open wait of kind `judgment` on a `waiting` task is asked; anything else is marked handled. An entry that used its attempts is
+   * passed over: the wait stays open, the ledger queues it again at its next `until`, and at `escalateAfter` code asks the user (V13e).
+   */
+  async function waitCandidate(nowMs: number): Promise<Candidate | null> {
+    await readQueued();
+    const pending = [...queued.entries()].filter(([id, q]) => q.seq > (waitHandled.get(id) ?? 0)).sort((a, b) => a[1].seq - b[1].seq);
+    if (pending.length === 0) return null;
+    const open = new Map((await ledger.waits({ open: true, limit: 1000 })).map((x) => [x.id, x]));
+    let probe: Candidate | null = null;
+    for (const [waitId, q] of pending) {
+      const key = `wait:${waitId}:${q.seq}`;
+      const w = open.get(waitId);
+      const task = w ? await ledger.get({ id: w.taskId }) : null;
+      if (!w || w.kind !== 'judgment' || !task || task.state !== 'waiting') {
+        await setWaitHandled(waitId, q.seq);
+        queued.delete(waitId);
+        continue;
+      }
+      const st = standing(key, nowMs);
+      if (st === 'backoff') continue;
+      const cand: Candidate = { site: 'wait', key, wait: w, queuedSeq: q.seq, queuedAt: q.at };
+      if (st === 'given-up') {
+        await setWaitHandled(waitId, q.seq);
+        await giveUpTrace(cand);
+        continue;
+      }
+      if (!isCapped(key, nowMs)) return cand;
+      if (!probe || lastTryOf(key) < lastTryOf(probe.key)) probe = cand;
+    }
+    return probe;
+  }
+
   /** J4 (SP1b): the first owner whose specification is a draft that nobody has asked about yet. It has the lowest priority: it runs only when no entry waits at J1 or J2. */
   async function specCandidate(nowMs: number): Promise<Candidate | null> {
     for (const owner of await ledger.specDrafts({ limit: 20 })) {
@@ -291,9 +361,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
 
   // ---- the run -------------------------------------------------------------------------------------------------------------
 
-  async function gate(nowMs: number): Promise<string | null> {
+  async function gate(nowMs: number, site: Candidate['site']): Promise<string | null> {
     const day = starts.filter((t) => nowMs - t < DAY_MS);
     if (day.length >= dailyMax) return 'daily-cap';
+    // J3 has its own, longer interval (`judgmentMinGapMin`); it also keeps the shared one below.
+    if (site === 'wait' && waitStarts.length > 0 && nowMs - Math.max(...waitStarts) < waitGapMs) return 'wait-min-gap';
     const last = starts.length > 0 ? Math.max(...starts) : null;
     if (last !== null && nowMs - last < minGapMs) return 'min-gap';
     return null;
@@ -302,6 +374,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   function entriesOf(c: Candidate): JudgmentEntry[] {
     if (c.site === 'inbox') return c.rows.map((r) => ({ id: r.id, by: r.by, text: r.text, at: r.at, taskId: null, status: r.status }));
     if (c.site === 'spec') return [{ id: `${c.owner.ownerKind}:${c.owner.ownerId}`, by: 'code', text: c.owner.title, at: iso(clock.now()), taskId: null }];
+    if (c.site === 'wait') return [{ id: `wait:${c.wait.id}`, by: 'code', text: String((c.wait.on as { question?: unknown }).question ?? c.wait.label), at: c.queuedAt, taskId: c.wait.taskId }];
     return [{ id: `thread:${c.entry.seq}`, by: c.entry.by, text: c.entry.text, at: c.entry.at, taskId: c.taskId }];
   }
 
@@ -311,6 +384,19 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       return {
         context: { specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, title: o.title, specRev: o.specRev, spec: o.spec ?? {}, missing: o.missing, risk: o.risk, questionsUsed: o.questionsUsed, splitRequested: o.splitRequested }] },
         facts: { projects: [], openTaskIds: [], entryIds: [], specOwners: [{ ownerKind: o.ownerKind, ownerId: o.ownerId, specRev: o.specRev, splitRequested: o.splitRequested }] },
+      };
+    }
+    if (c.site === 'wait') {
+      const w = c.wait;
+      const task = await ledger.get({ id: w.taskId });
+      const thread = [...(await ledger.thread({ taskId: w.taskId, limit: 10, order: 'desc' }))].reverse();
+      return {
+        context: {
+          wait: { id: w.id, question: (w.on as { question?: unknown }).question ?? null, label: w.label, createdAt: w.createdAt, until: w.until, escalateAfter: w.escalateAfter, extendCount: w.extendCount, now: iso(clock.now()) },
+          task: task ? { id: task.id, state: task.state, title: task.title, nextStep: task.nextStep, blockedBy: task.blockedBy } : null,
+          lastThread: thread.map((e) => ({ by: e.by, kind: e.kind, text: e.text, at: e.at })),
+        },
+        facts: { projects: [], openTaskIds: task ? [task.id] : [], entryIds: [`wait:${w.id}`], openWaitIds: [w.id] },
       };
     }
     if (c.site === 'inbox') {
@@ -450,8 +536,9 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
     const batchKey = `${c.key}:${nowIso}`;
     await storage.transaction((tx) => tx.append('judgment_log', { at: nowIso, site: c.site, outcome: 'started', detail: c.key }));
     starts.push(clock.now().getTime());
+    if (c.site === 'wait') waitStarts.push(clock.now().getTime());
     // The proof must be newer than the previous try on this entry, or, for a first try, than the arrival of the entry.
-    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : c.site === 'spec' ? iso(clock.now()) : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
+    const arrived = Date.parse(c.site === 'thread' ? c.entry.at : c.site === 'wait' ? c.queuedAt : c.site === 'spec' ? iso(clock.now()) : (c.rows.find((r) => `inbox:${r.id}` === c.key)?.at ?? ''));
     if (isCapped(c.key, clock.now().getTime())) {
       lastProbeMs = clock.now().getTime();
       await storage.transaction((tx) => tx.append('judgment_log', { at: iso(clock.now()), site: c.site, outcome: 'probe', detail: c.key }));
@@ -504,6 +591,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       // A reply of which every action was refused is a content failure: the entry (or the comment) is asked again after the wait and the cursor stays. An empty reply is a decision of J2 (nothing to do), but for J1 it leaves the entry `new`, so it counts there.
       if (refused || (results.length === 0 && c.site !== 'thread')) await countAttempt();
       if (c.site === 'thread' && !refused) await setCursor(c.taskId, c.entry.seq);
+      // J3: one decision per queueing. An empty or refused reply is a content failure and the wait is asked again after the backoff.
+      if (c.site === 'wait' && !refused && results.length > 0) await setWaitHandled(c.wait.id, c.queuedSeq);
       await outcome('action', 'dispatcher.judgment.applied', out.result.summary.slice(0, 200), { actions: results.length, rejected, tries: out.tries }, rejected === 0 ? 'applied' : 'partial');
     } catch (e) {
       await outcome('failure', 'dispatcher.judgment.failed', 'error', { detail: (e as Error).message }, 'unchanged').catch(() => {});
@@ -563,10 +652,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         const thread = await threadCandidate(nowMs);
         if (thread && betterThan(thread, inbox, nowMs)) c = thread;
       }
-      // J4 has the lowest priority: it is asked only when no entry waits at J1 or J2.
+      // J3 comes after the user sites; J4 has the lowest priority: it is asked only when no entry waits at J1, J2 or J3.
+      if (!c) c = await waitCandidate(nowMs);
       if (!c) c = await specCandidate(nowMs);
       if (!c) return;
-      const why = await gate(nowMs);
+      const why = await gate(nowMs, c.site);
       if (why) {
         // Said once per reason and wake, so a waiting entry does not write an event every round.
         const mark = `${why}:${c.key}`;

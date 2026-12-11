@@ -49,7 +49,7 @@ async function startServerProc(home: TestHome) {
 }
 
 describe('kim with a resident server', { timeout: 180_000 }, () => {
-  it('a task put into the ledger while the server runs is run to done by the server; a failing one is held', async () => {
+  it('a task put into the ledger while the server runs is run to done by the server; a failing one goes to a judgment wait', async () => {
     const home = fresh({ maxAttempts: 1 });
     await startServerProc(home);
 
@@ -61,8 +61,8 @@ describe('kim with a resident server', { timeout: 180_000 }, () => {
     expect(trace.events.length).toBeGreaterThan(0);
 
     const failId = await seedTask(home, 'this fails [fail]');
-    expect((await waitSettled(home, failId)).task.state).toBe('held');
-    expect((await kim(home, ['show', failId])).stdout).toMatch(/state:  held/);
+    expect((await waitSettled(home, failId)).task.state).toBe('waiting');
+    expect((await kim(home, ['show', failId])).stdout).toMatch(/state:  waiting/);
   });
 
   it('status, show and trace work over the socket and every command has --json', async () => {

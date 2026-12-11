@@ -2,7 +2,7 @@ import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as
 import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
-import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
+import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 import { classify, due } from './reconcile.js';
@@ -14,12 +14,15 @@ import type { ScheduleSpec } from './schedules.js';
 import type { Inconsistency } from './reconcile.js';
 import { createJudgmentBatch, judgmentSchema } from './judgment-batch.js';
 import type { JudgmentBatchOptions } from './judgment-batch.js';
+import { createWaitEngine, liveFacts } from './waits.js';
+import type { WaitEngineOptions } from './waits.js';
 
 export * from './reconcile.js';
 export * from './judgment.js';
 export * from './judgment-batch.js';
 export * from './persona.js';
 export * from './schedules.js';
+export * from './waits.js';
 
 
 export type Profile = ProfileBody;
@@ -64,6 +67,10 @@ export interface DispatcherOptions {
    * rows of chat assignments (S5 row, core 4.14). Without it the dispatcher knows nothing about trackers.
    */
   tracker?: ContractClient<typeof trackerContract>;
+  /** The resources module, read to decide `lease` waits. Without it a `lease` wait is never released by code; it rechecks at `until` and then escalates. */
+  resources?: ContractClient<typeof resourcesContract>;
+  /** The wait engine (core-schema 5.2 and 5.6 steps 1 and 2). On by default; `false` turns it off (tests that drive waits by hand). */
+  waits?: WaitEngineOptions | false;
   /** Loaded provider plugins and their declared capabilities. */
   providers: () => ProviderCatalogEntry[];
   profiles: Record<string, Profile>;
@@ -184,6 +191,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => {
     return outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
   };
+  const waitEngine = opts.waits === false ? null : createWaitEngine({ ledger, facts: liveFacts(ledger, opts.resources), clock, ...(opts.waits ? { opts: opts.waits } : {}), trace });
   if (opts.judgment) {
     batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
   }
@@ -780,7 +788,8 @@ ${history.text}` : basePrompt;
     };
     let started = 0;
     try {
-      let applied = await step('settle', () => settle());
+      // Steps 1 and 2 (waits) run inside the settle step, before the runs are refreshed (step 4); the step timer measures them together.
+      let applied = await step('settle', async () => (waitEngine ? await waitEngine.tick() : 0) + (await settle()));
       await step('tracker', () => trackerRound());
       // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
       applied += await step('reconcile', () => reconcile());

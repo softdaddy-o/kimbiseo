@@ -78,18 +78,18 @@ describe('a task through the whole path', () => {
     }
   });
 
-  it('retries a failing run with backoff, then holds the task after the attempt limit', async () => {
+  it('retries a failing run with backoff, then puts the task in a judgment wait after the attempt limit (V11)', async () => {
     const home = fresh({ maxAttempts: 3 });
     const r = await runToEnd(home, '[fail] this will not work');
     expect(r.code).toBe(1);
     const id = r.taskId;
     const state = await inspect(home, id);
-    expect(state.task?.state).toBe('held');
-    expect(state.task?.heldFrom).toBe('running');
+    // M6 6.2: the host runs the ledger with exhaustion 'judgment', so the last failure opens a judgment wait instead of holding the task.
+    expect(state.task?.state).toBe('waiting');
     expect(state.runs.map((x) => x.attempt)).toEqual([1, 2, 3]);
-    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V10', 'V4', 'V10', 'V4', 'V15']);
+    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V10', 'V4', 'V10', 'V4', 'V11']);
     // One usage-less failure row per run is fine; what matters is that every run was settled once.
-    expect(state.trace.filter((e) => e.name === 'dispatcher.task.held')).toHaveLength(1);
+    expect(state.trace.filter((e) => e.name === 'dispatcher.task.held')).toHaveLength(0);
   });
 
   it('holds a task whose provider executable cannot be started', async () => {

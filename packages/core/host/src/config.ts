@@ -71,6 +71,8 @@ export const ConfigSchema = z
         recentCount: z.number().int().min(0).max(50).optional(),
         /** Hours after which a `clarifying` entry with no follow-up is closed. Default 72. */
         clarifyExpireHours: z.number().min(1).optional(),
+        /** Minutes between two runs of the wait site J3 (`judgmentMinGapMin`). Default 10. */
+        waitMinGapMin: z.number().min(0).optional(),
       })
       .strict()
       .optional(),

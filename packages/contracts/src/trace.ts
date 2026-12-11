@@ -25,6 +25,8 @@ export const TRACE_NAMES = [
   'dispatcher.judgment.deferred',
   'dispatcher.judgment.applied',
   'dispatcher.judgment.failed',
+  'dispatcher.wait.refused',
+  'dispatcher.wait.undecided',
   'dispatcher.rounds.window',
   'dispatcher.round.slow',
   'dispatcher.round.discarded',
