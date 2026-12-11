@@ -177,6 +177,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       clock,
       ids,
       submitExclude: readExcludePhrases(join(loaded.configDir, 'submit-exclude.json'), logger),
+      logger,
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },
       // M6 6.2: with the wait site J3 in place, a task that used its retries goes to a judgment wait (V11) instead of being refused and held.
       exhaustion: 'judgment',

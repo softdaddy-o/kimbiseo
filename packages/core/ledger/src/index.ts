@@ -1,13 +1,13 @@
-import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
+import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, assertMilestone, assertTask, externalFieldViolations } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
-import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, ledgerSchema } from './model.js';
+import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
@@ -25,6 +25,7 @@ export {
   TRANSITION_TABLE,
   WAIT_ON,
   actorClass,
+  isOwnerActor,
   ledgerSchema,
 } from './model.js';
 export type { ActorClass, EventName, Exhaustion, LedgerConfig, RetryPolicy, TransitionRowDef, WaitPolicy } from './model.js';
@@ -65,6 +66,8 @@ const MIGRATIONS = [
 const ROW_V = majorOf(ledgerContract.version);
 
 export interface LedgerOptions {
+  /** Where the replaced caller names are logged (`identity.claim.overridden`). */
+  logger?: Pick<Logger, 'info'>;
   /** A storage handle already scoped to this module (`storage.namespace('ledger')`). */
   storage: Storage;
   clock?: Clock;
@@ -125,8 +128,8 @@ function entryKeysOf(entries: ReadonlyArray<{ at: string; by: string; kind: stri
 const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
 
 const P4_STATES = ['opened', 'shelved', 'submit_ready', 'submitted', 'withdrawn'];
-/** Who may call a prototype change list a deliverable (the user or the coordinating session). */
-const INTENT_JUDGES = ['user', 'coordinator'];
+/** Who may call a prototype change list a deliverable or reopen a closed one: the user or a coordinating session (caller-identity.md). */
+const isIntentJudge = (by: string): boolean => isOwnerActor(by) || by === 'coordinator';
 
 function isExcluded(description: string, phrases: string[]): boolean {
   const d = description.toLowerCase();
@@ -137,7 +140,7 @@ function isExcluded(description: string, phrases: string[]): boolean {
  * The rules of a p4 change list (a `change` artifact; the latest registration per `ref` is its state). `intent` is `deliverable` or `prototype` and is kept from the
  * earlier registration when not given (a first registration without it is a prototype). A prototype becomes a deliverable (after it was registered as one) only by the user or the coordinator with a
  * `basis` (the record that decided it). `submit_ready` needs a deliverable, all checks, a reviewer other than the one who registered the change list, an earlier shelved
- * registration, and a description the host does not exclude. `by` and `reviewedBy` are as trusted as every actor string in this ledger (the caller says who it is); binding them to the caller identity is a transport matter.
+ * registration, and a description the host does not exclude. `by` is the caller's principal (bound at the handler boundary, caller-identity.md); `reviewedBy` is still a name the caller writes.
  */
 /** The p4 registrations of one change list (or of all, without `ref`), oldest first by their own counter. */
 function changesOf(rows: unknown, ref?: string): Rec[] {
@@ -156,10 +159,10 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
   if (intent === 'deliverable' && prev?.intent !== 'deliverable') {
     // A run may register a deliverable from the first time with the task record that says so; a prototype already registered is changed only by the user or the coordinator.
     if (typeof meta.basis !== 'string' || meta.basis.trim() === '') return { ok: false, reason: 'change-basis-missing' };
-    if (prev !== undefined && !INTENT_JUDGES.includes(by)) return { ok: false, reason: 'change-intent-needs-user' };
+    if (prev !== undefined && !isIntentJudge(by)) return { ok: false, reason: 'change-intent-needs-user' };
   }
   // A change list handed in or withdrawn is reopened only by the user or the coordinator.
-  if ((prev?.state === 'submitted' || prev?.state === 'withdrawn') && meta.state !== prev.state && !INTENT_JUDGES.includes(by)) return { ok: false, reason: 'change-closed' };
+  if ((prev?.state === 'submitted' || prev?.state === 'withdrawn') && meta.state !== prev.state && !isIntentJudge(by)) return { ok: false, reason: 'change-closed' };
   if (meta.state === 'submit_ready') {
     if (intent !== 'deliverable') return { ok: false, reason: 'change-prototype-not-ready' };
     const checks = meta.checks as Rec | undefined;
@@ -277,7 +280,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   async function createTask(tx: Tx, env: Env, req: CreateInput): Promise<{ ok: true; id: string; state: TaskView['state']; rev: number } | { ok: false; reason: string }> {
     if (!req.title.trim()) return { ok: false, reason: 'title-required' };
-    if (req.lane === 'fast' && req.actor !== 'user') return { ok: false, reason: 'fast-lane-requires-user' };
+    if (req.lane === 'fast' && actorClass(req.actor) !== 'user') return { ok: false, reason: 'fast-lane-requires-user' };
     const cls = actorClass(req.actor);
     if (!cls) return { ok: false, reason: 'actor-not-allowed' };
     // An external task is created only by its own tracker (I8). A local task is not created by a tracker.
@@ -534,7 +537,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const ask = await tx.get('asks', a.askId as string);
           if (!ask || ask.taskId !== a.taskId) return 'no-such-ask';
           const post = await postOf(tx, a.via as string);
-          if (!post || post.by !== 'user') return 'via-not-a-user-post';
+          if (!post || !isOwnerActor(post.by)) return 'via-not-a-user-post';
           if (Date.parse(post.at) <= Date.parse(ask.createdAt as string)) return 'via-before-question';
           return null;
         });
@@ -1288,7 +1291,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
   };
 
-  return { handlers };
+  return { handlers: bindCaller(handlers, opts.logger) };
 }
 
 /**
@@ -1309,6 +1312,34 @@ export const module: ModulePlugin<typeof ledgerContract> = {
       const prefix = o.deterministic.idPrefix ?? 'task';
       ids = () => `${prefix}-${String(++n).padStart(4, '0')}`;
     }
-    return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion, templates: o.templates as never });
+    return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion, templates: o.templates as never, logger: ctx.logger });
   },
 };
+
+/** Request fields that name the caller. A caller that is not the host itself cannot set them: they become its principal. */
+const CALLER_FIELDS = ['actor', 'by', 'answeredBy'] as const;
+
+/**
+ * Binds the caller (caller-identity.md, ID1b): for a call that a connection made, every caller field of the request is the
+ * principal of that connection, and a registered artifact's `by` is set even when the request leaves it out. A different
+ * name in the request is not refused (recording fails open): it is replaced and logged as `identity.claim.overridden`.
+ * Calls of the host itself (`system`: the dispatcher, judgment runs, the notifier) keep the names they give.
+ */
+export function bindCaller<H extends Record<string, (req: never, ctx: CallContext) => Promise<unknown>>>(handlers: H, logger?: Pick<Logger, 'info'>): H {
+  const out: Record<string, (req: never, ctx: CallContext) => Promise<unknown>> = {};
+  for (const [op, fn] of Object.entries(handlers)) {
+    out[op] = (req, ctx) => {
+      if (!ctx || ctx.principal.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
+      const me = principalString(ctx.principal);
+      const r = { ...(req as Rec) };
+      for (const field of CALLER_FIELDS) {
+        if (!(field in r) || r[field] === null || r[field] === undefined) continue;
+        if (r[field] !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'ledger.' + op, field, claimed: String(r[field]), principal: me });
+        r[field] = me;
+      }
+      if (op === 'registerArtifact') r.by = me;
+      return fn(r as never, ctx);
+    };
+  }
+  return out as H;
+}

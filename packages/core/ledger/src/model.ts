@@ -250,11 +250,17 @@ export type ActorClass = 'user' | 'dispatcher' | 'judgment' | 'tracker';
 /** `tracker:<id>` is a tracker, `judgment` and `judgment:<role>` are judgment runs. Anything else that is not a known name is unclassified. */
 export function actorClass(actor: string): ActorClass | null {
   if (actor === 'user') return 'user';
+  // A connection's principal (caller-identity.md) acts in the user's class, as every caller did before identity was bound:
+  // recording names who it was, and only the owner checks (isOwnerActor) tell the user from a session.
+  if (actor === 'unknown' || /^(coordinator|session|declared|worker):./.test(actor)) return 'user';
   if (actor === 'dispatcher') return 'dispatcher';
   if (actor === 'judgment' || actor.startsWith('judgment:')) return 'judgment';
   if (actor.startsWith('tracker:') && actor.length > 'tracker:'.length) return 'tracker';
   return null;
 }
+
+/** The owner or a coordinating session acting for the owner (both proven by a credential). */
+export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^coordinator:./.test(actor);
 
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)

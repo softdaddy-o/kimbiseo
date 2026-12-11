@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import { USER, ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
+import type { Principal } from '@kimbiseo/contracts';
+import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createLedger } from '@kimbiseo/ledger';
+import { T0 } from './helpers.js';
+
+// ID1b (docs/architecture/caller-identity.md): the ledger records the caller of a connection, never the name the request carries.
+
+const GUID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const session: Principal = { kind: 'session', id: GUID, credentialId: 'c1' };
+const declared: Principal = { kind: 'declared', id: GUID, credentialId: null };
+const coordinator: Principal = { kind: 'coordinator', id: GUID, credentialId: 'c2' };
+
+async function boot() {
+  const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+  const logged: Array<Record<string, unknown>> = [];
+  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock: fixedClock(T0, 0), ids: sequentialIds('id'), logger: { info: (_m: string, f?: Record<string, unknown>) => void logged.push(f ?? {}) } });
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(ledgerContract, ledger.handlers);
+  let n = 0;
+  return {
+    host: client(ledgerContract, t),
+    as: (p: Principal) => client(ledgerContract, { call: (m, op, req) => t.call(m, op, req, { principal: p }) }),
+    cid: () => `cmd-${++n}`,
+    logged,
+  };
+}
+
+describe('caller identity in the ledger', () => {
+  it('a comment is recorded as the caller, whatever author the request names; the host keeps its own names', async () => {
+    const h = await boot();
+    const task = await h.host.create({ commandId: h.cid(), title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' });
+    const id = (task as { id: string }).id;
+    await h.as(declared).addThread({ commandId: h.cid(), taskId: id, by: 'user', text: 'from a session' });
+    await h.as(USER).addThread({ commandId: h.cid(), taskId: id, by: 'user', text: 'from the owner' });
+    await h.host.addThread({ commandId: h.cid(), taskId: id, by: 'judgment', kind: 'note', text: 'from the host' });
+    const thread = (await h.host.thread({ taskId: id })).map((e) => [e.by, e.text]);
+    expect(thread).toEqual([
+      [`declared:${GUID}`, 'from a session'],
+      ['user', 'from the owner'],
+      ['judgment', 'from the host'],
+    ]);
+    expect(h.logged).toContainEqual(expect.objectContaining({ event: 'identity.claim.overridden', op: 'ledger.addThread', claimed: 'user', principal: `declared:${GUID}` }));
+  });
+
+  it('a session still moves tasks as before (recording fails open), and its moves name it', async () => {
+    const h = await boot();
+    const r = await h.as(session).create({ commandId: h.cid(), title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' });
+    expect(r).toMatchObject({ ok: true });
+    const id = (r as { id: string }).id;
+    const held = await h.as(session).transition({ commandId: h.cid(), taskId: id, event: 'hold', rev: (r as { rev: number }).rev, actor: 'user', evidence: { reason: 'manual' } });
+    expect(held).toMatchObject({ ok: true, state: 'held' });
+    const actors = (await h.host.events({ afterSeq: 0 })).filter((e) => e.taskId === id).map((e) => e.actor);
+    expect(actors).toContain(`session:${GUID}`);
+    expect(actors).not.toContain('user');
+  });
+
+  it('the change-list owner checks take the owner or a coordinator, not a session that names itself user', async () => {
+    const h = await boot();
+    const task = await h.host.create({ commandId: h.cid(), title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' });
+    const id = (task as { id: string }).id;
+    const reg = (p: Principal, meta: Record<string, unknown>) => h.as(p).registerArtifact({ commandId: h.cid(), taskId: id, kind: 'change', path: 'cl', by: 'user', meta: { vcs: 'p4', ref: '100', ...meta } });
+    expect(await reg(declared, { state: 'shelved', intent: 'prototype', description: 'd' })).toMatchObject({ ok: true });
+    expect(await reg(declared, { state: 'shelved', intent: 'deliverable', basis: 'T-1' })).toMatchObject({ ok: false, reason: 'change-intent-needs-user' });
+    expect(await reg(session, { state: 'shelved', intent: 'deliverable', basis: 'T-1' })).toMatchObject({ ok: false, reason: 'change-intent-needs-user' });
+    expect(await reg(coordinator, { state: 'shelved', intent: 'deliverable', basis: 'T-1' })).toMatchObject({ ok: true });
+    const stored = (await h.host.artifactsList({ taskId: id, kind: 'change' })).map((a) => (a.meta as { by: string }).by);
+    expect(stored).toEqual([`declared:${GUID}`, `coordinator:${GUID}`]);
+  });
+});

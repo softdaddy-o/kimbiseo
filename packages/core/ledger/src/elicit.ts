@@ -6,6 +6,7 @@ import { SPEC_GAP_QUESTION_LIMIT, Spec, SpecGapAnswer, claimBasis, iso, markUser
 import type { Env } from './decide.js';
 import { assertMilestone } from './invariants.js';
 import { sameSpec } from './specs.js';
+import { actorClass } from './model.js';
 
 interface Owner {
   id: string;
@@ -150,7 +151,7 @@ export function createElicitation(d: ElicitDeps) {
 
   /** SV5: the person's answer. It fills the items, writes the specification (SV1, the values count as the person's), and approves with `approve` or `accept-recommended`. */
   async function answer(tx: Tx, env: Env, req: { askId: string; answer: unknown; actor: string; via?: string }): Promise<Rejected | { ok: true; ownerKind: 'milestone'; ownerId: string; specRev: number; specState: Owner['specState']; outcome: string }> {
-    if (req.actor !== 'user') return { ok: false, reason: 'actor-not-allowed' };
+    if (actorClass(req.actor) !== 'user') return { ok: false, reason: 'actor-not-allowed' };
     const parsed = SpecGapAnswer.safeParse(req.answer);
     if (!parsed.success) return { ok: false, reason: 'answer-invalid' };
     const ans = parsed.data;

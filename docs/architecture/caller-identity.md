@@ -79,6 +79,11 @@ A new host table `credentials`. Only the hash of a token is stored.
 
 Only a `system` principal may still pass `by` or `actor` in a request (the dispatcher and judgment runs write as themselves).
 
+ID1b decisions (as built):
+- The ledger binds at its handler boundary (`bindCaller`): `actor`, `by` and `answeredBy` become the principal, and `registerArtifact` always gets `by`. A replaced name is logged as `identity.claim.overridden`.
+- The transition table is unchanged. `coordinator:`, `session:`, `declared:`, `worker:` and `unknown` act in the `user` actor class, as every caller did before. Only the owner checks tell them apart: `isOwnerActor` accepts `user` and `coordinator:<guid>`. It decides the p4 intent and reopen rules and whether a judgment run may relay a post as the user's answer (`via-not-a-user-post`).
+- `meta.checks.reviewedBy` stays a name the caller writes. Binding it needs the reviewer to record its own `review` artifact, which is the follow-up ID1e.
+
 ## Remaining risk
 
 - Same operating system user: an agent can read `server.json`, and a session credential that an orchestrator puts in a session's environment can be read by that session. The record is accurate as long as agents use their own credential; WC2 (per-worker clone and home) removes the worker's access to the owner's files.
