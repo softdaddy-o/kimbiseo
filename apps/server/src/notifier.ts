@@ -63,7 +63,7 @@ export function telegramChannel(o: { token: string; chatId: string; apiBase?: st
       const text = `${message.title}\n${message.body}`.slice(0, 4000);
       let res: Response;
       try {
-        res = await doFetch(`${base}/bot${o.token}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: o.chatId, text, disable_web_page_preview: true }) });
+        res = await doFetch(`${base}/bot${o.token}/sendMessage`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chat_id: o.chatId, text, disable_web_page_preview: true }), signal: AbortSignal.timeout(10_000) });
       } catch {
         return { delivered: false };
       }
