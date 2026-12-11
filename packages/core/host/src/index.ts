@@ -137,6 +137,11 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     opts.onProgress?.(`warning: pack ${f.packId} was left out: ${f.problems.map((x) => x.reason).join('; ')}`);
   }
   for (const w of loaded.packLayer.warnings) logger.warn(w);
+  // Configuration warnings (an unknown gatedBy resource, persona additions over the 4K budget): the server still starts, the user is told.
+  for (const w of loaded.warnings) {
+    logger.warn('a setting may not work as meant', { event: 'server.config.warning', file: w.file, field: w.field, reason: w.reason });
+    opts.onProgress?.(`warning: ${w.field}: ${w.reason}`);
+  }
   for (const sh of loaded.shadowed) logger.warn('a setting was overridden by a later layer', { event: 'server.config.shadowed', ...sh });
   for (const bad of loaded.packLayer.invalid) {
     logger.warn('a pack setting was refused', { event: 'server.config.invalid', pack: bad.packId, what: bad.what, reason: bad.reason });
