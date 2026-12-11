@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ConfigError, PortableGrantsV1, StorageLockedError, sleep } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, sleep } from '@kimbiseo/contracts';
 import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
@@ -985,7 +985,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   // A session asks for, holds and gives back a grant of a machine or an editor. Everything here is read-only except the caller's own lease.
   const grantCmd = program.command('grant').description('ask for, hold and give back a grant of a machine or an editor');
   // With a credential (KIM_TOKEN) the server names the session from it (caller-identity.md, ID1c), so no id is needed here.
-  const sessionOf = (o: { session?: string }): string | null => o.session ?? process.env.KIM_SESSION_ID ?? (process.env.KIM_TOKEN ? 'from-credential' : null);
+  const sessionOf = (o: { session?: string }): string | null => o.session ?? process.env.KIM_SESSION_ID ?? (process.env.KIM_TOKEN ? CREDENTIAL_SESSION : null);
   const grantId = (): string => `grant:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
   // A request imported from an earlier system keeps that system's key, a JSON list such as ["T-1","k1-pp-1","pc.editor"], and its
   // sessions know only the plain request id inside it. A key that names a request is used as given; otherwise a plain id names the
@@ -1062,7 +1062,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       }
       // A closed request id is never reused (R9), so a default id is new for every request; repeat a request with the id this command printed.
       // The default key ends in one digits-only segment (R9), so keyless requests of one session, resource set and mode are one family and the newer closes the older.
-      const key = o.key ?? `${session}:${resources.join('+')}:${o.mode}-${Date.now()}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
+      // With a credential the session is the placeholder, which the server replaces: the default id must not be built from it.
+      const key = o.key ?? `${session === CREDENTIAL_SESSION ? 'credential' : session}:${resources.join('+')}:${o.mode}-${Date.now()}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
       await withBackend(
         io,
         async (b) => {

@@ -23,7 +23,7 @@ import type {
   Tx,
   resourcesContract,
 } from '@kimbiseo/contracts';
-import { SYSTEM_CONTEXT, createOutbox, principalString, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, ContractError, SYSTEM_CONTEXT, createOutbox, principalString, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import { DIRECTIVE_OPEN, directiveNext, escalationOptions, leaseNext } from './tables.js';
 import type { DirectiveEvent, LeaseEvent } from './tables.js';
 import { queueOrder } from './grant.js';
@@ -1696,30 +1696,40 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
  * `caller.sessionId`, the key of an external holder and `approver` become its id (a different name is replaced and logged as
  * `identity.claim.overridden`). The user and a coordinator act for other sessions (a release left by a session that is gone),
  * so their names stand; an unknown caller's names stand too, as before identity was bound. Calls of the host itself are not touched.
+ * The placeholder a client sends when it has a credential and no session id (`CREDENTIAL_SESSION`) becomes the id of any principal
+ * that has one (the owner is `owner`); for a principal that has none the call is refused, so the placeholder is never stored.
+ * A `run` holder belongs to the module: no principal but the host may name one.
  */
 export function bindResourceCaller<H extends Record<string, (req: never, ctx: CallContext) => Promise<unknown>>>(handlers: H, logger?: Pick<Logger, 'info'>): H {
   const out: Record<string, (req: never, ctx: CallContext) => Promise<unknown>> = {};
   for (const [op, fn] of Object.entries(handlers)) {
-    out[op] = (req, ctx) => {
+    out[op] = async (req, ctx) => {
       const p = ctx?.principal;
-      if (!p || !(p.kind === 'session' || p.kind === 'declared' || p.kind === 'worker') || p.id === null || req === null || typeof req !== 'object') return fn(req, ctx);
-      const me = p.id;
+      if (!p || p.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
       const r = { ...(req as Record<string, unknown>) };
-      const replace = (field: string, claimed: unknown): void => {
+      const caller = r.caller as { sessionId?: unknown } | undefined;
+      const holder = r.holder as { key?: unknown; kind?: unknown } | undefined;
+      if (holder && typeof holder === 'object' && holder.kind === 'run') throw new ContractError(`resources.${op}: a run holder belongs to the module; a caller names itself with an external holder`);
+      const itself = (p.kind === 'session' || p.kind === 'declared' || p.kind === 'worker') && p.id !== null;
+      const me = p.id;
+      const hasPlaceholder = (caller && typeof caller === 'object' && caller.sessionId === CREDENTIAL_SESSION) || (holder && typeof holder === 'object' && holder.key === CREDENTIAL_SESSION) || r.approver === CREDENTIAL_SESSION;
+      if (hasPlaceholder && me === null) throw new ContractError(`resources.${op}: the session is taken from a credential, and this caller (${principalString(p)}) has none; give the session id`);
+      if (me === null) return fn(r as never, ctx);
+      const note = (field: string, claimed: unknown): void => {
         if (claimed !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'resources.' + op, field, claimed: String(claimed), principal: principalString(p) });
       };
-      const caller = r.caller as { sessionId?: unknown } | undefined;
-      if (caller && typeof caller === 'object') {
-        replace('caller.sessionId', caller.sessionId);
+      // Whose name is replaced: every name of a caller that acts only as itself, and the placeholder of any other.
+      const takes = (v: unknown): boolean => itself || v === CREDENTIAL_SESSION;
+      if (caller && typeof caller === 'object' && takes(caller.sessionId)) {
+        note('caller.sessionId', caller.sessionId);
         r.caller = { ...caller, sessionId: me };
       }
-      const holder = r.holder as { key?: unknown; kind?: unknown } | undefined;
-      if (holder && typeof holder === 'object' && holder.kind === 'external') {
-        replace('holder.key', holder.key);
+      if (holder && typeof holder === 'object' && holder.kind === 'external' && takes(holder.key)) {
+        note('holder.key', holder.key);
         r.holder = { ...holder, key: me };
       }
-      if (typeof r.approver === 'string') {
-        replace('approver', r.approver);
+      if (typeof r.approver === 'string' && takes(r.approver)) {
+        note('approver', r.approver);
         r.approver = me;
       }
       return fn(r as never, ctx);

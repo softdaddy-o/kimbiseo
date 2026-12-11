@@ -108,5 +108,7 @@ ID1b decisions (as built):
 
 ID1c decisions (as built):
 - `bindResourceCaller` wraps the grant handlers. For a `session`, `declared` or `worker` principal, `caller.sessionId`, the key of an `external` holder and `approver` become the principal's id; a replaced name is logged as `identity.claim.overridden`.
-- The user and a coordinator keep the names they give, because they act for other sessions (for example the release of a grant whose session is gone). An `unknown` caller keeps them too, as before identity was bound. A `run` holder belongs to the module and is not touched.
+- The user and a coordinator keep the names they give, because they act for other sessions (for example the release of a grant whose session is gone). An `unknown` caller keeps them too, as before identity was bound.
+- A `run` holder belongs to the module: a call of any principal but `system` that names one is refused with an error, so no caller gets a free holder name.
+- A client that has a credential and no session id sends the placeholder `CREDENTIAL_SESSION` (`from-credential`). The binder replaces it in `caller.sessionId`, `holder.key` and `approver` with the id of any principal that has one (the owner is `owner`, a coordinator, session, declared session or worker its own id). A principal with no id (`unknown`) is refused with an error, so the placeholder is never stored. The CLI does not build its default request id from the placeholder.
 - `kim grant` needs no `--session` when `KIM_TOKEN` is set: the server takes the session from the credential.

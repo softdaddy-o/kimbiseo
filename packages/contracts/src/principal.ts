@@ -70,6 +70,12 @@ export function principalString(p: Principal): string {
 }
 
 /**
+ * What a client sends as the session when it holds a credential and has no session id of its own: the server replaces it with the
+ * id of the credential's principal (a grant call) and refuses a principal that has no id. It is never stored.
+ */
+export const CREDENTIAL_SESSION = 'from-credential';
+
+/**
  * True for a stored author name (`by`, `actor`) that means "a person (or a session acting for one) wrote this": the owner and every
  * connection principal. Not the host's own names (`dispatcher`, `judgment`, `tracker:<id>`). The one rule behind the ledger's `user` class;
  * a reader that wakes on or shows what a person wrote uses it instead of comparing with the literal `'user'`, because the ledger stores
