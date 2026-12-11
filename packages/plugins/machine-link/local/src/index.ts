@@ -276,6 +276,7 @@ export function create(ctx: PluginContext): MachineLink {
         'shell': process.platform === 'win32' ? 'powershell' : 'sh',
         home: homedir(),
         tmp: tmpdir(),
+        workRoot,
         node: { path: process.execPath, version: process.version },
         workRootWritable: false,
         canSpawnDetached: false,

@@ -89,6 +89,8 @@ export interface LinkProbe {
   'shell': string; // quoted: the boundary check reads an unquoted shell key as a shell option
   home: string;
   tmp: string;
+  /** The absolute path of `workRoot` on the target; a run folder is `<workRoot>/<runRel>`. */
+  workRoot: string;
   node: { path: string; version: string } | null;
   workRootWritable: boolean;
   canSpawnDetached: boolean;

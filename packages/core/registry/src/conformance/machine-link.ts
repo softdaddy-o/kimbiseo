@@ -64,6 +64,8 @@ export const machineLinkCases: ConformanceCase<LinkMake>[] = [
       assert.equal(p.reachable, true);
       for (const k of ['os', 'shell', 'home', 'tmp'] as const) assert.equal(typeof p[k], 'string', k);
       assert.ok(p.node === null || (typeof p.node.path === 'string' && typeof p.node.version === 'string'));
+      assert.equal(typeof p.workRoot, 'string', 'workRoot');
+      assert.ok(p.workRoot.length > 0, 'workRoot is the absolute path of the work folder on the target');
       assert.equal(typeof p.workRootWritable, 'boolean');
       assert.equal(typeof p.canSpawnDetached, 'boolean');
       assert.ok(Array.isArray(p.spawnEnvNames) && Array.isArray(p.limits));

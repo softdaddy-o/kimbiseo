@@ -138,11 +138,11 @@ export function create(ctx: PluginContext): MachineLink & { world: FakeLinkWorld
       try {
         enter('probe');
       } catch (e) {
-        return { reachable: false, os: '', 'shell': '', home: '', tmp: '', node: null, workRootWritable: false, canSpawnDetached: false, spawnEnvNames: [], executables: {}, limits: [(e as Error).message], latencyMs: 0 };
+        return { reachable: false, os: '', 'shell': '', home: '', tmp: '', workRoot: '', node: null, workRootWritable: false, canSpawnDetached: false, spawnEnvNames: [], executables: {}, limits: [(e as Error).message], latencyMs: 0 };
       }
       const executables: Record<string, string> = {};
       for (const n of po.executables ?? []) executables[n] = 'not found';
-      return { reachable: true, os: 'fakeos', 'shell': 'sh', home: '/home/fake', tmp: '/tmp', node: { path: '/usr/bin/node', version: 'v0.0.0' }, workRootWritable: true, canSpawnDetached: true, spawnEnvNames: ['HOME', 'PATH'], executables, limits: [], latencyMs: 1, ...world.probe };
+      return { reachable: true, os: 'fakeos', 'shell': 'sh', home: '/home/fake', tmp: '/tmp', workRoot: '/srv/fake/work', node: { path: '/usr/bin/node', version: 'v0.0.0' }, workRootWritable: true, canSpawnDetached: true, spawnEnvNames: ['HOME', 'PATH'], executables, limits: [], latencyMs: 1, ...world.probe };
     },
 
     async exec(op: string, values: Record<string, unknown>, eo: ExecOptions): Promise<ExecResult> {

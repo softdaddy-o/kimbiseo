@@ -31,6 +31,31 @@ export interface ProviderCapabilities {
   windows: string[];
   /** Start-context items this provider can convert from a profile (core 4.2). An item not listed cannot be changed. */
   context: ContextItem[];
+  /**
+   * The command needs no server path and no server secret, so the run can be placed on a linked machine (machine-transport.md, 3).
+   * Absent means false.
+   */
+  remote?: boolean;
+}
+
+/**
+ * Where a run executes when that is another machine (machine-transport.md, 3). `home`, `tmp` and `nodePath` come from the probe of a process
+ * started the way the run will be; `runDir` is the run folder there. Absent for a local run, whose provider uses this process's own values.
+ */
+export interface RunTarget {
+  os: string;
+  home: string;
+  tmp: string;
+  nodePath: string;
+  runDir: string;
+}
+
+/** A file the command line names that the server holds: staged into `<runDir>/bundle/<name>` on the target, and the command uses that path. */
+export interface RunFile {
+  /** Path on the server. */
+  source: string;
+  /** One file name (no folder) inside the run's `bundle` folder. */
+  name: string;
 }
 
 export interface Guards {
@@ -60,6 +85,8 @@ export interface RunSpec {
   schema?: Record<string, unknown>;
   /** Start-context budget in tokens (the profile's `startBudget`). Reported, never enforced. */
   startBudget?: number;
+  /** Set only for a run on a linked machine. A provider with `capabilities.remote` builds its command from it instead of from this process's paths. */
+  target?: RunTarget;
   /** Sizes of the task history the dispatcher put into `prompt` (MG3). The provider ignores it; `sessions.run.context` records it. */
   taskContext?: { entries: number; artifacts: number; bytes: number; cap: number; truncated: boolean };
 }
@@ -70,6 +97,8 @@ export interface CommandSpec {
   args: string[];
   env: Record<string, string>;
   stdin?: string;
+  /** Files of the server that the command line names; set only when the spec had a `target`. Every path in `args` that points at one is already the bundle path. */
+  runFiles?: RunFile[];
 }
 
 export interface Usage {
@@ -128,6 +157,7 @@ export const ProviderManifestSchema = z.object({
     enforces: enforcesSchema,
     windows: z.array(z.string()),
     context: z.array(z.enum(CONTEXT_ITEMS)),
+    remote: z.boolean().optional(),
   }),
 });
 
