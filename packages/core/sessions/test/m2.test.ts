@@ -8,7 +8,7 @@ import { killTree, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
 import { client, loadFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
-import { createSessions, policyViolation } from '@kimbiseo/sessions';
+import { createSessions, isToolCallMarkup, policyViolation } from '@kimbiseo/sessions';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 // Sessions behaviour added in M2: policy outcome, the one schema re-request, adopt step (3), workspaces and the start-context event.
@@ -213,6 +213,18 @@ describe('structured results: one re-request for a validated provider', () => {
     expect(ended.result).toMatchObject({ detail: expect.stringContaining('after one re-request') });
     expect(await named('sessions.run.revalidated')).toHaveLength(1);
     expect(existsSync(join(ended.runDir, 'stdout.2.jsonl'))).toBe(false);
+  });
+
+  it('a text that is only a tool call (a worker without the tool it tried) is no result: the run ends as invalid, not retryable', async () => {
+    const run = await reserve('[answer=<invoke name="Read">] read the file', { provider: 'cx', model: 'default' });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('invalid');
+    expect(ended.result).toMatchObject({ retryable: false, detail: expect.stringContaining('tool call instead of an answer') });
+    expect(isToolCallMarkup('\n<invoke name="Read">\n<parameter name="file_path">x</parameter>')).toBe(true);
+    expect(isToolCallMarkup('<parameter name="Read">')).toBe(true);
+    expect(isToolCallMarkup('Use the <invoke> tag like this')).toBe(false);
+    expect(isToolCallMarkup('KimBiseo is a task ledger.')).toBe(false);
   });
 
   it('does not re-ask when the first answer is valid, and a provider that is not validated is never re-asked', async () => {

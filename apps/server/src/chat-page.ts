@@ -85,6 +85,11 @@ export const CHAT_SCRIPT = `
       return 'answered: task ' + r.taskId + ' is now ' + r.state;
     }
 
+    /** A result that is only a tool call written out is no summary (older runs kept such text): the page shows none rather than markup. */
+    function cleanSummary(text) {
+      if (text === null || text === undefined) return null;
+      return /^\\s*<\\/?(?:invoke|parameter|function_calls|antml:[a-z_]+)\\b/i.test(String(text)) ? null : String(text);
+    }
     var GROUPS = ['review', 'asked', 'running', 'waiting', 'ready', 'backlog', 'held', 'done'];
     var RESULT_PREFIX = 'result-review:';
 
@@ -96,7 +101,7 @@ export const CHAT_SCRIPT = `
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
         var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
         var run = all[0].filter(function (r) { return r.id === runId; })[0] || all[0].filter(function (r) { return r.result && r.result.summary; }).pop();
-        out.summary = run && run.result && run.result.summary ? String(run.result.summary) : null;
+        out.summary = cleanSummary(run && run.result && run.result.summary ? run.result.summary : null);
         out.artifacts = all[1].filter(function (a) { return !runId || a.runId === runId || a.runId === null; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; });
       }
       return out;
@@ -107,7 +112,7 @@ export const CHAT_SCRIPT = `
       var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 200 })]);
       var runs = all[2].slice(-3).reverse().map(function (r) {
         var res = r.result || {};
-        return { id: r.id, status: r.status, outcome: r.outcome, summary: res.summary || null, failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
+        return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
       });
       return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), artifacts: all[4].slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
@@ -135,7 +140,7 @@ export const CHAT_SCRIPT = `
       return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups };
     }
 
-    return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };

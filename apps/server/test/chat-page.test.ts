@@ -145,4 +145,15 @@ describe('the chat page', () => {
     expect(served).toContain('"Sent":"Y"');
     expect(chatPageHtml('n', 2)).toContain('window.KIM_STRINGS = {};');
   });
+
+  it('a result that is only a tool call (the old broken summaries) is shown as no summary', () => {
+    const ctx: Record<string, unknown> = {};
+    runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
+    const core = (ctx.KimChat as { makeCore(env: unknown): { cleanSummary(t: unknown): string | null } }).makeCore({ fetch: async () => ({}), token: 't', major: 2, now: Date.now, random: Math.random });
+    expect(core.cleanSummary('<invoke name="Read">')).toBeNull();
+    expect(core.cleanSummary('<parameter name="Read">')).toBeNull();
+    expect(core.cleanSummary('\n<invoke name="Read">\n<parameter name="file_path">x</parameter>')).toBeNull();
+    expect(core.cleanSummary('Fixed it in two files.')).toBe('Fixed it in two files.');
+    expect(core.cleanSummary(null)).toBeNull();
+  });
 });

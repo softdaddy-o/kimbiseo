@@ -115,6 +115,11 @@ const toView = (r: Rec): RunView => {
  * (written by a newer wrapper or server) is not interpreted: it reads as absent here, and `refreshRow` leaves such a
  * run as it is (unknown) instead of judging it lost, so it is never started again on a guess.
  */
+/** A text that is only a tool call written out (the model's call markup), not an answer. */
+export function isToolCallMarkup(text: string): boolean {
+  return /^\s*<\/?(?:invoke|parameter|function_calls|antml:[a-z_]+)\b/i.test(text);
+}
+
 /** True when the file exists and is a run file of a version this program cannot interpret (newer, or not a version at all). */
 function isUnreadableVersion(path: string): boolean {
   try {
@@ -436,6 +441,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else if (!parsed.text.trim()) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: 'provider returned no result text' };
+    } else if (isToolCallMarkup(parsed.text)) {
+      // A worker that was not given a tool it tried to call answers with the call's markup as text. That is no result: it would be accepted, shown and kept as one.
+      outcome = 'invalid';
+      result = { reason: 'other', retryable: false, detail: `the worker answered with a tool call instead of an answer (${firstLine(parsed.text, 80)}); the profile probably lacks a tool the task needs` };
     } else {
       outcome = 'result';
       result = { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto' };
