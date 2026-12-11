@@ -3,9 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { LinkError, killTree, newId } from '@kimbiseo/contracts';
+import { LinkError, findNodeProcessesByCommandLine, killTree, newId } from '@kimbiseo/contracts';
 import type { MachineLink } from '@kimbiseo/contracts';
 import { createTestRegistry, removeDirPatiently, runConformance } from '@kimbiseo/sdk/testing';
+
+// The ssh options and the ops bundle can be replaced only with this test hook set (see the plugin).
+process.env.KIMBISEO_LINK_SSH_TEST_HOOKS = '1';
 
 // Integration level: a fake ssh and scp pair (fixtures/) makes a local folder "the target". The operations really run there, under a separate node.
 
@@ -148,7 +151,8 @@ describe('link-ssh operations', () => {
     writeFileSync(join(stageDir, 'spec.json'), JSON.stringify({ formatVersion: 1, timeoutSec: 600 }));
     await link.put([join(stageDir, 'spec.json')], link.runRel(runId));
     control(home, { dropAfterOp: { op: 'spawn', times: 1 } });
-    const input = { runId, file: process.execPath, args: ['-e', 'setInterval(function(){},1000)'] };
+    const runDir = join(home, '.kimbiseo-runs', 'runs', runId);
+    const input = { runId, file: process.execPath, args: ['-e', 'setInterval(function(){},1000)', runDir] };
     await expect(link.spawnDetached(input)).rejects.toMatchObject({ kind: 'unreachable' });
     // The process exists on the target although the answer was lost.
     const s = (await link.status([{ runId }]))[0]!;
@@ -160,7 +164,35 @@ describe('link-ssh operations', () => {
       expect(again.existing).toBe(true);
       expect(again.pid).toBe(s.launch?.pid);
     }
+    // Exactly one process carries the run folder in its command line, before and after the repeat.
+    expect(await findNodeProcessesByCommandLine(runDir)).toHaveLength(1);
     expect((await link.stop(runId)).stopped).toBe(true);
+  });
+
+  it('a launch left creating while its answer was dropped is completed by status from the command line, and a repeat returns it', async () => {
+    const { link, home } = await open();
+    const runId = newId();
+    const runDir = join(home, '.kimbiseo-runs', 'runs', runId);
+    const stageDir = mkdtempSync(join(tmpdir(), 'kb-link-ssh-stage-'));
+    dirs.push(stageDir);
+    writeFileSync(join(stageDir, 'spec.json'), JSON.stringify({ formatVersion: 1, timeoutSec: 600 }));
+    await link.put([join(stageDir, 'spec.json')], link.runRel(runId));
+    const input = { runId, file: process.execPath, args: ['-e', 'setInterval(function(){},1000)', runDir] };
+    // The process runs, but the launch record still says creating (the writer died before it could be completed).
+    const child = (await import('node:child_process')).spawn(process.execPath, input.args, { stdio: 'ignore', detached: true });
+    child.unref();
+    try {
+      writeFileSync(join(runDir, 'launch.json'), JSON.stringify({ formatVersion: 1, state: 'creating', attemptAt: new Date().toISOString(), pid: null, bornAt: null, deadlineAt: new Date(Date.now() + 600_000).toISOString() }));
+      const s = (await link.status([{ runId }]))[0]!;
+      expect(s.launch?.state).toBe('created');
+      expect(s.launch?.pid).toBe(child.pid);
+      const again = await link.spawnDetached(input);
+      expect(again.state).toBe('created');
+      if (again.state === 'created') expect(again.existing).toBe(true);
+      expect(await findNodeProcessesByCommandLine(runDir)).toHaveLength(1);
+    } finally {
+      if (child.pid) killTree(child.pid);
+    }
   });
 
   it('refuses an environment for a launch, and takes a run id for removeRun only', async () => {

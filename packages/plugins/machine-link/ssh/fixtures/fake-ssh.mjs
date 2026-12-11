@@ -30,7 +30,7 @@ if (!host || control.unreachable) {
   process.exit(255);
 }
 const words = command.trim().split(/\s+/);
-if (words[0] === 'mkdir') {
+if (words.includes('mkdir')) {
   mkdirSync(join(home, words[words.length - 1].replace(/\\/g, '/')), { recursive: true });
   process.exit(0);
 }

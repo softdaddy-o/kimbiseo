@@ -548,7 +548,7 @@ export function create(ctx: PluginContext): MachineLink {
           // On a remote machine (layout `runs`) the program `node` is this process's own node, and a file of the run folder is named by its absolute path,
           // so the command line carries the run folder and a status call can find the process by it (4.3).
           const file = layout === 'runs' && input.file === 'node' ? process.execPath : input.file;
-          const args = layout === 'runs' ? input.args.map((a) => (!isAbsolute(a) && existsSync(join(dir, a)) ? join(dir, a) : a)) : input.args;
+          const args = layout === 'runs' ? input.args.map((a) => (a !== '' && !isAbsolute(a) && existsSync(join(dir, a)) ? join(dir, a) : a)) : input.args;
           if (detach === 'wmi') {
             pid = await startThroughWmi(file, args, dir);
           } else {

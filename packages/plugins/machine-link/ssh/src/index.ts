@@ -56,10 +56,10 @@ export interface SshLinkOptions {
   nodePath?: string;
   /** `node`: a detached child (a POSIX target). `wmi`: Win32_Process.Create (a Windows target). Default by `shell`. */
   detach?: string;
-  /** Arguments placed before the ssh and scp options: a wrapper program, or the fake pair of the tests. */
+  /** TEST HOOKS (refused unless KIMBISEO_LINK_SSH_TEST_HOOKS=1): arguments placed before the ssh and scp options, such as the fake pair of the tests. */
   sshPrefixArgs?: string[];
   scpPrefixArgs?: string[];
-  /** The ops bundle to copy to the target (default: the one built next to this module). */
+  /** TEST HOOK: the ops bundle to copy to the target (default: the one built next to this module). */
   opsBundle?: string;
 }
 
@@ -137,6 +137,10 @@ export function create(ctx: PluginContext): MachineLink {
   if (typeof nodeName !== 'string' || !NODE_NAME.test(nodeName)) bad('nodePath may only hold letters, digits, dot, dash, underscore and slash');
   const detach = o.detach === undefined ? (shell === 'sh' ? 'node' : 'wmi') : o.detach;
   if (detach !== 'node' && detach !== 'wmi') bad('detach must be node or wmi');
+  // Arguments before the pinned options could override them (`-o BatchMode`, `-o ProxyCommand`): they exist only as a hook for the tests (a fake ssh and
+  // scp), and are refused unless the process was started with the test switch.
+  const hooksAllowed = process.env.KIMBISEO_LINK_SSH_TEST_HOOKS === '1';
+  if ((o.sshPrefixArgs !== undefined || o.scpPrefixArgs !== undefined || o.opsBundle !== undefined) && !hooksAllowed) bad('sshPrefixArgs, scpPrefixArgs and opsBundle are test hooks and are not accepted here');
   const sshPrefix = Array.isArray(o.sshPrefixArgs) ? o.sshPrefixArgs.map(String) : [];
   const scpPrefix = Array.isArray(o.scpPrefixArgs) ? o.scpPrefixArgs.map(String) : [];
   const opsBundlePath = o.opsBundle ?? DEFAULT_OPS_BUNDLE;
@@ -182,7 +186,7 @@ export function create(ctx: PluginContext): MachineLink {
     }
   }
 
-  const shellMkdir = (rel: string): string => (shell === 'sh' ? `mkdir -p ${rel}` : shell === 'cmd' ? `mkdir ${rel.replace(/\//g, '\\')}` : `mkdir -Force ${rel}`);
+  const shellMkdir = (rel: string): string => (shell === 'sh' ? `umask 077 && mkdir -p ${rel}` : shell === 'cmd' ? `mkdir ${rel.replace(/\//g, '\\')}` : `mkdir -Force ${rel}`);
 
   let opsName: string | null = null;
   const opsText = (): string => {
@@ -222,7 +226,7 @@ export function create(ctx: PluginContext): MachineLink {
       try {
         const valuesName = `v-${randomUUID()}.json`;
         const file = join(dir, valuesName);
-        writeFileSync(file, JSON.stringify({ ...values, op, workRoot, detach }));
+        writeFileSync(file, JSON.stringify({ ...values, op, workRoot, detach, limitSec: Math.max(5, timeoutSec - 10) }));
         await copyTo([file], remotePath('ops'));
         r = await start(sshPath, sshArgs(`${nodeName} ${remotePath(`ops/${name}`)} ${remotePath(`ops/${valuesName}`)}`), dir, timeoutSec, 'ssh');
       } finally {
@@ -266,6 +270,7 @@ export function create(ctx: PluginContext): MachineLink {
           executables: {},
           limits: [(e as Error).message],
           latencyMs: Date.now() - started,
+          failure: (e as LinkError).kind === 'unreachable' ? 'unreachable' : 'failed',
         };
       }
     },
