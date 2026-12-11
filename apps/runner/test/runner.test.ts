@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { nullLogger, pidExists, processState, runnerContract, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { Handlers, Logger, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
-import { client, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 import { createRunner } from '@kimbiseo/runner';
 import type { Runner, StepReport } from '@kimbiseo/runner';
@@ -155,7 +155,7 @@ async function setup(opts: { maxConcurrent?: number; staleSec?: number; pollMs?:
   dirs.push(dir);
   const provider = await loadFakeProvider({ id: 'p1', executable: process.execPath });
   const providers: ProviderLookup = { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] };
-  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), ids: sequentialIds('run'), receiptTimeoutMs: 20_000 });
+  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), link: await createLocalLink(join(dir, 'runs')), ids: sequentialIds('run'), receiptTimeoutMs: 20_000 });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   const sessions = client(sessionsContract, t);

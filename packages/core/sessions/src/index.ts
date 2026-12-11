@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -38,16 +37,21 @@ import {
   sleep,
   systemClock,
   traceOutboxSchema,
+  withoutNames,
 } from '@kimbiseo/contracts';
-import type { DbMigration, RunView, sessionsContract } from '@kimbiseo/contracts';
+import type { DbMigration, LinkError, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
 export { resolveExecutable, ExecutableNotFound } from './exe.js';
+export { withoutNames };
 
 /** 1 -> 2: task ids are integers (docs/architecture/task-ids.md); only `kim migrate task-ids` converts an existing database. */
 export const SESSIONS_MIGRATIONS: ReadonlyArray<DbMigration> = [
   ADOPT_UNVERSIONED,
   { from: 1, to: 2, name: 'task ids are integers', check: requireTaskIdColumns(TASK_ID_COLUMNS.sessions!), run: async () => {} },
+  // 2 -> 3: runs on linked machines (machine-transport.md, section 5). The status `unknown` and the columns `machine`, `step` and `pendingCancel` are added
+  // by `define`; a row written before reads as a local run with no step. The bump makes an older reader refuse the database instead of misreading a row.
+  { from: 2, to: 3, name: 'runs on linked machines: unknown status, machine, step, pendingCancel', run: async () => {} },
 ];
 
 export const sessionsSchema: CollectionSchema[] = [
@@ -58,7 +62,7 @@ export const sessionsSchema: CollectionSchema[] = [
       taskRev: { type: 'int' },
       runKey: { type: 'string' },
       kind: { type: 'string', enum: ['work', 'judgment'] },
-      status: { type: 'string', enum: ['reserved', 'launching', 'running', 'ended', 'lost', 'cancelled'] },
+      status: { type: 'string', enum: ['reserved', 'launching', 'running', 'unknown', 'ended', 'lost', 'cancelled'] },
       provider: { type: 'string' },
       model: { type: 'string' },
       profile: { type: 'string' },
@@ -80,6 +84,9 @@ export const sessionsSchema: CollectionSchema[] = [
       startedAt: { type: 'timestamp', nullable: true },
       heartbeatAt: { type: 'timestamp', nullable: true },
       endedAt: { type: 'timestamp', nullable: true },
+      machine: { type: 'string', nullable: true },
+      step: { type: 'string', nullable: true, enum: ['staging', 'spawning', 'awaiting-receipt', 'collecting', 'finalizing'] },
+      pendingCancel: { type: 'bool', nullable: true },
     },
     unique: [['runKey']],
     indexes: [['status'], ['taskId']],
@@ -120,8 +127,15 @@ export interface SessionsOptions {
   idleAfterMs?: number;
   /** Gives each run its own credential (kind `worker`), carried to the run's agent as `KIM_TOKEN` and revoked when the run ends. */
   workerCredentials?: WorkerCredentials;
-  /** Starts the wrapper. Default: a detached hidden `node wrapper.js`. */
+  /** Test hand-off of the wrapper's start on the local machine. Without it the local machine's link starts the wrapper. */
   launcher?: WrapperLauncher;
+  /**
+   * The link of the local machine (`link-local`, whose work folder is `runRoot`): where the wrapper of a local run is started and stopped. Without
+   * it a run cannot start there.
+   */
+  link?: MachineLink;
+  /** The links of the linked machines by machine id. Without one a run placed on that machine cannot start. */
+  links?: MachineLinks;
 }
 
 interface RunRow extends Rec {
@@ -131,8 +145,12 @@ interface RunRow extends Rec {
 
 const toView = (r: Rec): RunView => {
   const { spec: _spec, ...rest } = r;
-  return rest as unknown as RunView;
+  // A row written before the columns of linked machines reads as a local run with no step.
+  return { ...rest, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true } as unknown as RunView;
 };
+
+/** The statuses of a run that was started (every live status but `reserved`), derived from the one list of live statuses. */
+const STARTED_STATUSES: RunView['status'][] = ACTIVE_RUN_STATUSES.filter((x) => x !== 'reserved');
 
 /**
  * Reads a run file. A missing `formatVersion` is an older file and is read as it is. A file of a newer version
@@ -212,18 +230,6 @@ export const RUN_UNSET_ENV: readonly string[] = ['KIM_HTTP_TOKEN', 'KIM_TELEGRAM
 
 /** The unset list of a run: the server's names, then what the workspace asked for. */
 export const runUnset = (workspaceUnset: readonly string[]): string[] => [...new Set([...RUN_UNSET_ENV, ...workspaceUnset])];
-
-/** A copy of `env` without the names in `names` (compared without case, as Windows does). */
-export function withoutNames(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
-  const drop = names.map((n) => n.toUpperCase());
-  const out: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(env)) {
-    const K = k.toUpperCase();
-    if (drop.some((d) => (d.endsWith('*') ? K.startsWith(d.slice(0, -1)) : K === d))) continue;
-    out[k] = v;
-  }
-  return out;
-}
 
 /** A worker credential outlives its run's timeout by this much (the orphan check waits a minute past the timeout). */
 const WORKER_TTL_SLACK_SEC = 120;
@@ -319,18 +325,27 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     ...t,
   });
 
-  /** Starts the supervising wrapper detached and hidden (measured: no console window opens on Windows). */
-  function spawnWrapper(runId: string, runDir: string, token?: string): { exited: () => boolean } {
-    // The wrapper does not get the server's secrets either; the run's credential rides in its start environment and nowhere else.
-    const env = withoutNames(process.env, RUN_UNSET_ENV);
-    if (token) env[WORKER_HANDOFF_ENV] = token;
-    if (opts.launcher) return opts.launcher({ runId, runDir, wrapperPath, env });
-    let wrapperExited = false;
-    const wrapper = spawn(process.execPath, [wrapperPath, '--run-id', runId, '--run-dir', runDir], { detached: true, windowsHide: true, stdio: 'ignore', cwd: runDir, env });
-    wrapper.once('exit', () => (wrapperExited = true));
-    wrapper.once('error', () => (wrapperExited = true));
-    wrapper.unref();
-    return { exited: () => wrapperExited };
+  /** The link a run's machine is reached by: the local machine's, or the linked machine's. */
+  function linkOf(row: Rec): MachineLink | undefined {
+    const machine = (row.machine as string | null | undefined) ?? null;
+    return machine === null ? opts.link : opts.links?.get(machine);
+  }
+
+  /**
+   * Starts the supervising wrapper of a run on the local machine through its link: detached and hidden (measured: no console window opens on
+   * Windows). The wrapper does not get the server's secrets either; the run's credential rides in its start environment and nowhere else.
+   * Throws when the process could not be started.
+   */
+  async function launchWrapper(runId: string, runDir: string, token?: string): Promise<{ answer: SpawnResult | null; exited: () => boolean }> {
+    if (opts.launcher) {
+      const env = withoutNames(process.env, RUN_UNSET_ENV);
+      if (token) env[WORKER_HANDOFF_ENV] = token;
+      return { answer: null, exited: opts.launcher({ runId, runDir, wrapperPath, env }).exited };
+    }
+    if (!opts.link) throw new Error('sessions has no link for the local machine');
+    const answer = await opts.link.spawnDetached({ runId, file: process.execPath, args: [wrapperPath, '--run-id', runId, '--run-dir', runDir], unsetEnv: [...RUN_UNSET_ENV], ...(token ? { env: { [WORKER_HANDOFF_ENV]: token } } : {}) });
+    const pid = answer.state === 'created' ? answer.pid : null;
+    return { answer, exited: () => pid !== null && !pidExists(pid) };
   }
 
   /** The credential of a run, or undefined: no interface, or the store failed (a run never fails for want of a credential). */
@@ -571,7 +586,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
 
     const ended = await advance(
       row.id,
-      ['launching', 'running'],
+      STARTED_STATUSES,
       {
         status: 'ended',
         outcome,
@@ -632,7 +647,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       return markLost(row, 'rerequest-command-failed');
     }
     writeFileSync(join(runDir, 'revalidated'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, problems, modelsUsed: first.modelsUsed, ...(first.usage ? { usage: first.usage } : {}) }));
-    for (const [from, to] of [['stdout.jsonl', 'stdout.1.jsonl'], ['stderr.log', 'stderr.1.log'], ['exit.json', 'exit.1.json'], ['receipt.json', 'receipt.1.json']] as const) {
+    for (const [from, to] of [['stdout.jsonl', 'stdout.1.jsonl'], ['stderr.log', 'stderr.1.log'], ['exit.json', 'exit.1.json'], ['receipt.json', 'receipt.1.json'], ['launch.json', 'launch.1.json']] as const) {
       try {
         renameSync(join(runDir, from), join(runDir, to));
       } catch {
@@ -642,14 +657,18 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     writeFileSync(join(runDir, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: { ...cmd.env, KIM_RUN_ID: row.id }, unsetEnv, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }));
     const relaunch = await advance(
       row.id,
-      ['launching', 'running'],
+      STARTED_STATUSES,
       { status: 'launching', startedAt: iso(clock.now()), pid: null, childPid: null, bornAt: null, childBornAt: null, heartbeatAt: null },
       traceFor(row, { kind: 'action', name: 'sessions.run.revalidated', reason: 'schema-mismatch', inputs: { problems, resumed: Boolean(resume) }, outcome: 'rerequested' }),
     );
     if (!relaunch) return (await getRow(row.id)) ?? null;
     // The second pass is a new process: a new token, the first one revoked (the old token is not kept anywhere, so it cannot be handed on).
     await revokeWorker(row.id);
-    spawnWrapper(row.id, runDir, await issueWorker(row.id, spec.timeoutSec));
+    try {
+      await launchWrapper(row.id, runDir, await issueWorker(row.id, spec.timeoutSec));
+    } catch {
+      return (await markLost(relaunch, 'rerequest-command-failed')) ?? ((await getRow(row.id)) ?? null);
+    }
     return relaunch;
   }
 
@@ -715,7 +734,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   async function markLost(row: RunRow, reason: string): Promise<RunRow | null> {
     const lost = await advance(
       row.id,
-      ['reserved', 'launching', 'running'],
+      ACTIVE_RUN_STATUSES,
       { status: 'lost', outcome: null, endedAt: iso(clock.now()) },
       traceFor(row, {
         kind: 'failure',
@@ -739,6 +758,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const runDir = row.runDir as string;
 
     if (row.status === 'reserved') return row;
+    // A run on a linked machine is judged from that machine's status (section 4.5), not from this machine's files and processes. That poll is
+    // not part of this unit: such a run keeps the state `start` left it in, and nothing here may call it lost.
+    if (row.machine) return row;
 
     // A file written by a newer program cannot be read: the run's outcome is unknown, so it is neither finished nor lost nor retried.
     if (isUnreadableVersion(join(runDir, 'exit.json')) || isUnreadableVersion(join(runDir, 'receipt.json'))) {
@@ -846,6 +868,133 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     return finalize(row, { code: 0, signal: null, endedAt: iso(clock.now()), timedOut: false });
   }
 
+  /** What the start context is made of: one event per run, with the size and hash of each instruction source. */
+  async function recordStartContext(row: RunRow, commandId: string, spec: RunSpec): Promise<void> {
+    await storage.transaction((tx) =>
+      outbox.record(
+        tx,
+        traceFor(row, {
+          kind: 'action',
+          name: 'sessions.run.context',
+          commandId,
+          reason: 'start-context',
+          inputs: { profile: row.profile, role: spec.role ?? 'worker', instructions: spec.instructions ?? 'inherit', sources: instructionSources(spec), ...(spec.startBudget !== undefined ? { startBudget: spec.startBudget } : {}), ...(spec.taskContext ? { taskContext: spec.taskContext } : {}) },
+          outcome: 'recorded',
+        }),
+      ),
+    );
+  }
+
+  /**
+   * The start of a run placed on a linked machine (machine-transport.md, 4.3 and 5): the files are staged, the process is started detached, and the call
+   * returns without waiting for the receipt (the status poll sees it). Every failure that leaves the question "did a process start?" open ends as
+   * `unknown`, never as `lost`.
+   */
+  async function startLinked(row: RunRow, spec: RunSpec, cmd: ReturnType<Provider['command']>, commandId: string): Promise<{ ok: boolean; reason: string | null; run: RunView }> {
+    const runId = row.id;
+    const runDir = row.runDir as string;
+    const machine = String(row.machine);
+    const link = linkOf(row);
+    if (!link) {
+      const lost = await markLost(row, 'link-unavailable');
+      return { ok: false, reason: `machine ${machine} has no link`, run: toView((lost ?? row) as Rec) };
+    }
+    // The local mirror of the run folder: what is staged is first written here. No credential is issued: a remote run never calls the server.
+    mkdirSync(runDir, { recursive: true });
+    writeFileSync(
+      join(runDir, 'spec.json'),
+      JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file: cmd.file, args: cmd.args, env: { ...cmd.env, KIM_RUN_ID: runId }, unsetEnv: runUnset([]), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
+    );
+    const staging = await advance(runId, ['reserved'], { status: 'launching', startedAt: iso(clock.now()), step: 'staging' });
+    if (!staging) return { ok: false, reason: 'raced', run: toView(((await getRow(runId)) ?? row) as Rec) };
+    await recordStartContext(row, commandId, spec);
+
+    const lostAt = async (reason: string, detail: string): Promise<{ ok: boolean; reason: string | null; run: RunView }> => {
+      const lost = await markLost(staging, reason);
+      return { ok: false, reason: detail, run: toView((lost ?? staging) as Rec) };
+    };
+    const unknownAt = async (cause: string): Promise<{ ok: boolean; reason: string | null; run: RunView }> => {
+      // A process may exist (or a launch script may still create it): nothing is asserted, and only a later status call can decide.
+      const cur = await advance(runId, ['launching'], { status: 'unknown', step: 'spawning' }, traceFor(row, { kind: 'failure', name: 'sessions.run.unknown', reason: cause, inputs: { machine }, outcome: 'unknown' }));
+      return { ok: true, reason: null, run: toView(((cur ?? (await getRow(runId))) ?? staging) as Rec) };
+    };
+
+    try {
+      await link.put([join(runDir, 'spec.json')], link.runRel(runId));
+    } catch (e) {
+      // Staging starts no process; a leftover folder is removed at the next reachable call.
+      return lostAt('start-failed', (e as Error).message);
+    }
+    // The owner cancelled while the files were going over: nothing is started, and what was put is removed.
+    if ((await getRow(runId))?.pendingCancel === true) {
+      const cancelled = await advance(runId, ['launching'], { status: 'cancelled', endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason: 'cancel-during-staging', outcome: 'cancelled' }));
+      try {
+        await link.removeRun(runId);
+      } catch {
+        // the folder is removed at the next reachable call
+      }
+      if (cancelled) await runEnded(row, 'fail');
+      return { ok: false, reason: 'cancelled', run: toView(((cancelled ?? (await getRow(runId))) ?? staging) as Rec) };
+    }
+    await advance(runId, ['launching'], { step: 'spawning' });
+
+    let answer: SpawnResult;
+    try {
+      // The program and its paths are placed by the link on the machine (`node` and the run folder there); `bundle/wrapper.js` is a name inside the run folder.
+      answer = await link.spawnDetached({ runId, file: 'node', args: ['bundle/wrapper.js', '--run-id', runId] });
+    } catch (e) {
+      const code = (e as LinkError).code;
+      return unknownAt(code === 'lock-held' ? 'launch-in-progress' : (e as LinkError).kind === 'unreachable' ? 'unreachable' : 'spawn-failed');
+    }
+    switch (answer.state) {
+      case 'cancelled': {
+        const cancelled = await advance(runId, ['launching'], { status: 'cancelled', endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason: 'cancel-before-launch', outcome: 'cancelled' }));
+        if (cancelled) await runEnded(row, 'fail');
+        return { ok: false, reason: 'cancelled', run: toView(((cancelled ?? (await getRow(runId))) ?? staging) as Rec) };
+      }
+      case 'expired':
+        return lostAt('start-failed', 'the lease of the run ended before it was launched');
+      case 'creating':
+        // An earlier launch left no pid: the process may exist.
+        return unknownAt('launch-incomplete');
+      case 'created': {
+        const cur = await advance(
+          runId,
+          ['launching'],
+          { step: 'awaiting-receipt', pid: answer.pid, bornAt: answer.bornAt },
+          traceFor(row, { kind: 'action', name: 'sessions.run.spawned', reason: answer.existing ? 'earlier-launch' : 'spawned', inputs: { machine, pid: answer.pid, provider: row.provider, model: row.model, profile: row.profile }, outcome: 'awaiting-receipt' }),
+        );
+        return { ok: true, reason: null, run: toView(((cur ?? (await getRow(runId))) ?? staging) as Rec) };
+      }
+    }
+  }
+
+  /**
+   * A cancel of a run on a linked machine. The process is on another machine and cannot be seen to stop here, so the run is not cancelled at once:
+   * `pendingCancel` is set and the marker is put when the machine answers; `cancelled` follows only from a status call that shows the process gone.
+   */
+  async function cancelLinked(row: RunRow, reason: string): Promise<{ run: RunView | null }> {
+    if (row.status === 'reserved') {
+      // Nothing exists on the machine yet.
+      const cur = await advance(row.id, ['reserved'], { status: 'cancelled', endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason, outcome: 'cancelled' }));
+      if (cur) await runEnded(row, 'fail');
+      return { run: toView((cur ?? (await getRow(row.id)) ?? row) as Rec) };
+    }
+    const cur = row.pendingCancel === true ? row : await advance(row.id, ACTIVE_RUN_STATUSES, { pendingCancel: true }, traceFor(row, { kind: 'action', name: 'sessions.run.cancel-requested', reason, outcome: 'pending' }));
+    const link = linkOf(row);
+    const runDir = row.runDir as string;
+    if (link) {
+      try {
+        mkdirSync(runDir, { recursive: true });
+        writeFileSync(join(runDir, 'cancel'), reason);
+        await link.put([join(runDir, 'cancel')], link.runRel(row.id));
+      } catch (e) {
+        logger.warn('the cancel marker of a run on a linked machine could not be put; it is put again at the next call', { runId: row.id, error: (e as Error).message });
+      }
+    }
+    return { run: toView((cur ?? (await getRow(row.id)) ?? row) as Rec) };
+  }
+
   const handlers: Handlers<typeof sessionsContract> = {
     async reserveRun(req) {
       return storage.transaction(async (tx) => {
@@ -855,6 +1004,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         const at = iso(clock.now());
         let row: Rec;
         let created = false;
+        if (!existing[0] && req.taskId !== null) {
+          // One run per task, whatever machine it is on: a re-request while a run is live (also an `unknown` one) is refused. Judgment runs have no task.
+          const live = await tx.find('runs', { where: { taskId: req.taskId, status: { in: ACTIVE_RUN_STATUSES } }, orderBy: [{ field: 'reservedAt' }], limit: 1 });
+          // Not remembered under the command id: the same request is asked again once the live run has ended.
+          if (live[0]) return { run: toView(live[0]), created: false, refused: 'task-has-live-run' } as never;
+        }
         if (existing[0]) row = existing[0];
         else {
           const id = ids();
@@ -886,6 +1041,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
             startedAt: null,
             heartbeatAt: null,
             endedAt: null,
+            machine: req.machine ?? null,
+            step: null,
+            pendingCancel: false,
           };
           await tx.insert('runs', row);
           created = true;
@@ -900,7 +1058,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     async start({ commandId, runId }) {
       const row = await getRow(runId);
       if (!row) throw new Error(`no such run: ${runId}`);
-      if (row.status !== 'reserved') return { ok: row.status === 'launching' || row.status === 'running', reason: `status-${row.status}`, run: toView(row) };
+      if (row.status !== 'reserved') return { ok: STARTED_STATUSES.includes(row.status), reason: `status-${row.status}`, run: toView(row) };
       const provider = providers.get(row.provider as string);
       if (!provider) {
         const lost = await markLost(row, 'provider-not-loaded');
@@ -912,6 +1070,11 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const ws = (row.spec as { workspace?: RunWorkspace | null }).workspace ?? null;
       let workspaceEnv: Record<string, string> = {};
       let workspaceUnset: string[] = [];
+      if (ws && row.machine) {
+        // A workspace of a linked machine is prepared on that machine, through its link; that is not part of this unit.
+        const lost = await markLost(row, 'workspace-not-remote');
+        return { ok: false, reason: `workspace plugin ${ws.plugin} cannot prepare a folder on machine ${String(row.machine)}`, run: toView((lost ?? row) as Rec) };
+      }
       if (ws) {
         // Before the command is built: the run starts in the folder the workspace plugin prepares (core 4.15.1).
         const inst = await opts.workspaces?.open(ws.plugin, ws.options);
@@ -951,6 +1114,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         const lost = await markLost(row, 'command-refused');
         return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
       }
+      if (row.machine) return startLinked(row, spec, cmd, commandId);
       try {
         file = resolveExecutable(cmd.file);
       } catch (e) {
@@ -967,21 +1131,15 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const launching = await advance(runId, ['reserved'], { status: 'launching', startedAt });
       if (!launching) return { ok: false, reason: 'raced', run: toView(((await getRow(runId)) ?? row) as Rec) };
 
-      // What the start context is made of: one event per run, with the size and hash of each instruction source.
-      await storage.transaction((tx) =>
-        outbox.record(
-          tx,
-          traceFor(row, {
-            kind: 'action',
-            name: 'sessions.run.context',
-            commandId,
-            reason: 'start-context',
-            inputs: { profile: row.profile, role: spec.role ?? 'worker', instructions: spec.instructions ?? 'inherit', sources: instructionSources(spec), ...(spec.startBudget !== undefined ? { startBudget: spec.startBudget } : {}), ...(spec.taskContext ? { taskContext: spec.taskContext } : {}) },
-            outcome: 'recorded',
-          }),
-        ),
-      );
-      const wrapperHandle = spawnWrapper(runId, runDir, await issueWorker(runId, spec.timeoutSec));
+      await recordStartContext(row, commandId, spec);
+      let wrapperHandle: { answer: SpawnResult | null; exited: () => boolean };
+      try {
+        wrapperHandle = await launchWrapper(runId, runDir, await issueWorker(runId, spec.timeoutSec));
+      } catch (e) {
+        const lost = await markLost(launching, 'spawn-failed');
+        return { ok: false, reason: (e as Error).message, run: toView((lost ?? launching) as Rec) };
+      }
+      if (wrapperHandle.answer?.state === 'cancelled') return { ok: false, reason: 'cancelled', run: toView(((await getRow(runId)) ?? launching) as Rec) };
 
       const deadline = Date.now() + receiptTimeoutMs;
       let receipt = readReceipt(runDir);
@@ -1013,28 +1171,20 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const row = await getRow(runId);
       if (!row) return { run: null };
       if (!ACTIVE_RUN_STATUSES.includes(row.status)) return { run: toView(row) };
+      if (row.machine) return cancelLinked(row, reason);
       const runDir = row.runDir as string;
       // The marker makes a wrapper that is still starting (or whose pid we cannot verify) stop on its own.
       try {
         if (existsSync(runDir)) writeFileSync(join(runDir, 'cancel'), reason);
       } catch {
-        // best effort: the pid checks below still apply
+        // best effort: the identity checks of the link still apply
       }
-      const pid = row.pid as number | null;
-      if (pid) {
-        // Only kill what is positively the recorded process (pid and start time agree).
-        const born = row.bornAt ? Date.parse(row.bornAt as string) : null;
-        const wrapperState = await processState(pid, born);
-        if (wrapperState === 'alive') killTree(pid);
-        else if (wrapperState === 'dead') {
-          const childPid = row.childPid as number | null;
-          const childBorn = row.childBornAt ? Date.parse(row.childBornAt as string) : null;
-          if (childPid && (await processState(childPid, childBorn)) === 'alive') killTree(childPid);
-        }
-      } else {
-        // No receipt yet: find the wrapper by its run id on the command line and end that tree by pid.
-        const found = await findNodeProcessesByCommandLine(row.runDir as string);
-        for (const p of found ?? []) killTree(p.pid);
+      // The link ends only what is positively the recorded process (pid and start time agree), and finds a wrapper that left no identity by its run folder.
+      // A recorded pid without a recorded start time cannot be verified, so nothing is ended by it; the marker stops that wrapper itself.
+      try {
+        if (!row.pid || row.bornAt) await opts.link?.stop(runId);
+      } catch (e) {
+        logger.warn('the processes of a cancelled run could not be stopped through the link', { runId, error: (e as Error).message });
       }
       const cur = await advance(
         runId,

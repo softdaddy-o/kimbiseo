@@ -2,7 +2,7 @@
 // (`createTestRegistry`), so no source or test file in this repository imports a plugin.
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import type { MountableTransport, PluginContext, Storage } from '@kimbiseo/contracts';
+import type { MachineLink, MountableTransport, PluginContext, Storage } from '@kimbiseo/contracts';
 import { createTestRegistry } from './test-registry.js';
 
 export * from './index.js';
@@ -50,4 +50,53 @@ export async function createDatabaseStorage(ctx: Pick<PluginContext, 'options'> 
 /** A fresh in-memory storage (the memory plugin). */
 export async function createMemoryStorage(): Promise<Storage> {
   return (await registry.openStorage('test-memory')).storage;
+}
+
+let linkRegistry: ReturnType<typeof createTestRegistry> | undefined;
+
+/**
+ * The link of the local machine (the `link-local` plugin, loaded through the registry) with `workRoot` as its work folder: what the sessions module
+ * needs to start and stop a run on this machine. The work folder is the folder that holds the run folders (the `runRoot` of the sessions module).
+ */
+export async function createLocalLink(workRoot: string): Promise<MachineLink> {
+  linkRegistry ??= createTestRegistry({
+    plugins: [
+      { id: 'test-link-local', package: '@kimbiseo/link-local' },
+      { id: 'test-link-fake', package: '@kimbiseo/link-fake' },
+    ],
+  });
+  const link = await (await linkRegistry).links.open('test-link-local', { workRoot });
+  if (!link) throw new Error('the link-local plugin did not load');
+  return link;
+}
+
+/** What a test reads and scripts of the `link-fake` plugin (its world). The same shape as the plugin's own type. */
+export interface FakeLinkWorld {
+  /** The run folders: path under the work folder (`runs/<id>/<name>`) to file text. */
+  files: Map<string, string>;
+  /** Process table: pid to process. */
+  processes: Map<number, { runId: string; role: 'wrapper' | 'child'; alive: boolean }>;
+  /** The next call of each listed op fails as scripted (consumed in order). */
+  failNext: Array<{ op: 'probe' | 'exec' | 'put' | 'get' | 'spawnDetached' | 'status' | 'stop' | 'removeRun'; kind: 'unreachable' | 'failed'; message?: string; code?: 'lock-held' | 'script-error' }>;
+  /** False: every call fails as unreachable. */
+  reachable: boolean;
+  /** Every call, in order. */
+  calls: Array<{ op: string; target?: string }>;
+  nextPid: number;
+}
+
+/**
+ * A scripted link of a linked machine (the `link-fake` plugin): the run folders are in memory and no process starts. The `world` of the link is what a
+ * test scripts (`failNext`, `reachable`) and reads (`files`, `calls`).
+ */
+export async function createFakeLink(options: Record<string, unknown> = {}): Promise<MachineLink & { world: FakeLinkWorld }> {
+  linkRegistry ??= createTestRegistry({
+    plugins: [
+      { id: 'test-link-local', package: '@kimbiseo/link-local' },
+      { id: 'test-link-fake', package: '@kimbiseo/link-fake' },
+    ],
+  });
+  const link = await (await linkRegistry).links.open('test-link-fake', options);
+  if (!link) throw new Error('the link-fake plugin did not load');
+  return link as MachineLink & { world: FakeLinkWorld };
 }

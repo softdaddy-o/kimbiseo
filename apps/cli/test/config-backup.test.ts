@@ -114,7 +114,7 @@ describe('kim backup and kim restore', () => {
       storagePlugin: 'main-db',
       app: { version: expect.any(String) },
       engine: { name: 'pglite', format: expect.stringMatching(/^postgres-[0-9]+$/) },
-      schemas: { ledger: 6, sessions: 2, tokens: 3, trace: 1 },
+      schemas: { ledger: 6, sessions: 3, tokens: 3, trace: 1 },
     });
 
     const empty = tmp('restored');

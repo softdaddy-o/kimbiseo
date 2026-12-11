@@ -1,0 +1,291 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ACTIVE_RUN_STATUSES, nullLogger, systemClock } from '@kimbiseo/contracts';
+import type { ContractClient, MachineLink, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
+import { sessionsContract } from '@kimbiseo/contracts';
+import { client, createFakeLink, createInprocTransport, createTestStorage, loadFakeProvider, removeDirPatiently } from '@kimbiseo/sdk/testing';
+import type { FakeLinkWorld } from '@kimbiseo/sdk/testing';
+import { createSessions } from '@kimbiseo/sessions';
+import type { WorkerCredentials } from '@kimbiseo/sessions';
+
+// Unit level: a run on a linked machine, through the scripted link (run folders in memory). No process is started and no socket opened.
+
+const dirs: string[] = [];
+const storages: Storage[] = [];
+afterEach(async () => {
+  for (const s of storages.splice(0)) await s.close();
+  for (const d of dirs.splice(0)) await removeDirPatiently(d);
+});
+
+type Link = MachineLink & { world: FakeLinkWorld };
+
+async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typeof sessionsContract>) => MachineLink; noLink?: boolean; workerCredentials?: WorkerCredentials } = {}) {
+  const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  storages.push(storage);
+  const dir = mkdtempSync(join(tmpdir(), 'kb-linked-'));
+  dirs.push(dir);
+  const provider = await loadFakeProvider({ id: 'p1' });
+  const providers: ProviderLookup = { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] };
+  const fake = await createFakeLink();
+  let sessions: ContractClient<typeof sessionsContract>;
+  const link = o.wrap ? o.wrap(fake, () => sessions) : fake;
+  const mod = await createSessions({
+    storage: storage.namespace('sessions'),
+    providers,
+    runRoot: join(dir, 'runs'),
+    receiptTimeoutMs: 50,
+    links: { get: (m) => (m === 'build-2' && !o.noLink ? link : undefined) },
+    ...(o.workerCredentials ? { workerCredentials: o.workerCredentials } : {}),
+    // The local machine has no link here: nothing in these tests starts a local run.
+  });
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(sessionsContract, mod.handlers);
+  sessions = client(sessionsContract, t);
+  let n = 0;
+  const reserve = async (over: { machine?: string | null; taskId?: string | null; runKey?: string; workspace?: { plugin: string; options: Record<string, unknown>; project: string | null } | null; kind?: 'work' | 'judgment' } = {}) => {
+    n++;
+    return sessions.reserveRun({
+      commandId: `c${n}`,
+      runKey: over.runKey ?? `task${n}:1:0`,
+      taskId: over.taskId === undefined ? String(n) : over.taskId,
+      taskRev: 1,
+      provider: 'p1',
+      model: 'test-model',
+      profile: 'worker-small',
+      attempt: 1,
+      machine: over.machine === undefined ? 'build-2' : over.machine,
+      ...(over.workspace !== undefined ? { workspace: over.workspace } : {}),
+      ...(over.kind ? { kind: over.kind } : {}),
+      spec: { prompt: 'hi', cwd: '/target/work', model: 'test-model', profile: 'worker-small', guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec: 30, runId: 'x' },
+    });
+  };
+  const start = (runId: string) => sessions.start({ commandId: `s-${runId}`, runId });
+  return { sessions, reserve, start, world: fake.world, link: fake, dir };
+}
+
+const folder = (id: string) => `runs/${id}`;
+
+describe('reserveRun on a linked machine', () => {
+  it('stores the machine on the run once; a local run has no machine, no step and no pending cancel', async () => {
+    const { reserve } = await setup();
+    const a = await reserve();
+    expect(a.run).toMatchObject({ status: 'reserved', machine: 'build-2', step: null, pendingCancel: false });
+    const b = await reserve({ machine: null });
+    expect(b.run).toMatchObject({ machine: null, step: null, pendingCancel: false });
+  });
+
+  it('refuses a second run for a task that has a live run on any machine, and does not remember the refusal under its command id', async () => {
+    const { sessions, reserve } = await setup();
+    const first = await reserve({ taskId: '7', runKey: '7:1:0' });
+    expect(first.created).toBe(true);
+    expect(first.refused).toBeUndefined();
+    const second = await reserve({ taskId: '7', runKey: '7:1:1', machine: null });
+    expect(second).toMatchObject({ created: false, refused: 'task-has-live-run' });
+    expect(second.run.id).toBe(first.run.id);
+    expect((await sessions.byTask({ taskId: '7' })).length).toBe(1);
+    // The same runKey is the same run, not a refusal.
+    const again = await reserve({ taskId: '7', runKey: '7:1:0' });
+    expect(again).toMatchObject({ created: false });
+    expect(again.refused).toBeUndefined();
+    // Once the live run is over, the task can have another.
+    await sessions.cancel({ commandId: 'x', runId: first.run.id, reason: 'test' });
+    const third = await reserve({ taskId: '7', runKey: '7:1:1' });
+    expect(third).toMatchObject({ created: true });
+    expect(third.refused).toBeUndefined();
+  });
+
+  it('a run that is `unknown` is live: it blocks a second run of its task', async () => {
+    const { sessions, reserve, start, world } = await setup();
+    const { run } = await reserve({ taskId: '9', runKey: '9:1:0' });
+    world.failNext.push({ op: 'spawnDetached', kind: 'unreachable' });
+    const started = await start(run.id);
+    expect(started.run.status).toBe('unknown');
+    expect(ACTIVE_RUN_STATUSES).toContain('unknown');
+    const second = await reserve({ taskId: '9', runKey: '9:1:1' });
+    expect(second).toMatchObject({ created: false, refused: 'task-has-live-run' });
+    expect((await sessions.active({})).map((r) => r.id)).toContain(run.id);
+  });
+
+  it('does not check a run without a task (a judgment run)', async () => {
+    const { reserve } = await setup();
+    const a = await reserve({ taskId: null, runKey: 'j:1', kind: 'judgment', machine: null });
+    const b = await reserve({ taskId: null, runKey: 'j:2', kind: 'judgment', machine: null });
+    expect([a.created, b.created]).toEqual([true, true]);
+  });
+});
+
+describe('start on a linked machine', () => {
+  it('stages spec.json, starts the process and answers ok with the run awaiting its receipt, without a credential', async () => {
+    const issued: string[] = [];
+    const workerCredentials: WorkerCredentials = { issue: async (id) => (issued.push(id), 'tok'), revoke: async () => {} };
+    const { reserve, start, world } = await setup({ workerCredentials });
+    const { run } = await reserve();
+    const r = await start(run.id);
+    expect(r.ok).toBe(true);
+    expect(r.run).toMatchObject({ status: 'launching', step: 'awaiting-receipt', machine: 'build-2' });
+    expect(r.run.pid).toBeGreaterThan(0);
+    expect(r.run.bornAt).not.toBeNull();
+    const spec = JSON.parse(world.files.get(`${folder(run.id)}/spec.json`) as string) as Record<string, unknown>;
+    expect(spec).toMatchObject({ cwd: '/target/work', timeoutSec: 30 });
+    expect((spec.env as Record<string, string>).KIM_RUN_ID).toBe(run.id);
+    expect(world.calls.map((c) => c.op)).toEqual(['put', 'spawnDetached']);
+    // A remote run never calls the server: it gets no run credential.
+    expect(issued).toEqual([]);
+    // A second start is the same answer and starts nothing.
+    const again = await start(run.id);
+    expect(again.ok).toBe(true);
+    expect(world.calls.filter((c) => c.op === 'spawnDetached')).toHaveLength(1);
+  });
+
+  it.each(['unreachable', 'failed'] as const)('a put that fails (%s) starts no process: the run is lost with start-failed', async (kind) => {
+    const { sessions, reserve, start, world } = await setup();
+    const { run } = await reserve();
+    world.failNext.push({ op: 'put', kind });
+    const r = await start(run.id);
+    expect(r.ok).toBe(false);
+    expect(r.run.status).toBe('lost');
+    expect(world.calls.map((c) => c.op)).toEqual(['put']);
+    const out = await sessions.traceOutbox({ afterSeq: 0, limit: 50 });
+    expect(out.find((e) => e.name === 'sessions.run.lost')).toMatchObject({ reason: 'start-failed', error: { class: 'start-failed' } });
+  });
+
+  it('a cancel marker found by the launch ends the run cancelled', async () => {
+    const { reserve, start, world } = await setup();
+    const { run } = await reserve();
+    world.files.set(`${folder(run.id)}/cancel`, 'stop');
+    const r = await start(run.id);
+    expect(r.ok).toBe(false);
+    expect(r.run.status).toBe('cancelled');
+  });
+
+  it.each([
+    ['unreachable', { kind: 'unreachable' as const }],
+    ['failed', { kind: 'failed' as const }],
+    ['failed with the lock held by another launch', { kind: 'failed' as const, code: 'lock-held' as const }],
+    ['failed in the script', { kind: 'failed' as const, code: 'script-error' as const }],
+  ])('a spawn that is %s leaves the run `unknown` in step spawning, never lost: a process may exist', async (_name, f) => {
+    const { reserve, start, world } = await setup();
+    const { run } = await reserve();
+    world.failNext.push({ op: 'spawnDetached', ...f });
+    const r = await start(run.id);
+    expect(r.ok).toBe(true);
+    expect(r.run).toMatchObject({ status: 'unknown', step: 'spawning', endedAt: null });
+  });
+
+  it('an earlier launch left creating (no pid) is `unknown`, not a started run', async () => {
+    const { reserve, start, world } = await setup();
+    const { run } = await reserve();
+    world.files.set(`${folder(run.id)}/launch.json`, JSON.stringify({ formatVersion: 1, state: 'creating', attemptAt: new Date().toISOString() }));
+    const r = await start(run.id);
+    expect(r.ok).toBe(true);
+    expect(r.run).toMatchObject({ status: 'unknown', step: 'spawning', pid: null });
+  });
+
+  it('an earlier launch that was created answers with its identity and starts nothing again', async () => {
+    const { reserve, start, world } = await setup();
+    const { run } = await reserve();
+    world.files.set(`${folder(run.id)}/launch.json`, JSON.stringify({ formatVersion: 1, state: 'created', attemptAt: new Date().toISOString(), pid: 4321, bornAt: new Date().toISOString() }));
+    const r = await start(run.id);
+    expect(r.run).toMatchObject({ status: 'launching', step: 'awaiting-receipt', pid: 4321 });
+    expect([...world.processes.keys()]).toEqual([]);
+  });
+
+  it('a workspace of a linked machine is not prepared here: the run is lost before anything is staged', async () => {
+    const { reserve, start, world } = await setup();
+    const { run } = await reserve({ workspace: { plugin: 'workspace-none', options: {}, project: null } });
+    const r = await start(run.id);
+    expect(r.ok).toBe(false);
+    expect(r.run.status).toBe('lost');
+    expect(world.calls).toEqual([]);
+  });
+
+  it('a machine with no link is not a place to start: the run is lost', async () => {
+    const { reserve, start } = await setup({ noLink: true });
+    const { run } = await reserve();
+    const r = await start(run.id);
+    expect(r.ok).toBe(false);
+    expect(r.run.status).toBe('lost');
+  });
+
+  it('a cancel that arrives while the files are going over cancels the run when staging ends and removes the folder', async () => {
+    let cancelled = false;
+    const { sessions, reserve, start, world } = await setup({
+      wrap: (fake, sessions) => ({
+        ...fake,
+        async put(files: string[], rel: string) {
+          // The call comes in while this one is in flight: the run is `launching` by now, so the cancel is only recorded (its own marker goes through here too).
+          if (!cancelled) {
+            cancelled = true;
+            await sessions().cancel({ commandId: 'c-mid', runId: rel.split('/')[1] as string, reason: 'owner' });
+          }
+          return fake.put(files, rel);
+        },
+      }),
+    });
+    const { run } = await reserve();
+    const r = await start(run.id);
+    expect(r.ok).toBe(false);
+    expect(r.run.status).toBe('cancelled');
+    expect(world.calls.map((c) => c.op)).toEqual(['put', 'put', 'removeRun']);
+    expect([...world.files.keys()].filter((k) => k.startsWith(`${folder(run.id)}/`))).toEqual([]);
+    expect(world.processes.size).toBe(0);
+    expect((await sessions.get({ runId: run.id }))?.status).toBe('cancelled');
+  });
+});
+
+describe('cancel and refresh of a run on a linked machine', () => {
+  it('a reserved run is cancelled at once (nothing exists on the machine)', async () => {
+    const { sessions, reserve, world } = await setup();
+    const { run } = await reserve();
+    const r = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'test' });
+    expect(r.run?.status).toBe('cancelled');
+    expect(world.calls).toEqual([]);
+  });
+
+  it('a started run is not cancelled: pendingCancel is set and the marker is put; stopping comes from a status call that sees it gone', async () => {
+    const { sessions, reserve, start, world } = await setup();
+    const { run } = await reserve();
+    await start(run.id);
+    const r = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'task-held' });
+    expect(r.run).toMatchObject({ status: 'launching', pendingCancel: true });
+    expect(world.files.get(`${folder(run.id)}/cancel`)).toBe('task-held');
+    // Asked again: the same state, one trace event.
+    await sessions.cancel({ commandId: 'x2', runId: run.id, reason: 'task-held' });
+    const out = await sessions.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.filter((e) => e.name === 'sessions.run.cancel-requested')).toHaveLength(1);
+    expect(world.processes.size).toBe(1);
+    expect([...world.processes.values()][0]?.alive).toBe(false); // the scripted process of a short command has ended by itself, and nothing was stopped
+  });
+
+  it('a cancel of an `unknown` run sets pendingCancel and leaves the status, even when the machine cannot be reached', async () => {
+    const { sessions, reserve, start, world } = await setup();
+    const { run } = await reserve();
+    world.failNext.push({ op: 'spawnDetached', kind: 'unreachable' });
+    await start(run.id);
+    world.reachable = false;
+    const r = await sessions.cancel({ commandId: 'x', runId: run.id, reason: 'task-held' });
+    expect(r.run).toMatchObject({ status: 'unknown', step: 'spawning', pendingCancel: true });
+    expect(world.files.has(`${folder(run.id)}/cancel`)).toBe(false);
+  });
+
+  it('refresh leaves a run on a linked machine as it is: this machine\'s files and processes say nothing about it', async () => {
+    const { sessions, reserve, start } = await setup();
+    const { run } = await reserve();
+    await start(run.id);
+    await new Promise((r) => setTimeout(r, 120)); // past the receipt timeout
+    const { run: after } = await sessions.refresh({ runId: run.id });
+    expect(after).toMatchObject({ status: 'launching', step: 'awaiting-receipt' });
+  });
+});
+
+describe('the run view', () => {
+  it('a run on a linked machine is listed by byTask and active with its machine and step', async () => {
+    const { sessions, reserve, start } = await setup();
+    const { run } = await reserve({ taskId: '11', runKey: '11:1:0' });
+    await start(run.id);
+    expect((await sessions.byTask({ taskId: '11' }))[0]).toMatchObject({ machine: 'build-2', step: 'awaiting-receipt' });
+    expect((await sessions.active({})).map((r: RunView) => r.id)).toEqual([run.id]);
+  });
+});

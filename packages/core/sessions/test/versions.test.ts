@@ -24,11 +24,11 @@ describe('sessions data version', () => {
     const ns = storage.namespace('sessions');
     const make = () => createSessions({ storage: ns, providers: { get: () => undefined, list: () => [] }, runRoot: join(dir, 'runs') });
     await make();
-    expect(await readSchemaVersion(ns, 'sessions')).toBe(2);
+    expect(await readSchemaVersion(ns, 'sessions')).toBe(3);
     await ns.transaction((tx) => tx.update('_schema', 'sessions', { version: 0 }));
     await make();
-    expect(await readSchemaVersion(ns, 'sessions')).toBe(2);
-    await ns.transaction((tx) => tx.update('_schema', 'sessions', { version: 3 }));
+    expect(await readSchemaVersion(ns, 'sessions')).toBe(3);
+    await ns.transaction((tx) => tx.update('_schema', 'sessions', { version: 4 }));
     await expect(make()).rejects.toBeInstanceOf(VersionError);
   });
 });

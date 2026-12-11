@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
-import { client, loadFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions, isToolCallMarkup, policyViolation } from '@kimbiseo/sessions';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
@@ -45,6 +45,7 @@ async function setup(extra: Record<string, Provider> = {}) {
     storage: storage.namespace('sessions'),
     providers,
     runRoot: join(dir, 'runs'),
+    link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
     receiptTimeoutMs: 20_000,
     workspaces: registry.workspaces,

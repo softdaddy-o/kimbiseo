@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createTestRegistry, createTestStorage, removeDirPatiently, runConformance, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, createInprocTransport, createTestRegistry, createTestStorage, removeDirPatiently, runConformance, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 
 // M5C C1 and C2 through the sessions module: the HTTP API provider runs detached like a CLI, against a fake proxy on this
@@ -55,7 +55,7 @@ async function setup(): Promise<Provider> {
   expect(conformance.filter((x) => x.status === 'fail')).toEqual([]);
   const provider = registry.providers.get('api') as Provider;
   const providers: ProviderLookup = { get: (id) => (id === 'api' ? provider : undefined), list: () => [{ id: 'api', capabilities: provider.capabilities }] };
-  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), ids: sequentialIds('run'), receiptTimeoutMs: 20_000 });
+  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), link: await createLocalLink(join(dir, 'runs')), ids: sequentialIds('run'), receiptTimeoutMs: 20_000 });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(sessionsContract, mod.handlers);
   sessions = client(sessionsContract, t);

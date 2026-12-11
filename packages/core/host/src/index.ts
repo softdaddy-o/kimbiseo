@@ -195,6 +195,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });
     const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase() });
     const credentialStore = opts.readOnly ? null : openCredentialStore(home);
+    // The local machine is reached through `link-local`, whose work folder is the runs folder. Without that plugin no run can start here.
+    const localLink = await registry.links.open('link-local', { workRoot: runDir });
     const sessions = await createSessions({
       storage: scoped('sessions'),
       providers: registry.providers,
@@ -204,6 +206,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       logger,
       receiptTimeoutMs: config.receiptTimeoutSec * 1000,
       workspaces: registry.workspaces,
+      ...(localLink ? { link: localLink } : {}),
       // Each run gets its own worker credential (caller-identity.md, ID1d). A host that only reads starts no run and keeps none.
       ...(credentialStore ? { workerCredentials: workerCredentialsOf(credentialStore) } : {}),
     });

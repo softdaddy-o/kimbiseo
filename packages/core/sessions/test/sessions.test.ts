@@ -12,6 +12,7 @@ import {
   createInprocTransport,
   createTestStorage as createStorage,
   sequentialIds,
+  createLocalLink,
 } from '@kimbiseo/sdk/testing';
 import type { ContractClient, ProviderLookup, Storage } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
@@ -37,6 +38,7 @@ async function setup(opts: { executable?: string; receiptTimeoutMs?: number } = 
     storage: storage.namespace('sessions'),
     providers: await lookup(opts.executable),
     runRoot: join(dir, 'runs'),
+    link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
     receiptTimeoutMs: opts.receiptTimeoutMs ?? 20_000,
   });

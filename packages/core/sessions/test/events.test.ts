@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, parseTraceInputs, pidExists, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Storage } from '@kimbiseo/contracts';
-import { client, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 
 // The events of a run that the observation needs (core 4.4): start and end carry their times, a run with no output for a while is
@@ -27,6 +27,7 @@ async function setup(o: { idleAfterMs?: number; executable?: string } = {}) {
     storage: storage.namespace('sessions'),
     providers: { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] },
     runRoot: join(dir, 'runs'),
+    link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
     receiptTimeoutMs: 20_000,
     ...(o.idleAfterMs !== undefined ? { idleAfterMs: o.idleAfterMs } : {}),
