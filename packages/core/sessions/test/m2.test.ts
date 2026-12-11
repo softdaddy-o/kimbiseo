@@ -215,12 +215,12 @@ describe('structured results: one re-request for a validated provider', () => {
     expect(existsSync(join(ended.runDir, 'stdout.2.jsonl'))).toBe(false);
   });
 
-  it('a text that is only a tool call (a worker without the tool it tried) is no result: the run ends as invalid, not retryable', async () => {
+  it('a text that is only a tool call (a worker without the tool it tried) is no result: the run fails as a tool failure and is not retried', async () => {
     const run = await reserve('[answer=<invoke name="Read">] read the file', { provider: 'cx', model: 'default' });
     await sessions.start({ commandId: 's', runId: run.id });
     const ended = await until(run.id, finished);
-    expect(ended.outcome).toBe('invalid');
-    expect(ended.result).toMatchObject({ retryable: false, detail: expect.stringContaining('tool call instead of an answer') });
+    expect(ended.outcome).toBe('fail');
+    expect(ended.result).toMatchObject({ reason: 'tool', retryable: false, detail: expect.stringContaining('tool call instead of an answer') });
     expect(isToolCallMarkup('\n<invoke name="Read">\n<parameter name="file_path">x</parameter>')).toBe(true);
     expect(isToolCallMarkup('<parameter name="Read">')).toBe(true);
     expect(isToolCallMarkup('Use the <invoke> tag like this')).toBe(false);

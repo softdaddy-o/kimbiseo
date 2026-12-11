@@ -441,10 +441,11 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else if (!parsed.text.trim()) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: 'provider returned no result text' };
-    } else if (isToolCallMarkup(parsed.text)) {
+    } else if (structured === undefined && isToolCallMarkup(parsed.text)) {
       // A worker that was not given a tool it tried to call answers with the call's markup as text. That is no result: it would be accepted, shown and kept as one.
-      outcome = 'invalid';
-      result = { reason: 'other', retryable: false, detail: `the worker answered with a tool call instead of an answer (${firstLine(parsed.text, 80)}); the profile probably lacks a tool the task needs` };
+      // It ends as a tool failure that is not retried: the same profile would lack the tool again, and the task goes to a judgment wait.
+      outcome = 'fail';
+      result = { reason: 'tool', retryable: false, detail: `the worker answered with a tool call instead of an answer (${firstLine(parsed.text, 80)}); the profile probably lacks a tool the task needs` };
     } else {
       outcome = 'result';
       result = { summary: firstLine(parsed.text, 300), text: parsed.text.slice(0, 20_000), artifact: join(runDir, 'result.json'), ack: 'auto' };
