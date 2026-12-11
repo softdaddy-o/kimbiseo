@@ -92,6 +92,18 @@ export async function runRequest(args: RunnerArgs, prompt: string, deps: RunnerD
     deps.emit({ type: 'error', message: 'the environment variable named in keyEnv is not set' });
     return 1;
   }
+  // A value with spaces, line breaks or control characters is not a valid header, and the HTTP library would quote it in its error.
+  const headerSafe = /^[\x21-\x7e]+$/;
+  if (!headerSafe.test(key)) {
+    deps.emit({ type: 'error', message: 'the key in the environment variable named in keyEnv has characters a header cannot carry (spaces, line breaks)' });
+    return 1;
+  }
+  for (const [n, v] of extra) {
+    if (!/^[\x20-\x7e]+$/.test(v)) {
+      deps.emit({ type: 'error', message: `the value for header ${n} has characters a header cannot carry` });
+      return 1;
+    }
+  }
   const redact = redactor([key, ...extra.map(([, v]) => v)]);
   const fail = (message: string, status?: number): number => {
     deps.emit({ type: 'error', ...(status ? { status } : {}), message: redact(message).slice(0, 500) });
@@ -104,7 +116,8 @@ export async function runRequest(args: RunnerArgs, prompt: string, deps: RunnerD
   const body = JSON.stringify({ model: args.model, max_tokens: args.maxTokens, stream: true, messages: [{ role: 'user', content: prompt }] });
   let res: Response;
   try {
-    res = await deps.fetch(messagesUrl(args.baseUrl), { method: 'POST', headers, body, ...(args.timeoutSec > 0 ? { signal: AbortSignal.timeout(args.timeoutSec * 1000) } : {}) });
+    // No redirects: a redirect would carry the key to another address, possibly without encryption.
+    res = await deps.fetch(messagesUrl(args.baseUrl), { method: 'POST', headers, body, redirect: 'error', ...(args.timeoutSec > 0 ? { signal: AbortSignal.timeout(args.timeoutSec * 1000) } : {}) });
   } catch (e) {
     return fail(`request failed: ${(e as Error).message}`);
   }
@@ -181,6 +194,8 @@ export async function runRequest(args: RunnerArgs, prompt: string, deps: RunnerD
     return fail(`stream failed: ${(e as Error).message}`);
   }
   if (!ended) return fail('the stream ended before the message was complete');
+  // Without a reported model the allowed-model check would pass on an empty list: a run that cannot say what ran is not a result.
+  if (!model) return fail('the response did not report the model that ran');
   deps.emit({ type: 'result', ...(model ? { model } : {}), ...(stop ? { stopReason: stop } : {}), usage: { input, cacheRead, cacheWrite, output } });
   return 0;
 }

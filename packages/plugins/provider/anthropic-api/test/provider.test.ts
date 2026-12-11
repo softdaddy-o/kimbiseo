@@ -167,6 +167,24 @@ describe('provider-anthropic-api: runner with a fake fetch', () => {
     expect(cut.lines.at(-1)).toMatchObject({ type: 'error', message: expect.stringMatching(/ended before/) });
   });
 
+  it('asks for no redirects, fails a response that names no model, and refuses a key a header cannot carry', async () => {
+    let redirect: RequestInit['redirect'];
+    await run((async (_u: string, init: RequestInit) => {
+      redirect = init.redirect;
+      return sse(good());
+    }) as unknown as typeof fetch);
+    expect(redirect).toBe('error');
+    const noModel = good().map((e) => (e.type === 'message_start' ? { ...e, message: { usage: { input_tokens: 1 } } } : e));
+    const nm = await run((async () => sse(noModel)) as unknown as typeof fetch);
+    expect(nm.code).toBe(1);
+    expect(nm.lines.at(-1)).toMatchObject({ type: 'error', message: expect.stringMatching(/did not report the model/) });
+    const f = vi.fn();
+    const bad = await run(f as unknown as typeof fetch, { K: ' sk-a\nb ' });
+    expect(bad.code).toBe(1);
+    expect(f).not.toHaveBeenCalled();
+    expect(JSON.stringify(bad.lines)).not.toContain('sk-a');
+  });
+
   it('fails clearly when the server answers with plain JSON instead of a stream', async () => {
     const { code, lines } = await run((async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })) as unknown as typeof fetch);
     expect(code).toBe(1);

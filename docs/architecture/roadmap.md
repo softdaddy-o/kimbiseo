@@ -813,6 +813,9 @@ Status: done. C1 and C2 are merged (`provider-anthropic-api`); the review closed
 - The base URL and key reference are plugin options, one `plugins.json` entry per account or proxy, not `accounts/*.json`: a provider instance is the unit the dispatcher selects, so a second account is a second entry.
 - A renamed model ends the run as `policy` (not `invalid`) with the `sessions.run.policy` alert, the same outcome as any other guard the run broke; it is not retried.
 - The plugin is opt-in: it is not in the built-in list and is enabled by its `plugins.json` entry.
+- A missing key is refused without naming the variable: a key typed by mistake in place of a variable name must not reach a log.
+- The runner follows no redirect (a redirect would carry the key elsewhere), refuses a key a header cannot carry, and fails a response that names no model, so the allowed-model check never passes on an empty list.
+- Remaining (P3): the measurement note of C2 (cost and latency of a proxy run against a CLI run) is not written; 4xx answers other than 401, 403 and 429 are classed `crash` and retried; `Retry-After` is not read; usage is proven on the run row and its trace event, not on a `tokens` row; the console window is covered only by the generic sessions window test.
 
 ### M5R. Report storage interface
 
