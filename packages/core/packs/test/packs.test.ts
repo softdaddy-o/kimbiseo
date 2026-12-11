@@ -71,10 +71,10 @@ describe('kim pack add', () => {
 
     const newer = packRepo({ ...reportsFiles(), 'package.json': manifest({ apiVersion: '2.0' }) }, 'v1');
     await expect(addPack(ops().o, newer.url)).rejects.toThrow(/pack format 2\.0/);
-    const slot = packRepo({ ...reportsFiles(), 'package.json': manifest({ requires: { slots: ['channel'] } }) }, 'v1');
-    await expect(addPack(ops().o, slot.url)).rejects.toThrow(/slot\(s\) channel/);
-    // every slot of the contracts list is known, so a pack that needs tracker, policy or workspace is accepted
-    for (const name of ['tracker', 'policy', 'workspace', 'resource']) {
+    const slot = packRepo({ ...reportsFiles(), 'package.json': manifest({ requires: { slots: ['no-such-slot'] } }) }, 'v1');
+    await expect(addPack(ops().o, slot.url)).rejects.toThrow(/slot\(s\) no-such-slot/);
+    // every slot of the contracts list is known, so a pack that needs tracker, policy, workspace, channel or secrets is accepted
+    for (const name of ['tracker', 'policy', 'workspace', 'resource', 'channel', 'secrets']) {
       const ok = packRepo({ ...reportsFiles(), 'package.json': manifest({ requires: { slots: [name] } }) }, 'v1');
       await expect(addPack(ops().o, ok.url)).resolves.toBeDefined();
     }
