@@ -1205,7 +1205,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async recentExchanges({ by, channel, limit }) {
       // The newest `limit` answered entries of the author on the channel, read newest first and turned oldest first.
-      const rows = await storage.transaction((tx) => tx.find('inbox', { where: { by, channel, status: { in: ['created', 'routed', 'dropped'] } }, orderBy: [{ field: 'at', dir: 'desc' }], limit }));
+      // The author is stored as the principal of the caller, so a person's name (`user`) stands for every author of the human class.
+      const status = { in: ['created', 'routed', 'dropped'] };
+      const rows = actorClass(by) === 'user'
+        ? (await storage.transaction((tx) => tx.find('inbox', { where: { channel, status }, orderBy: [{ field: 'at', dir: 'desc' }], limit: 1000 }))).filter((r) => actorClass(String(r.by)) === 'user').slice(0, limit)
+        : await storage.transaction((tx) => tx.find('inbox', { where: { by, channel, status }, orderBy: [{ field: 'at', dir: 'desc' }], limit }));
       return rows
         .reverse()
         .map((r) => ({ at: r.at as string, entryId: r.id as string, text: r.text as string, outcome: { status: r.status as 'created' | 'routed' | 'dropped', taskId: (r.taskId as string | null) ?? null, reason: (r.reason as string | null) ?? null }, assistant: (r.reply as string | null) ?? null })) as never;
@@ -1318,6 +1322,7 @@ export const module: ModulePlugin<typeof ledgerContract> = {
 
 /** Request fields that name the caller. A caller that is not the host itself cannot set them: they become its principal. */
 const CALLER_FIELDS = ['actor', 'by', 'answeredBy'] as const;
+const COMMAND_OPS: ReadonlySet<string> = new Set(Object.keys(ledgerContract.commands));
 
 /**
  * Binds the caller (caller-identity.md, ID1b): for a call that a connection made, every caller field of the request is the
@@ -1329,13 +1334,21 @@ export function bindCaller<H extends Record<string, (req: never, ctx: CallContex
   const out: Record<string, (req: never, ctx: CallContext) => Promise<unknown>> = {};
   for (const [op, fn] of Object.entries(handlers)) {
     out[op] = (req, ctx) => {
-      if (!ctx || ctx.principal.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
+      // Only commands write a caller name. A query's `by` is a filter, not a claim: it is neither rewritten nor logged.
+      if (!COMMAND_OPS.has(op) || !ctx || ctx.principal.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
       const me = principalString(ctx.principal);
       const r = { ...(req as Rec) };
-      for (const field of CALLER_FIELDS) {
-        if (!(field in r) || r[field] === null || r[field] === undefined) continue;
-        if (r[field] !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'ledger.' + op, field, claimed: String(r[field]), principal: me });
-        r[field] = me;
+      const replace = (target: Rec, field: string, label: string): void => {
+        if (!(field in target) || target[field] === null || target[field] === undefined) return;
+        if (target[field] !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'ledger.' + op, field: label, claimed: String(target[field]), principal: me });
+        target[field] = me;
+      };
+      for (const field of CALLER_FIELDS) replace(r, field, field);
+      // The answer of a question names who answered in its evidence (stored as `asks.answeredBy`).
+      if (r.evidence !== null && typeof r.evidence === 'object' && !Array.isArray(r.evidence)) {
+        const evidence = { ...(r.evidence as Rec) };
+        replace(evidence, 'answeredBy', 'evidence.answeredBy');
+        r.evidence = evidence;
       }
       if (op === 'registerArtifact') r.by = me;
       return fn(r as never, ctx);

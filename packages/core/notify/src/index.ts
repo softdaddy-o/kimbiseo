@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { LedgerEventRow as LedgerEventRowSchema } from '@kimbiseo/contracts';
 
 type LedgerEventRow = z.infer<typeof LedgerEventRowSchema>;
-import { iso } from '@kimbiseo/contracts';
+import { iso, isHumanActor } from '@kimbiseo/contracts';
 
 // ---- notify (core 4.13 `notify`, core-extensions 4.15.7, roadmap M6 6.3) -------------------------------------------------------------
 // Reads the ledger events from its own cursor, turns the ones a person should hear about into one message per event and channel, and
@@ -66,7 +66,7 @@ export const notifySchema: CollectionSchema[] = [
  * - `failed`: the runs failed and the task waits for a judgment (V11), or the dispatcher held it (V15 by `dispatcher`).
  */
 export function kindOf(e: Pick<LedgerEventRow, 'type' | 'actor' | 'payload'>): NotifyKind | null {
-  if (e.type !== 'task.transitioned' || e.actor === 'user') return null;
+  if (e.type !== 'task.transitioned' || isHumanActor(e.actor)) return null;
   const p = (e.payload ?? {}) as { to?: unknown; rule?: unknown };
   if (p.rule === 'V5') return 'result';
   if (p.rule === 'V9' || p.rule === 'V13e') return 'question';

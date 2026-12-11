@@ -2,7 +2,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
-import { sleep } from '@kimbiseo/contracts';
+import { isHumanActor, sleep } from '@kimbiseo/contracts';
 import type { AskView } from '@kimbiseo/contracts';
 import { listPlugins } from '@kimbiseo/host';
 import type { Backend } from './backend.js';
@@ -229,7 +229,7 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
     }
     const inbox = await b.ledger.inbox({ statuses: ['clarifying'], limit: 200 });
     for (const e of inbox) {
-      if (e.by !== AUTHOR || e.channel !== CHANNEL || e.reply === null || shownReplies.has(`${e.id}:${e.status}`)) continue;
+      if (!isHumanActor(e.by) || e.channel !== CHANNEL || e.reply === null || shownReplies.has(`${e.id}:${e.status}`)) continue;
       shownReplies.add(`${e.id}:${e.status}`);
       note(`assistant: ${e.reply}  (about: "${e.text.length > 80 ? `${e.text.slice(0, 77)}...` : e.text}")`); // an open question is a state, so it is shown on the first look too
     }

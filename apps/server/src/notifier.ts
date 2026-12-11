@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { ContractClient, Logger, ledgerContract } from '@kimbiseo/contracts';
+import { isHumanActor } from '@kimbiseo/contracts';
 
 /** The stop-gap's own send-only channel shape (the `channel` slot of 6.3 replaces it; see docs/architecture/notify-migration.md). */
 export interface ChannelMessage {
@@ -181,7 +182,7 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
           }
           if (e.type !== 'task.transitioned') continue;
           const p = e.payload as { rule?: string; from?: string | null; to?: string };
-          if (!p.rule || !EVENT_RULES.has(p.rule) || e.actor === 'user') continue;
+          if (!p.rule || !EVENT_RULES.has(p.rule) || isHumanActor(e.actor)) continue;
           const name = await title(e.taskId);
           const key = `ev:${e.seq}`;
           if (told.has(key)) continue;

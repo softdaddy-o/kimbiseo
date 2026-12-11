@@ -156,6 +156,17 @@ describe('kim chat conversation loop', () => {
     await c.done;
   });
 
+  it('a clarifying question stored under the caller\'s principal (a session, or no token) is shown; one of another author is not', async () => {
+    const { state, backend } = stub();
+    const row = (id: string, by: string, reply: string): InboxView => ({ id, at: '2026-01-01T00:00:00.000Z', by, text: 'x', channel: 'cli', status: 'clarifying', taskId: null, runId: null, reply, reason: null });
+    state.inbox.push(row('i1', 'declared:0f8fad5b-d9cb-469f-a165-70867728950e', 'Which project?'), row('i2', 'unknown', 'Which branch?'), row('i3', 'tracker:t1', 'Not for a person'));
+    const c = run(backend);
+    await c.until('questions shown', () => c.lines.some((l) => l.includes('assistant: Which project?')) && c.lines.some((l) => l.includes('assistant: Which branch?')));
+    expect(c.lines.some((l) => l.includes('Not for a person'))).toBe(false);
+    c.end();
+    await c.done;
+  });
+
   it('a display file that cannot be written leaves no temporary file behind', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'kim-chat-'));
     try {

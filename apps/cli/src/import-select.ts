@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { portableTaskToImportRequest, validatePortableTask } from '@kimbiseo/contracts';
+import { isHumanActor, portableTaskToImportRequest, validatePortableTask } from '@kimbiseo/contracts';
 import type { PortableTask } from '@kimbiseo/contracts';
 import type { Backend } from './backend.js';
 
@@ -148,7 +148,7 @@ export function decide(item: SelectItem, ex: Exceptions, refs: References, impor
   const noise = noiseOf(t);
   if (noise) return out('skip', `noise:${noise}`);
   if (t.artifacts.some((a) => a.kind === 'result')) return out('import', 'result-file');
-  if (t.thread.some((e) => e.by === 'user' && (e.kind === 'decision' || e.kind === 'answer'))) return out('import', 'user-decision');
+  if (t.thread.some((e) => isHumanActor(e.by) && (e.kind === 'decision' || e.kind === 'answer'))) return out('import', 'user-decision');
   if (t.importOutcome === 'cancelled' || t.importOutcome === 'abandoned') return out('skip', 'cancelled-no-result');
   return out('skip', 'no-history-value');
 }

@@ -69,5 +69,13 @@ export function principalString(p: Principal): string {
   }
 }
 
+/**
+ * True for a stored author name (`by`, `actor`) that means "a person (or a session acting for one) wrote this": the owner and every
+ * connection principal. Not the host's own names (`dispatcher`, `judgment`, `tracker:<id>`). The one rule behind the ledger's `user` class;
+ * a reader that wakes on or shows what a person wrote uses it instead of comparing with the literal `'user'`, because the ledger stores
+ * the principal of the caller (`unknown`, `declared:<guid>`, `session:<guid>`, ...), not the name the caller typed.
+ */
+export const isHumanActor = (actor: string): boolean => actor === 'user' || actor === 'unknown' || /^(coordinator|session|declared|worker):./.test(actor);
+
 /** True for a principal whose identity a credential proves (permission decisions accept only these). */
 export const isProven = (p: Principal): boolean => p.kind === 'user' || p.kind === 'coordinator' || p.kind === 'session' || p.kind === 'worker' || p.kind === 'system';

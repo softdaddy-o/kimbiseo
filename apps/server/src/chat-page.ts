@@ -16,6 +16,8 @@ export const CHAT_SCRIPT = `
     return t;
   }
   var AUTHOR = 'user';
+  // The ledger stores the caller's principal as the author (the same rule as isHumanActor of the contracts): the owner, a session or an unknown caller is a person here.
+  function isHuman(by) { return by === 'user' || by === 'unknown' || /^(coordinator|session|declared|worker):./.test(by); }
   var CHANNEL = 'cli'; // the same conversation as the command line: one user, one thread of entries, whatever the entrance
   var MAX_ENTRY_CHARS = 4000;
   var STATES = ['running', 'waiting', 'ready', 'backlog', 'held', 'done'];
@@ -127,7 +129,7 @@ export const CHAT_SCRIPT = `
         call('find', { states: ['done'], order: 'updated_desc', limit: 20 }),
         call('submitRequests', { limit: 50 }).catch(function () { return []; }), // a server without the query shows none
       ]);
-      var inbox = results[1].filter(function (e) { return e.by === AUTHOR && e.channel === CHANNEL; });
+      var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
       var review = {}; var asked = {};
       open.forEach(function (a) { if (a.kind === 'result_review') review[a.taskId] = true; else asked[a.taskId] = true; });

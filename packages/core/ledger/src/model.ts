@@ -3,7 +3,7 @@
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
-import { OnExpire, WaitKind, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
+import { OnExpire, WaitKind, isHumanActor, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
 
 // ---------------------------------------------------------------------------------------------
@@ -249,10 +249,9 @@ export type ActorClass = 'user' | 'dispatcher' | 'judgment' | 'tracker';
 
 /** `tracker:<id>` is a tracker, `judgment` and `judgment:<role>` are judgment runs. Anything else that is not a known name is unclassified. */
 export function actorClass(actor: string): ActorClass | null {
-  if (actor === 'user') return 'user';
-  // A connection's principal (caller-identity.md) acts in the user's class, as every caller did before identity was bound:
+  // The owner and a connection's principal (caller-identity.md) act in the user's class, as every caller did before identity was bound:
   // recording names who it was, and only the owner checks (isOwnerActor) tell the user from a session.
-  if (actor === 'unknown' || /^(coordinator|session|declared|worker):./.test(actor)) return 'user';
+  if (isHumanActor(actor)) return 'user';
   if (actor === 'dispatcher') return 'dispatcher';
   if (actor === 'judgment' || actor.startsWith('judgment:')) return 'judgment';
   if (actor.startsWith('tracker:') && actor.length > 'tracker:'.length) return 'tracker';

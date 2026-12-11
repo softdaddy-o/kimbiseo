@@ -1,6 +1,6 @@
 import type { Clock, CollectionSchema, ContractClient, InboxView, JudgmentEngine, JudgmentEntry, JudgmentLookup, JudgmentSiteName, ProfileBody, ProviderCatalogEntry, RunSpec, RunView, Storage, ThreadView, TraceInput, WaitView } from '@kimbiseo/contracts';
 import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
-import { iso, sleep } from '@kimbiseo/contracts';
+import { iso, isHumanActor, sleep } from '@kimbiseo/contracts';
 import { applySiteActions, recentCountOf, recentFor, runJudgment } from './judgment.js';
 import type { JudgmentProfile, RunJudgmentDeps, SiteFacts } from './judgment.js';
 import { resolvePersona } from './persona.js';
@@ -268,7 +268,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       scan: for (;;) {
         const rows = await ledger.thread({ taskId: task.id, afterSeq: after, limit: 50 });
         for (const e of rows) {
-          if (e.by !== 'user' || e.kind !== 'comment' || e.at < sinceIso) {
+          if (!isHumanActor(e.by) || e.kind !== 'comment' || e.at < sinceIso) {
             after = e.seq;
             continue;
           }

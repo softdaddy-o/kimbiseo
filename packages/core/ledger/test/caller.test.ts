@@ -68,4 +68,31 @@ describe('caller identity in the ledger', () => {
     const stored = (await h.host.artifactsList({ taskId: id, kind: 'change' })).map((a) => (a.meta as { by: string }).by);
     expect(stored).toEqual([`declared:${GUID}`, `coordinator:${GUID}`]);
   });
+  it('the answer of a question names the caller in asks.answeredBy, not the name in its evidence', async () => {
+    const h = await boot();
+    const made = (await h.host.create({ commandId: h.cid(), title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' })) as { id: string; rev: number };
+    await h.host.transition({ commandId: h.cid(), taskId: made.id, event: 'run-start', rev: made.rev, actor: 'dispatcher', evidence: { runId: 'run-1' } });
+    const live = (await h.host.get({ id: made.id }))!;
+    await h.host.transition({ commandId: h.cid(), taskId: made.id, event: 'run-end:ask', rev: live.rev, actor: 'dispatcher', evidence: { runId: 'run-1', ask: { kind: 'direction', subject: 's', question: 'Which?', options: ['a', 'b'] } } });
+    const ask = (await h.host.asks({ taskId: made.id, status: 'open' }))[0]!;
+    const waiting = (await h.host.get({ id: made.id }))!;
+    const r = await h.as(declared).transition({ commandId: h.cid(), taskId: made.id, event: 'answer', rev: waiting.rev, actor: 'user', evidence: { askId: ask.id, answer: { choice: 'a' }, answeredBy: 'user' } });
+    expect(r).toMatchObject({ ok: true });
+    expect((await h.host.asks({ taskId: made.id }))[0]).toMatchObject({ status: 'answered', answeredBy: `declared:${GUID}` });
+    expect(h.logged).toContainEqual(expect.objectContaining({ event: 'identity.claim.overridden', op: 'ledger.transition', field: 'evidence.answeredBy', claimed: 'user' }));
+  });
+
+  it('a query is not rewritten or logged: its author filter stays, and the person name stands for every human author', async () => {
+    const h = await boot();
+    const a = await h.as(declared).addInbox({ commandId: h.cid(), by: 'user', text: 'from a session', channel: 'cli' });
+    const b = await h.as(USER).addInbox({ commandId: h.cid(), by: 'user', text: 'from the owner', channel: 'cli' });
+    const c = await h.host.addInbox({ commandId: h.cid(), by: 'someone-else', text: 'not a person', channel: 'cli' });
+    for (const e of [a, b, c]) await h.host.applyJudgment({ commandId: h.cid(), site: 'inbox', actions: [{ op: 'drop', inboxId: e.id, reply: 'ok', reason: 'ack' }] });
+    h.logged.length = 0;
+    const asUser = await h.as(session).recentExchanges({ by: 'user', channel: 'cli', limit: 10 });
+    expect(asUser.map((x) => x.text).sort()).toEqual(['from a session', 'from the owner']);
+    const other = await h.as(session).recentExchanges({ by: 'someone-else', channel: 'cli', limit: 10 });
+    expect(other.map((x) => x.text)).toEqual(['not a person']);
+    expect(h.logged.filter((l) => l.event === 'identity.claim.overridden')).toEqual([]);
+  });
 });

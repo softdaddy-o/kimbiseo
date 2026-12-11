@@ -82,6 +82,8 @@ Only a `system` principal may still pass `by` or `actor` in a request (the dispa
 ID1b decisions (as built):
 - The ledger binds at its handler boundary (`bindCaller`): `actor`, `by` and `answeredBy` become the principal, and `registerArtifact` always gets `by`. A replaced name is logged as `identity.claim.overridden`.
 - The transition table is unchanged. `coordinator:`, `session:`, `declared:`, `worker:` and `unknown` act in the `user` actor class, as every caller did before. Only the owner checks tell them apart: `isOwnerActor` accepts `user` and `coordinator:<guid>`. It decides the p4 intent and reopen rules and whether a judgment run may relay a post as the user's answer (`via-not-a-user-post`).
+- Binding applies to the commands of the ledger only; a query (`recentExchanges`, `inbox`, ...) is neither rewritten nor logged, because its `by` is a filter and not a claim. `evidence.answeredBy` of an answer is bound too, so `asks.answeredBy` is the principal.
+- Readers that mean "a person wrote this" use `isHumanActor` of the contracts (the owner, `unknown` and every connection principal), the one rule behind the `user` class of `actorClass`, and not the literal `'user'`: the J2 wake on a thread comment, the notifier's "not told back" rule, the import selection of a user decision, the inbox rows that `kim chat` and the web page show. `recentExchanges` with `by: 'user'` returns the exchanges of every author of that class. `isOwnerActor` stays where the meaning is the owner (p4 intent and reopen, a relayed post).
 - `meta.checks.reviewedBy` stays a name the caller writes. Binding it needs the reviewer to record its own `review` artifact, which is the follow-up ID1e.
 
 ## Remaining risk

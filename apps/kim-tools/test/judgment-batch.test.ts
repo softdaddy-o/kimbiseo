@@ -931,6 +931,21 @@ describe('judgment batch: long threads, single run, failed J2', () => {
     expect(calls[0]!.bundle.entries.map((e) => e.text)).toEqual(['yes, go ahead']);
   }, 15_000); // a reader that ignores afterSeq must fail here by time, not hang
 
+  it('J2 wakes on a comment of any caller of the human class (the ledger stores the principal), not on a note of the host', async () => {
+    const { engine, calls } = engineOf([{ actions: [] }]);
+    const w = await world({ engine });
+    const made = (await w.c.create({ commandId: 'c1', title: 'job', project: 'alpha', body: { prompt: 'job', ...body }, lane: 'normal', actor: 'user', state: 'ready', tier: 'small' } as never)) as unknown as { id: string };
+    await w.round();
+    w.advance(1000);
+    await w.c.addThread({ commandId: 'h1', taskId: made.id, by: 'judgment', kind: 'comment', text: 'from the host' } as never);
+    await w.c.addThread({ commandId: 'd1', taskId: made.id, by: 'declared:0f8fad5b-d9cb-469f-a165-70867728950e', kind: 'comment', text: 'from a declared session' } as never);
+    await w.c.addThread({ commandId: 'u1', taskId: made.id, by: 'unknown', kind: 'comment', text: 'from an unknown caller' } as never);
+    await w.round();
+    await w.round();
+    await w.round();
+    expect(calls.map((c) => c.bundle.entries.map((e) => e.text)).flat().sort()).toEqual(['from a declared session', 'from an unknown caller']);
+  });
+
   it('only one judgment run is in flight: a tick while one runs starts nothing', async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => (release = r));
