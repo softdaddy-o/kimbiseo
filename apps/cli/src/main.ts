@@ -1354,9 +1354,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('test')
     .argument('<id>', 'plugin id')
     .description('run the contract tests of the plugin slot against a plugin')
-    .action(async (id: string) => {
+    .option('--resource <id>', 'a resource plugin: test it against this resource file of the home (config/resources.d) instead of the generic probe')
+    .action(async (id: string, o: { resource?: string }) => {
       try {
-        const results = await testPlugin(id);
+        const results = await testPlugin(id, o.resource !== undefined ? { resource: o.resource } : {});
         for (const r of results) io.out(`${r.status.padEnd(4)}  ${r.suite}: ${r.name}${r.message ? ` (${r.message})` : ''}`);
         const failed = results.filter((r) => r.status === 'fail').length;
         io.out(`${results.filter((r) => r.status === 'pass').length} passed, ${failed} failed, ${results.filter((r) => r.status === 'skip').length} skipped`);

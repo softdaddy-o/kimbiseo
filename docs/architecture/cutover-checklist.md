@@ -104,7 +104,7 @@ The real freeze is S9.4. This section walks the same steps against a **copy** of
 | G6.5 | A request in the legacy REQ form is answered with a GRANT by the adapter, from `requestStatus` | `<adapter> req-probe`, then `kimh grant status <request-id>` | granted; the adapter wrote the GRANT line |
 | G6.6 | One request is granted and released by the resource manager | `kimh grant request ...`, `kimh grant wait <request-id>`, `kimh grant release <request-id>` | granted, then released |
 | G6.7 | An imported holder keeps its lease alive | `kimh grant heartbeat <request-id> --session <id>`, `kimh grant extend <request-id> --session <id> --eta <min>` | both accepted; a lease past `etaMin` with no sign of life is reclaimed after `inactiveMin` (unit M-2) |
-| G6.8 | Machine and editor resources observe | `kimh health`; `kimh plugin test <resource-plugin>` | no resource signal; pass |
+| G6.8 | Machine and editor resources observe | `kimh health`; for each machine and editor resource file, `kimh plugin test <resource-plugin> --resource <resource-id>` (the generic probe does not fit the machine plugin's `match`) | no resource signal; pass |
 | G6.9 | Nothing is left on the legacy system | `<adapter> grants-left` | zero active, zero queued |
 
 ## 7. Entrance gate on the copy (gate 1; chat and specification)
