@@ -1,0 +1,29 @@
+{
+  "name": "@kimbiseo/link-local",
+  "version": "0.0.0",
+  "description": "Machine link plugin: the machine the server runs on (fs and child_process)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "machine-link",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

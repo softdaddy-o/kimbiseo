@@ -57,6 +57,7 @@
     "packages/core/sessions/test/sessions.test.ts",
     "packages/core/tokens/test/decision-db.test.ts",
     "packages/core/tokens/test/task-id-gate.test.ts",
+    "packages/plugins/machine-link/local/test/local.test.ts",
     "packages/plugins/provider/anthropic-api/test/e2e.test.ts",
     "packages/plugins/provider/claude/test/guard.test.ts",
     "packages/plugins/resource/process/test/process.test.ts",

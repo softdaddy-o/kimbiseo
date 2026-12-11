@@ -44,6 +44,12 @@
       "path": "./packages/plugins/provider/anthropic-api"
     },
     {
+      "path": "./packages/plugins/machine-link/local"
+    },
+    {
+      "path": "./packages/plugins/machine-link/fake"
+    },
+    {
       "path": "./packages/plugins/workspace/none"
     },
     {

@@ -21,6 +21,7 @@
   "dependencies": {
     "@kimbiseo/contracts": "*",
     "@kimbiseo/host": "*",
+    "@kimbiseo/link-local": "*",
     "@kimbiseo/packs": "*",
     "@kimbiseo/provider-claude": "*",
     "@kimbiseo/provider-codex": "*",
