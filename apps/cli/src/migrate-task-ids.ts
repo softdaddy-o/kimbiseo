@@ -2,7 +2,7 @@
 // A pglite-level conversion: raw SQL in one transaction across every module schema, with a backup first, refusals, a map file,
 // the files outside the database, and the checks of the spec. The database must be offline (no server, no other process).
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { TASK_ID_COLUMNS, StorageLockedError, isRawSqlStorage, ledgerContract, pidExists, sessionsContract, SCHEMA_VERSIONS, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import type { RawSqlDb } from '@kimbiseo/contracts';
 import { backupHome, loadConfig, openHomeStorage, readServerInfo, resolveStorage } from '@kimbiseo/host';
@@ -64,6 +64,11 @@ export interface MigrateOptions {
   dryRun?: boolean;
   /** Extra folders that hold workspace meta files (`.kimbiseo/*.json` below them, or `*.json` in them). */
   workspaceDirs?: string[];
+  /**
+   * Rewrite only files inside the state folder. For a restored copy: its database still names the run folders and workspaces of the
+   * original, which must not be touched. Files outside are counted as skipped.
+   */
+  homeFilesOnly?: boolean;
   now?: () => Date;
   progress?: (line: string) => void;
 }
@@ -527,12 +532,18 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
   say('rewriting the files outside the database');
   const write = !dryRun;
   const outbox = join(loaded.home, 'outbox');
+  const homeRoot = resolve(loaded.home) + sep;
+  const inScope = (f: string): boolean => !opts.homeFilesOnly || resolve(f).toLowerCase().startsWith(homeRoot.toLowerCase());
+  const skipped = [...runFiles, ...workspaceFiles(loaded, opts.workspaceDirs ?? [])].filter((f) => !inScope(f)).length;
+  if (skipped > 0) say(`skipped ${skipped} file(s) outside the state folder (--home-files-only)`);
+  runFiles = runFiles.filter(inScope);
+  const wsFiles = workspaceFiles(loaded, opts.workspaceDirs ?? []).filter(inScope);
   for (const f of jsonFilesIn(outbox)) rewriteFile(f, map, report.files.outbox, write);
   for (const f of runFiles) rewriteFile(f, map, report.files.runs, write);
-  for (const f of workspaceFiles(loaded, opts.workspaceDirs ?? [])) rewriteFile(f, map, report.files.workspaces, write);
+  for (const f of wsFiles) rewriteFile(f, map, report.files.workspaces, write);
   if (write) {
     let left = 0;
-    for (const f of [...jsonFilesIn(outbox), ...runFiles, ...workspaceFiles(loaded, opts.workspaceDirs ?? [])]) left += countKeysInFile(f, map);
+    for (const f of [...jsonFilesIn(outbox), ...runFiles, ...wsFiles]) left += countKeysInFile(f, map);
     report.checks.push({ name: 'no map key is left in the files outside the database as a whole string', ok: left === 0, detail: left === 0 ? 'none left' : `${left} left` });
     if (left > 0) throw new MigrationRefused(`the database is migrated but ${left} old id(s) are left in files outside it; the backup is ${backup}`);
   }

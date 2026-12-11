@@ -1094,10 +1094,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .description('convert the database to short integer task ids (docs/architecture/task-ids.md); try it on a copy first, or with --dry-run')
     .option('--dry-run', 'do everything and every check inside the transaction, then roll back; writes nothing')
     .option('--workspace-dir <dir...>', 'a folder that holds workspace meta files, besides the ones the plugin settings name')
+    .option('--home-files-only', 'rewrite only files inside the state folder (for a restored copy, whose database names the original run folders and workspaces)')
     .option('--json', 'print one JSON document')
-    .action(async (o: { dryRun?: boolean; workspaceDir?: string[]; json?: boolean }) => {
+    .action(async (o: { dryRun?: boolean; workspaceDir?: string[]; homeFilesOnly?: boolean; json?: boolean }) => {
       try {
-        const r = await migrateTaskIds({ ...(o.dryRun ? { dryRun: true } : {}), ...(o.workspaceDir ? { workspaceDirs: o.workspaceDir } : {}), progress: (l) => (o.json ? undefined : io.err(l)) });
+        const r = await migrateTaskIds({ ...(o.dryRun ? { dryRun: true } : {}), ...(o.workspaceDir ? { workspaceDirs: o.workspaceDir } : {}), ...(o.homeFilesOnly ? { homeFilesOnly: true } : {}), progress: (l) => (o.json ? undefined : io.err(l)) });
         emit(io, o.json, { ok: true, ...r }, () => {
           io.out(`${r.dryRun ? 'dry run (nothing was written): ' : ''}${r.tasks} tasks numbered 1..${r.tasks}`);
           if (r.backup) io.out(`  backup: ${r.backup}`);

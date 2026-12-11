@@ -331,6 +331,21 @@ describe('kim migrate task-ids', () => {
     expect((await s.namespace('ledger').transaction((tx) => tx.get('tasks', A)))?.title).toBe('second');
   }, 180_000);
 
+  it('with homeFilesOnly, a run folder outside the state folder (a restored copy naming the original) is not touched', async () => {
+    const f = await oldDatabase();
+    const outside = mkdtempSync(join(tmpdir(), 'kim-outside-'));
+    const outsideSpec = join(outside, 'spec.json');
+    const original = JSON.stringify({ formatVersion: 1, env: { KIM_TASK: A } });
+    writeFileSync(outsideSpec, original);
+    const s = await open(f.dataDir);
+    await s.namespace('sessions').define(oldShape(sessionsSchema));
+    expect(await s.namespace('sessions').transaction((tx) => tx.update('runs', 'run-1', { runDir: outside }))).toBe(true);
+    await s.close();
+    const r = await migrate(f, { homeFilesOnly: true });
+    expect(r.checks.every((c) => c.ok)).toBe(true);
+    expect(readFileSync(outsideSpec, 'utf8')).toBe(original);
+  }, 180_000);
+
   it('refuses a dangling reference in a column that cannot be empty, and writes nothing', async () => {
     const f = await oldDatabase({ danglingThread: true });
     await expect(migrate(f)).rejects.toThrow(/ledger\.thread\.taskId.*nothing was written/);
