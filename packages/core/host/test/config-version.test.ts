@@ -118,6 +118,9 @@ describe('topology listen.http', () => {
     for (const http of ['0.0.0.0:8787', '[::]:8787', 'localhost:8787', '127.0.0.1', '127.0.0.1:99999', '8.8.8.8:8787', '169.254.1.1:8787']) expect(load({ http })).toThrow(ConfigError);
     expect(load({ http: '127.0.0.1:8787', httpTokenEnv: 'not a name' })).toThrow(ConfigError);
     expect(load({ httpTokenEnv: 'MY_TOKEN' })).toThrow(ConfigError);
+    expect(load({ http: '127.0.0.1:8787', httpHostNames: ['box.example.net'] })().hosts.main?.listen?.httpHostNames).toEqual(['box.example.net']);
+    expect(load({ http: '127.0.0.1:8787', httpHostNames: ['Not A Name'] })).toThrow(ConfigError);
+    expect(load({ httpHostNames: ['box.example.net'] })).toThrow(ConfigError);
     expect(load({ socket: '/tmp/x' })).toThrow(ConfigError);
   });
 });

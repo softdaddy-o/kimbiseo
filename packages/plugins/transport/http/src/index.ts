@@ -43,6 +43,8 @@ export interface HttpListenSettings {
   credentials?: CredentialLookup;
   /** Receives what a failed call hides from the response. */
   logger?: Pick<Logger, 'warn'>;
+  /** Host names accepted in the Host header besides the bound address (see `ListenOptions.hostNames`). */
+  hostNames?: string[];
   /** Where the token variable is read from. Default `process.env`. */
   env?: NodeJS.ProcessEnv;
 }
@@ -87,8 +89,12 @@ interface Started {
   inflight: Set<Promise<void>>;
 }
 
-async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>, pages: Record<string, HttpPage> = {}, credentials?: CredentialLookup): Promise<Started> {
+async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>, pages: Record<string, HttpPage> = {}, credentials?: CredentialLookup, hostNames: string[] = []): Promise<Started> {
   const bind = checkBindAddress(rawBind);
+  // The Host header may name the bound address or one of the configured names; anything else is a DNS-rebinding page.
+  const DNS_NAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+  for (const n of hostNames) if (!DNS_NAME.test(n.toLowerCase())) throw new ContractError(`"${n}" is not a DNS host name`);
+  const names = new Set([bind, ...hostNames.map((n) => n.toLowerCase())]);
   const inflight = new Set<Promise<void>>();
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // A fixed page is the one thing served without the token (it holds no data; the page asks for the token and calls the API with it). The same address checks apply.
@@ -105,7 +111,7 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     if (page) {
       const hostHeader = (req.headers.host ?? '').toLowerCase();
       const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
-      if (hostName !== bind || (req.socket.localAddress !== undefined && req.socket.localAddress.toLowerCase() !== bind)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
+      if (!names.has(hostName) || (req.socket.localAddress !== undefined && req.socket.localAddress.toLowerCase() !== bind)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
       const nonce = randomBytes(16).toString('base64');
       const text = page.body({ nonce, contractMajor });
       res.writeHead(200, {
@@ -133,7 +139,7 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     if (arrivedOn !== undefined && arrivedOn !== bind) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
     const host = (req.headers.host ?? '').toLowerCase();
     const named = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : (host.split(':')[0] ?? '');
-    if (named !== bind) return refuse(res, 403, 'Forbidden', 'the Host header does not name the bound address');
+    if (!names.has(named)) return refuse(res, 403, 'Forbidden', 'the Host header does not name the bound address');
     let pathname: string;
     try {
       pathname = new URL(req.url ?? '/', 'http://x').pathname;
@@ -208,7 +214,7 @@ export async function listenHttp(settings: HttpListenSettings, transport: Transp
   const bind = checkBindAddress(settings.bind);
   const name = settings.tokenEnv ?? DEFAULT_TOKEN_ENV;
   const token = checkToken((settings.env ?? process.env)[name], `the environment variable ${name}`);
-  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger, settings.pages, settings.credentials);
+  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger, settings.pages, settings.credentials, settings.hostNames);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
 }
 
@@ -268,7 +274,7 @@ function listenWith(logger: Logger | undefined) {
   }
   if (u.protocol !== 'http:' || u.port === '') throw new ContractError('the http transport listens on an endpoint like http://127.0.0.1:8787');
   const { bind, port } = parseHttpAddress(`${u.hostname}:${u.port}`);
-  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger, o.pages, o.credentials);
+  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger, o.pages, o.credentials, o.hostNames);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
   };
 }

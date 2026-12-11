@@ -60,6 +60,11 @@ export interface ListenOptions {
    */
   contractMajor?(module: string): number | undefined;
   /**
+   * Host names (DNS) that also name the bound address in the Host header, for an address reached through a name (a private network's
+   * machine name). The request must still arrive on the bound address. Other transports ignore it.
+   */
+  hostNames?: string[];
+  /**
    * Fixed pages that the http transport serves with GET, keyed by path (for example `/`). A page needs no token, so it must hold no data of
    * the host: it asks for the token itself and calls the API with it. Other transports ignore it.
    */

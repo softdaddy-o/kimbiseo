@@ -67,6 +67,8 @@ const TRACKER_WAKE_OPS = new Set(['assign', 'release', 'relink', 'policyAnswer']
 interface HttpPlan {
   endpoint: string;
   token: string;
+  /** Host names the Host header may use besides the bound address (topology `listen.httpHostNames`). */
+  hostNames: string[];
 }
 
 /**
@@ -82,13 +84,13 @@ function planHttpEntrance(host: Host, opts: ServerOptions, secret: (name: string
   const token = secret(name);
   const problem = httpTokenProblem(token, `the secret ${name} (state/secrets.env or the environment)`);
   if (problem) throw new ContractError(problem);
-  return { endpoint: `http://${listen.http}`, token: token as string };
+  return { endpoint: `http://${listen.http}`, token: token as string, hostNames: listen.httpHostNames ?? [] };
 }
 
 /** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
 async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[], credentials: CredentialLookup): Promise<ListeningServer> {
   if (!kit.listen) throw new ContractError('the http transport cannot listen');
-  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials }, served);
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames }, served);
   host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
   return server;
 }

@@ -144,6 +144,40 @@ describe('http transport: refusals', () => {
     });
   });
 
+  it('accepts a configured host name in the Host header and still refuses any other name', async () => {
+    await expect(listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, hostNames: [''] }, service())).rejects.toThrow(/DNS host name/);
+    const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, hostNames: ['box.example.net'], pages: { '/': { contentType: 'text/html', body: () => 'hi' } } }, service());
+    try {
+      const port = Number(new URL(server.endpoint).port);
+      const ask = (host: string) =>
+        new Promise<number>((resolve, reject) => {
+          const sock = connect({ host: '127.0.0.1', port });
+          let text = '';
+          sock.on('data', (d) => (text += String(d)));
+          sock.on('error', reject);
+          sock.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1])));
+          sock.write(`POST /api/echo/v1/get HTTP/1.1\r\nHost: ${host}\r\nAuthorization: Bearer ${TOKEN}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`);
+        });
+      expect(await ask(`box.example.net:${port}`)).toBe(200);
+      expect(await ask(`BOX.example.net:${port}`)).toBe(200);
+      expect(await ask(`127.0.0.1:${port}`)).toBe(200);
+      expect(await ask(`evil.example:${port}`)).toBe(403);
+      const page = (host: string) =>
+        new Promise<number>((resolve, reject) => {
+          const sock = connect({ host: '127.0.0.1', port });
+          let text = '';
+          sock.on('data', (d) => (text += String(d)));
+          sock.on('error', reject);
+          sock.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1])));
+          sock.write(`GET / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+        });
+      expect(await page(`box.example.net:${port}`)).toBe(200);
+      expect(await page(`evil.example:${port}`)).toBe(403);
+    } finally {
+      await server.close();
+    }
+  });
+
   it('is not reachable on any address other than the bound one', async () => {
     const server = await listen('127.0.0.1');
     try {
