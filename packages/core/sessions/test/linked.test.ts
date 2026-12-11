@@ -1,9 +1,9 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ACTIVE_RUN_STATUSES, nullLogger, systemClock } from '@kimbiseo/contracts';
-import type { ContractClient, MachineLink, ProviderLookup, RunView, Storage } from '@kimbiseo/contracts';
+import type { CommandSpec, ContractClient, MachineLink, Provider, ProviderLookup, RunSpec, RunView, Storage } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
 import { client, createFakeLink, createInprocTransport, createTestStorage, loadFakeProvider, removeDirPatiently } from '@kimbiseo/sdk/testing';
 import type { FakeLinkWorld } from '@kimbiseo/sdk/testing';
@@ -21,12 +21,25 @@ afterEach(async () => {
 
 type Link = MachineLink & { world: FakeLinkWorld };
 
-async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typeof sessionsContract>) => MachineLink; noLink?: boolean; workerCredentials?: WorkerCredentials } = {}) {
+async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typeof sessionsContract>) => MachineLink; noLink?: boolean; workerCredentials?: WorkerCredentials; notRemote?: boolean; runFiles?: CommandSpec['runFiles']; noBundle?: boolean } = {}) {
   const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
   storages.push(storage);
   const dir = mkdtempSync(join(tmpdir(), 'kb-linked-'));
   dirs.push(dir);
-  const provider = await loadFakeProvider({ id: 'p1' });
+  const fakeProvider = await loadFakeProvider({ id: 'p1' });
+  // The fake provider builds no paths of its own: it is declared remote here, and records the spec it was asked to build a command for.
+  const specs: RunSpec[] = [];
+  const provider: Provider = {
+    ...fakeProvider,
+    capabilities: { ...fakeProvider.capabilities, remote: !o.notRemote },
+    command: (spec) => {
+      specs.push(spec);
+      const c = fakeProvider.command(spec);
+      return o.runFiles ? { ...c, runFiles: o.runFiles } : c;
+    },
+  };
+  const bundleFile = join(dir, 'wrapper-bundle.js');
+  writeFileSync(bundleFile, '// the wrapper bundle');
   const providers: ProviderLookup = { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] };
   const fake = await createFakeLink();
   let sessions: ContractClient<typeof sessionsContract>;
@@ -36,6 +49,7 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
     providers,
     runRoot: join(dir, 'runs'),
     receiptTimeoutMs: 50,
+    wrapperBundlePath: o.noBundle ? join(dir, 'absent.js') : bundleFile,
     links: { get: (m) => (m === 'build-2' && !o.noLink ? link : undefined) },
     ...(o.workerCredentials ? { workerCredentials: o.workerCredentials } : {}),
     // The local machine has no link here: nothing in these tests starts a local run.
@@ -62,7 +76,7 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
     });
   };
   const start = (runId: string) => sessions.start({ commandId: `s-${runId}`, runId });
-  return { sessions, reserve, start, world: fake.world, link: fake, dir };
+  return { sessions, reserve, start, world: fake.world, link: fake, dir, specs };
 }
 
 const folder = (id: string) => `runs/${id}`;
@@ -130,7 +144,9 @@ describe('start on a linked machine', () => {
     const spec = JSON.parse(world.files.get(`${folder(run.id)}/spec.json`) as string) as Record<string, unknown>;
     expect(spec).toMatchObject({ cwd: '/target/work', timeoutSec: 30 });
     expect((spec.env as Record<string, string>).KIM_RUN_ID).toBe(run.id);
-    expect(world.calls.map((c) => c.op)).toEqual(['put', 'spawnDetached']);
+    expect(world.calls.map((c) => c.op)).toEqual(['probe', 'put', 'put', 'spawnDetached']);
+    expect(world.files.has(`${folder(run.id)}/bundle/wrapper.js`)).toBe(true);
+    expect(spec.resolveFile).toBe(true);
     // A remote run never calls the server: it gets no run credential.
     expect(issued).toEqual([]);
     // A second start is the same answer and starts nothing.
@@ -146,7 +162,7 @@ describe('start on a linked machine', () => {
     const r = await start(run.id);
     expect(r.ok).toBe(false);
     expect(r.run.status).toBe('lost');
-    expect(world.calls.map((c) => c.op)).toEqual(['put']);
+    expect(world.calls.map((c) => c.op)).toEqual(['probe', 'put']);
     const out = await sessions.traceOutbox({ afterSeq: 0, limit: 50 });
     expect(out.find((e) => e.name === 'sessions.run.lost')).toMatchObject({ reason: 'start-failed', error: { class: 'start-failed' } });
   });
@@ -228,10 +244,67 @@ describe('start on a linked machine', () => {
     const r = await start(run.id);
     expect(r.ok).toBe(false);
     expect(r.run.status).toBe('cancelled');
-    expect(world.calls.map((c) => c.op)).toEqual(['put', 'put', 'removeRun']);
+    expect(world.calls.map((c) => c.op)).toEqual(['probe', 'put', 'put', 'put', 'removeRun']);
     expect([...world.files.keys()].filter((k) => k.startsWith(`${folder(run.id)}/`))).toEqual([]);
     expect(world.processes.size).toBe(0);
     expect((await sessions.get({ runId: run.id }))?.status).toBe('cancelled');
+  });
+});
+
+describe('the command of a run on a linked machine (machine-transport.md, 3)', () => {
+  it('is built for the target the probe reports, and the run folder there', async () => {
+    const { reserve, start, specs, world } = await setup();
+    world.probe = { os: 'linux', home: '/srv/t', tmp: '/srv/t/tmp', node: { path: '/opt/node/bin/node', version: 'v22.0.0' }, workRoot: '/srv/t/.kimbiseo-runs/' } as never;
+    const { run } = await reserve();
+    await start(run.id);
+    expect(specs).toHaveLength(1);
+    expect(specs[0]?.target).toEqual({ os: 'linux', home: '/srv/t', tmp: '/srv/t/tmp', nodePath: '/opt/node/bin/node', runDir: `/srv/t/.kimbiseo-runs/runs/${run.id}` });
+  });
+
+  it('stages the run files the provider named into the bundle folder, next to the wrapper', async () => {
+    const dirs0: string[] = [];
+    const src = mkdtempSync(join(tmpdir(), 'kb-runfile-'));
+    dirs0.push(src);
+    const file = join(src, 'hook.js');
+    writeFileSync(file, '// hook');
+    const { reserve, start, world } = await setup({ runFiles: [{ source: file, name: 'guard-main.js' }] });
+    const { run } = await reserve();
+    const r = await start(run.id);
+    expect(r.ok).toBe(true);
+    expect(world.files.get(`${folder(run.id)}/bundle/guard-main.js`)).toBe('// hook');
+    expect(world.files.get(`${folder(run.id)}/bundle/wrapper.js`)).toBe('// the wrapper bundle');
+    for (const d of dirs0) await removeDirPatiently(d);
+  });
+
+  it('refuses a run file whose name is a path, and a missing wrapper bundle, before anything is put', async () => {
+    const a = await setup({ runFiles: [{ source: 'x', name: '../escape.js' }] });
+    const ra = await a.reserve();
+    const sa = await a.start(ra.run.id);
+    expect(sa.ok).toBe(false);
+    expect(sa.run.status).toBe('lost');
+    expect(a.world.calls.map((c) => c.op)).toEqual(['probe']);
+    const b = await setup({ noBundle: true });
+    const rb = await b.reserve();
+    const sb = await b.start(rb.run.id);
+    expect(sb.ok).toBe(false);
+    expect(sb.reason).toMatch(/wrapper bundle is missing/);
+    expect(b.world.calls.map((c) => c.op)).toEqual(['probe']);
+  });
+
+  it.each([
+    ['a provider that is not remote', { notRemote: true }, undefined, 'provider-not-remote'],
+    ['a machine that does not answer the probe', {}, { reachable: false }, 'machine-unreachable'],
+    ['a machine with no node', {}, { node: null }, 'no-node-on-target'],
+    ['a machine that cannot start a detached process', {}, { canSpawnDetached: false }, 'machine-unfit'],
+  ] as const)('%s: the run is lost before anything is staged', async (_n, opts, probe, reason) => {
+    const { sessions, reserve, start, world } = await setup(opts);
+    if (probe) world.probe = probe as never;
+    const { run } = await reserve();
+    const r = await start(run.id);
+    expect(r.ok).toBe(false);
+    expect(r.run.status).toBe('lost');
+    expect(world.calls.filter((c) => c.op !== 'probe')).toEqual([]);
+    expect((await sessions.traceOutbox({ afterSeq: 0, limit: 50 })).find((e) => e.name === 'sessions.run.lost')).toMatchObject({ reason });
   });
 });
 

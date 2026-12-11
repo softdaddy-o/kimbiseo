@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, checkLinkFileName, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -12,6 +12,7 @@ import type {
   ParsedRun,
   Provider,
   RunSpec,
+  RunTarget,
   WorkspaceLookup,
   ProviderLookup,
   Rec,
@@ -121,6 +122,8 @@ export interface SessionsOptions {
   receiptTimeoutMs?: number;
   /** Override the wrapper script (defaults to the one next to this file). */
   wrapperPath?: string;
+  /** The single-file wrapper staged to linked machines. Defaults to the one built next to this module. */
+  wrapperBundlePath?: string;
   /** Opens workspace plugins for runs that name one. Without it a run that names a workspace cannot start. */
   workspaces?: WorkspaceLookup;
   /** A running run with no new output for this long gets one `sessions.run.idle` event for that stretch. Default 10 minutes. */
@@ -299,6 +302,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const receiptTimeoutMs = opts.receiptTimeoutMs ?? 30_000;
   const idleAfterMs = opts.idleAfterMs ?? 600_000;
   const wrapperPath = opts.wrapperPath ?? fileURLToPath(new URL('./wrapper.js', import.meta.url));
+  // The wrapper as one file for a machine that has nothing of this repository (built with the package, `tools/build-bundles.mjs`).
+  const wrapperBundle = opts.wrapperBundlePath ?? fileURLToPath(new URL('./bundle/wrapper.js', import.meta.url));
   await storage.define(sessionsSchema);
   await ensureSchema({ storage: storage, namespace: 'sessions', migrations: SESSIONS_MIGRATIONS, current: SCHEMA_VERSIONS.sessions!, appVersion: sessionsContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
@@ -901,9 +906,26 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     }
     // The local mirror of the run folder: what is staged is first written here. No credential is issued: a remote run never calls the server.
     mkdirSync(runDir, { recursive: true });
+    // The wrapper and every file the command line names go over as one folder of single files; none of them needs anything else on the target.
+    const bundleDir = join(runDir, 'bundle');
+    const bundled: string[] = [];
+    try {
+      mkdirSync(bundleDir, { recursive: true });
+      if (!existsSync(wrapperBundle)) throw new Error(`the wrapper bundle is missing (${wrapperBundle}); run the build`);
+      copyFileSync(wrapperBundle, join(bundleDir, 'wrapper.js'));
+      bundled.push(join(bundleDir, 'wrapper.js'));
+      for (const f of cmd.runFiles ?? []) {
+        checkLinkFileName(f.name);
+        copyFileSync(f.source, join(bundleDir, f.name));
+        bundled.push(join(bundleDir, f.name));
+      }
+    } catch (e) {
+      const lost = await markLost(row, 'command-refused');
+      return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
+    }
     writeFileSync(
       join(runDir, 'spec.json'),
-      JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file: cmd.file, args: cmd.args, env: { ...cmd.env, KIM_RUN_ID: runId }, unsetEnv: runUnset([]), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
+      JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file: cmd.file, resolveFile: true, args: cmd.args, env: { ...cmd.env, KIM_RUN_ID: runId }, unsetEnv: runUnset([]), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
     );
     const staging = await advance(runId, ['reserved'], { status: 'launching', startedAt: iso(clock.now()), step: 'staging' });
     if (!staging) return { ok: false, reason: 'raced', run: toView(((await getRow(runId)) ?? row) as Rec) };
@@ -921,6 +943,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
 
     try {
       await link.put([join(runDir, 'spec.json')], link.runRel(runId));
+      await link.put(bundled, `${link.runRel(runId)}/bundle`);
     } catch (e) {
       // Staging starts no process; a leftover folder is removed at the next reachable call.
       return lostAt('start-failed', (e as Error).message);
@@ -967,6 +990,25 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         return { ok: true, reason: null, run: toView(((cur ?? (await getRow(runId))) ?? staging) as Rec) };
       }
     }
+  }
+
+  /**
+   * Where a run on a linked machine will execute, from a probe of that machine (4.4): the program, the folders and the run folder there.
+   * Nothing has been started or staged at this point, so every refusal is a `lost` run that left nothing behind.
+   */
+  async function targetOf(row: RunRow, provider: Provider): Promise<{ target: RunTarget } | { lost: { ok: boolean; reason: string | null; run: RunView } }> {
+    const refuse = async (reason: string, detail: string) => {
+      const lost = await markLost(row, reason);
+      return { lost: { ok: false, reason: detail, run: toView((lost ?? row) as Rec) } };
+    };
+    const link = linkOf(row);
+    if (!link) return refuse('link-unavailable', `machine ${String(row.machine)} has no link`);
+    if (provider.capabilities.remote !== true) return refuse('provider-not-remote', `provider ${provider.id} cannot run on machine ${String(row.machine)}`);
+    const probe = await link.probe();
+    if (!probe.reachable) return refuse('machine-unreachable', `machine ${String(row.machine)} did not answer the probe: ${probe.limits.join('; ')}`);
+    if (!probe.node) return refuse('no-node-on-target', `machine ${String(row.machine)} has no node`);
+    if (!probe.workRootWritable || !probe.canSpawnDetached) return refuse('machine-unfit', `machine ${String(row.machine)} cannot run a detached process: ${probe.limits.join('; ')}`);
+    return { target: { os: probe.os, home: probe.home, tmp: probe.tmp, nodePath: probe.node.path, runDir: `${probe.workRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${link.runRel(row.id)}` } };
   }
 
   /**
@@ -1105,6 +1147,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       }
       let file: string;
       let cmd: ReturnType<Provider['command']>;
+      if (row.machine) {
+        // The provider builds its command for the machine the run will be on, from what a process started there reports.
+        const target = await targetOf(row, provider);
+        if ('lost' in target) return target.lost;
+        spec = { ...spec, target: target.target };
+      }
       try {
         cmd = provider.command(spec);
         // The workspace's environment wins over the provider's: it pins where the run may work.

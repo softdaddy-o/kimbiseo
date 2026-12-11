@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { nullLogger, systemClock } from '@kimbiseo/contracts';
 import type { RunSpec } from '@kimbiseo/contracts';
@@ -123,5 +124,51 @@ describe('provider-claude', () => {
 
   it('ignores lines that are not JSON', () => {
     expect(parseStream('not json\n' + success + '\n{broken', '', 0).text).toBe('Hello.');
+  });
+});
+
+describe('provider-claude on a linked machine (machine-transport.md, 3)', () => {
+  const target = { os: 'linux', home: '/srv/t', tmp: '/tmp/t', nodePath: '/opt/node/bin/node', runDir: '/srv/t/runs/r1' };
+  const remote = { ...spec, cwd: '/srv/t/work', target };
+  const create1 = (options: Record<string, unknown> = {}) => create({ id: 'x', options, clock: systemClock, logger: nullLogger });
+
+  it('declares itself remote', () => {
+    expect(create1().capabilities.remote).toBe(true);
+  });
+
+  it('names no path or program of the server: the hook runs the target node on the bundled hook, and the roots come from the target', () => {
+    const c = create1().command(remote);
+    const at = c.args.indexOf('--settings');
+    const hook = JSON.parse(c.args[at + 1] as string).hooks.PreToolUse[0].hooks[0].command as string;
+    expect(hook).toBe('"/opt/node/bin/node" "/srv/t/runs/r1/bundle/guard-main.js"');
+    expect(JSON.parse(c.env.KIM_GUARD_ROOTS as string)).toEqual(['/srv/t/work', '/tmp/t']);
+    expect(c.file).toBe('claude');
+    // A local run's text never leaks into a remote command.
+    const text = JSON.stringify(c);
+    expect(text).not.toContain(process.execPath.replace(/\\/g, '/'));
+    expect(text).not.toContain(tmpdir().replace(/\\/g, '/'));
+  });
+
+  it('lists the hook as a run file, and a profile MCP file and system file as run files with their bundle paths', () => {
+    const c = create1().command({ ...remote, context: { mcp: '/server-only/mcp.json', systemAppend: '/server-only/extra.md' } });
+    expect(c.runFiles?.map((f) => f.name).sort()).toEqual(['guard-main.js', 'mcp.json', 'system-append.txt']);
+    expect(c.runFiles?.find((f) => f.name === 'mcp.json')?.source).toBe('/server-only/mcp.json');
+    expect(c.args).toEqual(expect.arrayContaining(['--mcp-config', '/srv/t/runs/r1/bundle/mcp.json', '--append-system-prompt-file', '/srv/t/runs/r1/bundle/system-append.txt']));
+    expect(c.args.join(' ')).not.toContain('/server-only/');
+    expect(c.runFiles?.find((f) => f.name === 'guard-main.js')?.source).toMatch(/bundle[\\/]guard-main\.js$/);
+  });
+
+  it('the empty MCP configuration is inline and needs no file; a run without a shell tool or with --bare has no hook file', () => {
+    const none = create1().command({ ...remote, context: { mcp: 'none', tools: ['Read'] } });
+    expect(none.runFiles).toEqual([]);
+    expect(none.args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}']));
+    expect(create1().command({ ...remote, context: { bare: true, tools: ['Read'] } }).runFiles).toEqual([]);
+  });
+
+  it('a local run is unchanged: no run files, and the paths of this process', () => {
+    const c = create1().command(spec);
+    expect(c.runFiles).toBeUndefined();
+    const at = c.args.indexOf('--settings');
+    expect(JSON.parse(c.args[at + 1] as string).hooks.PreToolUse[0].hooks[0].command).toContain(process.execPath.replace(/\\/g, '/'));
   });
 });

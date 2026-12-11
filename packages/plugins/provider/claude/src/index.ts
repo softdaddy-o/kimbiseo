@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import type { ErrorClass, ParsedRun, PluginContext, Provider, ProviderPlugin, RunSpec } from '@kimbiseo/contracts';
+import type { ErrorClass, ParsedRun, PluginContext, Provider, ProviderPlugin, RunFile, RunSpec } from '@kimbiseo/contracts';
 import { modelAllowed } from '@kimbiseo/contracts';
 
 export const manifest: ProviderPlugin['manifest'] = {
@@ -19,6 +19,8 @@ export const manifest: ProviderPlugin['manifest'] = {
     enforces: { hooks: true, denyCommands: true, allowTools: true, allowModels: true },
     windows: ['5h', 'weekly'],
     context: ['settings', 'tools', 'mcp', 'skills', 'systemAppend', 'instructions', 'bare'],
+    // The command names no server path or secret once `spec.target` is given: the hook, the MCP file and the system file travel as run files.
+    remote: true,
   },
 };
 
@@ -172,14 +174,51 @@ export function buildArgs(spec: RunSpec, guardHookCommand?: string): string[] {
 
 const slash = (p: string): string => p.replace(/\\/g, '/');
 
+/** Names of the run files inside the run's `bundle` folder. */
+const BUNDLE_GUARD = 'guard-main.js';
+const BUNDLE_MCP = 'mcp.json';
+const BUNDLE_SYSTEM = 'system-append.txt';
+
+/** Whether the command loads the guard hook (the same test `buildArgs` applies). */
+const loadsGuard = (spec: RunSpec): boolean => mayUseShell(spec) && !spec.context?.bare;
+
+/**
+ * The command of a run on another machine. Nothing in it names a path or a program of the server: the hook command runs the target's own
+ * `node` on the bundled hook, the folders the hook allows come from the spec's folder and the target's temp folder, and every file the
+ * arguments name (the hook, a profile's MCP file and system-append file) is a run file that staging copies into `<runDir>/bundle/`.
+ */
+function remoteCommand(spec: RunSpec, target: NonNullable<RunSpec['target']>, guardBundle: string, options: ClaudeOptions = {}): ReturnType<Provider['command']> {
+  const bundle = `${slash(target.runDir)}/bundle`;
+  const runFiles: RunFile[] = [];
+  const c = spec.context ?? {};
+  let context = c;
+  if (c.mcp && c.mcp !== 'none') {
+    runFiles.push({ source: c.mcp, name: BUNDLE_MCP });
+    context = { ...context, mcp: `${bundle}/${BUNDLE_MCP}` };
+  }
+  if (c.systemAppend) {
+    runFiles.push({ source: c.systemAppend, name: BUNDLE_SYSTEM });
+    context = { ...context, systemAppend: `${bundle}/${BUNDLE_SYSTEM}` };
+  }
+  const guarded = loadsGuard(spec);
+  if (guarded) runFiles.push({ source: guardBundle, name: BUNDLE_GUARD });
+  const hookCommand = `"${slash(target.nodePath)}" "${bundle}/${BUNDLE_GUARD}"`;
+  const env = { [GUARD_ROOTS_ENV]: JSON.stringify([slash(spec.cwd), slash(target.tmp)]) };
+  const { target: _target, ...local } = spec;
+  return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs({ ...local, context }, hookCommand)], env, stdin: spec.prompt, runFiles };
+}
+
 export function create(ctx: PluginContext): Provider {
   const options = ctx.options as ClaudeOptions;
   const guardScript = fileURLToPath(new URL('./guard-main.js', import.meta.url));
   const hookCommand = `"${slash(process.execPath)}" "${slash(guardScript)}"`;
+  // The guard hook as one file that needs nothing else on a target (built at package build time, `tools/build-bundles.mjs`).
+  const guardBundle = fileURLToPath(new URL('./bundle/guard-main.js', import.meta.url));
   return {
     id: ctx.id,
     capabilities: manifest.capabilities,
     command(spec: RunSpec) {
+      if (spec.target) return remoteCommand(spec, spec.target, guardBundle, options);
       // The run may work in its own folder and in the temp folder; the hook reads this list from the environment.
       const env = { [GUARD_ROOTS_ENV]: JSON.stringify([slash(spec.cwd), slash(tmpdir())]) };
       return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs(spec, hookCommand)], env, stdin: spec.prompt };
