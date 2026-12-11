@@ -6,6 +6,8 @@
 //   a test keeps it equal to FORMAT_VERSIONS.runFile). A missing one is read as 0.
 //   spec.json      (input)  { file, args, env, unsetEnv?, cwd, stdin?, timeoutSec }
 //                  unsetEnv: variables the child does not inherit from this process (a name, or a prefix ending in `*`)
+//   KIM_RUN_CREDENTIAL (start environment, not a file)  the run's worker credential. Read once at start, removed from this process's
+//                  environment, and given to the child as KIM_TOKEN after the unset list and the spec environment are applied.
 //   receipt.json   { runId, wrapperPid, wrapperBornAt, childPid, childBornAt, startedAt }
 //   cancel         (input, optional) marker written by the server: stop the child and exit
 //   heartbeat      mtime refreshed every few seconds
@@ -44,6 +46,10 @@ const wrapperBornAt = new Date(Date.now() - process.uptime() * 1000).toISOString
 const runId = arg('--run-id');
 const dir = arg('--run-dir');
 const spec = JSON.parse(readFileSync(join(dir, 'spec.json'), 'utf8')) as Spec;
+// The run's credential arrives in the start environment only. It is taken out of this process's environment at once, so nothing started from here inherits it by mistake.
+const WORKER_HANDOFF = 'KIM_RUN_CREDENTIAL';
+const workerToken = process.env[WORKER_HANDOFF];
+delete process.env[WORKER_HANDOFF];
 
 function atomicWrite(name: string, value: Record<string, unknown>): void {
   const tmp = join(dir, `${name}.tmp`);
@@ -114,7 +120,14 @@ function childEnv(): Record<string, string | undefined> {
     if (drop.some((d) => (d.endsWith('*') ? K.startsWith(d.slice(0, -1)) : K === d))) continue;
     out[k] = v;
   }
-  return { ...out, ...spec.env };
+  const env: Record<string, string | undefined> = { ...out, ...spec.env };
+  // After the unset list: a name in it (KIM_TOKEN) never blocks this one.
+  for (const k of Object.keys(env)) if (k.toUpperCase() === WORKER_HANDOFF) delete env[k];
+  if (workerToken) {
+    for (const k of Object.keys(env)) if (k.toUpperCase() === 'KIM_TOKEN') delete env[k];
+    env.KIM_TOKEN = workerToken;
+  }
+  return env;
 }
 
 let child: ReturnType<typeof spawn>;

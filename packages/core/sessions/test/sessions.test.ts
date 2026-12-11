@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -132,6 +133,32 @@ describe('sessions', () => {
     expect(env.GIT_CONFIG_NOSYSTEM).toBe('1');
     expect(env.KEEP_ME).toBe('spec');
     expect(env.OTHER).toBe('kept');
+  });
+
+  it('the wrapper gives the child the run credential as KIM_TOKEN after the unset list, and keeps it out of every file and out of its own environment', () => {
+    const d = mkdtempSync(join(tmpdir(), 'kb-wrap-'));
+    allDirs.push(d);
+    const out = join(d, 'seen.json');
+    // The child reports the hash of its token, never the value (the spec holds this script, so the value must not be in it).
+    const script = `const e = process.env; require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ token: require('crypto').createHash('sha256').update(e.KIM_TOKEN || '').digest('hex'), handoff: Object.keys(e).some((k) => k.toUpperCase() === 'KIM_RUN_CREDENTIAL'), http: 'KIM_HTTP_TOKEN' in e, telegram: Object.keys(e).some((k) => k.startsWith('KIM_TELEGRAM_')), session: 'KIM_SESSION_ID' in e, runId: e.KIM_RUN_ID }))`;
+    writeFileSync(join(d, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file: process.execPath, args: ['-e', script], env: { KIM_RUN_ID: 'r' }, unsetEnv: ['KIM_HTTP_TOKEN', 'KIM_TELEGRAM_*', 'KIM_TOKEN', 'KIM_SESSION_ID', 'KIM_RUN_CREDENTIAL'], cwd: d, timeoutSec: 30 }));
+    const wrapper = fileURLToPath(new URL('../dist/wrapper.js', import.meta.url));
+    const res = spawnSync(process.execPath, [wrapper, '--run-id', 'r', '--run-dir', d], { encoding: 'utf8', env: { ...process.env, KIM_RUN_CREDENTIAL: 'run-credential-value', KIM_TOKEN: 'the-servers-own', KIM_HTTP_TOKEN: 'h', KIM_TELEGRAM_TOKEN: 't', KIM_SESSION_ID: 's' }, windowsHide: true });
+    expect(res.status).toBe(0);
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual({ token: createHash('sha256').update('run-credential-value').digest('hex'), handoff: false, http: false, telegram: false, session: false, runId: 'r' });
+    for (const f of ['spec.json', 'exit.json', 'receipt.json', 'stderr.log', 'stdout.jsonl']) expect(readFileSync(join(d, f), 'utf8').includes('run-credential-value'), f).toBe(false);
+  });
+
+  it('a wrapper started with no credential gives the child no KIM_TOKEN of the server either', () => {
+    const d = mkdtempSync(join(tmpdir(), 'kb-wrap-'));
+    allDirs.push(d);
+    const out = join(d, 'seen.json');
+    const script = `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ token: 'KIM_TOKEN' in process.env }))`;
+    writeFileSync(join(d, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file: process.execPath, args: ['-e', script], env: {}, unsetEnv: ['KIM_TOKEN'], cwd: d, timeoutSec: 30 }));
+    const wrapper = fileURLToPath(new URL('../dist/wrapper.js', import.meta.url));
+    const res = spawnSync(process.execPath, [wrapper, '--run-id', 'r', '--run-dir', d], { encoding: 'utf8', env: { ...process.env, KIM_TOKEN: 'the-servers-own' }, windowsHide: true });
+    expect(res.status).toBe(0);
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual({ token: false });
   });
 
   it('records one run per run key and replays a repeated command', async () => {

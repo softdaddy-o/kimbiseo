@@ -82,6 +82,20 @@ export const sessionsSchema: CollectionSchema[] = [
   traceOutboxSchema,
 ];
 
+/**
+ * The credential a run's agent acts with (caller-identity.md, ID1d). The host injects it; this module cannot import the host. Without it a run
+ * starts with no credential and nothing fails.
+ */
+export interface WorkerCredentials {
+  /** Issues the credential of a run (subject: the run id) that lives `ttlSec` seconds; returns the token, shown once. Replaces an earlier live one of the same run. */
+  issue(runId: string, ttlSec: number): Promise<string>;
+  /** Revokes every live credential of the run. Idempotent. */
+  revoke(runId: string): Promise<void>;
+}
+
+/** A hand-off of the wrapper's start. A test passes its own to run without a process. */
+export type WrapperLauncher = (a: { runId: string; runDir: string; wrapperPath: string; env: NodeJS.ProcessEnv }) => { exited: () => boolean };
+
 export interface SessionsOptions {
   storage: Storage;
   providers: ProviderLookup;
@@ -98,6 +112,10 @@ export interface SessionsOptions {
   workspaces?: WorkspaceLookup;
   /** A running run with no new output for this long gets one `sessions.run.idle` event for that stretch. Default 10 minutes. */
   idleAfterMs?: number;
+  /** Gives each run its own credential (kind `worker`), carried to the run's agent as `KIM_TOKEN` and revoked when the run ends. */
+  workerCredentials?: WorkerCredentials;
+  /** Starts the wrapper. Default: a detached hidden `node wrapper.js`. */
+  launcher?: WrapperLauncher;
 }
 
 interface RunRow extends Rec {
@@ -173,6 +191,36 @@ export function confinementUnset(names: unknown): string[] {
   if (!Array.isArray(names)) return [];
   return [...new Set(names.filter((n): n is string => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]*\*?$/.test(n)))];
 }
+
+/**
+ * The variable that carries a run's credential from this process to its wrapper, in the wrapper's start environment only. The wrapper moves
+ * it to the agent as `KIM_TOKEN` and removes it from its own environment. It is never written to a file.
+ */
+export const WORKER_HANDOFF_ENV = 'KIM_RUN_CREDENTIAL';
+
+/**
+ * What a run's agent does not inherit from the server: its own secrets and its own identity. The worker `KIM_TOKEN` is added by the wrapper
+ * after this list is applied. A name, or a prefix ending in `*`.
+ */
+export const RUN_UNSET_ENV: readonly string[] = ['KIM_HTTP_TOKEN', 'KIM_TELEGRAM_*', 'KIM_TOKEN', 'KIM_SESSION_ID', WORKER_HANDOFF_ENV];
+
+/** The unset list of a run: the server's names, then what the workspace asked for. */
+export const runUnset = (workspaceUnset: readonly string[]): string[] => [...new Set([...RUN_UNSET_ENV, ...workspaceUnset])];
+
+/** A copy of `env` without the names in `names` (compared without case, as Windows does). */
+export function withoutNames(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
+  const drop = names.map((n) => n.toUpperCase());
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    const K = k.toUpperCase();
+    if (drop.some((d) => (d.endsWith('*') ? K.startsWith(d.slice(0, -1)) : K === d))) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+/** A worker credential outlives its run's timeout by this much (the orphan check waits a minute past the timeout). */
+const WORKER_TTL_SLACK_SEC = 120;
 
 interface WorkspaceRecord {
   formatVersion: number;
@@ -266,13 +314,44 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   });
 
   /** Starts the supervising wrapper detached and hidden (measured: no console window opens on Windows). */
-  function spawnWrapper(runId: string, runDir: string): { exited: () => boolean } {
+  function spawnWrapper(runId: string, runDir: string, token?: string): { exited: () => boolean } {
+    // The wrapper does not get the server's secrets either; the run's credential rides in its start environment and nowhere else.
+    const env = withoutNames(process.env, RUN_UNSET_ENV);
+    if (token) env[WORKER_HANDOFF_ENV] = token;
+    if (opts.launcher) return opts.launcher({ runId, runDir, wrapperPath, env });
     let wrapperExited = false;
-    const wrapper = spawn(process.execPath, [wrapperPath, '--run-id', runId, '--run-dir', runDir], { detached: true, windowsHide: true, stdio: 'ignore', cwd: runDir });
+    const wrapper = spawn(process.execPath, [wrapperPath, '--run-id', runId, '--run-dir', runDir], { detached: true, windowsHide: true, stdio: 'ignore', cwd: runDir, env });
     wrapper.once('exit', () => (wrapperExited = true));
     wrapper.once('error', () => (wrapperExited = true));
     wrapper.unref();
     return { exited: () => wrapperExited };
+  }
+
+  /** The credential of a run, or undefined: no interface, or the store failed (a run never fails for want of a credential). */
+  async function issueWorker(runId: string, timeoutSec: number): Promise<string | undefined> {
+    if (!opts.workerCredentials) return undefined;
+    try {
+      return await opts.workerCredentials.issue(runId, timeoutSec + WORKER_TTL_SLACK_SEC);
+    } catch (e) {
+      logger.warn('the worker credential of a run could not be issued; the run starts without one', { event: 'sessions.run.credential-failed', runId, error: (e as Error).message });
+      return undefined;
+    }
+  }
+
+  async function revokeWorker(runId: string): Promise<void> {
+    if (!opts.workerCredentials) return;
+    try {
+      await opts.workerCredentials.revoke(runId);
+    } catch (e) {
+      // The expiry bounds a credential that could not be revoked now, and the sweep at the next start revokes it.
+      logger.warn('the worker credential of a run could not be revoked', { event: 'sessions.run.credential-failed', runId, error: (e as Error).message });
+    }
+  }
+
+  /** A run is over, however it ended: its credential is revoked first, then the workspace is closed. */
+  async function runEnded(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
+    await revokeWorker(row.id as string);
+    await closeWorkspace(row, outcome);
   }
 
   /** Tells the workspace plugin the run is over (once). Never deletes anything: leftovers are classified, not removed. */
@@ -522,7 +601,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // An alert: the run used something its profile forbids. It is not retried and goes to a judgment wait.
       await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'failure', name: 'sessions.run.policy', reason: 'guard-violated', inputs: { detail: (result as { detail: string }).detail, models: parsed?.modelsUsed ?? [] }, outcome: 'policy' })));
     }
-    if (ended) await closeWorkspace(row, outcome === 'result' ? 'done' : 'fail');
+    if (ended) await runEnded(row, outcome === 'result' ? 'done' : 'fail');
     return ended;
   }
 
@@ -534,14 +613,14 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const next: RunSpec = { ...spec, prompt: resume ? correction : `${spec.prompt}\n\n${correction}`, ...(resume ? { resumeSessionId: first.sessionId as string } : {}) };
     let cmd: ReturnType<Provider['command']>;
     let file: string;
-    let unsetEnv: string[] = [];
+    let unsetEnv: string[] = runUnset([]);
     try {
       cmd = provider.command(next);
       // The second pass keeps the environment the workspace pinned for the first one.
       const wsRec = readJson<WorkspaceRecord>(join(runDir, 'workspace.json'));
       const wsEnv = confinementEnv(wsRec?.env);
       if (Object.keys(wsEnv).length) cmd = { ...cmd, env: { ...cmd.env, ...wsEnv } };
-      unsetEnv = confinementUnset(wsRec?.unsetEnv);
+      unsetEnv = runUnset(confinementUnset(wsRec?.unsetEnv));
       file = resolveExecutable(cmd.file);
     } catch {
       return markLost(row, 'rerequest-command-failed');
@@ -554,7 +633,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         // a file the first pass never wrote
       }
     }
-    writeFileSync(join(runDir, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, ...(unsetEnv.length ? { unsetEnv } : {}), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }));
+    writeFileSync(join(runDir, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: { ...cmd.env, KIM_RUN_ID: row.id }, unsetEnv, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }));
     const relaunch = await advance(
       row.id,
       ['launching', 'running'],
@@ -562,7 +641,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       traceFor(row, { kind: 'action', name: 'sessions.run.revalidated', reason: 'schema-mismatch', inputs: { problems, resumed: Boolean(resume) }, outcome: 'rerequested' }),
     );
     if (!relaunch) return (await getRow(row.id)) ?? null;
-    spawnWrapper(row.id, runDir);
+    // The second pass is a new process: a new token, the first one revoked (the old token is not kept anywhere, so it cannot be handed on).
+    await revokeWorker(row.id);
+    spawnWrapper(row.id, runDir, await issueWorker(row.id, spec.timeoutSec));
     return relaunch;
   }
 
@@ -640,7 +721,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       }),
     );
     idleWatch.delete(row.id);
-    if (lost) await closeWorkspace(row, 'fail');
+    if (lost) await runEnded(row, 'fail');
     return lost;
   }
 
@@ -873,7 +954,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       mkdirSync(spec.cwd, { recursive: true });
       writeFileSync(
         join(runDir, 'spec.json'),
-        JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, ...(workspaceUnset.length ? { unsetEnv: workspaceUnset } : {}), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
+        JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: { ...cmd.env, KIM_RUN_ID: runId }, unsetEnv: runUnset(workspaceUnset), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
       );
 
       const startedAt = iso(clock.now());
@@ -894,7 +975,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
           }),
         ),
       );
-      const wrapperHandle = spawnWrapper(runId, runDir);
+      const wrapperHandle = spawnWrapper(runId, runDir, await issueWorker(runId, spec.timeoutSec));
 
       const deadline = Date.now() + receiptTimeoutMs;
       let receipt = readReceipt(runDir);
@@ -955,7 +1036,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         { status: 'cancelled', endedAt: iso(clock.now()) },
         traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason, outcome: 'cancelled' }),
       );
-      if (cur) await closeWorkspace(row, 'fail');
+      if (cur) await runEnded(row, 'fail');
       return { run: toView((cur ?? (await getRow(runId)) ?? row) as Rec) };
     },
 

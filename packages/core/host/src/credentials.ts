@@ -51,6 +51,40 @@ export interface CredentialStore {
   /** Revokes a credential; the user may revoke any, an issuer its own. */
   revoke(caller: Principal, callerString: string, id: string): { ok: true; row: CredentialRow } | { refusal: 'not-found' | 'not-allowed' };
   list(): CredentialRow[];
+  /** Revokes every live worker credential of a run (the run ended). Returns how many it revoked. For the host itself: there is no caller to check. */
+  revokeWorker(runId: string): number;
+  /**
+   * Revokes the live worker credentials whose run is not in `liveRunIds` (a start after a crash must leave no live token of a run that is gone),
+   * and drops the worker rows that have been revoked or expired for more than a day, so the file does not grow with every run.
+   */
+  sweepWorkers(liveRunIds: ReadonlySet<string>): { revoked: number; dropped: number };
+}
+
+/** The worker credential of a run, as `sessions` sees it (the sessions module cannot import the host, so it takes this small shape). */
+export interface WorkerCredentials {
+  issue(runId: string, ttlSec: number): Promise<string>;
+  revoke(runId: string): Promise<void>;
+}
+
+const SESSIONS_PRINCIPAL: Principal = { kind: 'system', id: 'sessions', credentialId: null };
+const DAY_MS = 86_400_000;
+
+/**
+ * The adapter the host hands to the sessions module. A worker credential is issued by `system` only (`mayIssue`), with the run id as its subject.
+ * A second issue for the same run (the one re-request of a run) revokes the first, so a run holds one live credential.
+ */
+export function workerCredentialsOf(store: CredentialStore): WorkerCredentials {
+  return {
+    async issue(runId, ttlSec) {
+      store.revokeWorker(runId);
+      const r = store.issue(SESSIONS_PRINCIPAL, 'sessions', { kind: 'worker', subject: runId, ttlMin: Math.max(1, Math.ceil(ttlSec / 60)) });
+      if ('refusal' in r) throw new Error(`worker credential refused: ${r.refusal}`);
+      return r.token;
+    },
+    async revoke(runId) {
+      store.revokeWorker(runId);
+    },
+  };
 }
 
 export function openCredentialStore(home: string, now: () => Date = () => new Date()): CredentialStore {
@@ -88,7 +122,8 @@ export function openCredentialStore(home: string, now: () => Date = () => new Da
         id: newId(),
         tokenHash: hashOf(token),
         kind: o.kind,
-        subject: o.kind === 'user' ? subject : subject.toLowerCase(),
+        // A GUID is stored in lower case; a run id (kind worker) is kept as the run has it, so `worker:<runId>` names the run.
+        subject: o.kind === 'coordinator' || o.kind === 'session' ? subject.toLowerCase() : subject,
         issuedBy,
         issuedAt: at.toISOString(),
         expiresAt: o.ttlMin ? new Date(at.getTime() + o.ttlMin * 60_000).toISOString() : null,
@@ -107,5 +142,39 @@ export function openCredentialStore(home: string, now: () => Date = () => new Da
       return { ok: true, row };
     },
     list: () => read(),
+    revokeWorker(runId) {
+      const rows = read();
+      const at = now();
+      let n = 0;
+      for (const r of rows) {
+        if (r.kind === 'worker' && r.subject === runId && r.revokedAt === null) {
+          r.revokedAt = at.toISOString();
+          n++;
+        }
+      }
+      if (n > 0) write(rows);
+      return n;
+    },
+    sweepWorkers(liveRunIds) {
+      const rows = read();
+      const at = now();
+      let revoked = 0;
+      for (const r of rows) {
+        if (r.kind === 'worker' && r.revokedAt === null && !liveRunIds.has(r.subject)) {
+          r.revokedAt = at.toISOString();
+          revoked++;
+        }
+      }
+      const old = (r: CredentialRow): boolean => {
+        if (r.kind !== 'worker') return false;
+        // It ended when it was revoked or when it expired, whichever came first.
+        const ends = [r.revokedAt, r.expiresAt].filter((x): x is string => x !== null).map((x) => Date.parse(x));
+        return ends.length > 0 && at.getTime() - Math.min(...ends) > DAY_MS;
+      };
+      const kept = rows.filter((r) => !old(r));
+      const dropped = rows.length - kept.length;
+      if (revoked > 0 || dropped > 0) write(kept);
+      return { revoked, dropped };
+    },
   };
 }

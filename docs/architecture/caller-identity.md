@@ -1,6 +1,6 @@
 # Caller identity (ID1)
 
-Status: direction approved by the owner (2026-12-11). ID1a, ID1b and ID1c are implemented; ID1d (worker tokens) follows after WC1 lands, ID1e (reviewedBy) after that.
+Status: direction approved by the owner (2026-12-11). ID1a, ID1b, ID1c and ID1d are implemented; ID1e (reviewedBy) follows.
 
 ## Executive summary
 
@@ -50,9 +50,9 @@ A new host table `credentials`. Only the hash of a token is stored.
 | none | live `user` | server start | the server, from `KIM_HTTP_TOKEN` (the web sign-in token) and from `kim auth user --issue` | the issuing call runs with a `user` principal, or with no server and an interactive terminal |
 | none | live `coordinator` | `kim auth issue --kind coordinator --session <guid>` | `user` | principal kind is `user` |
 | none | live `session` | `kim auth issue --kind session --session <guid> [--ttl]` | `user` or `coordinator` | principal kind is `user` or `coordinator` |
-| none | live `worker` | a run starts (`sessions` launch) | the server (`system`) | one per run; injected as `KIM_TOKEN` and `KIM_RUN_ID` into the child environment only |
+| none | live `worker` | a run starts (`sessions` launch) | the server (`system`) | one per run (a re-request of a run replaces it); `KIM_TOKEN` and `KIM_RUN_ID` in the agent's environment only |
 | live | revoked | `kim auth revoke <id>` | `user`, or the issuer | principal is `user` or equals `issuedBy` |
-| live `worker` | revoked | the run's `exit.json` is applied, or the run is marked `lost` | the server | automatic |
+| live `worker` | revoked | the run ends (finished, failed, timed out, cancelled) or is marked `lost`; at server start, a worker credential whose run is not live | the server | automatic |
 | live | expired | `expiresAt` has passed | none (read time) | checked on every handshake |
 
 ## Handshake and transport
@@ -88,7 +88,7 @@ ID1b decisions (as built):
 
 ## Remaining risk
 
-- Same operating system user: an agent can read `server.json`, and a session credential that an orchestrator puts in a session's environment can be read by that session. The record is accurate as long as agents use their own credential; WC2 (per-worker clone and home) removes the worker's access to the owner's files.
+- Same operating system user: an agent can read `server.json`, and a session credential that an orchestrator puts in a session's environment can be read by that session. A worker can also read the environment of its own wrapper (the same user), which was started with the worker's own token (deleting a variable in the wrapper does not clear the operating system's copy of its start environment) and with none of the server's secrets. The record is accurate as long as agents use their own credential; WC2 (per-worker clone and home) removes the worker's access to the owner's files.
 - Old records keep `by: "user"` for both the owner and sessions. They are not rewritten.
 
 ## Server secrets file
@@ -105,6 +105,15 @@ ID1b decisions (as built):
 2. ID1b: the ledger write ops use the principal; `ActorClass` and `EVENT_ACTORS`; the CLI and the web page stop sending `by`.
 3. ID1c: `resources` caller checks use the principal; `kim grant` takes the session from it.
 4. ID1d: `sessions` issues and revokes worker tokens and strips `KIM_HTTP_TOKEN` and `KIM_TOKEN` of the server from a child's environment.
+
+ID1d decisions (as built):
+- The module takes an optional `workerCredentials: { issue(runId, ttlSec): Promise<string>; revoke(runId): Promise<void> }` (sessions cannot import the host). The host passes an adapter over its credential store (`workerCredentialsOf`); a host that only reads passes none. Without it, or when `issue` throws, the run starts with no credential and a warning is logged (fail-open).
+- One credential per run: kind `worker`, subject the run id (kept as the run has it, not lower-cased), issued by the system principal `sessions`, ttl = the run's `timeoutSec` + 120 s (the store counts in whole minutes and rounds up). The schema re-request is a second process of the same run: the first credential is revoked and a new one issued, because a token is kept nowhere and cannot be handed on.
+- Carrying the token: the wrapper's own start environment holds it as `KIM_RUN_CREDENTIAL`. The wrapper reads it once, deletes it from its own environment, and gives the agent `KIM_TOKEN` after it has applied `unsetEnv` and the spec environment, so a name in the unset list (the server's own `KIM_TOKEN`) never blocks it. The value is in no file: not `spec.json`, not the run folder, not a log or trace event. The only copy outside the agent is the wrapper's process environment for the life of the run (an operating system user can read it with the same rights as every other file of the owner; see the remaining risk).
+- What the agent does not inherit: `spec.json` always lists `KIM_HTTP_TOKEN`, `KIM_TELEGRAM_*`, `KIM_TOKEN`, `KIM_SESSION_ID` (a declared identity is not ours to pass on) and `KIM_RUN_CREDENTIAL`, joined with the workspace's own list. The wrapper itself is started without those names too. The agent gets `KIM_RUN_ID` (not a secret, in the spec environment). `KIM_SESSION_ID` is not set for it, so its calls are `worker:<runId>`.
+- Revocation: a run that ends in any way (`finalize`: finished, failed, timed out, a guard violation; `markLost`; `cancel`) revokes first, then closes the workspace. A failed revoke is logged and the expiry bounds it. At host start the credentials of kind `worker` whose run is not `reserved`, `launching` or `running` are revoked (`sweepWorkers`), and worker rows that have been revoked or expired for more than a day are dropped, so the file does not grow with every run.
+- A server that stops while a run is attached does not revoke: the wrapper outlives the server and the next start adopts the run, whose agent needs its token (the ttl bounds a run that never comes back, and the next start's sweep revokes the credential of a run that is gone).
+- Run environment variables (the agent): `KIM_TOKEN` (its credential), `KIM_RUN_ID`, and the workspace's own (`GIT_*` pins and `HOME`, WC1). The hand-off variable `KIM_RUN_CREDENTIAL` exists only in the wrapper's start environment.
 
 ID1c decisions (as built):
 - `bindResourceCaller` wraps the grant handlers. For a `session`, `declared` or `worker` principal, `caller.sessionId`, the key of an `external` holder and `approver` become the principal's id; a replaced name is logged as `identity.claim.overridden`.

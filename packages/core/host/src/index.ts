@@ -38,6 +38,7 @@ import type { TraceInput } from '@kimbiseo/contracts';
 import type { OutboxSource } from '@kimbiseo/trace';
 import { createDispatcher } from '@kimbiseo/dispatcher';
 import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
+import { openCredentialStore, workerCredentialsOf } from './credentials.js';
 
 /** Id the shipped plugin list gives to the same-process transport. */
 const SAME_PROCESS_TRANSPORT = 'inproc';
@@ -193,6 +194,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     });
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });
     const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase() });
+    const credentialStore = opts.readOnly ? null : openCredentialStore(home);
     const sessions = await createSessions({
       storage: scoped('sessions'),
       providers: registry.providers,
@@ -202,6 +204,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       logger,
       receiptTimeoutMs: config.receiptTimeoutSec * 1000,
       workspaces: registry.workspaces,
+      // Each run gets its own worker credential (caller-identity.md, ID1d). A host that only reads starts no run and keeps none.
+      ...(credentialStore ? { workerCredentials: workerCredentialsOf(credentialStore) } : {}),
     });
 
     const transport = (inproc.local as NonNullable<typeof inproc.local>)({ validateResponses: env.KIM_VALIDATE_RESPONSES === '1' });
@@ -220,6 +224,16 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     // The resource files are the list of what can be granted. Loading the list is idempotent and is applied at every start (the command id is not kept).
     if (!opts.readOnly) await resourcesC.syncDefs({ commandId: 'host-sync', defs: loaded.resources });
     const sessionsC = client(sessionsContract, transport);
+    // A worker credential whose run is not live is revoked at every start, so a crash never leaves a live token (fail-open: a failure is logged and the start goes on).
+    if (credentialStore) {
+      try {
+        const live = new Set((await sessionsC.active({})).map((r) => r.id));
+        const swept = credentialStore.sweepWorkers(live);
+        if (swept.revoked > 0 || swept.dropped > 0) logger.info('worker credentials swept at start', { event: 'server.credentials.swept', ...swept });
+      } catch (e) {
+        logger.warn('the sweep of worker credentials failed', { event: 'server.credentials.sweep-failed', error: (e as Error).message });
+      }
+    }
 
     const holder: { pull: () => Promise<number> } = { pull: async () => 0 };
     // Channels (core-extensions 4.15.7): one per `channels/<id>.json`, opened by its plugin with the secret resolver. A channel that cannot

@@ -34,6 +34,7 @@
     "apps/server/test/packs.test.ts",
     "apps/server/test/server.test.ts",
     "apps/server/test/starting-marker.test.ts",
+    "apps/server/test/worker-credential.test.ts",
     "packages/contracts/test/contracts.test.ts",
     "packages/core/host/test/plugins-available.test.ts",
     "packages/core/host/test/server-file.test.ts",
