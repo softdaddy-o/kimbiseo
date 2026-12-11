@@ -244,3 +244,19 @@ describe('caller identity at the entrances', () => {
     await expect((socket.dial as NonNullable<typeof socket.dial>)({ endpoint: server.info.endpoint, token: server.info.token, hello: { credential: issued.token } })).rejects.toThrow();
   });
 });
+
+describe('the server secrets file', () => {
+  it('the http entrance takes its token from state/secrets.env when the environment has none', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}` });
+    mkdirSync(join(home.home, 'state'), { recursive: true });
+    writeFileSync(join(home.home, 'state', 'secrets.env'), `KIM_HTTP_TOKEN=${TOKEN}\n`);
+    const env = { ...home.env };
+    delete env.KIM_HTTP_TOKEN;
+    await start(home, env);
+    expect(await reachable(port)).toBe(true);
+    expect(process.env.KIM_HTTP_TOKEN === TOKEN).toBe(false);
+  });
+});

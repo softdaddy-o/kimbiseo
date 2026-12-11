@@ -24,6 +24,8 @@ import { backupFromStorage, resolveStorage } from './backup.js';
 import type { BackupOptions, BackupResult } from './backup.js';
 import { loadConfig } from './config.js';
 import { makeLogger } from './logger.js';
+import { readSecrets, secretsAsEnv } from './secrets-file.js';
+import type { SecretReader } from './secrets-file.js';
 import type { Config } from './config.js';
 import { createLedger } from '@kimbiseo/ledger';
 import { createResources } from '@kimbiseo/resources';
@@ -62,6 +64,7 @@ export { makeLogger } from './logger.js';
 export * from './topology.js';
 export * from './server-file.js';
 export * from './credentials.js';
+export * from './secrets-file.js';
 export * from './server-events.js';
 export { appVersion } from './app-version.js';
 
@@ -102,6 +105,8 @@ export interface Host {
   /** One dispatcher round, then the trace pull. */
   tick(): Promise<{ applied: number; started: number; stalled: string | null }>;
   logger: Logger;
+  /** The secrets this host reads: state/secrets.env first, then the environment. The server's tokens and the secrets plugin use it. */
+  secrets: SecretReader;
   /** Runs rounds until no task is ready or running. Re-attaches to unfinished runs first. */
   drain(): Promise<DrainResult>;
   /** Pulls every module's trace outbox into the trace log. */
@@ -146,6 +151,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
   }
   for (const w of loaded.packLayer.warnings) logger.warn(w);
   // Configuration warnings (an unknown gatedBy resource, persona additions over the 4K budget): the server still starts, the user is told.
+  // The secrets: state/secrets.env first, then the environment (caller-identity.md). Never copied into process.env.
+  const secrets = readSecrets(home, env);
+  if (secrets.problem) logger.warn('the secrets file could not be read; the environment is used', { event: 'server.secrets.unreadable', reason: secrets.problem });
+  else if (secrets.names.length > 0) logger.info('secrets read from the secrets file', { event: 'server.secrets.read', names: secrets.names });
   for (const w of loaded.warnings) {
     logger.warn('a setting may not work as meant', { event: 'server.config.warning', file: w.file, field: w.field, reason: w.reason });
     opts.onProgress?.(`warning: ${w.field}: ${w.reason}`);
@@ -162,7 +171,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
     dropInDir: join(home, 'plugins'),
     clock,
     logger,
-    optionDefaults: { [storageId]: { dataDir, strictIndexes: config.strictIndexes }, 'workspace-none': { dir: workDir }, 'secrets-env': { env } },
+    optionDefaults: { [storageId]: { dataDir, strictIndexes: config.strictIndexes }, 'workspace-none': { dir: workDir }, 'secrets-env': { env: secretsAsEnv(secrets) } },
     resolveFrom: dirname(fileURLToPath(import.meta.url)),
   });
   const { storage } = await registry.openStorage(storageId);
@@ -326,6 +335,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
 
     return {
       home,
+      secrets,
       configDir: loaded.configDir,
       config,
       packs: loaded.packLayer,

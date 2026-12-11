@@ -89,6 +89,14 @@ ID1b decisions (as built):
 - Same operating system user: an agent can read `server.json`, and a session credential that an orchestrator puts in a session's environment can be read by that session. The record is accurate as long as agents use their own credential; WC2 (per-worker clone and home) removes the worker's access to the owner's files.
 - Old records keep `by: "user"` for both the owner and sessions. They are not rewritten.
 
+## Server secrets file
+
+- The HTTP token, the Telegram token and the Telegram chat id move from the user-global environment into `<home>/state/secrets.env` (one `NAME=value` per line), readable only by the current user.
+- The host reads the file at start and gives it precedence over its own environment. The server's tokens and the `secrets-env` plugin (secret references of channels) read through the same reader, so the file is the one place for all of them. A name missing from the file falls back to the environment, so moving the values is reversible and the old variables keep working until they are removed.
+- The values are never copied into `process.env`, so a child process does not inherit them from the server. Logs name the variables only; a parse error names the line number, never its text.
+- `kim secrets store <names...>` copies the named variables from the current environment into the file and prints names only. `kim secrets list` prints the names in the file.
+- Optional follow-up: rotate `KIM_HTTP_TOKEN` and `KIM_TELEGRAM_TOKEN` once the user-global variables are removed, because earlier values may have reached a session's environment or a transcript.
+
 ## Review units
 
 1. ID1a: `Transport.call` and `Handlers` take `ctx`; socket, http and inproc compute the principal; the credential table and `kim auth issue|revoke|list`. Contract change, merges first.

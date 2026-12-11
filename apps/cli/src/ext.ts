@@ -6,7 +6,7 @@ import type { Command } from 'commander';
 import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, healthContract, npmCommand, pidExists, serverContract, sleep, splitCommandLine } from '@kimbiseo/contracts';
 import { addPack, initValues, listPacks, removePack, rollbackPack, testPack, upgradePack } from '@kimbiseo/packs';
 import type { PackOps } from '@kimbiseo/packs';
-import { appVersion, backupHome, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, serviceStatus, startService, uninstallService, upgradeService } from '@kimbiseo/host';
+import { appVersion, backupHome, readSecrets, storeSecrets, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, serviceStatus, startService, uninstallService, upgradeService } from '@kimbiseo/host';
 
 interface Io {
   out: (line: string) => void;
@@ -529,4 +529,42 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
         });
       }),
     );
+
+  // ---- secrets (the server's own, state/secrets.env; values are never printed) ---------------------------------------
+  const secretsCmd = program.command('secrets').description("the server's secrets file (state/secrets.env): only the server reads it; names are shown, values never");
+  secretsCmd
+    .command('store')
+    .argument('<names...>', 'environment variable names to copy from this shell into the file')
+    .option('--json', 'print one JSON document')
+    .description('copy the named variables from this environment into the secrets file (user-only); the server reads it at its next start')
+    .action((names: string[], o: { json?: boolean }) => {
+      try {
+        const home = loadConfig().home;
+        const r = storeSecrets(home, names);
+        if (r.missing.length > 0 || !r.protection.ok) process.exitCode = 1;
+        d.emit(io, o.json, { written: r.written, missing: r.missing, protected: r.protection.ok, ...(r.protection.ok ? {} : { reason: r.protection.reason }) }, () => {
+          if (r.written.length > 0) io.out('stored: ' + r.written.join(', ') + ' (restart the server to use them)');
+          if (r.missing.length > 0) io.err('not in this environment, not stored: ' + r.missing.join(', '));
+          if (!r.protection.ok) io.err('the file could not be restricted to the current user: ' + r.protection.reason);
+        });
+      } catch (e) {
+        process.exitCode = d.reportFailure(io, e);
+      }
+    });
+  secretsCmd
+    .command('list')
+    .option('--json', 'print one JSON document')
+    .description('the names the secrets file holds')
+    .action((o: { json?: boolean }) => {
+      try {
+        const r = readSecrets(loadConfig().home, {});
+        if (r.problem) process.exitCode = 1;
+        d.emit(io, o.json, { names: r.names, ...(r.problem ? { problem: r.problem } : {}) }, () => {
+          if (r.problem) io.err(r.problem);
+          else io.out(r.names.length > 0 ? r.names.join('\n') : 'the secrets file holds nothing');
+        });
+      } catch (e) {
+        process.exitCode = d.reportFailure(io, e);
+      }
+    });
 }

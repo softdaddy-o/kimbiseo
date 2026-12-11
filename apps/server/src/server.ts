@@ -71,14 +71,14 @@ interface HttpPlan {
  * Reads this host's `listen.http` from the placement file and checks it, with the token in the environment. Returns undefined when the file
  * or the entry is absent (nothing will listen). Throws, before any round has run or any socket is open, when the entry is not allowed.
  */
-function planHttpEntrance(host: Host, opts: ServerOptions): HttpPlan | undefined {
+function planHttpEntrance(host: Host, opts: ServerOptions, secret: (name: string) => string | undefined): HttpPlan | undefined {
   const file = join(host.configDir, 'kimbiseo.topology.json');
   if (!existsSync(file)) return undefined;
   const listen = loadTopologyFile(file, TOPOLOGY_BUILTIN_MODULES).hosts[opts.hostId ?? 'main']?.listen;
   if (!listen?.http) return undefined;
   const name = listen.httpTokenEnv ?? 'KIM_HTTP_TOKEN';
-  const token = (opts.env ?? process.env)[name];
-  const problem = httpTokenProblem(token, `the environment variable ${name}`);
+  const token = secret(name);
+  const problem = httpTokenProblem(token, `the secret ${name} (state/secrets.env or the environment)`);
   if (problem) throw new ContractError(problem);
   return { endpoint: `http://${listen.http}`, token: token as string };
 }
@@ -348,6 +348,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' })),
   );
   const credentials = openCredentialStore(home);
+  // The server's secrets: the host read state/secrets.env first, then the environment (caller-identity.md).
+  const secrets = host.secrets;
   const inproc = await host.openTransport('inproc');
   const own = (inproc.local as NonNullable<typeof inproc.local>)();
   const handlers: Handlers<typeof serverContract> = {
@@ -435,7 +437,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   let httpPlan: HttpPlan | undefined;
   let httpKit: TransportKit | undefined;
   try {
-    httpPlan = planHttpEntrance(host, opts);
+    httpPlan = planHttpEntrance(host, opts, secrets.get);
     // The plugin is loaded here too, so a missing http plugin stops the start before the first round.
     if (httpPlan) httpKit = await host.openTransport('http');
   } catch (e) {
@@ -482,8 +484,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const notifySettings = moduleTells ? undefined : loadNotifySettings(join(host.configDir, 'notify.json'));
   if (moduleTells && existsSync(join(host.configDir, 'notify.json'))) host.logger.warn('notify.json is ignored: a channel in channels/ sends the notifications', { event: 'server.notify.stopgap_off' });
   if (notifySettings) {
-    const token = process.env[notifySettings.channel.tokenEnv];
-    const chatId = process.env[notifySettings.channel.chatIdEnv];
+    const token = secrets.get(notifySettings.channel.tokenEnv);
+    const chatId = secrets.get(notifySettings.channel.chatIdEnv);
     if (!token || !chatId) host.logger.warn('notifications are enabled but the channel secrets are not in the environment', { event: 'notify.no_secrets' });
     else {
       const notifier = createNotifier({ ledger: host.ledger, channel: telegramChannel({ token, chatId, apiBase: notifySettings.channel.apiBase }), stateFile: join(host.home, 'notify-state.json'), settings: notifySettings, t: makeTranslate(readWebStrings(join(host.configDir, 'web-strings.json'))), logger: host.logger });
