@@ -13,15 +13,15 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The bundles: the compiled entry and the file it becomes, relative to the repository. */
 export const BUNDLES = [
-  { name: 'wrapper.js', input: 'packages/core/sessions/dist/wrapper.js', outDir: 'packages/core/sessions/dist/bundle' },
-  { name: 'guard-main.js', input: 'packages/plugins/provider/claude/dist/guard-main.js', outDir: 'packages/plugins/provider/claude/dist/bundle' },
+  { name: 'wrapper.cjs', input: 'packages/core/sessions/dist/wrapper.js', outDir: 'packages/core/sessions/dist/bundle' },
+  { name: 'guard-main.cjs', input: 'packages/plugins/provider/claude/dist/guard-main.js', outDir: 'packages/plugins/provider/claude/dist/bundle' },
 ];
 
 /** Builds every bundle. `outRoot` redirects the output (a test builds into a scratch folder); the default is each package's own `dist/bundle`. */
 export async function buildBundles({ outRoot } = {}) {
   const built = [];
   for (const b of BUNDLES) {
-    const outDir = outRoot ? join(outRoot, b.name.replace(/\.js$/, '')) : join(root, b.outDir);
+    const outDir = outRoot ? join(outRoot, b.name.replace(/\.cjs$/, '')) : join(root, b.outDir);
     mkdirSync(outDir, { recursive: true });
     const bundle = await rolldown({ input: join(root, b.input), platform: 'node', treeshake: true, logLevel: 'silent' });
     try {

@@ -58,6 +58,11 @@ export function checkRemoteRel(value: unknown): string {
   return value;
 }
 
+/** An absolute path on a target: POSIX (starts with a slash) or a Windows drive path (a letter, a colon, then a slash or backslash). */
+export function isAbsoluteTargetPath(value: unknown): value is string {
+  return typeof value === 'string' && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value));
+}
+
 /** A file name for `put` and `get`: one segment, never a path. */
 export function checkLinkFileName(value: unknown): string {
   if (typeof value !== 'string' || !SAFE_NAME.test(value) || isDots(value)) throw new LinkError('failed', `not a plain file name: ${typeof value === 'string' ? JSON.stringify(value.slice(0, 80)) : typeof value}`);

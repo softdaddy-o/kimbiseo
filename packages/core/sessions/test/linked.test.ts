@@ -145,7 +145,7 @@ describe('start on a linked machine', () => {
     expect(spec).toMatchObject({ cwd: '/target/work', timeoutSec: 30 });
     expect((spec.env as Record<string, string>).KIM_RUN_ID).toBe(run.id);
     expect(world.calls.map((c) => c.op)).toEqual(['probe', 'put', 'put', 'spawnDetached']);
-    expect(world.files.has(`${folder(run.id)}/bundle/wrapper.js`)).toBe(true);
+    expect(world.files.has(`${folder(run.id)}/bundle/wrapper.cjs`)).toBe(true);
     expect(spec.resolveFile).toBe(true);
     // A remote run never calls the server: it gets no run credential.
     expect(issued).toEqual([]);
@@ -267,12 +267,12 @@ describe('the command of a run on a linked machine (machine-transport.md, 3)', (
     dirs0.push(src);
     const file = join(src, 'hook.js');
     writeFileSync(file, '// hook');
-    const { reserve, start, world } = await setup({ runFiles: [{ source: file, name: 'guard-main.js' }] });
+    const { reserve, start, world } = await setup({ runFiles: [{ source: file, name: 'guard-main.cjs' }] });
     const { run } = await reserve();
     const r = await start(run.id);
     expect(r.ok).toBe(true);
-    expect(world.files.get(`${folder(run.id)}/bundle/guard-main.js`)).toBe('// hook');
-    expect(world.files.get(`${folder(run.id)}/bundle/wrapper.js`)).toBe('// the wrapper bundle');
+    expect(world.files.get(`${folder(run.id)}/bundle/guard-main.cjs`)).toBe('// hook');
+    expect(world.files.get(`${folder(run.id)}/bundle/wrapper.cjs`)).toBe('// the wrapper bundle');
     for (const d of dirs0) await removeDirPatiently(d);
   });
 
@@ -288,6 +288,8 @@ describe('the command of a run on a linked machine (machine-transport.md, 3)', (
     const sb = await b.start(rb.run.id);
     expect(sb.ok).toBe(false);
     expect(sb.reason).toMatch(/wrapper bundle is missing/);
+    expect(sb.run.status).toBe('lost');
+    expect((await b.sessions.traceOutbox({ afterSeq: 0, limit: 50 })).find((e) => e.name === 'sessions.run.lost')).toMatchObject({ reason: 'bundle-missing' });
     expect(b.world.calls.map((c) => c.op)).toEqual(['probe']);
   });
 
@@ -296,6 +298,7 @@ describe('the command of a run on a linked machine (machine-transport.md, 3)', (
     ['a machine that does not answer the probe', {}, { reachable: false }, 'machine-unreachable'],
     ['a machine with no node', {}, { node: null }, 'no-node-on-target'],
     ['a machine that cannot start a detached process', {}, { canSpawnDetached: false }, 'machine-unfit'],
+    ['a machine whose work folder is not an absolute path', {}, { workRoot: 'relative/runs' }, 'machine-unfit'],
   ] as const)('%s: the run is lost before anything is staged', async (_n, opts, probe, reason) => {
     const { sessions, reserve, start, world } = await setup(opts);
     if (probe) world.probe = probe as never;

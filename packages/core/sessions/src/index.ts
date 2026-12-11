@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, checkLinkFileName, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -303,7 +303,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const idleAfterMs = opts.idleAfterMs ?? 600_000;
   const wrapperPath = opts.wrapperPath ?? fileURLToPath(new URL('./wrapper.js', import.meta.url));
   // The wrapper as one file for a machine that has nothing of this repository (built with the package, `tools/build-bundles.mjs`).
-  const wrapperBundle = opts.wrapperBundlePath ?? fileURLToPath(new URL('./bundle/wrapper.js', import.meta.url));
+  const wrapperBundle = opts.wrapperBundlePath ?? fileURLToPath(new URL('./bundle/wrapper.cjs', import.meta.url));
   await storage.define(sessionsSchema);
   await ensureSchema({ storage: storage, namespace: 'sessions', migrations: SESSIONS_MIGRATIONS, current: SCHEMA_VERSIONS.sessions!, appVersion: sessionsContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
@@ -909,11 +909,14 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     // The wrapper and every file the command line names go over as one folder of single files; none of them needs anything else on the target.
     const bundleDir = join(runDir, 'bundle');
     const bundled: string[] = [];
+    if (!existsSync(wrapperBundle)) {
+      const lost = await markLost(row, 'bundle-missing');
+      return { ok: false, reason: `the wrapper bundle is missing (${wrapperBundle}); run the build`, run: toView((lost ?? row) as Rec) };
+    }
     try {
       mkdirSync(bundleDir, { recursive: true });
-      if (!existsSync(wrapperBundle)) throw new Error(`the wrapper bundle is missing (${wrapperBundle}); run the build`);
-      copyFileSync(wrapperBundle, join(bundleDir, 'wrapper.js'));
-      bundled.push(join(bundleDir, 'wrapper.js'));
+      copyFileSync(wrapperBundle, join(bundleDir, 'wrapper.cjs'));
+      bundled.push(join(bundleDir, 'wrapper.cjs'));
       for (const f of cmd.runFiles ?? []) {
         checkLinkFileName(f.name);
         copyFileSync(f.source, join(bundleDir, f.name));
@@ -963,8 +966,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
 
     let answer: SpawnResult;
     try {
-      // The program and its paths are placed by the link on the machine (`node` and the run folder there); `bundle/wrapper.js` is a name inside the run folder.
-      answer = await link.spawnDetached({ runId, file: 'node', args: ['bundle/wrapper.js', '--run-id', runId] });
+      // The program and its paths are placed by the link on the machine (`node` and the run folder there); `bundle/wrapper.cjs` is a name inside the run folder.
+      answer = await link.spawnDetached({ runId, file: 'node', args: ['bundle/wrapper.cjs', '--run-id', runId] });
     } catch (e) {
       const code = (e as LinkError).code;
       return unknownAt(code === 'lock-held' ? 'launch-in-progress' : (e as LinkError).kind === 'unreachable' ? 'unreachable' : 'spawn-failed');
@@ -1007,6 +1010,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const probe = await link.probe();
     if (!probe.reachable) return refuse('machine-unreachable', `machine ${String(row.machine)} did not answer the probe: ${probe.limits.join('; ')}`);
     if (!probe.node) return refuse('no-node-on-target', `machine ${String(row.machine)} has no node`);
+    // A relative work folder would be read against whatever directory a process happens to start in: the run folder must be an absolute path.
+    if (!isAbsoluteTargetPath(probe.workRoot)) return refuse('machine-unfit', `machine ${String(row.machine)} reports a work folder that is not an absolute path`);
     if (!probe.workRootWritable || !probe.canSpawnDetached) return refuse('machine-unfit', `machine ${String(row.machine)} cannot run a detached process: ${probe.limits.join('; ')}`);
     return { target: { os: probe.os, home: probe.home, tmp: probe.tmp, nodePath: probe.node.path, runDir: `${probe.workRoot.replace(/\\/g, '/').replace(/\/+$/, '')}/${link.runRel(row.id)}` } };
   }

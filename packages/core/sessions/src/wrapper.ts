@@ -1,8 +1,9 @@
 // Supervising wrapper. Runs detached from the server, with no console window, and owns one provider CLI run.
-// It has no dependencies on other packages so it stays tiny and always starts.
+// It depends on no other package, only on node and the sibling `exe.js` (the executable lookup), so the bundle build (`tools/build-bundles.mjs`) can make it one file
+// that a machine with nothing of this repository runs.
 //
 // Files in <run-dir> (all written atomically):
-//   Every JSON file carries formatVersion (this wrapper has no imports, so the number is written here too;
+//   Every JSON file carries formatVersion (this wrapper imports nothing from other packages, so the number is written here too;
 //   a test keeps it equal to FORMAT_VERSIONS.runFile). A missing one is read as 0.
 //   spec.json      (input)  { file, args, env, unsetEnv?, cwd, stdin?, timeoutSec, resolveFile? }
 //                  resolveFile: `file` is a name or a path the server could not resolve (the run is on another machine); this wrapper resolves

@@ -9,7 +9,7 @@ import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 // Integration level: the single-file wrapper (built by `npm run build`) is copied to a folder with no node_modules above it and run by the plain `node`.
 
-const bundle = fileURLToPath(new URL('../dist/bundle/wrapper.js', import.meta.url));
+const bundle = fileURLToPath(new URL('../dist/bundle/wrapper.cjs', import.meta.url));
 const dirs: string[] = [];
 afterEach(async () => {
   for (const d of dirs.splice(0)) await removeDirPatiently(d);
@@ -20,19 +20,21 @@ function staged(spec: Record<string, unknown>): string {
   const d = mkdtempSync(join(tmpdir(), 'kb-bundle-'));
   dirs.push(d);
   mkdirSync(join(d, 'bundle'));
-  copyFileSync(bundle, join(d, 'bundle', 'wrapper.js'));
+  copyFileSync(bundle, join(d, 'bundle', 'wrapper.cjs'));
+  // The parent folder says "type": "module": a bundle named .js would be loaded as an ES module here and never start.
+  writeFileSync(join(d, 'package.json'), JSON.stringify({ type: 'module' }));
   writeFileSync(join(d, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, args: [], env: {}, cwd: d, timeoutSec: 30, ...spec }));
   return d;
 }
 
 function run(d: string, path = dirname(process.execPath)) {
-  const r = spawnSync(process.execPath, [join(d, 'bundle', 'wrapper.js'), '--run-id', 'r1', '--run-dir', d], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PATH: path, Path: path } });
+  const r = spawnSync(process.execPath, [join(d, 'bundle', 'wrapper.cjs'), '--run-id', 'r1', '--run-dir', d], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PATH: path, Path: path } });
   const read = (n: string) => (existsSync(join(d, n)) ? JSON.parse(readFileSync(join(d, n), 'utf8')) : null);
   return { status: r.status, stderr: r.stderr, exit: read('exit.json'), receipt: read('receipt.json') };
 }
 
 describe('the wrapper bundle', () => {
-  it('is one file that runs from a folder with nothing of this repository, and runs a program it resolves by name', () => {
+  it('is one file that runs from a folder with nothing of this repository (even under a parent that says type module), and runs a program it resolves by name', () => {
     expect(existsSync(bundle), 'run `npm run build` first').toBe(true);
     const text = readFileSync(bundle, 'utf8');
     expect(text).not.toMatch(/require\(["']@kimbiseo/);

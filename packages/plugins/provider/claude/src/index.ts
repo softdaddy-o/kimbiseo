@@ -175,7 +175,7 @@ export function buildArgs(spec: RunSpec, guardHookCommand?: string): string[] {
 const slash = (p: string): string => p.replace(/\\/g, '/');
 
 /** Names of the run files inside the run's `bundle` folder. */
-const BUNDLE_GUARD = 'guard-main.js';
+const BUNDLE_GUARD = 'guard-main.cjs';
 const BUNDLE_MCP = 'mcp.json';
 const BUNDLE_SYSTEM = 'system-append.txt';
 
@@ -204,6 +204,9 @@ function remoteCommand(spec: RunSpec, target: NonNullable<RunSpec['target']>, gu
   if (guarded) runFiles.push({ source: guardBundle, name: BUNDLE_GUARD });
   const hookCommand = `"${slash(target.nodePath)}" "${bundle}/${BUNDLE_GUARD}"`;
   const env = { [GUARD_ROOTS_ENV]: JSON.stringify([slash(spec.cwd), slash(target.tmp)]) };
+  // `options.executable` and `prefixArgs` are the server's own settings and go to the target unchanged: a name such as `claude` is looked up there by the
+  // wrapper (`resolveFile`). A target where that name does not resolve needs the per-machine override `providers.<plugin id>.executable` of machines.json
+  // (machine-transport.md, 4.1), which replaces `file` for that machine when the run is started.
   const { target: _target, ...local } = spec;
   return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs({ ...local, context }, hookCommand)], env, stdin: spec.prompt, runFiles };
 }
@@ -213,7 +216,7 @@ export function create(ctx: PluginContext): Provider {
   const guardScript = fileURLToPath(new URL('./guard-main.js', import.meta.url));
   const hookCommand = `"${slash(process.execPath)}" "${slash(guardScript)}"`;
   // The guard hook as one file that needs nothing else on a target (built at package build time, `tools/build-bundles.mjs`).
-  const guardBundle = fileURLToPath(new URL('./bundle/guard-main.js', import.meta.url));
+  const guardBundle = fileURLToPath(new URL('./bundle/guard-main.cjs', import.meta.url));
   return {
     id: ctx.id,
     capabilities: manifest.capabilities,

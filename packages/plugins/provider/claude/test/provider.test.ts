@@ -140,7 +140,7 @@ describe('provider-claude on a linked machine (machine-transport.md, 3)', () => 
     const c = create1().command(remote);
     const at = c.args.indexOf('--settings');
     const hook = JSON.parse(c.args[at + 1] as string).hooks.PreToolUse[0].hooks[0].command as string;
-    expect(hook).toBe('"/opt/node/bin/node" "/srv/t/runs/r1/bundle/guard-main.js"');
+    expect(hook).toBe('"/opt/node/bin/node" "/srv/t/runs/r1/bundle/guard-main.cjs"');
     expect(JSON.parse(c.env.KIM_GUARD_ROOTS as string)).toEqual(['/srv/t/work', '/tmp/t']);
     expect(c.file).toBe('claude');
     // A local run's text never leaks into a remote command.
@@ -151,11 +151,11 @@ describe('provider-claude on a linked machine (machine-transport.md, 3)', () => 
 
   it('lists the hook as a run file, and a profile MCP file and system file as run files with their bundle paths', () => {
     const c = create1().command({ ...remote, context: { mcp: '/server-only/mcp.json', systemAppend: '/server-only/extra.md' } });
-    expect(c.runFiles?.map((f) => f.name).sort()).toEqual(['guard-main.js', 'mcp.json', 'system-append.txt']);
+    expect(c.runFiles?.map((f) => f.name).sort()).toEqual(['guard-main.cjs', 'mcp.json', 'system-append.txt']);
     expect(c.runFiles?.find((f) => f.name === 'mcp.json')?.source).toBe('/server-only/mcp.json');
     expect(c.args).toEqual(expect.arrayContaining(['--mcp-config', '/srv/t/runs/r1/bundle/mcp.json', '--append-system-prompt-file', '/srv/t/runs/r1/bundle/system-append.txt']));
     expect(c.args.join(' ')).not.toContain('/server-only/');
-    expect(c.runFiles?.find((f) => f.name === 'guard-main.js')?.source).toMatch(/bundle[\\/]guard-main\.js$/);
+    expect(c.runFiles?.find((f) => f.name === 'guard-main.cjs')?.source).toMatch(/bundle[\\/]guard-main\.cjs$/);
   });
 
   it('the empty MCP configuration is inline and needs no file; a run without a shell tool or with --bare has no hook file', () => {
