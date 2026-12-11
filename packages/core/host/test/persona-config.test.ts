@@ -70,6 +70,13 @@ describe('persona layers in the configuration', () => {
     expect(bad({ schemaVersion: 1, instructions: ['nowhere.md'] })).toContain('instructions');
   });
 
+  it('persona.json recentCount wins over kimbiseo.json and is shadowed; additions over the 4K budget are a warning, not an error', () => {
+    const c = loadConfig({ home: home({ 'config/persona.json': { schemaVersion: 1, recentCount: 5, instructions: ['big.md'] }, 'config/kimbiseo.json': { schemaVersion: 1, judgment: { recentCount: 9 } }, 'config/big.md': 'x'.repeat(20_000) }) });
+    expect(c.persona.recentCount).toBe(5);
+    expect(c.shadowed).toContainEqual({ kind: 'persona', name: 'recentCount', by: 'user', over: 'core', pack: '' });
+    expect(c.warnings.map((w) => w.reason).join(' ')).toMatch(/over the 4K budget/);
+  });
+
   it('resolvePersonaLayers alone: a user name over the core default is shadowed against core', () => {
     const shadowed: LoadedConfig['shadowed'] = [];
     const out = resolvePersonaLayers({ persona: [], judgmentPrompts: [], roles: [] }, { name: 'Mine' }, [], shadowed);

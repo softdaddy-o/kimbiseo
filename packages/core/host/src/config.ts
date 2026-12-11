@@ -348,7 +348,15 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     }
   }
   const persona = resolvePersonaLayers(packLayer, personaDoc, personaInstructions, shadowed);
-  if (personaDoc?.recentCount !== undefined) persona.recentCount = personaDoc.recentCount;
+  if (personaDoc?.recentCount !== undefined) {
+    if (config?.judgment?.recentCount !== undefined && config.judgment.recentCount !== personaDoc.recentCount) shadowed.push({ kind: 'persona', name: 'recentCount', by: 'user', over: 'core', pack: '' });
+    persona.recentCount = personaDoc.recentCount;
+  }
+  // Size budget (core-extensions 4.17.3): pack and settings additions together at most about 4K tokens. Over it the run still
+  // starts (fail-open); the size is reported here so it can be seen before it costs.
+  const additions = [...persona.appended, ...Object.values(persona.sitePrompts)].join('\n');
+  const addTokens = Math.ceil(additions.length / 3);
+  if (addTokens > 4_000) warnings.push({ file: personaFile, field: 'persona', reason: `the persona additions of packs and settings are about ${addTokens} tokens, over the 4K budget; judgment runs still start, but each one carries them` });
 
   if (problems.length > 0 || !config) throw new ConfigError(problems);
   return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, persona, shadowed };

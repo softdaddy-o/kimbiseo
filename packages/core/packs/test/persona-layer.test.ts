@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { join } from 'node:path';
-import { loadPackLayer } from '@kimbiseo/packs';
+import { loadPackLayer, testPack } from '@kimbiseo/packs';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { tmp, write } from './helpers.js';
 
@@ -57,6 +57,31 @@ describe('pack layer: persona, site prompts and roles', () => {
     expect(invalid['role chat']).toMatch(/bound to a channel handles the inbox site/);
     expect(invalid['role noprompt']).toMatch(/must name exactly one file/);
     expect(layer.applied.map((p) => p.id)).toEqual(['secretary']);
+  });
+
+  it('a role prompt outside the pack or a broken role file refuses only that role; kim pack test reports refused roles', () => {
+    const root = tmp('persona-src');
+    dirs.push(root);
+    const a = pack(
+      root,
+      'mixed',
+      { roles: ['roles/*.json'], persona: { instructions: ['persona/none-*.md'] } },
+      {
+        'roles/escape.json': { id: 'escape', prompt: '../../outside.md', site: 'inbox', ops: ['drop'], wake: { kind: 'channel' } },
+        'roles/ok.json': { id: 'ok', prompt: 'ok.md', site: 'thread', ops: ['note'], wake: { kind: 'event', event: 'x' } },
+        'ok.md': 'fine',
+        'roles/zz-dup.json': { id: 'ok', prompt: 'ok.md', site: 'thread', ops: ['note'], wake: { kind: 'event', event: 'x' } },
+      },
+    );
+    const { home, configDir } = setup([{ id: 'mixed', dir: a }]);
+    const layer = loadPackLayer({ home, configDir });
+    expect(layer.failures).toEqual([]);
+    expect(layer.roles.map((r) => r.id)).toEqual(['ok']);
+    expect(layer.invalid.map((x) => x.what).sort()).toEqual(['role escape', 'role ok']);
+    expect(layer.invalid.find((x) => x.what === 'role escape')?.reason).toMatch(/outside the pack folder/);
+    expect(layer.warnings.join(' ')).toMatch(/persona instructions "persona\/none-\*\.md" match no file/);
+    const results = testPack({ paths: { home, configDir }, coreVersion: '0.0.0' }, 'mixed');
+    expect(results.find((r) => r.name === 'roles')).toMatchObject({ status: 'fail', detail: expect.stringMatching(/role escape/) });
   });
 
   it('a site prompt that names no file in the pack leaves the pack out', () => {

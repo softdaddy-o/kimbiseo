@@ -68,6 +68,7 @@ describe('judgment-llm', () => {
     const p = provider([{ summary: 's', actions: [] }]);
     await runJudgment(deps(await engine(), p), inboxInput(), facts);
     const prompt = p.specs[0]!.prompt;
+    expect(prompt).toContain('Tone: conclusion first, short declarative sentences, plain words.');
     const order = ['You are KimBiseo', 'Rules for every answer', 'Site J1', 'Allowed actions at this site: create, route, drop, assign, clarify.', 'The key of the action name is "op"', 'Input:', 'sync job'].map((s) => prompt.indexOf(s));
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
@@ -92,7 +93,8 @@ describe('judgment-llm', () => {
     const prompt = p.specs[0]!.prompt;
     expect(prompt).toContain('You are Jeeves');
     expect(prompt).not.toContain('You are KimBiseo');
-    expect(prompt).toContain('formal and brief');
+    expect(prompt).toContain('Tone: formal and brief.');
+    expect(prompt).not.toContain('conclusion first');
     expect(prompt).toContain('PACK SITE PROMPT FOR THE INBOX');
     expect(prompt).not.toContain('Site J1');
     // The rules and the allowed actions stay the core's.

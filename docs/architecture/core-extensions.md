@@ -262,8 +262,8 @@ interface Channel {
 
 | Item | Rule |
 |---|---|
-| display name and tone | built-in < pack (order of `packs.json`, later wins) < settings values. A losing value is recorded as a `server.config.shadowed` event |
-| site prompt | built-in < pack (later wins). Settings values only append and never change a site prompt |
+| display name and tone | built-in < pack (application order: a pack's dependencies first, then the order of `packs.json`; later wins) < settings values. A losing value is recorded as a `server.config.shadowed` event |
+| site prompt | built-in < pack (application order, later wins). Settings values only append and never change a site prompt |
 | appended instructions | after the common rules, pack instructions (pack order) are attached first and the settings `persona.instructions` next. They do not replace |
 | common judgment rules | changed only by a layer 2 plugin |
 | judgment engine | only one `judgment` slot plugin is loaded (4.12 priority). Even when the engine changes, the `ResolvedPersona` with layers 1 and 3 applied is passed as input. Whether to use it is the engine's decision |

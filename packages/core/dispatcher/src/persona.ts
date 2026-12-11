@@ -20,15 +20,18 @@ export interface PersonaSettings {
 }
 
 const DEFAULT_NAME = 'KimBiseo';
+const DEFAULT_TONE = 'conclusion first, short declarative sentences, plain words';
 
 /** The persona for one site, with layers 1 and 3 applied (core-extensions 4.17.3). A pack's site prompt replaces the built-in one. */
 export function resolvePersona(site: 'inbox' | 'thread' | 'spec', settings: PersonaSettings = {}): ResolvedPersona {
   const name = settings.name?.trim() || DEFAULT_NAME;
+  const tone = settings.tone?.trim().replace(/\.$/, '') || DEFAULT_TONE;
   const identity = read('identity.md').replaceAll(DEFAULT_NAME, name);
   return {
     name,
-    tone: settings.tone ?? 'conclusion first, short declarative sentences',
-    identity: settings.tone ? `${identity}\nTone: ${settings.tone}` : identity,
+    tone,
+    // The tone fills the one tone line of identity.md: a layer's tone replaces the built-in one, it is never added next to it.
+    identity: identity.replaceAll('{{tone}}', tone),
     rules: read('rules.md'),
     appended: [...(settings.appended ?? [])],
     sitePrompt: settings.sitePrompts?.[site] ?? read(`sites/${site}.md`),

@@ -215,19 +215,41 @@ export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLa
       }
       const personaDecl = pack.manifest.provides.persona;
       const personaPart: LayerPersona | null = personaDecl
-        ? { packId: id, ...(personaDecl.name ? { name: personaDecl.name } : {}), ...(personaDecl.tone ? { tone: personaDecl.tone } : {}), instructions: personaDecl.instructions.flatMap((p) => text(p).map((t) => t.text)) }
+        ? {
+            packId: id,
+            ...(personaDecl.name ? { name: personaDecl.name } : {}),
+            ...(personaDecl.tone ? { tone: personaDecl.tone } : {}),
+            instructions: personaDecl.instructions.flatMap((p) => {
+              const found = text(p);
+              if (found.length === 0) layer.warnings.push(`pack ${id}: persona instructions "${p}" match no file`);
+              return found.map((t) => t.text);
+            }),
+          }
         : null;
       const roles: LayerRole[] = [];
       const invalid: PackLayer['invalid'] = [];
       for (const p of pack.manifest.provides.roles) {
-        for (const { file: f, doc } of read(p)) {
+        let docs: Array<{ file: string; doc: unknown }>;
+        try {
+          docs = read(p);
+        } catch (e) {
+          invalid.push({ packId: id, what: `roles ${p}`, reason: (e as Error).message });
+          continue;
+        }
+        for (const { file: f, doc } of docs) {
           const parsed = PackRoleSchema.safeParse(stripVersion(doc));
           if (!parsed.success) {
             invalid.push({ packId: id, what: `role ${stem(f)}`, reason: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
             continue;
           }
           const problem = packRoleProblem(parsed.data) ?? (layer.roles.some((r) => r.id === parsed.data.id) || roles.some((r) => r.id === parsed.data.id) ? `role id ${parsed.data.id} is already loaded` : null);
-          const promptFile = text(parsed.data.prompt);
+          let promptFile: Array<{ file: string; text: string }>;
+          try {
+            promptFile = text(parsed.data.prompt);
+          } catch (e) {
+            invalid.push({ packId: id, what: `role ${parsed.data.id}`, reason: (e as Error).message });
+            continue;
+          }
           const reason = problem ?? (promptFile.length !== 1 ? `prompt "${parsed.data.prompt}" must name exactly one file in the pack` : null);
           if (reason) {
             invalid.push({ packId: id, what: `role ${parsed.data.id}`, reason });
