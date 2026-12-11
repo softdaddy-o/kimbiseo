@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, ledgerContract, sleep } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, client, healthContract, ledgerContract, sleep } from '@kimbiseo/contracts';
 import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
-import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
+import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
@@ -14,6 +14,8 @@ import { countPlan, missingProjects, parseProjectsFile, planProjects } from './i
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
+import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
+import type { ReportSource } from './report.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
@@ -393,6 +395,115 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
       );
     });
+
+  // ---- owner reports (docs/architecture/reports.md): read only. Nothing is written and no "last report" time is kept. -----------------
+  const reportCmd = program.command('report').description('read-only reports for the owner: where the roadmaps stand (progress) and what happened while away (away)');
+  type ReportOpts = { json?: boolean; http?: string; limit?: string; projects?: string; since?: string };
+  const runReport = async (kind: 'progress' | 'away', o: ReportOpts): Promise<void> => {
+    const count = (text: string | undefined, name: string): number | undefined | null => {
+      if (text === undefined) return undefined;
+      if (/^[1-9]\d{0,3}$/.test(text)) return Number(text);
+      io.err(`error: ${name} must be a whole number from 1 to 9999`);
+      return null;
+    };
+    const limit = count(o.limit, '--limit');
+    const projects = count(o.projects, '--projects');
+    if (limit === null || projects === null) {
+      process.exitCode = 1;
+      return;
+    }
+    const now = new Date();
+    const at = now.toISOString();
+    let since: string | null = null;
+    if (o.since !== undefined) {
+      const p = parseReportSince(o.since, now);
+      if (typeof p !== 'string') {
+        io.err(`error: ${p.error}`);
+        process.exitCode = 1;
+        return;
+      }
+      since = p;
+    }
+    const run = async (src: ReportSource): Promise<void> => {
+      let doc: { partial: boolean };
+      let lines: string[];
+      if (kind === 'progress') {
+        const d = buildProgress(await collectProgress(src, { at }), { at, ...(limit ? { limit } : {}), ...(projects ? { projects } : {}) });
+        doc = d;
+        lines = renderProgress(d);
+      } else {
+        const d = buildAway(await collectAway(src, { at, since }), { at, ...(limit ? { limit } : {}) });
+        doc = d;
+        lines = renderAway(d);
+      }
+      emit(io, o.json, doc, () => {
+        for (const l of lines) io.out(l);
+      });
+      process.exitCode = reportExitCode(doc);
+    };
+    if (o.http) {
+      try {
+        const token = process.env.KIM_HTTP_TOKEN ?? '';
+        if (token === '') throw new Error('--http needs the owner token in KIM_HTTP_TOKEN');
+        const src = sourceFromHttp(o.http, token);
+        // One probe first: a refused connection or a non-2xx answer (401 included) is a failure of the command, not a partial report.
+        await src.ledger.projects({});
+        await run(src);
+      } catch (e) {
+        io.err(`error: ${(e as Error).message}`);
+        process.exitCode = 1;
+      }
+      return;
+    }
+    const done = await withBackend(
+      io,
+      async (b) => {
+        // The health report is measured by a running server only; without one the report says so and stays complete.
+        let health: ReportSource['health'];
+        let closeProbe: () => Promise<void> = async () => {};
+        if (b.mode === 'server') {
+          try {
+            const probe = await probeServer({ home: b.home });
+            if (probe.state === 'up') {
+              health = client(healthContract, probe.remote);
+              closeProbe = () => probe.remote.close();
+            }
+          } catch {
+            // No health report: the away report names it in a warning.
+          }
+        }
+        try {
+          await run(sourceFromBackend(b, health));
+          return true;
+        } catch (e) {
+          io.err(`error: ${(e as Error).message}`);
+          process.exitCode = 1;
+          return false;
+        } finally {
+          await closeProbe();
+        }
+      },
+      { quiet: true, json: o.json ?? false, readOnly: true },
+    );
+    // A backend that could not be opened is a failure of the report: exit code 1, whatever the open step used.
+    if (done === undefined) process.exitCode = 1;
+  };
+  reportCmd
+    .command('progress')
+    .description('where each roadmap stands, what waits on the owner and what each machine is doing')
+    .option('--json', 'print one JSON document (schema kim.report.progress/1)')
+    .option('--http <url>', 'read through the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
+    .option('--limit <n>', 'rows shown per list (default 2 for the lists of a project, 5 for the others)')
+    .option('--projects <n>', 'projects shown (default 5)')
+    .action(async (o: ReportOpts) => runReport('progress', o));
+  reportCmd
+    .command('away')
+    .description('what happened since the owner last wrote: decisions, finished work, new questions, what runs, stalls, waits, machines and problems')
+    .option('--since <time>', 'start of the window: an ISO time, a date, or a local time of day (7, 07:30); default: the last input of the owner')
+    .option('--json', 'print one JSON document (schema kim.report.away/1)')
+    .option('--http <url>', 'read through the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
+    .option('--limit <n>', 'rows shown per list (default 5)')
+    .action(async (o: ReportOpts) => runReport('away', o));
 
   program
     .command('events')

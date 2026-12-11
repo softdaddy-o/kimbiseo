@@ -1,0 +1,118 @@
+# Owner reports: `kim report progress` and `kim report away`
+
+Two read-only reports for the owner. They replace the progress report and the away (morning) report of the legacy system and are the "summary report" that core-schema 5.3b refers to.
+
+- `kim report progress`: where each roadmap stands now, what waits on the owner, and what each machine is doing.
+- `kim report away [--since <time>]`: what happened since the owner last wrote: decisions taken for them, finished work, new questions, what runs, what stalled, what waits, machines, problems.
+
+Both read the ledger, the resource manager, the dispatcher and the health report. Nothing is written: no "last report" time is stored, no state moves. Every value in a report is derived from a stored record at the moment it is built (single source rule); a report is never read back as an input.
+
+## 1. Shape
+
+Both commands print text by default and one JSON document with `--json`. The JSON is the contract; the text is a rendering of it. Both take `--http <url>` (read through the web entrance with `KIM_HTTP_TOKEN`) and `--limit <n>` (rows shown per list, default 2 for project lists, 5 for the owner lists).
+
+Common fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema` | `"kim.report.progress/1"` or `"kim.report.away/1"` | version of this document |
+| `at` | ISO time | when the report was built |
+| `partial` | boolean | true when at least one source could not be read |
+| `warnings` | `{source, message}[]` | one row per source that failed; a failed source is never shown as empty |
+
+A list that is cut keeps its full size: every list that a limit cuts is `{total, rows}`; the text says "and N more". `machines` is a plain array (it is never cut).
+
+Exit codes: 0 complete, 2 partial (printed, with the warnings), 1 failure (nothing printed but the error).
+
+## 2. `kim report progress`
+
+```
+{ schema, at, partial, warnings,
+  projects: {total, rows: ProjectProgress[]},  // top N projects (default 5, --projects <n>)
+  owner: OwnerTurn,
+  machines: MachineState[] }
+```
+
+### 2.1 Projects
+
+Which projects: `status = active`, ordered by the highest `priority` of their open tasks (states `backlog`, `ready`, `running`, `waiting`; `held` and `done` do not count), then by the newest `updatedAt` of those tasks, then by id. A project has no priority of its own; the task priority (V24) is the single source, so a project rises when its tasks are raised. An active project with no open task comes last.
+
+`ProjectProgress`:
+
+| Field | Source |
+|---|---|
+| `id`, `title` | `ledger.projects` |
+| `milestones: {done, total}` | `ledger.milestones`: `done` counts `status = done`; `dropped` is left out of both |
+| `current` | the first milestone by `order` whose status is `pending` or `active`, as `{id, order, title, status}`; null when the project has none. `title` is `goal.title` when it is a string, else the id |
+| `next` | after `current`, the next open milestone, same shape, or null |
+| `running` | tasks of the project in `running`, priority descending |
+| `candidates` | tasks of the project in `ready` or `backlog`, of the `current` milestone when there is one (else of the project), priority descending, then `createdAt` ascending |
+| `blocked` | tasks of the project that cannot go on without something else, each with `why`: `owner` (an open question, 2.2), `wait` (`waiting` with an open wait: its `label` and `until`), `held` (`held`, with `heldFrom` and `holdUntil`) |
+| `recent` | the newest thread entries of kind `result`, `decision` or `note` on the project's tasks in the last 24 hours, newest first |
+
+A task row is `{id, title, state, priority}` everywhere in this document; a thread row is `{taskId, title, at, by, kind, text}` with `text` cut to 160 characters.
+
+### 2.2 Owner turn
+
+What waits on the owner, by category:
+
+| Category | Source |
+|---|---|
+| `submit` | `ledger.submitRequests`: change lists to hand in (`ref`, `description`, `taskId`) |
+| `decide` | open asks of kind `direction`, `decision` or `spec_gap` |
+| `act` | open asks of kind `user_action` |
+| `review` | open asks of kind `result_review` |
+
+Order inside a category: the task priority descending (a milestone question takes the highest priority of the milestone's tasks), then the oldest first. An ask row is `{askId, taskId, ownerKind, ownerId, title, kind, question, options, createdAt}`; `title` is the task title, or the milestone title for a milestone question.
+
+### 2.3 Machines
+
+Resources from `resources.resources`, grouped by machine: `machine` when set, else the part of the id before the first `.`. `MachineState`:
+
+| Field | Source |
+|---|---|
+| `id` | the group key |
+| `resources` | `{id, kind, present, available, busyReason, observedAt}` per resource; `observedAt = null` is shown as "not observed", never as idle |
+| `held` | leases in `granted` on the group's resources: `{leaseId, resourceId, holder, taskId, title, grantedAt, expiresAt, overdue}`; `overdue` is `expiresAt < at` |
+| `queued` | leases in `requested`: `{leaseId, resourceId, holder, taskId, title, requestedAt, blockedReason, etaMin}`, oldest first. A queued request is not an approval and has no start time |
+
+## 3. `kim report away`
+
+```
+{ schema, at, partial, warnings,
+  since: { at, basis },             // basis: "option" | "last-input" | "fallback"
+  decisions, done, owner, running, stalled, waiting, machines, problems }
+```
+
+### 3.1 Start of the window
+
+- `--since <time>`: an ISO time, a date, or a local time of day (`7`, `07:30`), which means the most recent past such time. `basis = option`.
+- Otherwise the newest input of the owner: the latest of (a) an inbox entry whose `by` is `user`, (b) a thread entry by `user`, (c) an ask answered by `user`, looked up in the last 7 days. `user` is the owner principal only (a user credential or the web entrance's owner token); sessions and agents (`declared:`, `session:`, `coordinator:`, `worker:`, `unknown`) are not the owner, so `isHumanActor` is not the rule here. `basis = last-input`.
+- None found: 24 hours before `at`, `basis = fallback`, and a warning says the last input could not be found.
+
+Limit: entries written before caller identity was recorded all say `user`, whoever wrote them; an owner who types on the local command line without a user credential is `unknown` and is not found. Both end as the owner uses the web entrance or a user credential.
+
+### 3.2 Sections
+
+| Section | Source | In the window when |
+|---|---|---|
+| `decisions` | thread entries of kind `decision` not written by `user` (decided for the owner) | `at >= since` |
+| `done` | tasks in `done` whose last transition to `done` is in the window, with `rule` and `actor` of that transition and its newest `result` thread entry | transition `at >= since` |
+| `owner` | the owner turn of 2.2, each row marked `new` when its `createdAt` (asks) or `registeredAt` (change lists) is in the window | now |
+| `running` | tasks in `running`, with `startedAt` (the newest `run-start` transition) and `startedInWindow` | now |
+| `stalled` | `running` with no run (`runId = null`), `running` with no thread entry or transition for 2 hours, tasks that became `held` in the window (`heldAt >= since`, with `heldFrom` and the newest `system` thread entry as the reason), dispatcher inconsistencies | now, and `heldAt` in the window |
+| `waiting` | tasks in `waiting` with their open waits (`kind`, `label`, `until`, `escalateAfter`) | now |
+| `machines` | as in 2.3 | now |
+| `problems` | health signals at `yellow` or `red` from the health report, with their reasons. The health report needs a server: without one the section is null and a warning says so, which does not make the report partial | now |
+
+A task appears in one section only, the first of `owner`, `stalled`, `done`, `running`, `waiting` in which it is found.
+
+## 4. Not covered
+
+- `ledger.inbox` and answered `ledger.asks` have no time filter and return the oldest rows first. When either returns a full page (1000), the newest owner input may be missing, so the source is reported as failed and the away report is partial (exit 2). A newest-first or `since` option on those queries removes this.
+- Open waits, open questions (1000) and change lists (500) are read in one page too; a full page is a failed source and makes the report partial.
+- Tasks are read per state, the newest 1000 of each; a full page of an open state is a warning and makes the report partial.
+
+- Disk free space and memory of a machine: there is no measured value yet (machine-health pack); the report says "not measured".
+- Issue-tracker work items for the owner: only questions and change lists are owner turns; a tracker queue is a later source.
+- No delivery: the reports print. Sending the morning report to a channel is a pack (`reports`, packs.md) built on this command.
