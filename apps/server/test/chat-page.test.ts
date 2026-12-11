@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { CHAT_SCRIPT, chatPageHtml, chatPages } from '../src/chat-page.js';
+import { CHAT_SCRIPT, chatPageHtml, chatPages, chatPagesFor } from '../src/chat-page.js';
 
 // The page as text (no socket): nothing external, a phone viewport, and the script that the page runs parses and exposes its core.
 
@@ -129,5 +129,20 @@ describe('the chat page', () => {
     for (const m of CHAT_SCRIPT.matchAll(/\$\('([\w-]+)'\)/g)) expect(body.includes(`id="${m[1]}"`) || made.has(m[1]!), m[1]).toBe(true);
     expect(CHAT_SCRIPT).toMatch(/try \{ return \{ name: 'item', id: decodeURIComponent/);
     expect(CHAT_SCRIPT).toMatch(/\.then\(loop, loop\)/);
+  });
+
+  it('the page text is English; a translation map from the config folder is the only other language, put in as safe JSON', () => {
+    const ctx: Record<string, unknown> = { KIM_STRINGS: { 'Sent': 'X', '{n} min ago': '{n} m' } };
+    runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
+    const T = (ctx.KimChat as { T(en: string, v?: Record<string, unknown>): string }).T;
+    expect(T('Sent')).toBe('X');
+    expect(T('{n} min ago', { n: 5 })).toBe('5 m');
+    expect(T('Not translated')).toBe('Not translated');
+    const evil = chatPageHtml('n', 2, 1, { a: '</script><img src=x>', b: '\u2028' });
+    expect(evil).not.toMatch(/<\/script><img/);
+    expect(evil).toContain('window.KIM_STRINGS = ');
+    const served = chatPagesFor(() => ({ Sent: 'Y' }))['/']!.body({ nonce: 'n', contractMajor: () => 1 });
+    expect(served).toContain('"Sent":"Y"');
+    expect(chatPageHtml('n', 2)).toContain('window.KIM_STRINGS = {};');
   });
 });

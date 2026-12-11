@@ -1,9 +1,9 @@
-import { chatPages } from './chat-page.js';
+import { chatPagesFor } from './chat-page.js';
 import { ContractError, StorageLockedError, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { ContractDef, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
 import { appVersion, createHost, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
@@ -85,7 +85,7 @@ function planHttpEntrance(host: Host, opts: ServerOptions): HttpPlan | undefined
 /** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
 async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[]): Promise<ListeningServer> {
   if (!kit.listen) throw new ContractError('the http transport cannot listen');
-  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPages }, served);
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))) }, served);
   host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
   return server;
 }
@@ -480,4 +480,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     stop,
     whenStopped,
   };
+}
+
+/** The page text of the reader's language: a JSON object {english text: translation} in the config folder. A missing or broken file means English (the page never fails over it). */
+function readWebStrings(file: string): Record<string, string> {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+    return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return {};
+  }
 }

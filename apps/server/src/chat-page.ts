@@ -8,6 +8,13 @@ import type { HttpPage } from '@kimbiseo/contracts';
 export const CHAT_SCRIPT = `
 (function (root) {
   'use strict';
+  var STR = root.KIM_STRINGS || {};
+  /** The text of the page in the reader's language: the English text is the key; a file in the config folder maps it (the repository holds no other language). {x} marks a value. */
+  function T(en, vals) {
+    var t = Object.prototype.hasOwnProperty.call(STR, en) ? String(STR[en]) : en;
+    if (vals) Object.keys(vals).forEach(function (k) { t = t.split('{' + k + '}').join(String(vals[k])); });
+    return t;
+  }
   var AUTHOR = 'user';
   var CHANNEL = 'cli'; // the same conversation as the command line: one user, one thread of entries, whatever the entrance
   var MAX_ENTRY_CHARS = 4000;
@@ -131,11 +138,25 @@ export const CHAT_SCRIPT = `
     return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
-  root.KimChat = { makeCore: makeCore };
+  root.KimChat = { makeCore: makeCore, T: T };
   if (typeof document === 'undefined') return;
 
   // ---- the page ----
   var $ = function (id) { return document.getElementById(id); };
+  /** The fixed text of the page, translated once: text nodes and the placeholder, aria-label and title attributes. */
+  (function translateStatic() {
+    document.title = T(document.title);
+    if (STR['lang']) document.documentElement.lang = STR['lang'];
+    var all = document.body.querySelectorAll('*');
+    Array.prototype.forEach.call(all, function (n) {
+      ['placeholder', 'aria-label', 'title'].forEach(function (a) { if (n.hasAttribute(a)) n.setAttribute(a, T(n.getAttribute(a))); });
+      Array.prototype.forEach.call(n.childNodes, function (c) {
+        if (c.nodeType !== 3) return;
+        var raw = c.nodeValue; var trimmed = raw.trim();
+        if (trimmed !== '' && Object.prototype.hasOwnProperty.call(STR, trimmed)) c.nodeValue = raw.replace(trimmed, T(trimmed));
+      });
+    });
+  })();
   var store = {
     get: function (k) { try { return root.localStorage.getItem(k); } catch (e) { return null; } },
     set: function (k, v) { try { root.localStorage.setItem(k, v); } catch (e) { /* the page works without it */ } },
@@ -152,8 +173,8 @@ export const CHAT_SCRIPT = `
   }
   function note(text, bad) { var n = $('flash'); n.textContent = text; n.className = bad ? 'note bad' : 'note'; }
 
-  var KIND_LABEL = { result_review: '결과 확인', direction: '방향 결정', decision: '결정', user_action: '직접 할 일', spec_gap: '명세 보강' };
-  var STATE_LABEL = { review: '결과 검토 대기', asked: '답변 대기', running: '진행 중', waiting: '대기', ready: '다음', backlog: '백로그', held: '보류', done: '완료' };
+  var KIND_LABEL = { result_review: T('Result check'), direction: T('Direction'), decision: T('Decision'), user_action: T('Your action'), spec_gap: T('Specification gap') };
+  var STATE_LABEL = { review: T('Result waiting for review'), asked: T('Waiting for your answer'), running: T('Running'), waiting: T('Waiting'), ready: T('Next'), backlog: T('Backlog'), held: T('Held'), done: T('Done') };
   var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
   function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
 
@@ -163,10 +184,10 @@ export const CHAT_SCRIPT = `
       var card = el('li', 'card');
       var review = ask.kind === 'result_review';
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
-      card.appendChild(el('p', 'q', ask.title || ('일감 ' + ask.taskId)));
+      card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ask.taskId })));
       if (review) {
-        card.appendChild(el('p', '', ask.summary ? lines(ask.summary, 6) : '결과 요약이 없습니다. 일감을 눌러 상세를 보세요.'));
-        if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', '파일: ' + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
+        card.appendChild(el('p', '', ask.summary ? lines(ask.summary, 6) : T('There is no result summary. Open the task for details.')));
+        if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
       } else {
         card.appendChild(el('p', '', ask.question));
       }
@@ -177,19 +198,19 @@ export const CHAT_SCRIPT = `
         core.answer(ask, typed, reason).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
       };
       if (review) {
-        var ok = el('button', 'primary', '수락'); ok.type = 'button';
+        var ok = el('button', 'primary', T('Accept')); ok.type = 'button';
         ok.addEventListener('click', function () { press('approve'); });
         var dr = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
-        var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = '무엇을 고쳐야 하는지 적어 주세요'; why.setAttribute('aria-label', '수정 요청 이유');
-        var ch = el('button', '', dr.open ? '수정 요청 보내기' : '수정 요청'); ch.type = 'button';
+        var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the change request'));
+        var ch = el('button', '', dr.open ? T('Send change request') : T('Request changes')); ch.type = 'button';
         ch.addEventListener('click', function () {
-          if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = '수정 요청 보내기'; return; }
+          if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send change request'); return; }
           press('changes', why.value);
         });
         actions.appendChild(ok); actions.appendChild(ch);
         card.appendChild(actions);
         card.appendChild(why);
-        card.appendChild(el('p', 'meta', '수락: 일감을 완료로 닫습니다. 수정 요청: 적은 내용으로 일감을 다시 작업합니다.'));
+        card.appendChild(el('p', 'meta', T('Accept closes the task as done. Request changes sends the task back to work with your text.')));
       } else if (ask.options.length > 0) {
         ask.options.forEach(function (o) {
           var b = el('button', ask.recommend === o ? 'primary' : '', o);
@@ -199,8 +220,8 @@ export const CHAT_SCRIPT = `
         });
         card.appendChild(actions);
       } else {
-        var input = el('input'); input.type = 'text'; input.placeholder = '답변'; input.value = (drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' })).text; input.addEventListener('input', function () { drafts[ask.id].text = input.value; }); input.setAttribute('aria-label', 'answer to ' + ask.question);
-        var go = el('button', 'primary', '답하기'); go.type = 'button';
+        var input = el('input'); input.type = 'text'; input.placeholder = T('Answer'); input.value = (drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' })).text; input.addEventListener('input', function () { drafts[ask.id].text = input.value; }); input.setAttribute('aria-label', 'answer to ' + ask.question);
+        var go = el('button', 'primary', T('Reply')); go.type = 'button';
         go.addEventListener('click', function () { if (input.value.trim() !== '') press(input.value); });
         actions.appendChild(input); actions.appendChild(go);
         card.appendChild(actions);
@@ -217,27 +238,27 @@ export const CHAT_SCRIPT = `
       item.appendChild(el('p', 'me', x.text));
       if (x.assistant) item.appendChild(el('p', 'bot', x.assistant));
       var o = x.outcome;
-      if (o.taskId) item.appendChild(el('p', 'meta', (o.status === 'created' ? '일감 생성' : o.status === 'routed' ? '일감에 추가' : '버림') + ': ' + o.taskId));
-      else if (o.reason) item.appendChild(el('p', 'meta', '버림: ' + o.reason));
+      if (o.taskId) item.appendChild(el('p', 'meta', (o.status === 'created' ? T('Task created') : o.status === 'routed' ? T('Added to task') : T('Dropped')) + ': ' + o.taskId));
+      else if (o.reason) item.appendChild(el('p', 'meta', T('Dropped: ') + o.reason));
       box.appendChild(item);
     });
     state.waiting.forEach(function (w) {
       var item = el('li', 'turn');
       item.appendChild(el('p', 'me', w.text));
-      item.appendChild(el('p', w.reply ? 'bot' : 'meta', w.reply ? w.reply : '비서가 읽는 중'));
+      item.appendChild(el('p', w.reply ? 'bot' : 'meta', w.reply ? w.reply : T('Being read by the assistant')));
       box.appendChild(item);
     });
     if (box.lastChild) box.lastChild.scrollIntoView({ block: 'nearest' });
   }
 
   var COLS = [
-    { key: 'mine', label: '나의 할 일', groups: ['review', 'asked'], always: true },
-    { key: 'ready', label: '다음', groups: ['ready'], always: true },
-    { key: 'running', label: '진행 중', groups: ['running'], always: true },
-    { key: 'waiting', label: '대기', groups: ['waiting'], always: true },
-    { key: 'held', label: '보류', groups: ['held'], always: true },
-    { key: 'backlog', label: '백로그', groups: ['backlog'], always: false },
-    { key: 'done', label: '완료 (최근)', groups: ['done'], always: true }
+    { key: 'mine', label: T('For you'), groups: ['review', 'asked'], always: true },
+    { key: 'ready', label: T('Next'), groups: ['ready'], always: true },
+    { key: 'running', label: T('Running'), groups: ['running'], always: true },
+    { key: 'waiting', label: T('Waiting'), groups: ['waiting'], always: true },
+    { key: 'held', label: T('Held'), groups: ['held'], always: true },
+    { key: 'backlog', label: T('Backlog'), groups: ['backlog'], always: false },
+    { key: 'done', label: T('Done (recent)'), groups: ['done'], always: true }
   ];
   var activeCol = 'mine';
 
@@ -245,10 +266,10 @@ export const CHAT_SCRIPT = `
     var t = Date.parse(iso);
     if (!isFinite(t)) return '';
     var m = Math.round((Date.now() - t) / 60000);
-    if (m < 1) return '방금';
-    if (m < 60) return m + '분 전';
-    if (m < 1440) return Math.round(m / 60) + '시간 전';
-    return Math.round(m / 1440) + '일 전';
+    if (m < 1) return T('just now');
+    if (m < 60) return T('{n} min ago', { n: m });
+    if (m < 1440) return T('{n} h ago', { n: Math.round(m / 60) });
+    return T('{n} d ago', { n: Math.round(m / 1440) });
   }
 
   function renderBoard(groups) {
@@ -267,15 +288,15 @@ export const CHAT_SCRIPT = `
       tabs.appendChild(tab);
       var col = el('section', 'col' + (c.key === 'mine' ? ' mine' : '') + (c.key === activeCol ? ' show' : ''));
       col.appendChild(el('h3', '', c.label + ' (' + list.length + ')'));
-      if (list.length === 0) col.appendChild(el('p', 'meta', '없음'));
+      if (list.length === 0) col.appendChild(el('p', 'meta', T('none')));
       list.forEach(function (x) {
         var a = el('a', 'card link');
         a.href = '#/item/' + encodeURIComponent(x.t.id);
         a.appendChild(el('span', 'ct', x.t.title));
         var meta = (x.t.project ? x.t.project + ' · ' : '') + when(x.t.updatedAt);
         a.appendChild(el('span', 'meta', meta));
-        if (x.g === 'review') a.appendChild(el('span', 'tag', '결과 확인 대기'));
-        if (x.g === 'asked') a.appendChild(el('span', 'tag', '답변 대기'));
+        if (x.g === 'review') a.appendChild(el('span', 'tag', T('Result waiting for review')));
+        if (x.g === 'asked') a.appendChild(el('span', 'tag', T('Waiting for your answer')));
         col.appendChild(a);
       });
       board.appendChild(col);
@@ -284,28 +305,28 @@ export const CHAT_SCRIPT = `
 
   function renderItem(box, d, asks) {
     box.textContent = '';
-    if (!d.task) { box.appendChild(el('p', 'bad', '그런 일감이 없습니다.')); return; }
+    if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
     var review = asks.some(function (a) { return a.kind === 'result_review'; });
     box.appendChild(el('h2', 'item-title', t.title));
-    box.appendChild(el('p', 'meta', '상태: ' + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? ' · 프로젝트 ' + t.project : '') + ' · 갱신 ' + when(t.updatedAt) + ' · ' + t.id));
+    box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + t.id));
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
-    box.appendChild(el('h3', '', '최근 실행'));
-    if (d.runs.length === 0) box.appendChild(el('p', 'meta', '아직 실행이 없습니다.'));
+    box.appendChild(el('h3', '', T('Recent runs')));
+    if (d.runs.length === 0) box.appendChild(el('p', 'meta', T('No run yet.')));
     d.runs.forEach(function (r) {
-      var txt = r.failure ? '실패: ' + r.failure : r.summary ? r.summary : (r.outcome || r.status);
+      var txt = r.failure ? T('Failed: ') + r.failure : r.summary ? r.summary : (r.outcome || r.status);
       var c = el('div', 'card');
-      c.appendChild(el('p', 'meta', '실행 ' + r.id.slice(-6) + ' · ' + r.status + (r.outcome ? ' / ' + r.outcome : '')));
+      c.appendChild(el('p', 'meta', T('Run ') + r.id.slice(-6) + ' · ' + r.status + (r.outcome ? ' / ' + r.outcome : '')));
       c.appendChild(el('p', '', txt));
       box.appendChild(c);
     });
     if (d.artifacts.length > 0) {
-      box.appendChild(el('h3', '', '파일'));
+      box.appendChild(el('h3', '', T('Files')));
       d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', a.kind + ' · ' + a.path)); });
     }
-    box.appendChild(el('h3', '', '스레드 (최근 ' + d.thread.length + '건)'));
-    if (d.thread.length === 0) box.appendChild(el('p', 'meta', '댓글이 없습니다.'));
+    box.appendChild(el('h3', '', T('Thread (latest {n})', { n: d.thread.length })));
+    if (d.thread.length === 0) box.appendChild(el('p', 'meta', T('No comments.')));
     d.thread.forEach(function (e) {
       var c = el('div', 'card');
       c.appendChild(el('p', 'meta', e.by + ' · ' + when(e.at)));
@@ -363,13 +384,13 @@ export const CHAT_SCRIPT = `
       } else {
         renderConversation(state);
       }
-      $('status').textContent = '연결됨';
+      $('status').textContent = T('Connected');
       $('status').className = 'ok';
     }, function (e) {
       if (ticket !== seq) return;
       $('status').textContent = e.message;
       $('status').className = 'bad';
-      if (/Unauthorized|bearer token/.test(e.message)) signOut('토큰이 받아들여지지 않았습니다.');
+      if (/Unauthorized|bearer token/.test(e.message)) signOut(T('The token was not accepted.'));
     });
   }
 
@@ -404,7 +425,7 @@ export const CHAT_SCRIPT = `
     if ($('remember').checked) store.set('kim.token', token);
     signIn(token);
   });
-  $('forget').addEventListener('click', function () { signOut('로그아웃했고 이 기기의 토큰을 지웠습니다.'); });
+  $('forget').addEventListener('click', function () { signOut(T('Signed out; the token is forgotten on this device.')); });
 
   /** One sentence: a new request (chat) or a comment on the task that is open (item). */
   function wireSend(formId, textId, sendId, noteId, taskOf) {
@@ -416,7 +437,7 @@ export const CHAT_SCRIPT = `
       if (!core || text.trim() === '') return;
       $(sendId).disabled = true;
       core.send(text, taskOf()).then(function (r) {
-        if (r.ok) { box.value = ''; n.textContent = r.entry === 'inbox' ? '보냈습니다' : '댓글을 남겼습니다'; n.className = 'note'; } else { n.textContent = r.reason; n.className = 'note bad'; }
+        if (r.ok) { box.value = ''; n.textContent = r.entry === 'inbox' ? T('Sent') : T('Comment added'); n.className = 'note'; } else { n.textContent = r.reason; n.className = 'note bad'; }
       }, function (err) { n.textContent = err.message; n.className = 'note bad'; }).then(function () { $(sendId).disabled = false; return refresh(); });
     });
     $(textId).addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $(formId).requestSubmit(); });
@@ -482,60 +503,66 @@ nav { display: flex; gap: 4px; align-items: center; overflow-x: auto; white-spac
 `;
 
 const BODY = `
-<header><h1>김비서</h1><nav id="nav" aria-label="메뉴"><a id="nav-board" class="navlink on" href="#/board">일감 현황판 <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">대화</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
-    <h2>로그인</h2>
-    <p class="meta">이 서버의 접속 토큰을 입력하세요. 이 브라우저에만 저장되고 이 서버로만 전송됩니다.</p>
+    <h2>Sign in</h2>
+    <p class="meta">Enter the access token of this server. It stays in this browser only and is sent only to this server.</p>
     <form id="login-form" autocomplete="off">
-      <input id="token" type="password" placeholder="접속 토큰" aria-label="접속 토큰" autocomplete="off">
-      <label class="row"><input id="remember" type="checkbox"> <span>이 기기에 기억</span></label>
-      <button class="primary" type="submit">연결</button>
+      <input id="token" type="password" placeholder="Access token" aria-label="Access token" autocomplete="off">
+      <label class="row"><input id="remember" type="checkbox"> <span>Remember on this device</span></label>
+      <button class="primary" type="submit">Connect</button>
     </form>
     <p id="login-note" class="note bad" role="alert"></p>
   </section>
   <div id="app" hidden>
     <p id="flash" class="note" role="status"></p>
     <section id="view-board">
-      <h2 id="questions-head" hidden>의장님 차례: 답을 기다리는 질문</h2>
+      <h2 id="questions-head" hidden>Questions for you</h2>
       <ul id="questions"></ul>
-      <h2>일감 현황판</h2>
+      <h2>Task board</h2>
       <div id="tabs" class="tabs"></div>
       <div id="board" class="board"></div>
     </section>
     <section id="view-item" hidden>
-      <a class="back" href="#/board">현황판으로</a>
+      <a class="back" href="#/board">Back to the board</a>
       <div id="item"></div>
       <form id="comment-form">
-        <h3>이 일감에 댓글</h3>
-        <textarea id="comment-text" aria-label="댓글" placeholder="이 일감에 남길 말" maxlength="4000"></textarea>
-        <div class="row"><button id="comment-send" class="primary" type="submit">댓글 남기기</button></div>
+        <h3>Comment on this task</h3>
+        <textarea id="comment-text" aria-label="Comment" placeholder="Say something about this task" maxlength="4000"></textarea>
+        <div class="row"><button id="comment-send" class="primary" type="submit">Add comment</button></div>
         <p id="comment-note" class="note" role="status"></p>
       </form>
     </section>
     <section id="view-chat" hidden>
-      <h2>대화</h2>
+      <h2>Chat</h2>
       <ul id="log"></ul>
       <form id="send-form">
-        <textarea id="text" aria-label="새 요청" placeholder="무엇을 할까요?" maxlength="4000"></textarea>
-        <div class="row"><button id="send" class="primary" type="submit">보내기</button></div>
+        <textarea id="text" aria-label="New request" placeholder="What do you want done?" maxlength="4000"></textarea>
+        <div class="row"><button id="send" class="primary" type="submit">Send</button></div>
         <p id="note" class="note" role="status"></p>
       </form>
     </section>
-    <div class="row"><button id="forget" type="button">로그아웃</button></div>
+    <div class="row"><button id="forget" type="button">Sign out</button></div>
   </div>
 </main>`;
 
 /** The page, with the contract major of the ledger put in and the nonce of this response on its inline style and script. */
-export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor = 0): string {
+export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor = 0, strings: Record<string, string> = {}): string {
+  // The strings go in as JSON inside a script: no angle bracket and no line separator may end it early.
+  const json = JSON.stringify(strings).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `<!doctype html>
-<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>김비서</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>KimBiseo</title>
 <style nonce="${nonce}">${STYLE}</style></head><body>${BODY}
-<script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};</script>
+<script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};window.KIM_STRINGS = ${json};</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
 
-/** What the server gives the http transport: the page at `/`. */
+/** What the server gives the http transport: the page at `/`. `strings` is read for each request (the translation file of the config folder), so an edit shows at the next load. */
+export function chatPagesFor(strings: () => Record<string, string>): Record<string, HttpPage> {
+  return { '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0, strings()) } };
+}
+
 export const chatPages: Record<string, HttpPage> = {
   '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0) },
 };
