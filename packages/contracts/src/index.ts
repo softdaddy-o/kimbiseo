@@ -8,6 +8,7 @@ export * from './trace.js';
 export * from './provider.js';
 export * from './profile.js';
 export * from './workspace.js';
+export * from './machine-link.js';
 export * from './schema-check.js';
 export * from './interfaces.js';
 export * from './plugin.js';

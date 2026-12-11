@@ -196,3 +196,15 @@ export function splitCommandLine(text: string): string[] {
   while ((m = re.exec(text)) !== null) out.push(m[1] ?? (m[2] as string));
   return out;
 }
+
+/** A copy of `env` without the names in `names` (compared without case, as Windows does). A name ending in `*` is a prefix. */
+export function withoutNames(env: NodeJS.ProcessEnv, names: readonly string[]): NodeJS.ProcessEnv {
+  const drop = names.map((n) => n.toUpperCase());
+  const out: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(env)) {
+    const K = k.toUpperCase();
+    if (drop.some((d) => (d.endsWith('*') ? K.startsWith(d.slice(0, -1)) : K === d))) continue;
+    out[k] = v;
+  }
+  return out;
+}

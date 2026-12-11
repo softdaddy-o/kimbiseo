@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { InstructionsSchema, ProfileContextSchema } from '../profile.js';
-import { RunFailSchema, RunOutcomeKind, RunResultSchema, RunStatus } from '../provider.js';
+import { RunFailSchema, RunOutcomeKind, RunResultSchema, RunStatus, RunStep } from '../provider.js';
 
 export const RunSpecSchema = z.object({
   prompt: z.string(),
@@ -61,6 +61,12 @@ export const RunView = z.object({
   startedAt: z.string().nullable(),
   heartbeatAt: z.string().nullable(),
   endedAt: z.string().nullable(),
+  /** The linked machine the run was placed on (chosen once at reserve time); null for the local machine. */
+  machine: z.string().nullable().default(null),
+  /** Where a run on a linked machine is in its steps; null for a local run. */
+  step: RunStep.nullable().default(null),
+  /** A cancel was asked for a run that cannot be confirmed stopped yet (a linked machine); the run is cancelled only when a reachable status shows it gone. */
+  pendingCancel: z.boolean().default(false),
 });
 export type RunView = z.infer<typeof RunView>;
 
@@ -84,10 +90,21 @@ export const sessionsContract = defineContract({
         kind: z.enum(['work', 'judgment']).default('work'),
         spec: RunSpecSchema,
         workspace: RunWorkspaceSchema.nullable().default(null),
+        /** The linked machine the dispatcher placed the run on; absent or null means the local machine. Stored once and never changed. */
+        machine: z.string().nullable().default(null),
       }),
-      res: z.object({ run: RunView, created: z.boolean() }),
+      res: z.object({
+        run: RunView,
+        created: z.boolean(),
+        /** Set when no run was made because the task already has a live run (any machine); `run` is then that run and `created` is false. */
+        refused: z.literal('task-has-live-run').optional(),
+      }),
     },
-    /** Launches the supervising wrapper and waits for its receipt. */
+    /**
+     * Launches the supervising wrapper and waits for its receipt. For a run on a linked machine it finishes staging and the spawn call and
+     * returns `ok: true` with the run in any live status (the receipt arrives through the status poll); a failed staging returns `ok: false`
+     * with the run `lost`.
+     */
     start: {
       req: z.object({ commandId: z.string(), runId: z.string() }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView }),

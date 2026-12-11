@@ -9,9 +9,10 @@ import type { PolicyPluginModule } from './policy.js';
 import type { WorkspacePlugin } from './workspace.js';
 import type { UsagePlugin } from './usage.js';
 import type { JudgmentPlugin } from './judgment.js';
+import type { MachineLinkPlugin } from './machine-link.js';
 
 /** The slots the registry can load today. Slot names belong to core features; kinds inside a slot are open. */
-export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace', 'resource', 'usage', 'judgment', 'channel', 'secrets']);
+export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace', 'resource', 'usage', 'judgment', 'channel', 'secrets', 'machine-link']);
 export type PluginSlot = z.infer<typeof PluginSlot>;
 
 /** The `kimbiseo` field every plugin folder's package.json carries; read before the plugin is loaded. */
@@ -103,7 +104,7 @@ export interface TransportPlugin {
   create(ctx: PluginContext): Promise<TransportKit> | TransportKit;
 }
 
-export type AnyPlugin = ProviderPlugin | StoragePlugin | TransportPlugin | TrackerPluginModule | PolicyPluginModule | WorkspacePlugin | UsagePlugin | JudgmentPlugin;
+export type AnyPlugin = ProviderPlugin | StoragePlugin | TransportPlugin | TrackerPluginModule | PolicyPluginModule | WorkspacePlugin | UsagePlugin | JudgmentPlugin | MachineLinkPlugin;
 
 /** What a module package exports (`module`) so the host can load it by name. */
 export interface ModulePlugin<C extends ContractDef = ContractDef> {

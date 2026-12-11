@@ -9,6 +9,7 @@ import type { ContextItem, Instructions, ProfileContext } from './profile.js';
 import { ResourceManifestSchema } from './resource.js';
 import { JudgmentManifestSchema } from './judgment.js';
 import { ChannelManifestSchema, SecretsManifestSchema } from './channel.js';
+import { MachineLinkManifestSchema } from './machine-link.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
 
@@ -153,7 +154,7 @@ export const UsageManifestSchema = z.object({
   }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema, ChannelManifestSchema, SecretsManifestSchema]);
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema, ChannelManifestSchema, SecretsManifestSchema, MachineLinkManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {
@@ -186,9 +187,14 @@ export interface ProviderLookup {
 
 // ---- Run outcome (what a finished run reports) ---------------------------------------------------
 
-export const RunStatus = z.enum(['reserved', 'launching', 'running', 'ended', 'lost', 'cancelled']);
+/** `unknown`: a run on a linked machine that cannot be reached. Nothing is asserted about it and it still counts as live (machine-transport.md, section 5). */
+export const RunStatus = z.enum(['reserved', 'launching', 'running', 'unknown', 'ended', 'lost', 'cancelled']);
 export type RunStatus = z.infer<typeof RunStatus>;
-export const ACTIVE_RUN_STATUSES: RunStatus[] = ['reserved', 'launching', 'running'];
+/** The statuses of a run that has not finished. Every list of live statuses is derived from this one. */
+export const ACTIVE_RUN_STATUSES: RunStatus[] = ['reserved', 'launching', 'running', 'unknown'];
+/** Where a run on a linked machine is in its steps; empty for a run on the local machine. `unknown` keeps the step it came from. */
+export const RunStep = z.enum(['staging', 'spawning', 'awaiting-receipt', 'collecting', 'finalizing']);
+export type RunStep = z.infer<typeof RunStep>;
 
 export const RunOutcomeKind = z.enum(['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy']);
 export type RunOutcomeKind = z.infer<typeof RunOutcomeKind>;
