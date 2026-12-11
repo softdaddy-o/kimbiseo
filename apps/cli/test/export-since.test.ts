@@ -1,3 +1,4 @@
+import { noPackCommands } from './helpers.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -247,6 +248,7 @@ describe('kim export (the command)', () => {
     };
     const lines: string[] = [];
     await main(['export', '--since', SINCE, '--out', out, '--json'], { out: (l) => lines.push(l), err: (l) => lines.push(l) }, {
+      packCommands: noPackCommands,
       openBackend: async (o?: OpenOptions) => {
         opened = o;
         return { ok: true, backend } as never;

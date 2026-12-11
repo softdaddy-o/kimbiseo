@@ -14,6 +14,8 @@ import { countPlan, missingProjects, parseProjectsFile, planProjects } from './i
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
+import { registerPackCommands } from './pack-commands.js';
+import type { PackCommandDeps } from './pack-commands.js';
 import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
 import type { ReportSource } from './report.js';
 import type { Backend, OpenOptions } from './backend.js';
@@ -230,7 +232,7 @@ function renderTrace(events: Awaited<ReturnType<typeof traceEvents>>, io: Io): v
 
 const newCommandId = (prefix: string) => `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
 
-export async function main(argv: string[], io: Io = stdio, deps: { openBackend?: typeof openBackend } = {}): Promise<void> {
+export async function main(argv: string[], io: Io = stdio, deps: { openBackend?: typeof openBackend; packCommands?: PackCommandDeps } = {}): Promise<void> {
   openImpl = deps.openBackend ?? openBackend;
   const program = new Command();
   program.name('kim').description('KimBiseo: run supervised agent CLI sessions from a task ledger').exitOverride();
@@ -1592,6 +1594,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   registerChat(program, io, { withBackend, emit, newCommandId });
   registerOps(program, io, { reportFailure, emit });
+  // Pack commands (`kim <pack id> <name>`) come last, so a pack id equal to a built-in name is seen; a failure here never touches the others.
+  const packWarnings = registerPackCommands(program, deps.packCommands);
+  // A refused pack command is silent on other runs; it is said when the user names that pack.
+  for (const w of packWarnings) if (argv[0] !== undefined && w.startsWith(`pack ${argv[0]}:`)) io.err(w);
 
   // `kim "<text>"` is `kim chat "<text>"` when the one word is not a command name.
   const commandNames = new Set([...program.commands.flatMap((c) => [c.name(), ...c.aliases()]), 'help']);

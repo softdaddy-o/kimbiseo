@@ -29,6 +29,8 @@ const ProvidesSchema = z
       .optional(),
     /** Role files (`roles/*.json`, core-extensions 4.17.4): additional personas with a site, ops and a wake trigger. */
     roles: z.array(z.string()).default([]),
+    /** Command files (`commands/*.json`, packs.md 1.10): each is run as `kim <pack id> <name>`. */
+    commands: z.array(z.string()).default([]),
   })
   // The keys of `provides` are an open list: unknown keys are warned about and ignored (the minor-version rule).
   .passthrough();
@@ -47,7 +49,7 @@ export const PackManifestSchema = z
     id: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'a pack id uses lowercase letters, digits and dashes'),
     apiVersion: z.string().regex(/^\d+(\.\d+)?$/),
     requires: PackRequiresSchema.default({ slots: [], packs: {} }),
-    provides: ProvidesSchema.default({ plugins: [], schedules: [], templates: [], profiles: [], policies: [], channels: [], instructions: [], messages: [], views: [], judgmentPrompts: {}, roles: [] }),
+    provides: ProvidesSchema.default({ plugins: [], schedules: [], templates: [], profiles: [], policies: [], channels: [], instructions: [], messages: [], views: [], judgmentPrompts: {}, roles: [], commands: [] }),
     configSchema: z.string().optional(),
     permissions: z
       .object({ exec: z.array(z.string()).default([]), network: z.array(z.string()).default([]), files: z.array(z.string()).default([]) })

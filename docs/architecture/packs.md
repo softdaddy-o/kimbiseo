@@ -58,6 +58,7 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
 | run instruction bundles | `instructions/*.md`. The profile `instructions: files[]` points to them. Carried only in KimBiseo runs; host instruction files (CLAUDE.md, AGENTS.md, skill folders) are not used | core 4.15.13 |
 | view declarations | `views/*.json` (a read-contract query + table columns). An extension point, M10 | `apps/web` |
 | settings schema | `configSchema` (values the installer fills in) | 1.2 of this document |
+| command-line commands | `provides.commands`: `commands/*.json`, each run as `kim <pack id> <name>`; see 1.10 | 1.10 of this document |
 | defaults | values inside the files above and `defaults` | 1.3 of this document |
 | tests | `test/` (pack tests: value validation, template rendering, plugin conformance) | `kim pack test` |
 
@@ -167,6 +168,38 @@ This document defines the pack format of KimBiseo. The core design is in [core.m
 | (ii) `secretary-kit` installed (conversation assistant + supervisor) | J1 to J3: the built-in `kimbiseo` + pack additions and site prompts (layer 3). Conversation assistant: the pack role prompt, for every entry on the channel the role is bound to. Supervisor: the pack role prompt, on every `health.level_changed` and periodic check. Reports and dreaming: work runs of the pack's recurring tasks |
 
 - The default display name (`KimBiseo`) and the tone wording of the built-in persona are proposals of this design and not fixed values.
+
+### 1.10 Pack commands
+
+A pack adds command-line commands without any change to the core. The command line has one general path: it reads the
+pack layer (the enabled packs of `packs.json`, as the server does) and registers each declared command. No pack name, tool
+name or command name is written in the core.
+
+Declaration: `provides.commands` lists file patterns (`commands/*.json`). One file per command:
+
+```
+{ "schemaVersion": 1,
+  "name": "ready",                          // lowercase letters, digits, dashes
+  "description": "one line for kim --help",
+  "entry": "scripts/submit-ready.mjs",       // a Node script inside the pack folder
+  "args": [{ "name": "change", "required": true, "description": "..." }],
+  "options": [{ "flag": "--json", "description": "..." },
+              { "flag": "--content-check", "value": "command", "description": "...", "default": "${values.contentCheckCommand}" }] }
+```
+
+Rules (enforced when the layer is loaded; a refused command is left out with a warning, the rest of the pack still applies):
+
+| Rule | Refused when |
+|---|---|
+| Name space | the command is `kim <pack id> <name>`. A pack whose id equals a built-in top-level command (`task`, `report`, `grant`, ...) gets none of its commands registered |
+| Unique | two command files of one pack have the same `name` |
+| Entry inside the pack | `entry` is absolute, contains `..`, or its real path (symbolic links and junctions resolved) is not inside the real path of the pack folder, or it is not a file |
+| Values | a `${values.x}` in a default must be a string value of the pack's values (another type is refused); the filled text is passed as one argument |
+
+Running: the command line starts `node <entry> <args...> <options...>` with an argument array and no shell, so a value
+can never be read as shell syntax. An option given on the command line wins over its default; an option with an empty
+default and no command-line value is not passed. The working folder is the pack folder. The exit code and the output of
+the script are passed through unchanged. A removed or disabled pack has no commands at the next start.
 
 ## 2. Public packs (proposal)
 

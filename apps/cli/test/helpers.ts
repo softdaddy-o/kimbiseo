@@ -253,3 +253,6 @@ export async function runToEnd(home: TestHome, text: string): Promise<RanTask> {
   const done = /state:\s+done/.test(show.stdout);
   return { taskId, code: done && run.code === 0 ? 0 : 1, stdout: `${show.stdout}trace:\n${trace.stdout}`, stderr: run.stderr + show.stderr };
 }
+
+/** `main` deps that read no pack layer: tests that call `main` without a home of their own must not read the user's real configuration. */
+export const noPackCommands = { loadLayer: () => ({ commands: [], warnings: [] }) as never };

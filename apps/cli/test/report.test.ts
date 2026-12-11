@@ -1,3 +1,4 @@
+import { noPackCommands } from './helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
 import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from '../src/report.js';
@@ -684,6 +685,7 @@ describe('text and --json', () => {
     const opened: Any = {};
     try {
       await main(argv, { out: (l) => lines.push(l), err: (l) => lines.push(l) }, {
+        packCommands: noPackCommands,
         openBackend: async (o?: Any) => {
           Object.assign(opened, o);
           return { ok: true, backend: backendFor(w) } as never;
