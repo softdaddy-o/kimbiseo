@@ -672,6 +672,42 @@ describe('the status poll of a run on a linked machine (machine-transport.md, 4.
     expect(world.calls.filter((c) => c.op === 'removeRun').map((c) => c.target)).toContain(runId);
   });
 
+  it('a workspace finalize in progress is not started again when the poll retry and the sweep reach the same run at once', async () => {
+    let n = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const ctx = await started({
+      workspaceFinalize: async () => {
+        // The first call fails (the machine did not answer); the second one waits for the gate.
+        if (n++ === 0) throw new LinkError('unreachable', 'gone');
+        await gate;
+        return { kept: true };
+      },
+    });
+    const { sessions, runId, pid, world, mod } = ctx;
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    put(world, runId, 'exit.json', exitDoc());
+    expect((await sessions.refresh({ runId })).run?.status).toBe('ended');
+    expect(n).toBe(1);
+    // Both paths reach the pending run while the finalize is blocked.
+    // A second run keeps the machine live, so its refresh makes a poll, and the poll asks again for the pending finalize.
+    const other = await ctx.reserve();
+    const otherStarted = await ctx.start(other.run.id);
+    world.processes.get(otherStarted.run.pid as number)!.alive = true;
+    const sweep = mod.retryPendingFinalize();
+    const poll = sessions.refresh({ runId: other.run.id });
+    for (let i = 0; i < 100 && n < 2; i++) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(n).toBe(2);
+    release();
+    await Promise.all([sweep, poll]);
+    await mod.retryPendingFinalize();
+    expect(n).toBe(2);
+    const out = await sessions.traceOutbox({ afterSeq: 0, limit: 200 });
+    expect(out.filter((e) => e.name === 'sessions.workspace.finalized' && e.runId === runId)).toHaveLength(1);
+  });
+
   it('a run at finalizing whose folder is gone from the machine finishes from the local copy', async () => {
     let calls = 0;
     const { sessions, runId, pid, world } = await started({
