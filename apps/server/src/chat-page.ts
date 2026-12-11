@@ -338,7 +338,7 @@ export const CHAT_SCRIPT = `
   function refresh() {
     if (!core) return Promise.resolve();
     var r = route();
-    var mine = ++seq;
+    var ticket = ++seq;
     showView(r);
     if (r.name === 'item' && shownItem !== r.id) {
       shownItem = r.id;
@@ -347,9 +347,9 @@ export const CHAT_SCRIPT = `
       $('comment-note').textContent = '';
     }
     var pending = core.load();
-    var itemP = r.name === 'item' ? core.detail(r.id) : null;
+    var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
     return Promise.all([pending, itemP]).then(function (res) {
-      if (mine !== seq) return;
+      if (ticket !== seq) return;
       var state = res[0];
       var mine = state.questions.length;
       $('nav-badge').textContent = mine > 0 ? String(mine) : '';
@@ -366,7 +366,7 @@ export const CHAT_SCRIPT = `
       $('status').textContent = '연결됨';
       $('status').className = 'ok';
     }, function (e) {
-      if (mine !== seq) return;
+      if (ticket !== seq) return;
       $('status').textContent = e.message;
       $('status').className = 'bad';
       if (/Unauthorized|bearer token/.test(e.message)) signOut('토큰이 받아들여지지 않았습니다.');
@@ -387,6 +387,7 @@ export const CHAT_SCRIPT = `
   }
   function signOut(message) {
     core = null;
+    shownItem = null;
     clearTimeout(timer);
     store.del('kim.token');
     $('app').hidden = true;
