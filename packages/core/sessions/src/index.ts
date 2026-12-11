@@ -470,11 +470,17 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     return link ? opts.workspaces.open(plugin, options, { id: String(row.machine), link }) : undefined;
   }
 
+  /** Runs whose workspace finalize is in progress: the poll retry and the host timer can reach the same run at once, and a landing must not be applied twice. */
+  const finalizingNow = new Set<string>();
+
   /** Tells the workspace plugin the run is over (once). Never deletes anything: leftovers are classified, not removed. */
   async function closeWorkspace(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
     const runDir = row.runDir as string;
     const rec = readJson<WorkspaceRecord>(join(runDir, 'workspace.json'));
     if (!rec || existsSync(join(runDir, 'workspace.finalized'))) return;
+    const id = row.id as string;
+    if (finalizingNow.has(id)) return;
+    finalizingNow.add(id);
     try {
       const inst = await openWorkspace(row, rec.plugin, rec.options);
       if (!inst) return;
@@ -488,6 +494,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       logger.warn('workspace finalize failed', { runId: row.id as string, error: (e as Error).message });
       // On a machine that did not answer, the finalize is asked again at the next poll (4.3, finalize).
       if (row.machine) setPending(row.id as string, outcome);
+    } finally {
+      finalizingNow.delete(id);
     }
   }
 
