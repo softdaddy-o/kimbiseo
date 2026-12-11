@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunView, Storage, TaskView } from '@kimbiseo/contracts';
-import { nullLogger, systemClock } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { createTestStorage } from '@kimbiseo/sdk/testing';
-import { RECONCILE_TABLE, classify, createDispatcher, due } from '@kimbiseo/dispatcher';
+import { LIVE_RUN, RECONCILE_TABLE, cancellableAfterFailedStart, classify, createDispatcher, due } from '@kimbiseo/dispatcher';
 import type { ReconcileFacts } from '@kimbiseo/dispatcher';
 
 // The decision table of the saga coordinator (09 4.14): one test per row, the first-match rule, and the grace time.
@@ -23,6 +23,28 @@ describe('reconcile decision table', () => {
     // The "normal" row sits above the S3 row: rev 2 > run rev 1 would otherwise look like a cancel target.
     expect(RECONCILE_TABLE.findIndex((r) => r.row === 'normal')).toBeLessThan(RECONCILE_TABLE.findIndex((r) => r.row === 'S3-cancel'));
     expect(due(classify(f), 10 * 60_000, 60_000)).toBe(false);
+  });
+
+  it('the live statuses are the live statuses of the contract, so `unknown` (a run on a linked machine that cannot be reached) is live', () => {
+    expect([...LIVE_RUN]).toEqual([...ACTIVE_RUN_STATUSES]);
+    expect(LIVE_RUN).toContain('unknown');
+    for (const status of ['reserved', 'launching', 'running', 'unknown'] as const) {
+      expect(classify(facts({ task: { state: 'ready', rev: 1 }, run: run(status) }))).toMatchObject({ row: 'S1-in-progress', action: 'repair-v4' });
+    }
+  });
+
+  it('normal: the row matches every live status but `reserved`, so a run that is `unknown` is left alone', () => {
+    for (const status of ACTIVE_RUN_STATUSES) {
+      const d = classify(facts({ task: { state: 'running', rev: 2 }, run: run(status), lastV4RunId: 'r1' }));
+      if (status === 'reserved') expect(d.row).not.toBe('normal');
+      else expect(d).toMatchObject({ row: 'normal', action: 'none' });
+    }
+    expect(due(classify(facts({ task: { state: 'running', rev: 2 }, run: run('unknown'), lastV4RunId: 'r1' })), 24 * 3_600_000, 60_000)).toBe(false);
+  });
+
+  it('a failed start cancels only a run this call may have launched: never an `unknown` one', () => {
+    expect(ACTIVE_RUN_STATUSES.filter(cancellableAfterFailedStart)).toEqual(['launching', 'running']);
+    expect(cancellableAfterFailedStart('unknown')).toBe(false);
   });
 
   it('S3: a live run of a held, done or backlog task, or of a task whose rev moved on, is cancelled', () => {
@@ -96,7 +118,7 @@ async function coordinator(o: { task: TaskView; run: RunView | null; transitions
     registerArtifact: async () => ({ ok: true, id: 'a' }),
   };
   const sessions = {
-    active: async () => (o.run && ['reserved', 'launching', 'running'].includes(o.run.status) ? [o.run] : []),
+    active: async () => (o.run && ACTIVE_RUN_STATUSES.includes(o.run.status) ? [o.run] : []),
     get: async () => o.run,
     refresh: async () => ({ run: o.run }),
     byTask: async () => (o.run ? [o.run] : []),
@@ -162,6 +184,24 @@ describe('coordinator', () => {
     const s = await d.handlers.status({});
     expect(s.inconsistencies).toEqual([]);
     expect(s.oldestInconsistencyAgeSec).toBeNull();
+  });
+
+  it('a started task whose run is `unknown`, long past G, gets no action and counts as no inconsistency', async () => {
+    const t = taskOf({ state: 'running', rev: 2, runId: 'r1' });
+    const { d, calls } = await coordinator({ task: t, run: runOf({ status: 'unknown', taskRev: 1, machine: 'build-2', step: 'awaiting-receipt' }), transitions: [{ event: 'run-start', rev: 2, at: at(100), evidence: { runId: 'r1' } }], nowMs: 3 * 3_600_000 });
+    await d.tick();
+    await d.tick();
+    expect(calls).toEqual([]);
+    const s = await d.handlers.status({});
+    expect(s.inconsistencies).toEqual([]);
+    expect(s.oldestInconsistencyAgeSec).toBeNull();
+  });
+
+  it('S3: a held task with an `unknown` run asks sessions to cancel it (which only sets pendingCancel there), and releases the budget', async () => {
+    const t = taskOf({ state: 'held', rev: 3 });
+    const { d, calls } = await coordinator({ task: t, run: runOf({ status: 'unknown', taskRev: 2, machine: 'build-2' }), transitions: [{ event: 'hold', rev: 3, at: at(1_000), evidence: {} }], nowMs: 30_000 });
+    await d.tick();
+    expect(calls).toContain('cancel cancel:r1');
   });
 
   it('the age comes from stored timestamps: a new dispatcher instance (a restart) sees the same age', async () => {

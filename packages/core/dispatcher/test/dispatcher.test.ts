@@ -83,6 +83,8 @@ interface World {
   startResult: { ok: boolean; reason: string | null; run: RunView } | null;
   reserveRunKeys: string[];
   reserveRequests: Array<Record<string, unknown>>;
+  /** When set, `reserveRun` refuses with this live run (the task already has a run). */
+  refuseReserveWith?: RunView;
 }
 
 function world(initial: { tasks: TaskView[]; runs: RunView[] }): World {
@@ -137,6 +139,7 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
       log(`reserveRun ${req.runKey}`);
       w.reserveRequests.push(req as unknown as Record<string, unknown>);
       w.reserveRunKeys.push(req.runKey);
+      if (w.refuseReserveWith) return { run: w.refuseReserveWith, created: false, refused: 'task-has-live-run' };
       const r = run({ id: `new-${w.reserveRunKeys.length}`, runKey: req.runKey, status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, taskRev: req.taskRev, attempt: req.attempt });
       w.runs.push(r);
       return { run: r, created: true };
@@ -225,6 +228,71 @@ describe('dispatcher saga recovery', () => {
     await d.tick();
     expect(w.reserveRunKeys.at(-1)).toBe('t1:1:2');
     expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(true);
+  });
+});
+
+describe('dispatcher: runs on linked machines (start contract)', () => {
+  const linked = (over: Partial<RunView> = {}) => run({ status: 'launching', machine: 'build-2', step: 'awaiting-receipt', ...over } as Partial<RunView>);
+
+  it('a start that answers ok with a live run that has no receipt yet records V4 as for a local run, and never cancels it', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    w.startResult = { ok: true, reason: null, run: linked() };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls).toContain('transition run-start v4:t1:1:0');
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    expect(w.calls.some((c) => c.startsWith('release'))).toBe(false);
+  });
+
+  it('a start that ends with the run `unknown` is not cancelled and its budget is not released while the run may exist', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    w.startResult = { ok: true, reason: null, run: linked({ status: 'unknown', step: 'spawning' }) };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    expect(w.tasks.get('t1')?.state).toBe('running');
+  });
+
+  it('a failed start (ok false) whose run is `unknown` is never cancelled', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    w.startResult = { ok: false, reason: 'weird', run: linked({ status: 'unknown', step: 'spawning' }) };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    // A failed start of a run that did not start still cancels it, as before.
+    const w2 = world({ tasks: [task()], runs: [] });
+    w2.startResult = { ok: false, reason: 'weird', run: run({ status: 'launching', pid: null }) };
+    const d2 = await build(w2);
+    await d2.tick();
+    expect(w2.calls.some((c) => c.startsWith('cancel'))).toBe(true);
+  });
+
+  it('a reserved run carried on after a restart whose start fails with the run `unknown` is not cancelled either', async () => {
+    const reserved = run({ status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null });
+    const w = world({ tasks: [task()], runs: [reserved] });
+    w.startResult = { ok: false, reason: 'weird', run: linked({ status: 'unknown', step: 'spawning' }) };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls).toContain('start start:t1:1:0');
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+  });
+
+  it('one run per task: a refused reserve (the task has a live run, also an `unknown` one) starts nothing, releases only its own budget and skips the task', async () => {
+    const live = run({ id: 'live-1', status: 'unknown', machine: 'build-2', runKey: 't1:1:0' } as Partial<RunView>);
+    const w = world({ tasks: [task()], runs: [] });
+    w.refuseReserveWith = live;
+    const d = await build(w);
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual(['t1:1:0']);
+    expect(w.calls.some((c) => c.startsWith('start'))).toBe(false);
+    expect(w.calls.some((c) => c.startsWith('transition'))).toBe(false);
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    // The token reservation of this try goes back under its own command id, never the id of the live run's release.
+    expect(w.calls).toContain('release release:refused:t1:1:0');
+    expect(w.calls).not.toContain('release release:live-1');
+    expect(r.stalled).toMatch(/live run/);
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 });
+    expect(out.filter((e) => e.name === 'dispatcher.candidate.skipped').some((e) => e.reason === 'task-has-live-run')).toBe(true);
   });
 });
 

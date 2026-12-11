@@ -4,6 +4,7 @@ import { iso, isHumanActor, sleep } from '@kimbiseo/contracts';
 import { applySiteActions, recentCountOf, recentFor, runJudgment } from './judgment.js';
 import type { JudgmentProfile, RunJudgmentDeps, SiteFacts } from './judgment.js';
 import { resolvePersona } from './persona.js';
+import { cancellableAfterFailedStart } from './reconcile.js';
 import type { PersonaSettings } from './persona.js';
 
 // ---- The judgment batch (roadmap CH2b-2): wake, minimum interval, daily cap, one judgment run, actions applied by code -------------
@@ -502,7 +503,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       let run = started.run;
       if (!started.ok && run.status !== 'ended') {
         if (budget.reservationId) await d.tokens.release({ commandId: `release:${run.id}`, reservationId: budget.reservationId });
-        if (run.status === 'launching' || run.status === 'running') await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
+        if (cancellableAfterFailedStart(run.status)) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
         return { ok: false, reason: `start failed: ${started.reason ?? 'unknown'}` };
       }
       const limit = clock.now().getTime() + (spec.timeoutSec + 60) * 1000;

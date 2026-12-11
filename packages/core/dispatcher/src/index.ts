@@ -5,7 +5,7 @@ import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
-import { classify, due } from './reconcile.js';
+import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
 import type { TaskContextMeta } from './run-context.js';
 import { parseCron, planCron, planSchedule } from './schedules.js';
@@ -363,7 +363,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         startedHere.add(fresh.id);
         if (!started.ok && fresh.status !== 'ended') {
           if (fresh.reservationId) await tokens.release({ commandId: `release:${fresh.id}`, reservationId: fresh.reservationId });
-          if (fresh.status === 'launching' || fresh.status === 'running') await sessions.cancel({ commandId: `cancel:${fresh.id}`, runId: fresh.id, reason: 'start-failed' });
+          if (cancellableAfterFailedStart(fresh.status)) await sessions.cancel({ commandId: `cancel:${fresh.id}`, runId: fresh.id, reason: 'start-failed' });
           continue;
         }
       }
@@ -531,6 +531,14 @@ ${history.text}` : basePrompt;
           runId: 'assigned-by-sessions',
         },
       });
+      if (reserved.refused) {
+        // The task already has a live run (on any machine, also an `unknown` one): no second one starts, and the budget held for this try goes back.
+        if (reservation.reservationId) await tokens.release({ commandId: `release:refused:${runKey}`, reservationId: reservation.reservationId });
+        countSkip('task-has-live-run');
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, runId: reserved.run.id, reason: 'task-has-live-run', inputs: { liveStatus: reserved.run.status, waitedMs: readyMs(task) }, outcome: 'skipped' });
+        stalled = 'the task already has a live run';
+        continue;
+      }
       const run = reserved.run;
       say(`starting run ${run.id} (attempt ${attempt})`);
       const started = await sessions.start({ commandId: `start:${runKey}`, runId: run.id });
@@ -540,7 +548,7 @@ ${history.text}` : basePrompt;
         const n = neverStarted + 1;
         await trace({ kind: 'failure', name: 'dispatcher.run.start_failed', taskId: task.id, runId: run.id, reason: started.reason ?? 'start-failed', inputs: { failures: n }, outcome: 'failed' });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
-        if (sRun.status === 'launching' || sRun.status === 'running') await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
+        if (cancellableAfterFailedStart(sRun.status)) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
         if (n >= maxStartFailures) {
           const cur = await ledger.get({ id: task.id });
           if (cur && cur.state === 'ready') {
