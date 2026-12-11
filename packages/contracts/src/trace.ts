@@ -93,6 +93,7 @@ export const TRACE_NAMES = [
   'tokens.usage.read_failed',
   'tokens.models.refused',
   'server.load.window',
+  'server.loop.blocked',
   'server.started',
   'server.watchdog.killed',
   'server.watchdog.cap_reached',
@@ -131,7 +132,8 @@ export const TRACE_INPUT_SCHEMAS = {
     discarded: z.number().int(),
   }),
   /** One round over `slowRoundMs`, with the time of each step of that round. */
-  'dispatcher.round.slow': z.object({ durationMs: z.number(), slowRoundMs: z.number(), stages: stageMs, started: z.number().int(), candidates: z.number().int().nullable() }),
+  /** `scheduleParts` splits the `schedules` step (cron schedules, the judgment batch, the stale specification questions); absent in rows written before it existed. */
+  'dispatcher.round.slow': z.object({ durationMs: z.number(), slowRoundMs: z.number(), stages: stageMs, started: z.number().int(), candidates: z.number().int().nullable(), scheduleParts: z.object({ cron: z.number(), batch: z.number(), specGaps: z.number() }).optional() }),
   /** A round that stopped before its end: it threw, so its remaining steps did not run. */
   'dispatcher.round.discarded': z.object({ stage: z.enum(ROUND_STAGES), limitMs: z.number().nullable(), elapsedMs: z.number() }),
   'sessions.run.idle': z.object({ sinceOutputMs: z.number(), lastEvent: z.string(), idleAfterMs: z.number() }),
@@ -147,6 +149,8 @@ export const TRACE_INPUT_SCHEMAS = {
     headlessRuns: z.number().int().nullable(),
     tokenRatePct: z.number().nullable(),
   }),
+  /** One load sample came `lagMs` late: the event loop was blocked that long. Written at once, so a stall is found without waiting for the window; `inRound` and `roundMs` are read at that late sample, not at the block: a round may have ended (or the next begun) in between. */
+  'server.loop.blocked': z.object({ lagMs: z.number(), blockedLoopMs: z.number(), inRound: z.boolean(), roundMs: z.number().nullable() }),
   'server.started': z.object({ previousExit: z.enum(['clean', 'crash', 'killed-hung', 'unknown']), downMs: z.number().nullable(), pid: z.number().int() }),
   'server.watchdog.killed': z.object({ reason: z.string(), silentMs: z.number(), restartCount: z.number().int() }),
   'server.watchdog.cap_reached': z.object({ restartCount: z.number().int(), windowMs: z.number() }),

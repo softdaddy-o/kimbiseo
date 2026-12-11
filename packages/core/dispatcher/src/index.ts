@@ -182,6 +182,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   let roundWindow: RoundWindow | null = null;
   let lastRoundStartMono: number | null = null;
   let roundCandidates: number | null = null;
+  /** The parts of the `schedules` step of the current round, for the slow-round event; null until that step has run. */
+  let scheduleParts: { cron: number; batch: number; specGaps: number } | null = null;
 
   /** Counts one skipped candidate in the open window. Every skip is counted, also the ones whose trace event is written once per key. */
   const countSkip = (reason: string): void => {
@@ -776,6 +778,7 @@ ${history.text}` : basePrompt;
     roundCandidates = null;
     // Only the steps that ran are in here: a discarded round does not add zeros for the steps it never reached.
     const stageMs: Partial<Record<RoundStage, number>> = {};
+    scheduleParts = null;
     let stage: RoundStage = 'settle';
     const step = async <T>(name: RoundStage, fn: () => Promise<T>): Promise<T> => {
       stage = name;
@@ -794,14 +797,23 @@ ${history.text}` : basePrompt;
       // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
       applied += await step('reconcile', () => reconcile());
       await step('schedules', async () => {
+        // The three parts are timed apart so a slow schedules step names its cause (a stall of 60 s was found in this step with no further detail).
+        const parts = { cron: 0, batch: 0, specGaps: 0 };
+        scheduleParts = parts;
+        let p0 = timer();
         const fired = await runSchedules();
+        parts.cron = timer() - p0;
+        p0 = timer();
         await batch?.tick();
+        parts.batch = timer() - p0;
+        p0 = timer();
         // SV20: a specification question that nobody answered for the project's days is reported once (an event); the question stays open. A failure here never stops the round.
         try {
           await ledger.markStaleSpecGaps({});
         } catch (e) {
           opts.logger?.warn?.('spec_gap stale marking failed', { reason: e instanceof Error ? e.message : String(e) });
         }
+        parts.specGaps = timer() - p0;
         return fired;
       });
       let stalled: string | null = null;
@@ -849,7 +861,14 @@ ${history.text}` : basePrompt;
           kind: 'decision',
           name: 'dispatcher.round.slow',
           reason: 'over-slow-round-ms',
-          inputs: { durationMs: Math.round(durationMs), slowRoundMs, stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, Math.round(stageMs[k] ?? 0)])), started, candidates: roundCandidates },
+          inputs: {
+            durationMs: Math.round(durationMs),
+            slowRoundMs,
+            stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, Math.round(stageMs[k] ?? 0)])),
+            started,
+            candidates: roundCandidates,
+            ...(scheduleParts ? { scheduleParts: { cron: Math.round(scheduleParts.cron), batch: Math.round(scheduleParts.batch), specGaps: Math.round(scheduleParts.specGaps) } } : {}),
+          },
           outcome: 'slow',
           durationMs: Math.round(durationMs),
         });

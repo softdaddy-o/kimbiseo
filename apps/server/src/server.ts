@@ -37,6 +37,8 @@ export interface ServerOptions {
   /** Length of the window of `server.load.window` (default 5 minutes) and the time between load samples (default 5 seconds). */
   loadWindowMs?: number;
   loadSampleMs?: number;
+  /** A load sample this late (the event loop was blocked) writes `server.loop.blocked` at once. Default 2 seconds. */
+  loopBlockedMs?: number;
   /** @internal Test hook: called after every round has finished. A throw from it is ignored. */
   onRoundDone?: () => void;
 }
@@ -194,6 +196,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // ---- load window: what this machine and this process were doing, one event per window ---------------------------------------
   const loadWindowMs = opts.loadWindowMs ?? 300_000;
   const loadSampleMs = opts.loadSampleMs ?? 5_000;
+  const loopBlockedMs = opts.loopBlockedMs ?? 2_000;
   const cpuTotals = (): { idle: number; total: number } => {
     let idle = 0;
     let total = 0;
@@ -210,7 +213,18 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   let expectedAt = prevAt + loadSampleMs;
   const sampleLoad = (): void => {
     const at = performance.now();
-    load.lag.push(Math.max(0, at - expectedAt));
+    const lag = Math.max(0, at - expectedAt);
+    load.lag.push(lag);
+    // A block shows only after it ended, so this names it at once; the window event comes up to 5 minutes later. `inRound` and `roundMs` are read
+    // at the late sample, not at the block (callbacks due after the block may run first). They are declared below: the interval that calls this
+    // is started after them, keep it so.
+    if (lag >= loopBlockedMs) {
+      const roundMs = inRound ? Date.now() - lastStart : null;
+      host.logger.warn('the event loop was blocked', { event: 'server.loop.blocked', lagMs: Math.round(lag), inRound: inRound !== null, roundMs });
+      void host
+        .recordServerEvent({ kind: 'failure', name: 'server.loop.blocked', reason: 'loop-lag', inputs: { lagMs: Math.round(lag), blockedLoopMs: loopBlockedMs, inRound: inRound !== null, roundMs }, outcome: 'recorded' })
+        .catch((e: unknown) => host.logger.warn('server.loop.blocked was not recorded', { error: (e as Error).message }));
+    }
     const totals = cpuTotals();
     const dTotal = totals.total - prevTotals.total;
     if (dTotal > 0) load.cpu.push(Math.max(0, Math.min(100, (1 - (totals.idle - prevTotals.idle) / dTotal) * 100)));
