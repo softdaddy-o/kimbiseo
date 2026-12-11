@@ -184,7 +184,7 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     const waitA = JSON.stringify(['T-2', 'k2-pp-1', 'pc.editor']);
     const waitB = JSON.stringify(['T-2', 'k2-pp-2', 'pc.editor']);
     const e = (requestKey: string, holder: string, extra: Record<string, unknown> = {}) => ({ requestKey, resource: 'm1', mode: 'write', holder, requestedAt: '2020-12-31T10:00:00.000Z', ...extra });
-    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e(held, 'sess-a', { grantedAt: '2020-12-31T10:05:00.000Z' }), e(waitA, 'sess-b'), e(waitB, 'sess-c')] }));
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e(held, 'sess-a', { grantedAt: '2020-12-31T10:05:00.000Z' }), e(waitA, 'sess-b'), e(waitB, 'sess-c'), e('[not json', 'sess-d')] }));
     expect((await kim(home, ['import', 'grants', file])).code).toBe(0);
 
     const st = await kim(home, ['grant', 'status', 'k1-pp-1', '--json']);
@@ -196,8 +196,20 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     const amb = await kim(home, ['grant', 'status', 'T-2', '--json']);
     expect(amb.code).toBe(2);
     expect(json(amb.stdout)).toMatchObject({ refusal: 'ambiguous-request', candidates: [waitA, waitB] });
-    const ambRel = await kim(home, ['grant', 'release', 'T-2', '--session', 'sess-b', '--json']);
+    const ambRel = await kim(home, ['grant', 'release', 'T-2', '--session', 'sess-b', '--contract-protection', 'free', '--json']);
     expect(ambRel.code).toBe(2);
+    expect(json(ambRel.stdout)).toMatchObject({ refusal: 'ambiguous-request' });
+    const ambBeat = await kim(home, ['grant', 'heartbeat', 'T-2', '--session', 'sess-b', '--json']);
+    expect(ambBeat.code).toBe(2);
+    expect(json(ambBeat.stdout)).toMatchObject({ refusal: 'ambiguous-request' });
+    // the owner beats and extends with the plain id
+    const beat = await kim(home, ['grant', 'heartbeat', 'k1-pp-1', '--session', 'sess-a', '--json']);
+    expect(beat.code, beat.stderr).toBe(0);
+    const ext = await kim(home, ['grant', 'extend', 'k1-pp-1', '--session', 'sess-a', '--eta', '90', '--json']);
+    expect(ext.code, ext.stderr).toBe(0);
+    // a key that starts with [ but is not JSON is used as given and never lists a plain id
+    expect((await kim(home, ['grant', 'status', '[not json', '--json'])).code).toBe(0);
+    expect((await kim(home, ['grant', 'status', 'not json', '--json'])).code).toBe(2);
     expect(json((await kim(home, ['grant', 'status', 'k2-pp-1', '--json'])).stdout).leases[0].state).toBe('requested');
 
     // an id that nothing lists is still refused as unknown
