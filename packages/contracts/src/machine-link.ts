@@ -124,6 +124,35 @@ export const EXEC_SCRIPT_MAX = 512 * 1024;
 export const LINK_RESULT_BEGIN = '@@KB-RESULT-BEGIN@@';
 export const LINK_RESULT_END = '@@KB-RESULT-END@@';
 
+/**
+ * The result a script printed: the JSON between the last whole line `LINK_RESULT_BEGIN` and the next whole line `LINK_RESULT_END`. A marker counts only as
+ * a whole line, so marker text inside the payload or in other output (a login banner) is never taken for one. Null when there is no complete, valid pair.
+ */
+export function parseLinkResult(output: string): unknown {
+  const text = `\n${output.replace(/\r\n/g, '\n')}`;
+  const beginMark = `\n${LINK_RESULT_BEGIN}\n`;
+  const endMark = `\n${LINK_RESULT_END}`;
+  const begin = text.lastIndexOf(beginMark);
+  if (begin < 0) return null;
+  let end = -1;
+  for (let from = begin + beginMark.length - 1; ; ) {
+    const at = text.indexOf(endMark, from);
+    if (at < 0) break;
+    const after = text.charAt(at + endMark.length);
+    if (after === '' || after === '\n') {
+      end = at;
+      break;
+    }
+    from = at + 1;
+  }
+  if (end < begin) return null;
+  try {
+    return JSON.parse(text.slice(begin + beginMark.length, end)) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 export interface ExecOptions {
   timeoutSec: number;
   /** When given, `op` is only a label and the link runs this script with the values; without it `op` is one of the link's own ops. */

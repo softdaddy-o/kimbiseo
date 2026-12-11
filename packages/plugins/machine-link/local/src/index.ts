@@ -19,7 +19,9 @@ import {
   findNodeProcessesByCommandLine,
   iso,
   killTree,
+  parseLinkResult,
   processState,
+  runProgram,
   sleep,
   withoutNames,
 } from '@kimbiseo/contracts';
@@ -49,6 +51,35 @@ export const manifest: MachineLinkPlugin['manifest'] = {
 export interface LocalLinkOptions {
   /** The folder that holds one folder per run: the server's runs folder (an absolute path). */
   workRoot?: string;
+  /**
+   * `flat` (the default): a run folder is `<workRoot>/<runId>`, as the server's runs folder is laid out. `runs`: `<workRoot>/runs/<runId>`, the layout on a
+   * remote machine; the same code then runs there as the operations of `link-ssh` (`target-main.ts`).
+   */
+  layout?: 'flat' | 'runs';
+  /**
+   * How a launch detaches. `node` (the default): a detached child of this process. `wmi`: `Win32_Process.Create` called by a short PowerShell script, so the
+   * process is a child of the WMI host and survives the end of an ssh session on Windows, and has no window (machine-transport.md, 4.4).
+   */
+  detach?: 'node' | 'wmi';
+}
+
+/** The PowerShell that starts one process through WMI: it reads its values file (UTF-8, no BOM), and answers the process id between the result markers. */
+const WMI_LAUNCH_SCRIPT = [
+  'param([string]$Values)',
+  "$ProgressPreference = 'SilentlyContinue'",
+  "$ErrorActionPreference = 'Stop'",
+  '$v = [IO.File]::ReadAllText($Values, [Text.UTF8Encoding]::new($false)) | ConvertFrom-Json',
+  "$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }",
+  '$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $v.commandLine; CurrentDirectory = $v.cwd; ProcessStartupInformation = $startup }',
+  'if ($r.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($r.ReturnValue)" }',
+  '[Console]::Out.Write("`n' + LINK_RESULT_BEGIN + '`n" + (@{ pid = [int]$r.ProcessId } | ConvertTo-Json -Compress) + "`n' + LINK_RESULT_END + '`n")',
+  '',
+].join('\r\n');
+
+/** One argument as CreateProcess reads it back (the rules of the C runtime): quoted when it has a space, tab or quote, with quotes and trailing backslashes escaped. */
+function quoteWinArg(a: string): string {
+  if (a.length > 0 && !/[\s"]/.test(a)) return a;
+  return `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
 }
 
 /** The longest run file whose content a status answer carries. */
@@ -168,9 +199,11 @@ export function create(ctx: PluginContext): MachineLink {
   const options = ctx.options as LocalLinkOptions;
   if (typeof options.workRoot !== 'string' || !isAbsolute(options.workRoot)) throw new LinkError('failed', 'link-local needs the option workRoot: the absolute folder that holds the run folders');
   const workRoot = resolve(options.workRoot);
+  const layout = options.layout === 'runs' ? 'runs' : 'flat';
+  const detach = options.detach === 'wmi' ? 'wmi' : 'node';
 
-  const runRel = (runId: string): string => checkLinkRunId(runId);
-  const runDirOf = (runId: string): string => join(workRoot, runRel(runId));
+  const runRel = (runId: string): string => (layout === 'runs' ? `runs/${checkLinkRunId(runId)}` : checkLinkRunId(runId));
+  const runDirOf = (runId: string): string => join(workRoot, ...runRel(runId).split('/'));
   const folderOf = (rel: string): string => join(workRoot, ...checkRemoteRel(rel).split('/'));
   const fail = (e: unknown, what: string): never => {
     if (e instanceof LinkError) throw e;
@@ -246,6 +279,34 @@ export function create(ctx: PluginContext): MachineLink {
     return { runId, folder: true, lockHeld, launch, wrapper, child, proc: combineProcessState(wrapper, child, receipt.present), receipt, exit, heartbeatAgeSec, verdict };
   }
 
+  /** Starts a process through `Win32_Process.Create` (the launch script of 4.4) and returns its process id. */
+  async function startThroughWmi(file: string, args: string[], cwd: string): Promise<number> {
+    const opsDir = join(workRoot, 'ops');
+    mkdirSync(opsDir, { recursive: true });
+    const script = join(opsDir, `launch-wmi-${createHash('sha256').update(WMI_LAUNCH_SCRIPT).digest('hex').slice(0, 16)}.ps1`);
+    if (!existsSync(script)) writeAtomic(script, `\uFEFF${WMI_LAUNCH_SCRIPT}`);
+    const valuesFile = join(opsDir, `v-${randomUUID()}.json`);
+    writeFileSync(valuesFile, JSON.stringify({ commandLine: [file, ...args].map(quoteWinArg).join(' '), cwd }));
+    try {
+      // The real program of Windows PowerShell (never a bare name), run with no shell and no window.
+      const systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
+      if (!systemRoot) throw new Error('SystemRoot is not set, so Windows PowerShell cannot be found');
+      const ps = join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+      const ran = await runProgram(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Values', valuesFile], { timeoutMs: 30_000 });
+      if (ran.code !== 0) throw new Error(`the WMI launch script failed (exit code ${ran.code}): ${ran.stderr.trim().slice(0, 200)}`);
+      const out = ran.stdout;
+      const answer = parseLinkResult(out) as { pid?: unknown } | null;
+      if (!answer || typeof answer.pid !== 'number' || answer.pid <= 0) throw new Error('the WMI launch script gave no process id');
+      return answer.pid;
+    } finally {
+      try {
+        unlinkSync(valuesFile);
+      } catch {
+        // already gone
+      }
+    }
+  }
+
   function completeLaunch(dir: string, from: LaunchRecord, pid: number, bornAt: string | null): LaunchRecord {
     const done: LaunchRecord = { ...from, state: 'created', pid, bornAt };
     try {
@@ -304,30 +365,7 @@ export function create(ctx: PluginContext): MachineLink {
         }, timeoutSec * 1000);
         const done = (exitCode: number): void => {
           clearTimeout(timer);
-          // The markers count only as whole lines, so marker text inside the payload (or in other output) is never taken for one.
-          const text = `\n${out.replace(/\r\n/g, '\n')}`;
-          const bMark = `\n${LINK_RESULT_BEGIN}\n`;
-          const eMark = `\n${LINK_RESULT_END}`;
-          const b = text.lastIndexOf(bMark);
-          let e = -1;
-          for (let from = b >= 0 ? b + bMark.length - 1 : -1; from >= 0; ) {
-            const at = text.indexOf(eMark, from);
-            if (at < 0) break;
-            const after = text.charAt(at + eMark.length);
-            if (after === '' || after === '\n') {
-              e = at;
-              break;
-            }
-            from = at + 1;
-          }
-          let result: unknown = null;
-          if (b >= 0 && e > b) {
-            try {
-              result = JSON.parse(text.slice(b + bMark.length, e));
-            } catch {
-              result = null;
-            }
-          }
+          const result = parseLinkResult(out);
           resolveRun({ exitCode, result, timedOut, ...(errTail ? { stderrTail: errTail } : {}) });
         };
         child.once('error', () => done(-1));
@@ -507,13 +545,21 @@ export function create(ctx: PluginContext): MachineLink {
         const env = { ...withoutNames(process.env, input.unsetEnv ?? []), ...(input.env ?? {}) };
         let pid: number;
         try {
-          const child = spawn(input.file, input.args, { detached: true, windowsHide: true, stdio: 'ignore', cwd: dir, env, shell: false });
-          await new Promise<void>((res, rej) => {
-            child.once('spawn', () => res());
-            child.once('error', rej);
-          });
-          child.unref();
-          pid = child.pid as number;
+          // On a remote machine (layout `runs`) the program `node` is this process's own node, and a file of the run folder is named by its absolute path,
+          // so the command line carries the run folder and a status call can find the process by it (4.3).
+          const file = layout === 'runs' && input.file === 'node' ? process.execPath : input.file;
+          const args = layout === 'runs' ? input.args.map((a) => (!isAbsolute(a) && existsSync(join(dir, a)) ? join(dir, a) : a)) : input.args;
+          if (detach === 'wmi') {
+            pid = await startThroughWmi(file, args, dir);
+          } else {
+            const child = spawn(file, args, { detached: true, windowsHide: true, stdio: 'ignore', cwd: dir, env, shell: false });
+            await new Promise<void>((res, rej) => {
+              child.once('spawn', () => res());
+              child.once('error', rej);
+            });
+            child.unref();
+            pid = child.pid as number;
+          }
         } catch (e) {
           // The process was not created, which is known here: the record goes, so the launch can be asked again.
           try {

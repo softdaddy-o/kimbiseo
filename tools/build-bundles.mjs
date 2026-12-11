@@ -15,6 +15,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 export const BUNDLES = [
   { id: 'wrapper', name: 'wrapper.cjs', input: 'packages/core/sessions/dist/wrapper.js', outDir: 'packages/core/sessions/dist/bundle' },
   { id: 'guard-main', name: 'guard-main.cjs', input: 'packages/plugins/provider/claude/dist/guard-main.js', outDir: 'packages/plugins/provider/claude/dist/bundle' },
+  // The operations of `link-ssh` on a target: `link-local`'s code in the layout of a remote machine, copied to the target with the first call.
+  { id: 'target-ops', name: 'target-ops.cjs', input: 'packages/plugins/machine-link/local/dist/target-main.js', outDir: 'packages/plugins/machine-link/ssh/dist/bundle' },
   // The operations of a workspace plugin on a linked machine: one script run by that machine's own node.
   { id: 'workspace-none', name: 'remote-main.cjs', input: 'packages/plugins/workspace/none/dist/remote-main.js', outDir: 'packages/plugins/workspace/none/dist/bundle' },
   { id: 'workspace-git-worktree', name: 'remote-main.cjs', input: 'packages/plugins/workspace/git-worktree/dist/remote-main.js', outDir: 'packages/plugins/workspace/git-worktree/dist/bundle' },
