@@ -124,7 +124,7 @@ export const CHAT_SCRIPT = `
         call('inbox', { statuses: ['new', 'clarifying'], limit: 50 }),
         call('recentExchanges', { by: AUTHOR, channel: CHANNEL, limit: 20 }),
         call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], limit: 1000 }),
-        call('find', { states: ['done'], limit: 1000 }),
+        call('find', { states: ['done'], order: 'updated_desc', limit: 20 }),
       ]);
       var inbox = results[1].filter(function (e) { return e.by === AUTHOR && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
@@ -132,7 +132,7 @@ export const CHAT_SCRIPT = `
       open.forEach(function (a) { if (a.kind === 'result_review') review[a.taskId] = true; else asked[a.taskId] = true; });
       var groups = {};
       GROUPS.forEach(function (g) { groups[g] = []; });
-      results[3].concat(results[4].slice(-20)).forEach(function (t) {
+      results[3].concat(results[4]).forEach(function (t) {
         var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
         (groups[g] || (groups[g] = [])).push({ id: t.id, title: t.title, project: t.project, state: t.state, updatedAt: t.updatedAt });
       });
