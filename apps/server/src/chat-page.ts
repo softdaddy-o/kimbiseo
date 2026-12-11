@@ -142,7 +142,6 @@ export const CHAT_SCRIPT = `
     del: function (k) { try { root.localStorage.removeItem(k); } catch (e) { /* nothing to remove */ } },
   };
   var core = null;
-  var chosenTask = null;
   var timer = null;
 
   function el(tag, cls, text) {
@@ -151,20 +150,16 @@ export const CHAT_SCRIPT = `
     if (text !== undefined) n.textContent = text;
     return n;
   }
-  function note(text, bad) { var n = $('note'); n.textContent = text; n.className = bad ? 'note bad' : 'note'; }
+  function note(text, bad) { var n = $('flash'); n.textContent = text; n.className = bad ? 'note bad' : 'note'; }
 
   var KIND_LABEL = { result_review: '결과 확인', direction: '방향 결정', decision: '결정', user_action: '직접 할 일', spec_gap: '명세 보강' };
   var STATE_LABEL = { review: '결과 검토 대기', asked: '답변 대기', running: '진행 중', waiting: '대기', ready: '다음', backlog: '백로그', held: '보류', done: '완료' };
   var COLLAPSED = { backlog: true, held: true, done: true };
-  var expanded = {};
-  var details = {};
   var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
   function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
 
-  function renderQuestions(list) {
-    var box = $('questions');
+  function renderQuestions(list, box) {
     box.textContent = '';
-    $('questions-head').hidden = list.length === 0;
     list.forEach(function (ask) {
       var card = el('li', 'card');
       var review = ask.kind === 'result_review';
@@ -236,80 +231,133 @@ export const CHAT_SCRIPT = `
     if (box.lastChild) box.lastChild.scrollIntoView({ block: 'nearest' });
   }
 
-  function renderDetail(box, d) {
-    box.textContent = '';
-    if (!d) { box.appendChild(el('p', 'meta', '불러오는 중...')); return; }
-    box.appendChild(el('p', 'meta', '상태: ' + (STATE_LABEL[d.task.state] || d.task.state) + (d.task.project ? ' · ' + d.task.project : '') + ' · ' + d.task.id));
-    d.asks.forEach(function (a) { box.appendChild(el('p', 'q', '열린 질문: ' + a.question)); });
-    d.runs.forEach(function (r) {
-      var t = r.failure ? '실패: ' + r.failure : r.summary ? lines(r.summary, 6) : (r.outcome || r.status);
-      box.appendChild(el('p', '', '실행 ' + r.id.slice(-6) + ' (' + r.status + '): ' + t));
-    });
-    if (d.artifacts.length > 0) box.appendChild(el('p', 'meta', '파일: ' + d.artifacts.map(function (a) { return a.path; }).join(', ')));
-    d.thread.forEach(function (e) { box.appendChild(el('p', 'meta', e.by + ': ' + lines(e.text, 2))); });
-    if (d.runs.length === 0 && d.thread.length === 0 && d.asks.length === 0) box.appendChild(el('p', 'meta', '아직 기록이 없습니다.'));
+  var COLS = [
+    { key: 'mine', label: '나의 할 일', groups: ['review', 'asked'], always: true },
+    { key: 'ready', label: '다음', groups: ['ready'], always: true },
+    { key: 'running', label: '진행 중', groups: ['running'], always: true },
+    { key: 'waiting', label: '대기', groups: ['waiting'], always: true },
+    { key: 'held', label: '보류', groups: ['held'], always: true },
+    { key: 'backlog', label: '백로그', groups: ['backlog'], always: false },
+    { key: 'done', label: '완료 (최근)', groups: ['done'], always: true }
+  ];
+  var activeCol = 'mine';
+  var lastState = null;
+
+  function when(iso) {
+    var t = Date.parse(iso);
+    if (!isFinite(t)) return '';
+    var m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return '방금';
+    if (m < 60) return m + '분 전';
+    if (m < 1440) return Math.round(m / 60) + '시간 전';
+    return Math.round(m / 1440) + '일 전';
   }
 
-  function loadDetail(id, box) {
-    core.detail(id).then(function (d) { details[id] = d; renderDetail(box, d); }, function (e) { box.textContent = ''; box.appendChild(el('p', 'bad', e.message)); });
-  }
-
-  function renderTasks(groups) {
-    var box = $('tasks');
-    box.textContent = '';
-    core.GROUPS.forEach(function (g) {
-      var list = groups[g] || [];
-      if (list.length === 0) return;
-      var sec = el('li', 'group');
-      var wrap = COLLAPSED[g] ? el('details') : el('div');
-      var head = el(COLLAPSED[g] ? 'summary' : 'h3', '', (STATE_LABEL[g] || g) + ' (' + list.length + ')');
-      wrap.appendChild(head);
-      var ul = el('ul', 'tasklist');
-      list.forEach(function (t) {
-        var row = el('li');
-        var line = el('div', 'row');
-        var b = el('button', expanded[t.id] ? 'task open' : 'task', t.title);
-        b.type = 'button';
-        b.title = t.id;
-        var body = el('div', 'detail');
-        body.id = 'detail-' + t.id;
-        body.hidden = !expanded[t.id];
-        if (expanded[t.id]) renderDetail(body, details[t.id] || null);
-        b.addEventListener('click', function () {
-          expanded[t.id] = !expanded[t.id];
-          body.hidden = !expanded[t.id];
-          b.className = expanded[t.id] ? 'task open' : 'task';
-          if (expanded[t.id]) { renderDetail(body, details[t.id] || null); loadDetail(t.id, body); }
-        });
-        var c = el('button', chosenTask === t.id ? 'pick chosen' : 'pick', chosenTask === t.id ? '댓글 대상 해제' : '댓글 달기');
-        c.type = 'button';
-        c.addEventListener('click', function () { chosenTask = chosenTask === t.id ? null : t.id; showTarget(); renderTasks(groups); });
-        line.appendChild(b); line.appendChild(c);
-        row.appendChild(line);
-        row.appendChild(body);
-        ul.appendChild(row);
-        if (expanded[t.id]) loadDetail(t.id, body);
+  function renderBoard(groups) {
+    var tabs = $('tabs');
+    var board = $('board');
+    tabs.textContent = '';
+    board.textContent = '';
+    var shown = COLS.filter(function (c) { return c.always || c.groups.some(function (g) { return (groups[g] || []).length > 0; }); });
+    if (!shown.some(function (c) { return c.key === activeCol; })) activeCol = shown[0].key;
+    shown.forEach(function (c) {
+      var list = [];
+      c.groups.forEach(function (g) { (groups[g] || []).forEach(function (t) { list.push({ t: t, g: g }); }); });
+      var tab = el('button', c.key === activeCol ? 'tab on' : 'tab', c.label + ' ' + list.length);
+      tab.type = 'button';
+      tab.addEventListener('click', function () { activeCol = c.key; renderBoard(groups); });
+      tabs.appendChild(tab);
+      var col = el('section', 'col' + (c.key === 'mine' ? ' mine' : '') + (c.key === activeCol ? ' show' : ''));
+      col.appendChild(el('h3', '', c.label + ' (' + list.length + ')'));
+      if (list.length === 0) col.appendChild(el('p', 'meta', '없음'));
+      list.forEach(function (x) {
+        var a = el('a', 'card link');
+        a.href = '#/item/' + encodeURIComponent(x.t.id);
+        a.appendChild(el('span', 'ct', x.t.title));
+        var meta = (x.t.project ? x.t.project + ' · ' : '') + when(x.t.updatedAt);
+        a.appendChild(el('span', 'meta', meta));
+        if (x.g === 'review') a.appendChild(el('span', 'tag', '결과 확인 대기'));
+        if (x.g === 'asked') a.appendChild(el('span', 'tag', '답변 대기'));
+        col.appendChild(a);
       });
-      wrap.appendChild(ul);
-      sec.appendChild(wrap);
-      box.appendChild(sec);
+      board.appendChild(col);
     });
-    if (!box.firstChild) box.appendChild(el('li', 'meta', '일감이 아직 없습니다'));
   }
 
-  function showTarget() {
-    $('target').textContent = chosenTask ? '일감 ' + chosenTask + ' 에 댓글 (해제하면 새 요청)' : '새 요청';
+  function renderItem(box, d, asks) {
+    box.textContent = '';
+    if (!d.task) { box.appendChild(el('p', 'bad', '그런 일감이 없습니다.')); return; }
+    var t = d.task;
+    var review = asks.some(function (a) { return a.kind === 'result_review'; });
+    box.appendChild(el('h2', 'item-title', t.title));
+    box.appendChild(el('p', 'meta', '상태: ' + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? ' · 프로젝트 ' + t.project : '') + ' · 갱신 ' + when(t.updatedAt) + ' · ' + t.id));
+    var abox = el('ul', 'asklist'); abox.id = 'item-asks';
+    box.appendChild(abox);
+    var head = el('h3', '', '최근 실행');
+    box.appendChild(head);
+    if (d.runs.length === 0) box.appendChild(el('p', 'meta', '아직 실행이 없습니다.'));
+    d.runs.forEach(function (r) {
+      var txt = r.failure ? '실패: ' + r.failure : r.summary ? r.summary : (r.outcome || r.status);
+      var c = el('div', 'card');
+      c.appendChild(el('p', 'meta', '실행 ' + r.id.slice(-6) + ' · ' + r.status + (r.outcome ? ' / ' + r.outcome : '')));
+      c.appendChild(el('p', '', txt));
+      box.appendChild(c);
+    });
+    if (d.artifacts.length > 0) {
+      box.appendChild(el('h3', '', '파일'));
+      d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', a.kind + ' · ' + a.path)); });
+    }
+    box.appendChild(el('h3', '', '스레드 (최근 ' + d.thread.length + '건)'));
+    if (d.thread.length === 0) box.appendChild(el('p', 'meta', '댓글이 없습니다.'));
+    d.thread.forEach(function (e) {
+      var c = el('div', 'card');
+      c.appendChild(el('p', 'meta', e.by + ' · ' + when(e.at)));
+      c.appendChild(el('p', '', e.text));
+      box.appendChild(c);
+    });
+    renderQuestions(asks, abox);
+  }
+
+  function route() {
+    var h = location.hash || '#/board';
+    var m = /^#\\/item\\/(.+)$/.exec(h);
+    if (m) return { name: 'item', id: decodeURIComponent(m[1]) };
+    return { name: h === '#/chat' ? 'chat' : 'board' };
+  }
+
+  function showView(r) {
+    ['board', 'item', 'chat'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
+    $('nav-board').className = r.name === 'chat' ? 'navlink' : 'navlink on';
+    $('nav-chat').className = r.name === 'chat' ? 'navlink on' : 'navlink';
+  }
+
+  function typingIn(id) {
+    var a = document.activeElement;
+    return !!(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && $(id) && $(id).contains(a));
   }
 
   function refresh() {
     if (!core) return Promise.resolve();
-    return core.load().then(function (state) {
-      var active = document.activeElement;
-      var typing = active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') && $('questions').contains(active);
-      if (!typing) renderQuestions(state.questions); // never redraw a card while its text box is being typed in
-      renderConversation(state);
-      renderTasks(state.tasks);
-      $('status').textContent = 'connected';
+    var r = route();
+    showView(r);
+    var pending = core.load();
+    var itemP = r.name === 'item' ? core.detail(r.id).catch(function () { return { task: null }; }) : null;
+    return Promise.all([pending, itemP]).then(function (res) {
+      var state = res[0];
+      lastState = state;
+      var mine = state.questions.length;
+      $('nav-badge').textContent = mine > 0 ? String(mine) : '';
+      $('nav-badge').hidden = mine === 0;
+      if (r.name === 'board') {
+        $('questions-head').hidden = mine === 0;
+        if (!typingIn('questions')) renderQuestions(state.questions, $('questions'));
+        renderBoard(state.tasks);
+      } else if (r.name === 'item') {
+        if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
+      } else {
+        renderConversation(state);
+      }
+      $('status').textContent = '연결됨';
       $('status').className = 'ok';
     }, function (e) {
       $('status').textContent = e.message;
@@ -328,7 +376,6 @@ export const CHAT_SCRIPT = `
     core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, now: Date.now, random: Math.random });
     $('login').hidden = true;
     $('app').hidden = false;
-    showTarget();
     refresh().then(loop);
   }
   function signOut(message) {
@@ -340,6 +387,7 @@ export const CHAT_SCRIPT = `
     $('login-note').textContent = message || '';
   }
 
+  window.addEventListener('hashchange', function () { if (core) { window.scrollTo(0, 0); refresh(); } });
   $('login-form').addEventListener('submit', function (e) {
     e.preventDefault();
     var token = $('token').value.trim();
@@ -349,17 +397,24 @@ export const CHAT_SCRIPT = `
     signIn(token);
   });
   $('forget').addEventListener('click', function () { signOut('로그아웃했고 이 기기의 토큰을 지웠습니다.'); });
-  $('send-form').addEventListener('submit', function (e) {
-    e.preventDefault();
-    var box = $('text');
-    var text = box.value;
-    if (!core || text.trim() === '') return;
-    $('send').disabled = true;
-    core.send(text, chosenTask).then(function (r) {
-      if (r.ok) { box.value = ''; note(r.entry === 'inbox' ? '보냈습니다' : '댓글로 보냈습니다: ' + r.taskId, false); } else note(r.reason, true);
-    }, function (err) { note(err.message, true); }).then(function () { $('send').disabled = false; return refresh(); });
-  });
-  $('text').addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $('send-form').requestSubmit(); });
+
+  /** One sentence: a new request (chat) or a comment on the task that is open (item). */
+  function wireSend(formId, textId, sendId, noteId, taskOf) {
+    $(formId).addEventListener('submit', function (e) {
+      e.preventDefault();
+      var box = $(textId);
+      var text = box.value;
+      var n = $(noteId);
+      if (!core || text.trim() === '') return;
+      $(sendId).disabled = true;
+      core.send(text, taskOf()).then(function (r) {
+        if (r.ok) { box.value = ''; n.textContent = r.entry === 'inbox' ? '보냈습니다' : '댓글을 남겼습니다'; n.className = 'note'; } else { n.textContent = r.reason; n.className = 'note bad'; }
+      }, function (err) { n.textContent = err.message; n.className = 'note bad'; }).then(function () { $(sendId).disabled = false; return refresh(); });
+    });
+    $(textId).addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $(formId).requestSubmit(); });
+  }
+  wireSend('send-form', 'text', 'send', 'note', function () { return null; });
+  wireSend('comment-form', 'comment-text', 'comment-send', 'comment-note', function () { var r = route(); return r.name === 'item' ? r.id : null; });
 
   var saved = store.get('kim.token');
   if (saved) signIn(saved);
@@ -372,7 +427,7 @@ const STYLE = `
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.45 system-ui, sans-serif; overflow-x: hidden; }
-main, header { max-width: 40rem; margin: 0 auto; padding: 0 16px; }
+main, header { max-width: 72rem; margin: 0 auto; padding: 0 16px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
 h1 { font-size: 1.1rem; margin: 0; }
 h2 { font-size: 1rem; margin: 20px 0 8px; }
@@ -389,13 +444,6 @@ button, input, textarea, select { font: inherit; color: inherit; max-width: 100%
 button { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; overflow-wrap: anywhere; }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
-button.task { width: 100%; text-align: left; margin-bottom: 4px; min-height: 40px; }
-button.task { flex: 1 1 12rem; }
-button.task.open { border-color: var(--accent); }
-button.pick { min-height: 40px; font-size: .85rem; }
-button.pick.chosen { border-color: var(--accent); outline: 2px solid var(--accent); }
-.detail { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0 0 8px; }
-summary { cursor: pointer; padding: 8px 0; color: var(--muted); font-size: .9rem; }
 input[type=text], input[type=password], textarea { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
 textarea { min-height: 5.5rem; resize: vertical; }
 form { display: grid; gap: 8px; }
@@ -404,10 +452,29 @@ form { display: grid; gap: 8px; }
 .note.bad, .bad { color: var(--bad); }
 .ok { color: var(--ok); }
 [hidden] { display: none !important; }
+nav { display: flex; gap: 4px; align-items: center; overflow-x: auto; white-space: nowrap; }
+.navlink { padding: 8px 12px; border-radius: 8px; color: var(--fg); text-decoration: none; min-height: 40px; display: inline-flex; align-items: center; gap: 6px; }
+.navlink.on { background: var(--accent); color: var(--accent-fg); }
+.badge { background: var(--bad); color: #fff; border-radius: 999px; padding: 0 7px; font-size: .75rem; }
+.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; align-items: start; }
+.col { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-width: 0; }
+.col.mine { border: 2px solid var(--accent); }
+.col h3 { margin: 0 0 6px; }
+.card.link { display: block; text-decoration: none; color: inherit; background: var(--bg); padding: 8px 10px; margin-bottom: 6px; }
+.card.link .ct { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.card.link .meta { display: block; }
+.tag { display: inline-block; font-size: .72rem; border: 1px solid var(--accent); color: var(--accent); border-radius: 6px; padding: 0 6px; margin-top: 2px; }
+.tabs { display: none; gap: 6px; overflow-x: auto; margin: 8px 0; }
+.tab { white-space: nowrap; min-height: 40px; }
+.tab.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.item-title { margin-top: 8px; }
+.back { display: inline-block; margin-top: 8px; color: var(--accent); }
+@media (max-width: 700px) { .board { grid-template-columns: 1fr; } .col { display: none; } .col.show { display: block; } .tabs { display: flex; } }
+
 `;
 
 const BODY = `
-<header><h1>KimBiseo</h1><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<header><h1>김비서</h1><nav id="nav" aria-label="메뉴"><a id="nav-board" class="navlink on" href="#/board">일감 현황판 <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">대화</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
     <h2>로그인</h2>
@@ -420,18 +487,34 @@ const BODY = `
     <p id="login-note" class="note bad" role="alert"></p>
   </section>
   <div id="app" hidden>
-    <h2 id="questions-head" hidden>의장님 차례: 답을 기다리는 질문</h2>
-    <ul id="questions"></ul>
-    <h2>대화</h2>
-    <ul id="log"></ul>
-    <form id="send-form">
-      <p class="meta">보내는 곳: <span id="target"></span></p>
-      <textarea id="text" aria-label="your sentence" placeholder="무엇을 할까요?" maxlength="4000"></textarea>
-      <div class="row"><button id="send" class="primary" type="submit">보내기</button><button id="forget" type="button">로그아웃</button></div>
-      <p id="note" class="note" role="status"></p>
-    </form>
-    <h2>일감</h2>
-    <ul id="tasks"></ul>
+    <p id="flash" class="note" role="status"></p>
+    <section id="view-board">
+      <h2 id="questions-head" hidden>의장님 차례: 답을 기다리는 질문</h2>
+      <ul id="questions"></ul>
+      <h2>일감 현황판</h2>
+      <div id="tabs" class="tabs"></div>
+      <div id="board" class="board"></div>
+    </section>
+    <section id="view-item" hidden>
+      <a class="back" href="#/board">현황판으로</a>
+      <div id="item"></div>
+      <form id="comment-form">
+        <h3>이 일감에 댓글</h3>
+        <textarea id="comment-text" aria-label="댓글" placeholder="이 일감에 남길 말" maxlength="4000"></textarea>
+        <div class="row"><button id="comment-send" class="primary" type="submit">댓글 남기기</button></div>
+        <p id="comment-note" class="note" role="status"></p>
+      </form>
+    </section>
+    <section id="view-chat" hidden>
+      <h2>대화</h2>
+      <ul id="log"></ul>
+      <form id="send-form">
+        <textarea id="text" aria-label="새 요청" placeholder="무엇을 할까요?" maxlength="4000"></textarea>
+        <div class="row"><button id="send" class="primary" type="submit">보내기</button></div>
+        <p id="note" class="note" role="status"></p>
+      </form>
+    </section>
+    <div class="row"><button id="forget" type="button">로그아웃</button></div>
   </div>
 </main>`;
 
