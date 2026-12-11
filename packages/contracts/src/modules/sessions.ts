@@ -67,6 +67,10 @@ export const RunView = z.object({
   step: RunStep.nullable().default(null),
   /** A cancel was asked for a run that cannot be confirmed stopped yet (a linked machine); the run is cancelled only when a reachable status shows it gone. */
   pendingCancel: z.boolean().default(false),
+  /** Whether the last status poll of the run's machine was answered. Null for a local run, or before the first poll of this server process. */
+  linkState: z.enum(['reachable', 'unreachable']).nullable().default(null),
+  /** When the machine last answered a status poll (this process's clock); null before the first answer. */
+  lastSeenAt: z.string().nullable().default(null),
 });
 export type RunView = z.infer<typeof RunView>;
 

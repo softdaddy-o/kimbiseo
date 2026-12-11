@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ACTIVE_RUN_STATUSES, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, LinkError, nullLogger, systemClock } from '@kimbiseo/contracts';
 import type { CommandSpec, ContractClient, MachineLink, Provider, ProviderLookup, RunSpec, RunView, Storage } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
 import { client, createFakeLink, createInprocTransport, createTestStorage, loadFakeProvider, removeDirPatiently } from '@kimbiseo/sdk/testing';
@@ -21,7 +21,7 @@ afterEach(async () => {
 
 type Link = MachineLink & { world: FakeLinkWorld };
 
-async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typeof sessionsContract>) => MachineLink; noLink?: boolean; workerCredentials?: WorkerCredentials; notRemote?: boolean; runFiles?: CommandSpec['runFiles']; noBundle?: boolean; machineExecutable?: (machine: string, provider: string) => string | undefined; workspaceNotRemote?: boolean } = {}) {
+async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typeof sessionsContract>) => MachineLink; noLink?: boolean; workerCredentials?: WorkerCredentials; notRemote?: boolean; runFiles?: CommandSpec['runFiles']; noBundle?: boolean; machineExecutable?: (machine: string, provider: string) => string | undefined; workspaceNotRemote?: boolean; sessionsOpts?: Record<string, unknown>; workspaceFinalize?: () => Promise<{ kept: boolean }>; workspaceVerify?: () => Promise<string[]> } = {}) {
   const storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
   storages.push(storage);
   const dir = mkdtempSync(join(tmpdir(), 'kb-linked-'));
@@ -56,11 +56,12 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
       open: async (id, options, machine) => {
         opened.push({ plugin: id, options, machine: machine?.id ?? null });
         if (!machine || o.workspaceNotRemote) return undefined;
-        return { prepare: async () => ({ cwd: `/target/work/${id}`, ref: { dir: `/target/work/${id}` }, env: { GIT_CEILING_DIRECTORIES: '/target/work' } }), finalize: async () => ({ kept: true }), classify: async () => [] };
+        return { prepare: async () => ({ cwd: `/target/work/${id}`, ref: { dir: `/target/work/${id}` }, env: { GIT_CEILING_DIRECTORIES: '/target/work' } }), finalize: o.workspaceFinalize ?? (async () => ({ kept: true })), classify: async () => [], ...(o.workspaceVerify ? { verify: o.workspaceVerify } : {}) };
       },
     },
     ...(o.machineExecutable ? { machineExecutable: o.machineExecutable } : {}),
     links: { get: (m) => (m === 'build-2' && !o.noLink ? link : undefined) },
+    ...(o.sessionsOpts ?? {}),
     ...(o.workerCredentials ? { workerCredentials: o.workerCredentials } : {}),
     // The local machine has no link here: nothing in these tests starts a local run.
   });
@@ -86,7 +87,7 @@ async function setup(o: { wrap?: (link: Link, sessions: () => ContractClient<typ
     });
   };
   const start = (runId: string) => sessions.start({ commandId: `s-${runId}`, runId });
-  return { sessions, reserve, start, world: fake.world, link: fake, dir, specs, opened };
+  return { sessions, reserve, start, world: fake.world, link: fake, dir, specs, opened, sstorage: storage.namespace('sessions') };
 }
 
 const folder = (id: string) => `runs/${id}`;
@@ -172,7 +173,8 @@ describe('start on a linked machine', () => {
     const r = await start(run.id);
     expect(r.ok).toBe(false);
     expect(r.run.status).toBe('lost');
-    expect(world.calls.map((c) => c.op)).toEqual(['probe', 'put']);
+    // The leftover folder is asked to be removed (a failure of that is only logged; machine-transport.md, 5).
+    expect(world.calls.map((c) => c.op)).toEqual(['probe', 'put', 'removeRun']);
     const out = await sessions.traceOutbox({ afterSeq: 0, limit: 50 });
     expect(out.find((e) => e.name === 'sessions.run.lost')).toMatchObject({ reason: 'start-failed', error: { class: 'start-failed' } });
   });
@@ -420,5 +422,192 @@ describe('the run view', () => {
     await start(run.id);
     expect((await sessions.byTask({ taskId: '11' }))[0]).toMatchObject({ machine: 'build-2', step: 'awaiting-receipt' });
     expect((await sessions.active({})).map((r: RunView) => r.id)).toEqual([run.id]);
+  });
+});
+
+describe('the status poll of a run on a linked machine (machine-transport.md, 4.5 and 5)', () => {
+  const POLL = { sessionsOpts: { linkPollMs: 0, linkReceiptTimeoutMs: 60_000, cancelGraceMs: 0 } };
+  const put = (world: FakeLinkWorld, id: string, name: string, body: string) => world.files.set(`${folder(id)}/${name}`, body);
+  const resultLine = JSON.stringify({ type: 'result', result: 'all done', model: 'test-model', usage: { input_tokens: 3, output_tokens: 4 } });
+  const exitDoc = (over: Record<string, unknown> = {}) => JSON.stringify({ formatVersion: 1, code: 0, signal: null, endedAt: new Date().toISOString(), timedOut: false, ...over });
+  const receiptDoc = (pid: number) => JSON.stringify({ formatVersion: 1, wrapperPid: pid, wrapperBornAt: new Date().toISOString(), childPid: null, childBornAt: null });
+
+  async function started(o: Parameters<typeof setup>[0] = {}) {
+    const ctx = await setup({ ...POLL, ...o });
+    const { run } = await ctx.reserve();
+    const r = await ctx.start(run.id);
+    expect(r.run.step).toBe('awaiting-receipt');
+    const pid = r.run.pid as number;
+    ctx.world.processes.get(pid)!.alive = true;
+    return { ...ctx, runId: run.id, pid };
+  }
+
+  it('a receipt moves the run to running, with the identity of the receipt and the age of the heartbeat', async () => {
+    const { sessions, runId, pid, world } = await started();
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'heartbeat', String(Date.now() - 5000));
+    const { run } = await sessions.refresh({ runId });
+    expect(run).toMatchObject({ status: 'running', step: null, pid, linkState: 'reachable' });
+    expect(run?.lastSeenAt).not.toBeNull();
+    expect(run?.heartbeatAt).not.toBeNull();
+    const out = await sessions.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.find((e) => e.name === 'sessions.run.started')).toMatchObject({ reason: 'receipt' });
+  });
+
+  it('one status call serves every run of the machine for one poll, and a refresh inside the poll time reads the last answer', async () => {
+    const ctx = await setup({ sessionsOpts: { linkPollMs: 60_000 } });
+    const a = await ctx.reserve();
+    const b = await ctx.reserve();
+    await ctx.start(a.run.id);
+    await ctx.start(b.run.id);
+    await ctx.sessions.refresh({ runId: a.run.id });
+    await ctx.sessions.refresh({ runId: b.run.id });
+    await ctx.sessions.refresh({ runId: a.run.id });
+    expect(ctx.world.calls.filter((c) => c.op === 'status')).toHaveLength(1);
+    expect(ctx.world.calls.find((c) => c.op === 'status')?.target).toContain(a.run.id);
+    expect(ctx.world.calls.find((c) => c.op === 'status')?.target).toContain(b.run.id);
+  });
+
+  it('a machine that does not answer makes the run unknown, never lost; when it answers again the run returns to its state', async () => {
+    const { sessions, runId, pid, world } = await started();
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    expect((await sessions.refresh({ runId })).run?.status).toBe('running');
+    world.reachable = false;
+    const gone = (await sessions.refresh({ runId })).run;
+    expect(gone).toMatchObject({ status: 'unknown', linkState: 'unreachable' });
+    // Still unknown, still not lost, however often it is asked.
+    expect((await sessions.refresh({ runId })).run?.status).toBe('unknown');
+    world.reachable = true;
+    expect((await sessions.refresh({ runId })).run).toMatchObject({ status: 'running', linkState: 'reachable' });
+  });
+
+  it('a finished run: the exit file is collected into the mirror, the outcome applied as for a local run, and the folder on the machine removed', async () => {
+    const { sessions, runId, pid, world } = await started();
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    put(world, runId, 'exit.json', exitDoc());
+    world.processes.get(pid)!.alive = false;
+    const { run } = await sessions.refresh({ runId });
+    expect(run).toMatchObject({ status: 'ended', outcome: 'result', machine: 'build-2' });
+    expect((run?.result as { summary?: string }).summary).toBe('all done');
+    expect(world.calls.filter((c) => c.op === 'get').length).toBeGreaterThan(0);
+    expect(world.files.has(`${folder(runId)}/exit.json`)).toBe(false);
+  });
+
+  it('collecting that cannot be done keeps the run held at the step, and the next poll completes it', async () => {
+    const { sessions, runId, pid, world } = await started();
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    put(world, runId, 'exit.json', exitDoc());
+    world.failNext.push({ op: 'get', kind: 'unreachable' });
+    const held = (await sessions.refresh({ runId })).run;
+    expect(held).toMatchObject({ status: 'running', step: 'collecting' });
+    const done = (await sessions.refresh({ runId })).run;
+    expect(done?.status).toBe('ended');
+  });
+
+  it('an unreachable machine while the workspace is verified is not a violation: the run is held at finalizing and finished at the next poll', async () => {
+    let calls = 0;
+    const { sessions, runId, pid, world } = await started({
+      workspaceVerify: async () => {
+        if (calls++ === 0) throw new LinkError('unreachable', 'cannot connect');
+        return [];
+      },
+    });
+    // The record of the workspace that the start wrote (a plugin with a verify step).
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    put(world, runId, 'exit.json', exitDoc());
+    const first = (await sessions.refresh({ runId })).run;
+    expect(first).toMatchObject({ status: 'running', step: 'finalizing' });
+    const second = (await sessions.refresh({ runId })).run;
+    expect(second).toMatchObject({ status: 'ended', outcome: 'result' });
+  });
+
+  it('a workspace finalize that fails when the run ends is made again at a later poll, then the folder is removed', async () => {
+    let n = 0;
+    const ctx = await started({
+      workspaceFinalize: async () => {
+        if (n++ === 0) throw new LinkError('unreachable', 'gone');
+        return { kept: true };
+      },
+    });
+    const { sessions, runId, pid, world } = ctx;
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    put(world, runId, 'stdout.jsonl', `${resultLine}\n`);
+    put(world, runId, 'exit.json', exitDoc());
+    expect((await sessions.refresh({ runId })).run?.status).toBe('ended');
+    expect(world.calls.filter((c) => c.op === 'removeRun')).toHaveLength(0);
+    // A poll that finds the machine asks again (a poll needs a live run to ask about, so another run is started on it).
+    const other = await ctx.reserve();
+    await ctx.start(other.run.id);
+    await sessions.refresh({ runId: other.run.id });
+    expect(n).toBe(2);
+    expect(world.calls.filter((c) => c.op === 'removeRun').map((c) => c.target)).toContain(runId);
+  });
+
+  it('both processes dead with no exit file: what the output holds decides; without a finished answer the run is lost', async () => {
+    const a = await started();
+    put(a.world, a.runId, 'receipt.json', receiptDoc(a.pid));
+    await a.sessions.refresh({ runId: a.runId });
+    a.world.processes.get(a.pid)!.alive = false;
+    expect((await a.sessions.refresh({ runId: a.runId })).run).toMatchObject({ status: 'lost' });
+    const b = await started();
+    put(b.world, b.runId, 'receipt.json', receiptDoc(b.pid));
+    put(b.world, b.runId, 'stdout.jsonl', `${resultLine}\n`);
+    await b.sessions.refresh({ runId: b.runId });
+    b.world.processes.get(b.pid)!.alive = false;
+    expect((await b.sessions.refresh({ runId: b.runId })).run).toMatchObject({ status: 'ended', outcome: 'result' });
+  });
+
+  it('a launch that left no launch file is repeated once, then the cancel marker is put, and the marker makes the run cancelled', async () => {
+    const { sessions, runId, world } = await started();
+    const gone = () => world.files.delete(`${folder(runId)}/launch.json`);
+    gone();
+    await sessions.refresh({ runId });
+    expect(world.calls.filter((c) => c.op === 'spawnDetached')).toHaveLength(2);
+    gone();
+    await sessions.refresh({ runId });
+    expect(world.files.has(`${folder(runId)}/cancel`)).toBe(true);
+    expect((await sessions.refresh({ runId })).run?.status).toBe('cancelled');
+  });
+
+  it('a cancel is completed by the poll: marker put, stop after the grace time, cancelled only when the process is seen gone', async () => {
+    const { sessions, runId, pid, world } = await started();
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    await sessions.refresh({ runId });
+    const asked = await sessions.cancel({ commandId: 'c', runId, reason: 'stop it' });
+    expect(asked.run).toMatchObject({ status: 'running', pendingCancel: true });
+    expect(world.files.has(`${folder(runId)}/cancel`)).toBe(true);
+    // The process is still alive at this poll: stop is called (grace 0), and the run stays running with the cancel pending.
+    const during = (await sessions.refresh({ runId })).run;
+    expect(world.calls.some((c) => c.op === 'stop')).toBe(true);
+    expect(during?.status === 'running' || during?.status === 'cancelled').toBe(true);
+    const after = (await sessions.refresh({ runId })).run;
+    expect(after?.status).toBe('cancelled');
+  });
+
+  it('a run that is not reachable at cancel time stays pending: nothing is called cancelled that could not be seen', async () => {
+    const { sessions, runId, pid, world } = await started();
+    put(world, runId, 'receipt.json', receiptDoc(pid));
+    await sessions.refresh({ runId });
+    await sessions.cancel({ commandId: 'c', runId, reason: 'x' });
+    world.reachable = false;
+    const r = (await sessions.refresh({ runId })).run;
+    expect(r).toMatchObject({ status: 'unknown', pendingCancel: true });
+  });
+
+  it('a run found mid-staging by a server that restarted is staged again once from the mirror, then lost', async () => {
+    const ctx = await setup({ ...POLL });
+    const { run } = await ctx.reserve();
+    await ctx.start(run.id);
+    const asStaging = () => ctx.sstorage.transaction((tx) => tx.update('runs', run.id, { status: 'launching', step: 'staging', pid: null }, {}));
+    await asStaging();
+    ctx.world.files.delete(`${folder(run.id)}/spec.json`);
+    const after = (await ctx.sessions.refresh({ runId: run.id })).run;
+    expect(ctx.world.files.has(`${folder(run.id)}/spec.json`)).toBe(true);
+    expect(after?.status).toBe('launching');
+    await asStaging();
+    expect((await ctx.sessions.refresh({ runId: run.id })).run?.status).toBe('lost');
   });
 });

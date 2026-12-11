@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ADOPT_UNVERSIONED, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
@@ -40,7 +40,7 @@ import {
   traceOutboxSchema,
   withoutNames,
 } from '@kimbiseo/contracts';
-import type { DbMigration, LinkError, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
+import type { DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
 export { resolveExecutable, ExecutableNotFound } from './exe.js';
@@ -141,6 +141,12 @@ export interface SessionsOptions {
   link?: MachineLink;
   /** The links of the linked machines by machine id. Without one a run placed on that machine cannot start. */
   links?: MachineLinks;
+  /** How often a machine's status is asked for (one call per machine). A refresh within this time reads the last answer. Default 30 seconds. */
+  linkPollMs?: number;
+  /** How long a run on a linked machine may take to show its receipt after its launch. Default 120 seconds. */
+  linkReceiptTimeoutMs?: number;
+  /** How long a cancel waits for the wrapper to end by itself before `stop` is called on the machine. Default 10 seconds. */
+  cancelGraceMs?: number;
 }
 
 interface RunRow extends Rec {
@@ -148,14 +154,27 @@ interface RunRow extends Rec {
   status: RunView['status'];
 }
 
-const toView = (r: Rec): RunView => {
+const baseToView = (r: Rec): RunView => {
   const { spec: _spec, ...rest } = r;
   // A row written before the columns of linked machines reads as a local run with no step.
-  return { ...rest, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true } as unknown as RunView;
+  return { ...rest, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, linkState: null, lastSeenAt: null } as unknown as RunView;
 };
+
+/** The latest status poll of one linked machine (kept in memory; machine-transport.md, 4.5). */
+interface MachinePoll {
+  /** When it finished (this process's clock); 0 before the first poll. */
+  at: number;
+  ok: boolean;
+  byRun: Map<string, LinkRunStatus>;
+  lastSeenAt: string | null;
+  inflight: Promise<void> | null;
+}
 
 /** The statuses of a run that was started (every live status but `reserved`), derived from the one list of live statuses. */
 const STARTED_STATUSES: RunView['status'][] = ACTIVE_RUN_STATUSES.filter((x) => x !== 'reserved');
+
+/** What the workspace check answers when the machine cannot be reached: not a violation, the run is held and the check made again. */
+const HOLD: unique symbol = Symbol('hold');
 
 /**
  * Reads a run file. A missing `formatVersion` is an older file and is read as it is. A file of a newer version
@@ -302,6 +321,17 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const ids = opts.ids ?? newId;
   const logger = opts.logger ?? nullLogger;
   const receiptTimeoutMs = opts.receiptTimeoutMs ?? 30_000;
+  const linkPollMs = opts.linkPollMs ?? 30_000;
+  const linkReceiptTimeoutMs = opts.linkReceiptTimeoutMs ?? 120_000;
+  const cancelGraceMs = opts.cancelGraceMs ?? 10_000;
+  const polls = new Map<string, MachinePoll>();
+  /** What the poll of a machine last said is shown with the run: whether the machine answered, and when it last did. */
+  const toView = (r: Rec): RunView => {
+    const v = baseToView(r);
+    if (!r.machine) return v;
+    const p = polls.get(String(r.machine));
+    return { ...v, linkState: p && p.at > 0 ? (p.ok ? 'reachable' : 'unreachable') : null, lastSeenAt: p?.lastSeenAt ?? null };
+  };
   const idleAfterMs = opts.idleAfterMs ?? 600_000;
   const wrapperPath = opts.wrapperPath ?? fileURLToPath(new URL('./wrapper.js', import.meta.url));
   // The wrapper as one file for a machine that has nothing of this repository (built with the package, `tools/build-bundles.mjs`).
@@ -380,6 +410,26 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   async function runEnded(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
     await revokeWorker(row.id as string);
     await closeWorkspace(row, outcome);
+    if (row.machine) await cleanLinkedRun(row);
+  }
+
+  /** Workspace finalize of ended runs on a machine that could not be reached: asked again at each poll that finds the machine. */
+  const pendingFinalize = new Map<string, 'done' | 'fail'>();
+
+  /**
+   * The folder of an ended run on a linked machine is removed once its workspace is finalized (4.3, clean). A failure is only logged: the leftover is
+   * reported by the workspace `classify`, and a later call removes it.
+   */
+  async function cleanLinkedRun(row: Rec): Promise<void> {
+    const rec = readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json'));
+    // A run that never reached staging left nothing on the machine; one whose workspace is not finalized yet keeps its folder until it is.
+    if (!row.startedAt) return;
+    if (rec && !existsSync(join(row.runDir as string, 'workspace.finalized'))) return;
+    try {
+      await linkOf(row)?.removeRun(row.id as string);
+    } catch (e) {
+      logger.warn('the run folder on the linked machine could not be removed; it stays for the next call', { runId: row.id as string, error: (e as Error).message });
+    }
   }
 
   /**
@@ -406,24 +456,28 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // A workspace that hands the run's work back (a landing) reports its state in `detail.landing`; the trace carries a copy.
       const landing = (r.detail as { landing?: unknown } | undefined)?.landing;
       await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.finalized', reason: outcome, inputs: { plugin: rec.plugin, kept: r.kept, ...(landing !== undefined ? { landing } : {}) }, outcome: r.kept ? 'kept' : 'cleaned' })));
+      pendingFinalize.delete(row.id as string);
     } catch (e) {
       logger.warn('workspace finalize failed', { runId: row.id as string, error: (e as Error).message });
+      // On a machine that did not answer, the finalize is asked again at the next poll (4.3, finalize).
+      if (row.machine) pendingFinalize.set(row.id as string, outcome);
     }
   }
 
   /** Asks the workspace plugin what the run changed that it must not have. Fail-closed on purpose: a check that cannot run is a violation. */
-  async function workspaceViolation(row: Rec): Promise<string | null> {
+  async function workspaceViolation(row: Rec): Promise<string | null | typeof HOLD> {
     const rec = readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json'));
     if (!rec) return null;
     try {
       const inst = await openWorkspace(row, rec.plugin, rec.options);
       // A run on a machine whose link is gone has nothing to check it with: that is a violation, not a pass.
-      // TODO (step 5, status poll): an unreachable machine should hold the run (step `finalizing`) and retry instead of failing here.
       if (!inst && row.machine) return `workspace integrity: the machine ${String(row.machine)} has no usable link or remote workspace plugin to check the run with`;
       if (!inst?.verify) return null;
       const bad = await inst.verify(rec.ref);
       return bad.length ? `workspace integrity: ${bad.join('; ')}` : null;
     } catch (e) {
+      // A machine that cannot be reached is not a violation: the check is retried (the caller holds the run).
+      if (row.machine && (e as { kind?: string }).kind === 'unreachable') return HOLD;
       return `workspace integrity: the check failed to run: ${(e as Error).message}`;
     }
   }
@@ -539,7 +593,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       schemaProblems = structured === undefined ? ['no JSON object found in the answer'] : validateAgainstSchema(structured, spec.schema);
       if (schemaProblems.length === 0) schemaProblems = null;
       // A guard violation in the first pass ends the run as policy: a second pass must not hide it.
-      else if (!existsSync(revalidatedFile) && !policyViolation(spec, parsed)) return rerequest(row, provider, spec, parsed, schemaProblems);
+      // A run on a linked machine gets no second pass (the schema check ends it as `invalid`): the pass reuses a local run folder and launch marker.
+      else if (!row.machine && !existsSync(revalidatedFile) && !policyViolation(spec, parsed)) return rerequest(row, provider, spec, parsed, schemaProblems);
     }
     const firstPass = readJson<{ usage?: { input: number; cachedInput: number; output: number; costUsd?: number }; modelsUsed?: string[] }>(revalidatedFile);
     // The models of both passes count, so the stored list and the guard check cover the whole run.
@@ -549,6 +604,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
 
     // Checked first and whatever the run reported: a timed-out or failed run may also have escaped its folder.
     const workspaceBad = await workspaceViolation(row);
+    // The machine cannot be reached to check the workspace: the run is held (step `finalizing`) and the check is made again at the next poll.
+    if (workspaceBad === HOLD) return null;
 
     let outcome: RunView['outcome'];
     let result: Rec;
@@ -781,7 +838,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     if (row.status === 'reserved') return row;
     // A run on a linked machine is judged from that machine's status (section 4.5), not from this machine's files and processes. That poll is
     // not part of this unit: such a run keeps the state `start` left it in, and nothing here may call it lost.
-    if (row.machine) return row;
+    if (row.machine) return refreshLinked(row);
 
     // A file written by a newer program cannot be read: the run's outcome is unknown, so it is neither finished nor lost nor retried.
     if (isUnreadableVersion(join(runDir, 'exit.json')) || isUnreadableVersion(join(runDir, 'receipt.json'))) {
@@ -949,15 +1006,24 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const staging = await advance(runId, ['reserved'], { status: 'launching', startedAt: iso(clock.now()), step: 'staging' });
     if (!staging) return { ok: false, reason: 'raced', run: toView(((await getRow(runId)) ?? row) as Rec) };
     await recordStartContext(row, commandId, spec);
+    return continueLinked(row, staging);
+  }
+
+  /**
+   * Stages the files of a run on its machine and starts the wrapper (step `staging` to `awaiting-receipt`), from the local mirror of the run folder:
+   * the same code serves a first start and the one repeat after a server restart in the middle of staging (4.3 and 5).
+   */
+  async function continueLinked(row: RunRow, staging: RunRow): Promise<{ ok: boolean; reason: string | null; run: RunView }> {
+    const runId = row.id;
+    const runDir = row.runDir as string;
+    const machine = String(row.machine);
+    const link = linkOf(row) as MachineLink;
+    const bundleDir = join(runDir, 'bundle');
+    const bundled = existsSync(bundleDir) ? readdirSync(bundleDir).map((n) => join(bundleDir, n)) : [];
 
     const lostAt = async (reason: string, detail: string): Promise<{ ok: boolean; reason: string | null; run: RunView }> => {
       const lost = await markLost(staging, reason);
       return { ok: false, reason: detail, run: toView((lost ?? staging) as Rec) };
-    };
-    const unknownAt = async (cause: string): Promise<{ ok: boolean; reason: string | null; run: RunView }> => {
-      // A process may exist (or a launch script may still create it): nothing is asserted, and only a later status call can decide.
-      const cur = await advance(runId, ['launching'], { status: 'unknown', step: 'spawning' }, traceFor(row, { kind: 'failure', name: 'sessions.run.unknown', reason: cause, inputs: { machine }, outcome: 'unknown' }));
-      return { ok: true, reason: null, run: toView(((cur ?? (await getRow(runId))) ?? staging) as Rec) };
     };
 
     try {
@@ -979,6 +1045,22 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       return { ok: false, reason: 'cancelled', run: toView(((cancelled ?? (await getRow(runId))) ?? staging) as Rec) };
     }
     await advance(runId, ['launching'], { step: 'spawning' });
+    return spawnLinked(row, staging);
+  }
+
+  /** The launch call of a run on a linked machine and what each answer means (4.3). Safe to repeat: the script returns an earlier launch. */
+  async function spawnLinked(row: RunRow, staging: RunRow): Promise<{ ok: boolean; reason: string | null; run: RunView }> {
+    const runId = row.id;
+    const machine = String(row.machine);
+    const link = linkOf(row) as MachineLink;
+    const lostAt = async (reason: string, detail: string): Promise<{ ok: boolean; reason: string | null; run: RunView }> => {
+      const lost = await markLost(staging, reason);
+      return { ok: false, reason: detail, run: toView((lost ?? staging) as Rec) };
+    };
+    const unknownAt = async (cause: string): Promise<{ ok: boolean; reason: string | null; run: RunView }> => {
+      const cur = await advance(runId, ['launching'], { status: 'unknown', step: 'spawning' }, traceFor(row, { kind: 'failure', name: 'sessions.run.unknown', reason: cause, inputs: { machine }, outcome: 'unknown' }));
+      return { ok: true, reason: null, run: toView(((cur ?? (await getRow(runId))) ?? staging) as Rec) };
+    };
 
     let answer: SpawnResult;
     try {
@@ -1056,6 +1138,325 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       }
     }
     return { run: toView((cur ?? (await getRow(row.id)) ?? row) as Rec) };
+  }
+
+  // ---- Runs on linked machines: the status poll (machine-transport.md, 4.5 and 5) ----------------------------------------------------
+
+  /** Runs whose start is being made by this process right now: the poll leaves them alone (they are not "found mid-staging"). */
+  const startingNow = new Set<string>();
+  /** Runs whose staging was repeated once after a restart. */
+  const restaged = new Set<string>();
+  /** The launch retries of a run whose launch left no `launch.json` (`neverLaunched`): the one repeat, then the cancel marker, then lost. */
+  const launchTries = new Map<string, { respawned: boolean; cancelPut: boolean }>();
+  /** Runs whose cancel marker is on the machine, and when the cancel was first seen by a poll (the grace time before `stop`). */
+  const cancelMarked = new Set<string>();
+  const cancelSeenAt = new Map<string, number>();
+  const collectFailures = new Map<string, number>();
+  const LAUNCH_STEPS: ReadonlyArray<string> = ['staging', 'spawning', 'awaiting-receipt'];
+  const COLLECT_FAILURES_SIGNAL = 10;
+
+  /** The status of every live run of one machine, in one call, at most once per `linkPollMs`; concurrent callers share the call. */
+  async function pollMachine(machine: string): Promise<MachinePoll | null> {
+    const link = opts.links?.get(machine);
+    if (!link) return null;
+    let p = polls.get(machine);
+    if (!p) {
+      p = { at: 0, ok: false, byRun: new Map(), lastSeenAt: null, inflight: null };
+      polls.set(machine, p);
+    }
+    if (p.inflight) {
+      await p.inflight;
+      return p;
+    }
+    if (p.at > 0 && clock.now().getTime() - p.at < linkPollMs) return p;
+    const poll = p;
+    poll.inflight = (async () => {
+      const rows = (await storage.transaction((tx) => tx.find('runs', { where: { machine, status: { in: ACTIVE_RUN_STATUSES } } }))) as RunRow[];
+      const ids = rows.filter((r) => r.status !== 'reserved').map((r) => ({ runId: r.id }));
+      try {
+        const out = ids.length > 0 ? await link.status(ids, { receiptTimeoutSec: Math.round(linkReceiptTimeoutMs / 1000) }) : [];
+        poll.byRun = new Map(out.map((s) => [s.runId, s]));
+        if (ids.length > 0) {
+          poll.ok = true;
+          poll.lastSeenAt = iso(clock.now());
+        }
+      } catch (e) {
+        // Whatever the failure was, nothing is asserted about the runs: they are `unknown` for this poll (a status call that fails is never "dead").
+        poll.ok = false;
+        poll.byRun = new Map();
+        logger.warn('the status poll of a linked machine failed', { machine, error: (e as Error).message });
+      }
+      poll.at = clock.now().getTime();
+    })().finally(() => {
+      poll.inflight = null;
+    });
+    await poll.inflight;
+    if (poll.ok) await retryPendingFinalize(machine);
+    return poll;
+  }
+
+  /** The workspace finalize that could not be made when a run ended is made again once its machine answers. */
+  async function retryPendingFinalize(machine: string): Promise<void> {
+    for (const [runId, outcome] of [...pendingFinalize]) {
+      const row = await getRow(runId);
+      if (!row || row.machine !== machine) continue;
+      await closeWorkspace(row, outcome);
+      if (!pendingFinalize.has(runId)) await cleanLinkedRun(row);
+    }
+  }
+
+  async function markUnknown(row: RunRow, cause: string): Promise<RunRow | null> {
+    if (row.status === 'unknown') return row;
+    return advance(row.id, ['launching', 'running'], { status: 'unknown' }, traceFor(row, { kind: 'failure', name: 'sessions.run.unknown', reason: cause, inputs: { machine: row.machine, step: row.step ?? null }, outcome: 'unknown' }));
+  }
+
+  /** Copies named files of a run folder on the machine into the local mirror. A file that is not there fails only when it is required. */
+  async function collectFiles(row: RunRow, required: string[], optional: string[]): Promise<void> {
+    const link = linkOf(row) as MachineLink;
+    const runDir = row.runDir as string;
+    mkdirSync(runDir, { recursive: true });
+    if (required.length > 0) await link.get(link.runRel(row.id), runDir, required);
+    for (const name of optional) {
+      try {
+        await link.get(link.runRel(row.id), runDir, [name]);
+      } catch (e) {
+        if ((e as LinkError).kind === 'unreachable') throw e;
+        // the file does not exist on the machine (a run that wrote no stderr)
+      }
+    }
+  }
+
+  async function putCancelMarker(row: RunRow): Promise<boolean> {
+    if (cancelMarked.has(row.id)) return true;
+    const link = linkOf(row);
+    if (!link) return false;
+    try {
+      const runDir = row.runDir as string;
+      mkdirSync(runDir, { recursive: true });
+      writeFileSync(join(runDir, 'cancel'), 'cancel');
+      await link.put([join(runDir, 'cancel')], link.runRel(row.id));
+      cancelMarked.add(row.id);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A run on a linked machine is judged from the poll of its machine (4.5), never from this machine's files and processes. */
+  async function refreshLinked(row: RunRow): Promise<RunRow> {
+    if (row.status === 'reserved' || startingNow.has(row.id)) return row;
+    const poll = await pollMachine(String(row.machine));
+    const cur = ((await getRow(row.id)) ?? row) as RunRow;
+    if (!ACTIVE_RUN_STATUSES.includes(cur.status) || cur.status === 'reserved' || startingNow.has(cur.id)) return cur;
+    // A machine whose link is gone, or that did not answer: nothing is asserted (unknown), and nothing is restarted.
+    if (!poll || !poll.ok) return (await markUnknown(cur, poll ? 'unreachable' : 'link-unavailable')) ?? cur;
+    const st = poll.byRun.get(cur.id);
+    if (!st) return cur; // started after the poll was taken: the next poll sees it
+    try {
+      return await applyStatus(cur, st);
+    } catch (e) {
+      // A call to the machine failed in the middle of a step: the step is repeated at the next poll.
+      logger.warn('a step of a run on a linked machine could not be completed; it is repeated at the next poll', { runId: cur.id, error: (e as Error).message });
+      return ((await getRow(cur.id)) ?? cur) as RunRow;
+    }
+  }
+
+  /** What one status answer means for one run: the rows of the table in machine-transport.md, section 5, in the order the document checks them. */
+  async function applyStatus(row: RunRow, st: LinkRunStatus): Promise<RunRow> {
+    const id = row.id;
+    const link = linkOf(row) as MachineLink;
+    let cur = row;
+    const reload = async (): Promise<RunRow> => (cur = ((await getRow(id)) ?? cur) as RunRow);
+    const held = cur.step === 'collecting' || cur.step === 'finalizing';
+
+    // The run was found mid-staging by a server that restarted: staging is repeated once from the mirror (put is idempotent), then lost.
+    if (cur.status === 'launching' && cur.step === 'staging') {
+      if (restaged.has(id)) return (await markLost(cur, 'start-failed')) ?? (await reload());
+      restaged.add(id);
+      const r = await continueLinked(cur, cur);
+      return ((await getRow(r.run.id)) ?? cur) as RunRow;
+    }
+
+    // The machine answers again: the run returns to the state its step says (a run in a launch step was launching, any other was running).
+    if (cur.status === 'unknown') {
+      const was = LAUNCH_STEPS.includes(String(cur.step)) ? 'launching' : 'running';
+      cur = (await advance(id, ['unknown'], { status: was }, traceFor(cur, { kind: 'action', name: 'sessions.run.reachable', reason: 'status-answered', inputs: { machine: cur.machine, step: cur.step ?? null }, outcome: was }))) ?? (await reload());
+    }
+
+    if (!st.folder) {
+      if (cur.step === 'spawning' || cur.step === 'staging') return (await markLost(cur, 'start-failed')) ?? (await reload());
+      return (await markLost(cur, 'run-folder-missing')) ?? (await reload());
+    }
+
+    // A run that is being collected or finalized goes on whatever else is asked of it: its process has ended.
+    if (held || (st.exit.present && cur.pendingCancel !== true)) return collectAndFinalize(cur, st);
+
+    if (cur.pendingCancel === true) return handleLinkedCancel(cur, st);
+
+    // The launch: what the status shows about a launch that did not finish.
+    if (st.verdict === 'cancelledBeforeLaunch') {
+      const cancelled = await advance(id, ['launching'], { status: 'cancelled', endedAt: iso(clock.now()) }, traceFor(cur, { kind: 'action', name: 'sessions.run.cancelled', reason: 'cancel-before-launch', outcome: 'cancelled' }));
+      if (cancelled) await runEnded(cur, 'fail');
+      return cancelled ?? (await reload());
+    }
+    if (st.verdict === 'neverLaunched') {
+      const t = launchTries.get(id) ?? { respawned: false, cancelPut: false };
+      launchTries.set(id, t);
+      if (!t.respawned) {
+        // One repeat: safe, because the launch script returns an earlier `launch.json` instead of starting a second process.
+        t.respawned = true;
+        await spawnLinked(cur, cur);
+        return reload();
+      }
+      if (!t.cancelPut) {
+        // A delayed launch script then refuses at its first step; the next status call decides.
+        if (await putCancelMarker(cur)) t.cancelPut = true;
+        return reload();
+      }
+      const lost = await markLost(cur, 'start-failed');
+      try {
+        await link.removeRun(id);
+      } catch {
+        // the folder is removed at a later reachable call
+      }
+      return lost ?? (await reload());
+    }
+    if (st.verdict === 'notStarted') {
+      if (!(await putCancelMarker(cur))) return (await markUnknown(cur, 'cancel-marker-not-put')) ?? (await reload());
+      return (await markLost(cur, 'start-failed')) ?? (await reload());
+    }
+
+    // A launch that finished: the identity is stored and the run waits for its receipt.
+    if (cur.step === 'spawning' && st.launch?.state === 'created') {
+      cur = (await advance(id, ['launching'], { step: 'awaiting-receipt', pid: st.launch.pid, bornAt: st.launch.bornAt }, traceFor(cur, { kind: 'action', name: 'sessions.run.spawned', reason: 'launch-record', inputs: { machine: cur.machine, pid: st.launch.pid }, outcome: 'awaiting-receipt' }))) ?? (await reload());
+    }
+
+    // The receipt: the wrapper is up.
+    if (cur.status === 'launching' && st.receipt.present) {
+      const r = (st.receipt.content ?? {}) as { wrapperPid?: unknown; wrapperBornAt?: unknown; childPid?: unknown; childBornAt?: unknown };
+      const wrapperPid = typeof r.wrapperPid === 'number' ? r.wrapperPid : (st.launch?.pid ?? null);
+      return (
+        (await advance(
+          id,
+          ['launching'],
+          {
+            status: 'running',
+            step: null,
+            pid: wrapperPid,
+            childPid: typeof r.childPid === 'number' ? r.childPid : null,
+            bornAt: typeof r.wrapperBornAt === 'string' ? r.wrapperBornAt : (st.launch?.bornAt ?? null),
+            childBornAt: typeof r.childBornAt === 'string' ? r.childBornAt : null,
+            heartbeatAt: heartbeatOf(st),
+          },
+          traceFor(cur, { kind: 'action', name: 'sessions.run.started', reason: 'receipt', inputs: { machine: cur.machine, provider: cur.provider, model: cur.model, profile: cur.profile, reservedToStartMs: Math.max(0, clock.now().getTime() - Date.parse(cur.reservedAt as string)) }, outcome: 'running' }),
+        )) ?? (await reload())
+      );
+    }
+
+    if (cur.status === 'launching') {
+      // No receipt yet: past the receipt time, a live process is adopted with the identity of `launch.json`, a dead one ends the run.
+      const waited = clock.now().getTime() - Date.parse((cur.startedAt as string | null) ?? (cur.reservedAt as string));
+      if (cur.step === 'awaiting-receipt' && waited >= linkReceiptTimeoutMs) {
+        if (st.proc === 'alive') {
+          return (
+            (await advance(id, ['launching'], { status: 'running', step: null, pid: st.launch?.pid ?? cur.pid, bornAt: st.launch?.bornAt ?? cur.bornAt, heartbeatAt: heartbeatOf(st) }, traceFor(cur, { kind: 'action', name: 'sessions.run.adopted', reason: 'receipt-timeout-alive', inputs: { machine: cur.machine }, outcome: 'running' }))) ?? (await reload())
+          );
+        }
+        if (st.proc === 'dead') return (await markLost(cur, 'start-failed')) ?? (await reload());
+      }
+      return cur;
+    }
+
+    // Running.
+    if (st.proc === 'dead' && !st.exit.present) {
+      // Both processes are gone and no exit file was left: what the output holds decides, as it does for a local run.
+      try {
+        await collectFiles(cur, [], ['stdout.jsonl', 'stderr.log']);
+      } catch {
+        return cur; // the machine stopped answering: held
+      }
+      const recovered = await recoverFromOutput(cur);
+      if (recovered) return recovered;
+      return (await markLost(cur, st.receipt.present ? 'wrapper-gone' : 'start-failed')) ?? (await reload());
+    }
+    const hb = heartbeatOf(st);
+    if (hb && hb !== cur.heartbeatAt) {
+      await storage.transaction((tx) => tx.update('runs', id, { heartbeatAt: hb }, { status: 'running' }));
+      return reload();
+    }
+    return cur;
+  }
+
+  /** When the heartbeat file was last written, from its age on the machine (computed there, so the two clocks never meet). */
+  function heartbeatOf(st: LinkRunStatus): string | null {
+    return st.heartbeatAgeSec === null ? null : iso(new Date(clock.now().getTime() - st.heartbeatAgeSec * 1000));
+  }
+
+  /** The run's process ended (exit file seen): its files are copied to the mirror, then the outcome is applied as it is for a local run. */
+  async function collectAndFinalize(row: RunRow, st: LinkRunStatus): Promise<RunRow> {
+    const id = row.id;
+    let cur = row;
+    if (cur.step !== 'collecting' && cur.step !== 'finalizing') {
+      // The wrapper ended before or without a receipt (executable not found, cancel before start) or while running: the run is `running`, collecting.
+      cur = (await advance(id, ['launching', 'unknown', 'running'], { status: 'running', step: 'collecting' }, traceFor(cur, { kind: 'action', name: 'sessions.run.collecting', reason: 'exit-file', inputs: { machine: cur.machine }, outcome: 'collecting' }))) ?? (((await getRow(id)) ?? cur) as RunRow);
+    }
+    if (cur.step === 'collecting') {
+      try {
+        await collectFiles(cur, st.receipt.present ? ['exit.json', 'receipt.json'] : ['exit.json'], ['stdout.jsonl', 'stderr.log']);
+      } catch (e) {
+        const n = (collectFailures.get(id) ?? 0) + 1;
+        collectFailures.set(id, n);
+        if (n === COLLECT_FAILURES_SIGNAL) {
+          logger.error('the files of a finished run could not be collected from its machine', { event: 'link.collect-failed', runId: id, machine: String(cur.machine), failures: n, error: (e as Error).message });
+        }
+        return cur; // held: the same step is made again at the next poll
+      }
+      collectFailures.delete(id);
+      cur = (await advance(id, ['running'], { step: 'finalizing' })) ?? (((await getRow(id)) ?? cur) as RunRow);
+    }
+    const exit = readJson<ExitFile>(join(cur.runDir as string, 'exit.json'));
+    if (!exit) {
+      // The mirror lost the file (cleaned by hand): collect it again.
+      await advance(id, ['running'], { step: 'collecting' });
+      return (((await getRow(id)) ?? cur) as RunRow);
+    }
+    const done = await finalize(cur, exit);
+    return (done ?? ((await getRow(id)) ?? cur)) as RunRow;
+  }
+
+  /**
+   * A cancel of a run on a linked machine, completed from the poll: the marker is put, `stop` follows after the grace time, and `cancelled` only when
+   * a reachable status shows the process gone (exit file or dead), or that it never started.
+   */
+  async function handleLinkedCancel(row: RunRow, st: LinkRunStatus): Promise<RunRow> {
+    const id = row.id;
+    const link = linkOf(row) as MachineLink;
+    const nowMs = clock.now().getTime();
+    if (!cancelSeenAt.has(id)) cancelSeenAt.set(id, nowMs);
+    await putCancelMarker(row);
+    const gone = st.exit.present || st.proc === 'dead' || st.verdict === 'neverLaunched' || st.verdict === 'cancelledBeforeLaunch' || (st.launch === null && !st.lockHeld);
+    if (gone) {
+      const cancelled = await advance(id, ACTIVE_RUN_STATUSES, { status: 'cancelled', endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason: 'cancel-confirmed', inputs: { machine: row.machine }, outcome: 'cancelled' }));
+      if (cancelled) {
+        cancelSeenAt.delete(id);
+        cancelMarked.delete(id);
+        await runEnded(row, 'fail');
+      }
+      return (cancelled ?? ((await getRow(id)) ?? row)) as RunRow;
+    }
+    if (nowMs - (cancelSeenAt.get(id) as number) >= cancelGraceMs) {
+      try {
+        await link.stop(id, {
+          wrapperPid: (row.pid as number | null) ?? null,
+          wrapperBornAt: (row.bornAt as string | null) ?? null,
+          childPid: (row.childPid as number | null) ?? null,
+          childBornAt: (row.childBornAt as string | null) ?? null,
+        });
+      } catch (e) {
+        logger.warn('a run on a linked machine could not be stopped; it is tried again at the next poll', { runId: id, error: (e as Error).message });
+      }
+    }
+    return row;
   }
 
   const handlers: Handlers<typeof sessionsContract> = {
@@ -1185,7 +1586,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       if (row.machine) {
         // The program of this provider on that machine, when `machines.json` says where it is (`providers.<id>.executable`); else the provider's own name, looked up there.
         const executable = opts.machineExecutable?.(String(row.machine), provider.id);
-        return startLinked(row, spec, executable ? { ...cmd, file: executable } : cmd, commandId);
+        startingNow.add(runId);
+        try {
+          return await startLinked(row, spec, executable ? { ...cmd, file: executable } : cmd, commandId);
+        } finally {
+          startingNow.delete(runId);
+        }
       }
       try {
         file = resolveExecutable(cmd.file);
