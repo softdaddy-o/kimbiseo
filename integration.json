@@ -27,6 +27,7 @@
     "apps/server/test/events.test.ts",
     "apps/server/test/health.test.ts",
     "apps/server/test/http.test.ts",
+    "apps/server/test/notifier-telegram.test.ts",
     "apps/server/test/packs.test.ts",
     "apps/server/test/server.test.ts",
     "apps/server/test/starting-marker.test.ts",
