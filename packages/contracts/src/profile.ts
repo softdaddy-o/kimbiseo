@@ -60,6 +60,8 @@ export const ProfileBodySchema = z
     startBudget: z.number().int().min(1).optional(),
     /** Core role of the profile: `judgment` runs are read-only. */
     role: z.enum(['worker', 'judgment']).optional(),
+    /** Where the runs of this profile may go (machine-transport.md, 5). `local` (the default) keeps them on this machine; `any` also lets the dispatcher use a linked machine. */
+    placement: z.enum(['local', 'any']).optional(),
   })
   .strict();
 export type ProfileBody = z.infer<typeof ProfileBodySchema>;

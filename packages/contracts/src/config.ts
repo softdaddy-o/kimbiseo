@@ -44,6 +44,31 @@ export const CONFIG_MIGRATIONS: ReadonlyArray<MigrationStep> = [
 ];
 
 /**
+ * `machines.json` has its own version (`FORMAT_VERSIONS.machines`). Version 0 (no version) and 1 put `project -> workspace` directly under each machine;
+ * version 2 puts it under `workspaces` next to `link`, `maxRuns` and `providers`. Done in memory, like every configuration upgrade: the file on disk is
+ * rewritten (after a copy) only by `kim config migrate`. A file that is newer than this program is refused, so an older program never misreads it.
+ */
+export function upgradeMachinesDoc(file: string, raw: unknown): { doc: unknown; migrated: boolean } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { doc: raw, migrated: false };
+  const found = (raw as Record<string, unknown>).schemaVersion;
+  const check = checkVersion(found, FORMAT_VERSIONS.machines);
+  if (check.status === 'invalid') throw new ConfigError([{ file, field: 'schemaVersion', reason: 'must be a whole number' }]);
+  if (check.status === 'newer') {
+    throw new ConfigError([{ file, field: 'schemaVersion', reason: `is ${check.found}; this program reads up to ${FORMAT_VERSIONS.machines}. It was written by a newer version.` }]);
+  }
+  if (check.status === 'current') return { doc: raw, migrated: false };
+  const doc = raw as Record<string, unknown>;
+  const machines = doc.machines;
+  if (machines !== undefined && (typeof machines !== 'object' || machines === null || Array.isArray(machines))) return { doc: raw, migrated: false };
+  const upgraded: Record<string, unknown> = {};
+  for (const [id, entry] of Object.entries((machines ?? {}) as Record<string, unknown>)) {
+    // A machine that is not an object is left as it is: the schema names the problem.
+    upgraded[id] = entry && typeof entry === 'object' && !Array.isArray(entry) ? { workspaces: entry } : entry;
+  }
+  return { doc: { ...doc, schemaVersion: FORMAT_VERSIONS.machines, machines: upgraded }, migrated: true };
+}
+
+/**
  * Reads the version of a parsed configuration file and brings it to the current one in memory (the file on disk is not
  * touched; `kim config migrate` does that later). A newer or malformed version is refused with the file name.
  * A value that is not an object is returned as it is, so the file's own schema can say what is wrong.

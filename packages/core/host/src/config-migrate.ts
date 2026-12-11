@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { ConfigError, FORMAT_VERSIONS, parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, parseJsonFile, upgradeConfigDoc, upgradeMachinesDoc } from '@kimbiseo/contracts';
 import { defaultConfigDir, defaultHome } from './config.js';
 
 export interface MigrateOptions {
@@ -50,7 +50,9 @@ export function migrateConfigFiles(opts: MigrateOptions = {}): MigrateResult {
   const plan: Array<{ file: string; doc: unknown }> = [];
   for (const file of walk(configDir)) {
     try {
-      const { doc, migrated } = upgradeConfigDoc(file, parseJsonFile(file, readFileSync(file, 'utf8')));
+      // machines.json has a version of its own (FORMAT_VERSIONS.machines), upgraded by its own steps.
+      const upgrade = relative(configDir, file) === 'machines.json' ? upgradeMachinesDoc : upgradeConfigDoc;
+      const { doc, migrated } = upgrade(file, parseJsonFile(file, readFileSync(file, 'utf8')));
       if (migrated) plan.push({ file, doc });
       else result.current++;
     } catch (e) {

@@ -3,7 +3,7 @@ import { estimateTokens } from '@kimbiseo/dispatcher';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { AccountsFileSchema, ChannelFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import { AccountsFileSchema, ChannelFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, upgradeMachinesDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
 import type { AccountConfig, ChannelFile, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
 import { loadPackLayer } from '@kimbiseo/packs';
 import type { LayerRole, PackLayer } from '@kimbiseo/packs';
@@ -206,11 +206,11 @@ function readJson(file: string, problems: ConfigProblem[]): unknown {
   }
 }
 
-function parseWith<T>(file: string, raw: unknown, schema: z.ZodType<T>, problems: ConfigProblem[]): T | undefined {
+function parseWith<T>(file: string, raw: unknown, schema: z.ZodType<T>, problems: ConfigProblem[], upgrade: typeof upgradeConfigDoc = upgradeConfigDoc): T | undefined {
   if (raw === undefined) return undefined;
   let doc: unknown;
   try {
-    doc = upgradeConfigDoc(file, raw).doc;
+    doc = upgrade(file, raw).doc;
   } catch (e) {
     if (e instanceof ConfigError) problems.push(...e.problems);
     else throw e;
@@ -308,7 +308,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   }
 
   const machinesFile = join(configDir, 'machines.json');
-  const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.config, machines: {} };
+  const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems, upgradeMachinesDoc) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.machines, machines: {} };
 
   const accounts: AccountConfig[] = [];
   const accountFiles = new Map<string, string>();

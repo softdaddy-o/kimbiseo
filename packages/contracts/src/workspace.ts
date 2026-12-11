@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { FORMAT_VERSIONS } from './version.js';
 import type { PluginContext } from './provider.js';
+import { LinkError } from './machine-link.js';
+import type { MachineLink } from './machine-link.js';
 
 // The workspace slot (core 4.15.1): where a run does its work. A workspace is a property of a machine, so the one
 // source of truth is `machines.json`, keyed by (machine id, project id). Tasks and projects have no folder field.
@@ -49,6 +51,8 @@ export const WorkspaceManifestSchema = z.object({
      * source repository or another run. A git worktree shares all of these with its repository, so it is not. Missing means no.
      */
     ownRepository: z.boolean().optional(),
+    /** The plugin can work on a linked machine: with `ctx.link` set, `prepare`, `finalize`, `verify` and `classify` run through the link (machine-transport.md, 2). Missing means no. */
+    remote: z.boolean().optional(),
   }),
 });
 
@@ -57,9 +61,36 @@ export interface WorkspacePlugin {
   create(ctx: PluginContext): Promise<WorkspaceInstance> | WorkspaceInstance;
 }
 
-/** Opens a workspace plugin by id with the options a `machines.json` entry gives. */
+/** A linked machine a workspace is opened for: its id in `machines.json` and the link that reaches it. */
+export interface WorkspaceMachine {
+  id: string;
+  link: MachineLink;
+}
+
+/**
+ * Opens a workspace plugin by id with the options a `machines.json` entry gives. With `machine`, the plugin works on that machine through its link;
+ * a plugin that does not declare `remote: true` is not opened then (undefined), so nothing is ever prepared on a target by a plugin that thinks it is local.
+ */
 export interface WorkspaceLookup {
-  open(id: string, options: Record<string, unknown>): Promise<WorkspaceInstance | undefined>;
+  open(id: string, options: Record<string, unknown>, machine?: WorkspaceMachine): Promise<WorkspaceInstance | undefined>;
+}
+
+/** How long one operation of a remote workspace script may run on the target. */
+export const REMOTE_WORKSPACE_TIMEOUT_SEC = 120;
+
+/**
+ * One operation of a workspace plugin on a linked machine: the plugin's own script runs there (`link.exec` with `script`), gets `{ op, ...values }`, and
+ * answers `{ ok: true, value }` or `{ ok: false, error }`. A failure to reach the machine is the link's `unreachable` error and passes through; anything
+ * else the script reports, or fails to report, is an ordinary error with the script's own message (a prepare that cannot be completed must not look done).
+ */
+export async function callRemoteWorkspace(link: MachineLink, plugin: { name: string; script: string }, op: string, values: Record<string, unknown>): Promise<unknown> {
+  const res = await link.exec(`${plugin.name}.${op}`, { op, ...values }, { timeoutSec: REMOTE_WORKSPACE_TIMEOUT_SEC, script: { name: plugin.name, node: plugin.script } });
+  if (res.timedOut) throw new LinkError('failed', `${plugin.name} ${op} timed out on the machine`);
+  const r = res.result as { ok?: unknown; value?: unknown; error?: unknown } | null;
+  if (res.exitCode !== 0 || !r || r.ok !== true) {
+    throw new Error(`${plugin.name} ${op} failed on the machine: ${typeof r?.error === 'string' ? r.error : `exit code ${res.exitCode}, no result`}`);
+  }
+  return r.value;
 }
 
 // ---- machines.json -------------------------------------------------------------------------------
@@ -67,12 +98,32 @@ export interface WorkspaceLookup {
 export const MachineWorkspaceEntrySchema = z.object({ plugin: z.string().min(1), options: z.record(z.string(), z.unknown()).default({}) }).strict();
 export type MachineWorkspaceEntry = z.infer<typeof MachineWorkspaceEntrySchema>;
 
-/** `machines.json`: machine id -> project id (or `*` for tasks without a project) -> the default workspace there. */
+/** The link of a machine (machine-transport.md, 4.1): a machine-link plugin id and its options. A machine without one is the local machine. */
+export const MachineLinkEntrySchema = z.object({ plugin: z.string().min(1), options: z.record(z.string(), z.unknown()).default({}) }).strict();
+export type MachineLinkEntry = z.infer<typeof MachineLinkEntrySchema>;
+
+/** Per-machine provider settings. Only the executable is accepted in this version: where the provider program is on that machine. */
+export const MachineProviderSettingSchema = z.object({ executable: z.string().min(1) }).strict();
+
+export const MachineEntrySchema = z
+  .object({
+    link: MachineLinkEntrySchema.optional(),
+    /** The most runs live on this machine at once. Absent: no cap on the local machine, 1 on a linked machine. */
+    maxRuns: z.number().int().min(1).optional(),
+    /** Project id (or `*` for tasks without a project) -> the default workspace there. */
+    workspaces: z.record(z.string().min(1), MachineWorkspaceEntrySchema).default({}),
+    /** Provider plugin id -> its settings on this machine. */
+    providers: z.record(z.string().min(1), MachineProviderSettingSchema).optional(),
+  })
+  .strict();
+export type MachineEntry = z.infer<typeof MachineEntrySchema>;
+
+/** `machines.json` version 2: machine id (in file order) -> the machine. Version 1 had `project -> workspace` directly under the machine; `upgradeMachinesDoc` reads it. */
 export const MachinesFileSchema = z
   .object({
-    /** Format version of this file (09 4.18). */
-    schemaVersion: z.literal(FORMAT_VERSIONS.config),
-    machines: z.record(z.string().min(1), z.record(z.string().min(1), MachineWorkspaceEntrySchema)).default({}),
+    /** Format version of this file (09 4.18): its own number, `FORMAT_VERSIONS.machines`. */
+    schemaVersion: z.literal(FORMAT_VERSIONS.machines),
+    machines: z.record(z.string().min(1), MachineEntrySchema).default({}),
   })
   .strict();
 export type MachinesFile = z.infer<typeof MachinesFileSchema>;
@@ -87,7 +138,7 @@ export type WorkspaceResolution =
 
 /** Decided by code, never by a model (core 4.15.1). */
 export function resolveWorkspace(file: MachinesFile, machineId: string, project: string | null): WorkspaceResolution {
-  const forMachine = file.machines[machineId] ?? {};
+  const forMachine = file.machines[machineId]?.workspaces ?? {};
   const entry = forMachine[project ?? '*'];
   if (entry) return { kind: 'mapped', entry };
   if (project === null) return { kind: 'default' };

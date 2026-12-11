@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ConfigError, FORMAT_VERSIONS, upgradeConfigDoc } from '@kimbiseo/contracts';
-import { loadConfig, loadTopologyFile } from '@kimbiseo/host';
+import { loadConfig, loadTopologyFile, migrateConfigFiles } from '@kimbiseo/host';
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -88,10 +88,10 @@ describe('machines.json', () => {
   const body = { machines: { m1: { p1: { plugin: 'workspace-none', options: { dir: '/x' } } } } };
 
   it('is absent by default, and a file written before versions is upgraded in memory', () => {
-    expect(loadConfig({ home: home({ 'kimbiseo.json': { schemaVersion: 1 } }) }).machines).toEqual({ schemaVersion: 1, machines: {} });
+    expect(loadConfig({ home: home({ 'kimbiseo.json': { schemaVersion: 1 } }) }).machines).toEqual({ schemaVersion: FORMAT_VERSIONS.machines, machines: {} });
     const c = loadConfig({ home: home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': body }) });
-    expect(c.machines.schemaVersion).toBe(FORMAT_VERSIONS.config);
-    expect(c.machines.machines.m1?.p1).toEqual({ plugin: 'workspace-none', options: { dir: '/x' } });
+    expect(c.machines.schemaVersion).toBe(FORMAT_VERSIONS.machines);
+    expect(c.machines.machines.m1?.workspaces.p1).toEqual({ plugin: 'workspace-none', options: { dir: '/x' } });
   });
 
   it('a newer version is refused, naming the file, and a folder field is refused like any unknown key', () => {
@@ -99,6 +99,34 @@ describe('machines.json', () => {
     expect(reasons(() => loadConfig({ home: newer })).join('\n')).toMatch(/newer version/);
     const bad = home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': { schemaVersion: 1, machines: { m1: { p1: { plugin: 'x', folder: '/no' } } } } });
     expect(reasons(() => loadConfig({ home: bad })).join('\n')).toMatch(/folder/);
+  });
+
+  it('a version 2 file is read as it is, with a link, a cap and provider settings', () => {
+    const doc = { schemaVersion: 2, machines: { b2: { link: { plugin: 'link-ssh', options: { host: 'b2' } }, maxRuns: 2, workspaces: { '*': { plugin: 'workspace-none', options: {} } }, providers: { claude: { executable: '/opt/claude' } } } } };
+    const c = loadConfig({ home: home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': doc }) });
+    expect(c.machines.machines.b2).toMatchObject({ link: { plugin: 'link-ssh' }, maxRuns: 2, providers: { claude: { executable: '/opt/claude' } } });
+  });
+
+  it('kim config migrate rewrites a version 1 file to version 2 after a copy, and leaves the other files and a current file alone', () => {
+    const h = home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': { schemaVersion: 1, ...body } });
+    const dir = join(h, 'config');
+    const dry = migrateConfigFiles({ home: h, dryRun: true });
+    expect(dry.migrated).toEqual([join(dir, 'machines.json')]);
+    expect(JSON.parse(readFileSync(join(dir, 'machines.json'), 'utf8')).schemaVersion).toBe(1);
+    const r = migrateConfigFiles({ home: h, now: () => new Date('2030-01-01T00:00:00Z') });
+    expect(r.migrated).toEqual([join(dir, 'machines.json')]);
+    expect(JSON.parse(readFileSync(join(r.backupDir as string, 'machines.json'), 'utf8'))).toEqual({ schemaVersion: 1, ...body });
+    const after = JSON.parse(readFileSync(join(dir, 'machines.json'), 'utf8'));
+    expect(after).toEqual({ schemaVersion: 2, machines: { m1: { workspaces: body.machines.m1 } } });
+    expect(loadConfig({ home: h }).machines.machines.m1?.workspaces.p1).toBeDefined();
+    expect(migrateConfigFiles({ home: h }).migrated).toEqual([]);
+  });
+
+  it('a version 2 file does not stop the migration of the other files, and an older program would refuse it as newer', () => {
+    const h = home({ 'kimbiseo.json': {}, 'machines.json': { schemaVersion: 2, machines: {} } });
+    const r = migrateConfigFiles({ home: h, dryRun: true });
+    expect(r.problems).toEqual([]);
+    expect(r.migrated).toEqual([join(h, 'config', 'kimbiseo.json')]);
   });
 });
 
