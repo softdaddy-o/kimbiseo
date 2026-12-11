@@ -39,12 +39,14 @@ import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
 const SAME_PROCESS_TRANSPORT = 'inproc';
 
 /** The phrases (a JSON array of strings, `submit-exclude.json` in the settings folder) that keep a change list out of the hand-in requests; none when the file is absent or not valid. */
-function readExcludePhrases(file: string): string[] {
+function readExcludePhrases(file: string, log: Logger): string[] {
   try {
     if (!existsSync(file)) return [];
     const v = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as unknown;
-    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : [];
-  } catch {
+    if (!Array.isArray(v)) throw new Error('not a JSON array of strings');
+    return v.filter((x): x is string => typeof x === 'string' && x.trim() !== '');
+  } catch (e) {
+    log.warn('the hand-in exclude phrases could not be read; none are applied', { event: 'ledger.submit_exclude_unreadable', error: (e as Error).message });
     return [];
   }
 }
@@ -157,7 +159,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       storage: scoped('ledger'),
       clock,
       ids,
-      submitExclude: readExcludePhrases(join(loaded.configDir, 'submit-exclude.json')),
+      submitExclude: readExcludePhrases(join(loaded.configDir, 'submit-exclude.json'), logger),
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },
     });
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });

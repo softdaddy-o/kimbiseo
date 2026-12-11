@@ -65,6 +65,38 @@ describe('p4 change lists', () => {
     expect(await h.c.submitRequests({})).toHaveLength(1);
   });
 
+  it('a list that was handed in or withdrawn is reopened only by the user or the coordinator', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks });
+    await reg(h, t.id, 'poller', { state: 'submitted' });
+    expect(await reg(h, t.id, 'worker', { state: 'shelved' })).toMatchObject({ ok: false, reason: 'change-closed' });
+    expect(await reg(h, t.id, 'user', { state: 'shelved' })).toMatchObject({ ok: true });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+  });
+
+  it('anyone who registered the list as opened or shelved cannot review it', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    await reg(h, t.id, 'worker2', { state: 'shelved' });
+    expect(await reg(h, t.id, 'worker2', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker2' } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+  });
+
+  it('the order of registrations is the list own counter, so equal times do not matter, and the number must be a plain CL number', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks });
+    await reg(h, t.id, 'user', { state: 'withdrawn' }); // same clock reading as the line before
+    expect(await h.c.submitRequests({})).toEqual([]);
+    expect(await reg(h, t.id, 'worker', { state: 'shelved', ref: ' 100' })).toMatchObject({ ok: false, reason: 'change-ref-invalid' });
+    expect(await reg(h, t.id, 'worker', { state: 'shelved', ref: '0100' })).toMatchObject({ ok: false, reason: 'change-ref-invalid' });
+  });
+
   it('other version control systems keep the loose rule', async () => {
     const h = await boot();
     const t = await mk(h, { title: 'x' });

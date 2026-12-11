@@ -137,29 +137,38 @@ function isExcluded(description: string, phrases: string[]): boolean {
  * The rules of a p4 change list (a `change` artifact; the latest registration per `ref` is its state). `intent` is `deliverable` or `prototype` and is kept from the
  * earlier registration when not given (a first registration without it is a prototype). A prototype becomes a deliverable (after it was registered as one) only by the user or the coordinator with a
  * `basis` (the record that decided it). `submit_ready` needs a deliverable, all checks, a reviewer other than the one who registered the change list, an earlier shelved
- * registration, and a description the host does not exclude.
+ * registration, and a description the host does not exclude. `by` and `reviewedBy` are as trusted as every actor string in this ledger (the caller says who it is); binding them to the caller identity is a transport matter.
  */
+/** The p4 registrations of one change list (or of all, without `ref`), oldest first by their own counter. */
+function changesOf(rows: unknown, ref?: string): Rec[] {
+  return (rows as Rec[]).filter((r) => (r.meta as Rec).vcs === 'p4' && (ref === undefined || (r.meta as Rec).ref === ref)).sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0));
+}
+
 async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[]): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
   if (!P4_STATES.includes(meta.state as string)) return { ok: false, reason: 'change-state-invalid' };
   if (meta.intent !== undefined && meta.intent !== 'deliverable' && meta.intent !== 'prototype') return { ok: false, reason: 'change-intent-invalid' };
-  const before = ((await tx.find('artifacts', { where: { kind: 'change' }, orderBy: [{ field: 'registeredAt' }] })) as Rec[]).filter((r) => (r.meta as Rec).vcs === 'p4' && (r.meta as Rec).ref === meta.ref);
+  if (typeof meta.ref !== 'string' || !/^[1-9][0-9]*$/.test(meta.ref)) return { ok: false, reason: 'change-ref-invalid' };
+  // The order of the registrations of one change list is its own counter `rev`, not the clock (two registrations can share a millisecond and a clock can step back).
+  const before = changesOf(await tx.find('artifacts', { where: { kind: 'change' } }), meta.ref);
   const prev = before.length > 0 ? (before[before.length - 1]!.meta as Rec) : undefined;
-  const first = before.length > 0 ? (before[0]!.meta as Rec) : undefined;
+  const authors = new Set(before.filter((r) => ['opened', 'shelved'].includes((r.meta as Rec).state as string)).map((r) => String((r.meta as Rec).by ?? 'unknown')));
   const intent = (meta.intent as string | undefined) ?? (prev?.intent as string | undefined) ?? 'prototype';
   if (intent === 'deliverable' && prev?.intent !== 'deliverable') {
     // A run may register a deliverable from the first time with the task record that says so; a prototype already registered is changed only by the user or the coordinator.
     if (typeof meta.basis !== 'string' || meta.basis.trim() === '') return { ok: false, reason: 'change-basis-missing' };
     if (prev !== undefined && !INTENT_JUDGES.includes(by)) return { ok: false, reason: 'change-intent-needs-user' };
   }
+  // A change list handed in or withdrawn is reopened only by the user or the coordinator.
+  if ((prev?.state === 'submitted' || prev?.state === 'withdrawn') && meta.state !== prev.state && !INTENT_JUDGES.includes(by)) return { ok: false, reason: 'change-closed' };
   if (meta.state === 'submit_ready') {
     if (intent !== 'deliverable') return { ok: false, reason: 'change-prototype-not-ready' };
     const checks = meta.checks as Rec | undefined;
     if (!checks || checks.shelved !== true || checks.built !== true || checks.tested !== true || typeof checks.reviewedBy !== 'string' || checks.reviewedBy.trim() === '') return { ok: false, reason: 'change-checks-incomplete' };
     if (prev === undefined || (prev.state !== 'shelved' && prev.state !== 'submit_ready')) return { ok: false, reason: 'change-not-shelved' };
-    if (checks.reviewedBy === first?.by || by === first?.by) return { ok: false, reason: 'change-self-review' };
+    if (authors.has(checks.reviewedBy) || authors.has(by) || authors.has('unknown')) return { ok: false, reason: 'change-self-review' };
     if (isExcluded(String(meta.description ?? prev.description ?? ''), excluded)) return { ok: false, reason: 'change-description-excluded' };
   }
-  return { ok: true, meta: { ...meta, intent, by, description: meta.description ?? prev?.description ?? '' } };
+  return { ok: true, meta: { ...meta, intent, by, rev: before.length + 1, description: meta.description ?? prev?.description ?? '' } };
 }
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
@@ -1215,11 +1224,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async submitRequests({ limit }) {
-      const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' }, orderBy: [{ field: 'registeredAt' }] }));
+      const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } }));
       const latest = new Map<string, Rec>();
-      for (const r of rows as Rec[]) {
+      for (const r of changesOf(rows)) {
         const m = r.meta as Rec;
-        if (m.vcs === 'p4' && typeof m.ref === 'string') latest.set(m.ref, r);
+        if (typeof m.ref === 'string') latest.set(m.ref, r);
       }
       const out: Array<Record<string, unknown>> = [];
       for (const r of latest.values()) {
