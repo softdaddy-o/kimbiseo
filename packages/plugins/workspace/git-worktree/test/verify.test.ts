@@ -49,6 +49,27 @@ describe('workspace-git-worktree verify', () => {
     expect((await ws.verify!(d.ref)).join(' ')).toMatch(/no longer contains/);
   });
 
+  it('pins git to the run folder: with the returned env a folder under the worktree root never resolves to the primary checkout', async () => {
+    // The worktree root inside the repository, as a project may configure it (`<repo>/.worktrees`).
+    const ws = create({ id: 'ws', options: { repo, base: 'master', root: join(repo, '.worktrees') }, clock: systemClock, logger: nullLogger } as never);
+    const { cwd, env } = await ws.prepare({ id: 't1', project: 'p' }, { id: 'r1' });
+    expect(env).toEqual({ GIT_CEILING_DIRECTORIES: join(repo, '.worktrees') });
+    // A folder beside the run's worktree with no `.git` of its own: what a removed or broken worktree looks like.
+    const ghost = join(repo, '.worktrees', 'ghost');
+    mkdirSync(ghost);
+    const top = (dir: string, e: Record<string, string> = {}) => {
+      try {
+        return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8', env: { ...process.env, ...e }, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      } catch {
+        return null;
+      }
+    };
+    expect(top(ghost)).not.toBeNull();
+    expect(top(ghost, env)).toBeNull();
+    // The run's own worktree still works with the same environment.
+    expect(top(cwd, env)?.toLowerCase().replace(/\\/g, '/')).toBe(cwd.toLowerCase().replace(/\\/g, '/'));
+  });
+
   it('counts a missing snapshot as a violation (fail-closed)', async () => {
     const ws = await open();
     expect((await ws.verify!({ dir: join(base, 'nowhere'), name: 'nowhere' })).join(' ')).toMatch(/no snapshot/);

@@ -1,38 +1,17 @@
 import { createHash } from 'node:crypto';
 import type { Clock, Logger, PolicyAction, PolicyContext, PolicyDecision, PolicyGate, PolicyPlugin, PolicyResult, PolicyVerdict, TraceInput } from '@kimbiseo/contracts';
-import { PolicyResultSchema, VERDICT_ORDER, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { IRREVERSIBLE_COMMANDS, PolicyResultSchema, VERDICT_ORDER, matchIrreversible, nullLogger, systemClock } from '@kimbiseo/contracts';
 
 // The policy slot (core 4.15.4). The engine is a library the call sites share (`hookd` and `sessions` for `command`,
 // `tracker` for `tracker.write`, artifact publishing). It owns no storage: a held write is the call site's record.
 
 // ---- Built-in irreversible patterns (data) -------------------------------------------------------------
 
-export interface IrreversiblePattern {
-  id: string;
-  /** Matched against the command text. */
-  pattern: RegExp;
-  reason: string;
-}
-
-/**
- * What is blocked when no plugin can decide. These concern actions that cannot be undone, so letting them pass
- * when the decision is impossible would silently drop a safety device. State-dependent decisions (submission scope,
- * merge gates) are not here: only a plugin can make them.
- */
-export const BUILTIN_IRREVERSIBLE: readonly IrreversiblePattern[] = [
-  { id: 'git-force-push', pattern: /\bgit\s+push\b[^\n;&|]*(\s--force(?!-with-lease)\b|\s-f\b|\s\+\S)/i, reason: 'a force push rewrites shared history' },
-  { id: 'git-hard-reset', pattern: /\bgit\s+reset\b[^\n;&|]*\s--hard\b/i, reason: 'a hard reset drops uncommitted work' },
-  { id: 'git-clean-force', pattern: /\bgit\s+clean\b[^\n;&|]*\s-[a-z]*f/i, reason: 'git clean -f deletes untracked files for good' },
-  { id: 'recursive-delete', pattern: /\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r|-r\s+-f|-f\s+-r|--recursive\s+--force|--force\s+--recursive)\b/i, reason: 'a forced recursive delete cannot be undone' },
-  { id: 'windows-recursive-delete', pattern: /\b(rd|rmdir)\s+\/s\b|\bdel\s+\/[a-z]*[sf]/i, reason: 'a recursive delete cannot be undone' },
-  { id: 'powershell-recursive-delete', pattern: /\bRemove-Item\b[^\n;&|]*-Recurse\b[^\n;&|]*-Force\b|\bRemove-Item\b[^\n;&|]*-Force\b[^\n;&|]*-Recurse\b/i, reason: 'a forced recursive delete cannot be undone' },
-  { id: 'sql-drop', pattern: /\bdrop\s+(table|database|schema)\b/i, reason: 'dropping data cannot be undone' },
-];
-
-/** The first built-in pattern the command text matches, or null. */
-export function matchIrreversible(text: string): IrreversiblePattern | null {
-  return BUILTIN_IRREVERSIBLE.find((p) => p.pattern.test(text)) ?? null;
-}
+// The list is kept in contracts (one source of truth) because provider guard hooks use it too.
+export type { IrreversiblePattern } from '@kimbiseo/contracts';
+export { matchIrreversible } from '@kimbiseo/contracts';
+/** What is blocked when no plugin can decide: actions that cannot be undone. */
+export const BUILTIN_IRREVERSIBLE = IRREVERSIBLE_COMMANDS;
 
 /** The text of a `command` action: the payload as a string, or its `command` field. */
 export function commandText(payload: unknown): string {

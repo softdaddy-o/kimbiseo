@@ -10,7 +10,7 @@ const run = promisify(execFile);
 export const manifest: WorkspacePlugin['manifest'] = {
   slot: 'workspace',
   apiVersion: '1.0.0',
-  capabilities: { isolated: true, needsGit: true },
+  capabilities: { isolated: true, needsGit: true, ownRepository: false },
 };
 
 export interface GitWorktreeOptions {
@@ -96,7 +96,10 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       const gitDir = resolve(repo, common);
       const baseSha = (await git(['rev-parse', base])).stdout.trim();
       writeMeta(root, name, { formatVersion: 1, runId: runRef.id, taskId: task.id, state: 'running', snapshot: { baseSha, hooks: hashDir(join(gitDir, 'hooks')), config: hashFile(join(gitDir, 'config')) } });
-      return { cwd: dir, ref: { dir, name } };
+      // Git must never walk up from the run's folder into another repository: when the worktree's `.git` is missing or
+      // broken (a removed worktree, a failed `cd`), a folder like `<repo>/.worktrees/<name>` would otherwise resolve to the
+      // primary checkout, and a clean or reset there destroys files that are not the run's.
+      return { cwd: dir, ref: { dir, name }, env: { GIT_CEILING_DIRECTORIES: root } };
     },
     async verify(ref) {
       const { dir, name } = ref as { dir: string; name: string };

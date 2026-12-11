@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import type { ErrorClass, ParsedRun, PluginContext, Provider, ProviderPlugin, RunSpec } from '@kimbiseo/contracts';
 import { modelAllowed } from '@kimbiseo/contracts';
 
@@ -25,6 +27,24 @@ export interface ClaudeOptions {
   executable?: string;
   /** Arguments placed before the provider arguments (lets tests run a script through a runtime). */
   prefixArgs?: string[];
+}
+
+/** The environment variable that tells the guard hook which folders the run may work in. */
+export const GUARD_ROOTS_ENV = 'KIM_GUARD_ROOTS';
+
+/** The Claude Code tools that run shell text; the guard hook sees every call of these. */
+export const SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell', 'Monitor'];
+
+/** Whether the run can reach a shell tool (no tool list means the CLI default, which has one). */
+function mayUseShell(spec: RunSpec): boolean {
+  const names = spec.guards.allowTools.filter((t) => !t.includes('('));
+  const tools = names.length ? names : spec.context?.tools;
+  return !tools || tools.some((t) => SHELL_TOOLS.includes(t));
+}
+
+/** The settings that load the guard hook for every shell call: passed with `--settings`, merged with the user's own. */
+export function guardSettings(hookCommand: string): string {
+  return JSON.stringify({ hooks: { PreToolUse: [{ matcher: SHELL_TOOLS.join('|'), hooks: [{ type: 'command', command: hookCommand }] }] } });
 }
 
 interface StreamLine {
@@ -108,12 +128,15 @@ export function classify(p: ParsedRun, exitCode: number): { class: ErrorClass; r
 const EMPTY_MCP = '{"mcpServers":{}}';
 
 /** Converts a run spec into Claude Code arguments. Refuses (throws) when a guard would be dropped by a shrinking item. */
-export function buildArgs(spec: RunSpec): string[] {
+export function buildArgs(spec: RunSpec, guardHookCommand?: string): string[] {
   const g = spec.guards;
   const c = spec.context ?? {};
   if (c.bare && g.hooks.length) {
     throw new Error('refused: --bare reads no hooks, so it cannot be used with a profile that has a hook guard');
   }
+  // A run that can reach a shell loads the advisory guard hook. --bare reads no hooks, so such a run goes without it: the boundary
+  // is the run's workspace, not this hook.
+  const guarded = guardHookCommand !== undefined && mayUseShell(spec) && !c.bare;
   if (g.allowModels.length && !modelAllowed(spec.model, g.allowModels)) {
     throw new Error(`refused: model ${spec.model} is not in the allowed model list`);
   }
@@ -143,16 +166,23 @@ export function buildArgs(spec: RunSpec): string[] {
   if (c.systemAppend) args.push('--append-system-prompt-file', c.systemAppend);
   if (spec.effort) args.push('--effort', spec.effort);
   if (spec.resumeSessionId) args.push('--resume', spec.resumeSessionId);
+  if (guarded) args.push('--settings', guardSettings(guardHookCommand as string));
   return args;
 }
 
+const slash = (p: string): string => p.replace(/\\/g, '/');
+
 export function create(ctx: PluginContext): Provider {
   const options = ctx.options as ClaudeOptions;
+  const guardScript = fileURLToPath(new URL('./guard-main.js', import.meta.url));
+  const hookCommand = `"${slash(process.execPath)}" "${slash(guardScript)}"`;
   return {
     id: ctx.id,
     capabilities: manifest.capabilities,
     command(spec: RunSpec) {
-      return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs(spec)], env: {}, stdin: spec.prompt };
+      // The run may work in its own folder and in the temp folder; the hook reads this list from the environment.
+      const env = { [GUARD_ROOTS_ENV]: JSON.stringify([slash(spec.cwd), slash(tmpdir())]) };
+      return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs(spec, hookCommand)], env, stdin: spec.prompt };
     },
     parse: parseStream,
     classifyError: classify,

@@ -126,7 +126,7 @@ State lives under `~/.kimbiseo` (override with `KIMBISEO_HOME`).
 
 - `packages/contracts`: interfaces, per-module contracts, plugin manifest schemas, trace event schema
 - `packages/core/<module>`: ledger, trace, sessions, tokens, dispatcher, tracker, policy, health, resources, packs; registry (plugin sources, manifest checks, per-slot contract tests); host (configuration, module layout, backup, plugin commands, and the in-process composition of the built-in modules)
-- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/{claude,codex,gemini}`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio,socket}`, `tracker/{fake,jira}`, `policy/content`, `usage/claude`, `resource/process`, `workspace/{none,git-worktree}`
+- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/{claude,codex,gemini}`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio,socket}`, `tracker/{fake,jira}`, `policy/content`, `usage/claude`, `resource/process`, `workspace/{none,git-worktree,git-clone}`
 - `packages/sdk`: testing kit (scripted stand-in CLI and fake provider, fake modules, golden replay, `createTestRegistry`); `@kimbiseo/sdk/testing` also re-exports the shared contract test suites
 - `apps/cli`: the `kim` command; `apps/server`: the resident server; `apps/runner`: the remote runner; `apps/kim-tools`: stand-alone tools that serve a module layout or one module over stdin and stdout
 - `tools/`: folder-based import-boundary check and the public gate

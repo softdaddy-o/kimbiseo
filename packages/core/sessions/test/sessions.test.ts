@@ -115,6 +115,25 @@ describe('sessions', () => {
     expect(existsSync(join(dirNew, 'receipt.json'))).toBe(false);
   });
 
+  it('the wrapper drops the variables the spec unsets (names and prefixes, any case) before it adds the spec environment', () => {
+    const d = mkdtempSync(join(tmpdir(), 'kb-wrap-'));
+    allDirs.push(d);
+    const out = join(d, 'env.json');
+    const script = `require('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify(process.env))`;
+    writeFileSync(join(d, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file: process.execPath, args: ['-e', script], env: { GIT_CONFIG_NOSYSTEM: '1', KEEP_ME: 'spec' }, unsetEnv: ['GIT_*', 'GH_TOKEN'], cwd: d, timeoutSec: 30 }));
+    const wrapper = fileURLToPath(new URL('../dist/wrapper.js', import.meta.url));
+    const res = spawnSync(process.execPath, [wrapper, '--run-id', 'r', '--run-dir', d], { encoding: 'utf8', env: { ...process.env, GIT_DIR: '/elsewhere', git_work_tree: '/x', GH_TOKEN: 'secret', OTHER: 'kept' }, windowsHide: true });
+    expect(res.status).toBe(0);
+    const env = JSON.parse(readFileSync(out, 'utf8')) as Record<string, string>;
+    const keys = Object.keys(env).map((k) => k.toUpperCase());
+    expect(keys).not.toContain('GIT_DIR');
+    expect(keys).not.toContain('GIT_WORK_TREE');
+    expect(keys).not.toContain('GH_TOKEN');
+    expect(env.GIT_CONFIG_NOSYSTEM).toBe('1');
+    expect(env.KEEP_ME).toBe('spec');
+    expect(env.OTHER).toBe('kept');
+  });
+
   it('records one run per run key and replays a repeated command', async () => {
     const a = await reserve('x');
     const again = await sessions.reserveRun({

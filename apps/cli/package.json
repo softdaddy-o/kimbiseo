@@ -27,6 +27,7 @@
     "@kimbiseo/provider-gemini": "*",
     "@kimbiseo/provider-anthropic-api": "*",
     "@kimbiseo/workspace-none": "*",
+    "@kimbiseo/workspace-git-clone": "*",
     "@kimbiseo/workspace-git-worktree": "*",
     "@kimbiseo/workspace-p4": "*",
     "@kimbiseo/storage-pglite": "*",

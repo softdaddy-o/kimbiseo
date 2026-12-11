@@ -63,10 +63,30 @@ describe('provider-claude', () => {
     expect(guarded).toEqual(expect.arrayContaining(['--tools', 'Read,Grep', '--disallowedTools', 'Bash(rm:*)']));
   });
 
+  it('loads the confinement hook for every run that can reach a shell, with the run folder as the root', () => {
+    const p = create({ id: 'x', options: {}, clock: systemClock, logger: nullLogger });
+    const c = p.command(spec);
+    const at = c.args.indexOf('--settings');
+    expect(at).toBeGreaterThan(-1);
+    const settings = JSON.parse(c.args[at + 1] as string);
+    expect(settings.hooks.PreToolUse[0].matcher).toBe('Bash|PowerShell|Monitor');
+    expect(settings.hooks.PreToolUse[0].hooks[0].command).toMatch(/guard-main\.js"$/);
+    expect(JSON.parse(c.env.KIM_GUARD_ROOTS as string)[0]).toBe('/work');
+    // With Bash only through a permission rule the shell is still reachable, so the hook stays.
+    expect(p.command({ ...spec, guards: { ...spec.guards, allowTools: ['Read', 'Bash', 'Bash(git add:*)'] } }).args).toContain('--settings');
+    // No shell tool: no hook needed.
+    expect(p.command({ ...spec, context: { tools: ['Read', 'Grep'] } }).args).not.toContain('--settings');
+    expect(p.command({ ...spec, guards: { ...spec.guards, allowTools: ['Read'] } }).args).not.toContain('--settings');
+  });
+
   it('refuses --bare for a profile that has a hook guard, and a model outside the allowed list', () => {
     const p = create({ id: 'x', options: {}, clock: systemClock, logger: nullLogger });
     expect(() => p.command({ ...spec, context: { bare: true }, guards: { ...spec.guards, hooks: ['deny-rm'] } })).toThrow(/--bare reads no hooks/);
-    expect(p.command({ ...spec, context: { bare: true } }).args).toContain('--bare');
+    expect(p.command({ ...spec, context: { bare: true, tools: ['Read'] } }).args).toContain('--bare');
+    // The guard hook is advisory: a --bare run with a shell tool starts without it rather than being refused.
+    const bare = p.command({ ...spec, context: { bare: true } }).args;
+    expect(bare).toContain('--bare');
+    expect(bare).not.toContain('--settings');
     expect(() => p.command({ ...spec, guards: { ...spec.guards, allowModels: ['sonnet'] } })).toThrow(/not in the allowed model list/);
     expect(() => p.command({ ...spec, instructions: ['a.md'] })).toThrow(/individual instruction files/);
   });

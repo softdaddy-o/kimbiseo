@@ -31,6 +31,7 @@ async function setup(extra: Record<string, Provider> = {}) {
       { id: 'gm', package: '@kimbiseo/provider-gemini', options: { executable: process.execPath, prefixArgs: [fakeDialectCliPath, 'gemini'] } },
       { id: 'ws-none', package: '@kimbiseo/workspace-none' },
       { id: 'ws-git', package: '@kimbiseo/workspace-git-worktree' },
+      { id: 'ws-clone', package: '@kimbiseo/workspace-git-clone' },
     ],
   });
   // A provider that cannot enforce a profile: the strict fake with the guards and context taken off the spec before it builds the command.
@@ -360,6 +361,52 @@ describe('workspaces', () => {
     // The run is over: the worktree is still there, reported as left over, and nothing deleted it.
     expect(existsSync(spec.cwd)).toBe(true);
     expect((await ws?.classify())?.map((c) => c.state)).toEqual(['orphan']);
+  });
+});
+
+describe('a workspace with its own repository', () => {
+  it('passes the workspace environment and the names to unset to the wrapper, and traces the landing when the run ends', async () => {
+    const repo = join(dir, 'repo-clone');
+    mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+    git('init', '-q');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const options = { repo, root: join(dir, 'clones'), isolateHome: true };
+    const run = await reserve('hi', { workspace: { plugin: 'ws-clone', options } });
+    const started = await sessions.start({ commandId: 'sc', runId: run.id });
+    const spec = JSON.parse(readFileSync(join(started.run.runDir, 'spec.json'), 'utf8')) as { cwd: string; env: Record<string, string>; unsetEnv: string[] };
+    expect(spec.cwd).toBe(join(dir, 'clones', run.id));
+    expect(spec.env.GIT_CONFIG_NOSYSTEM).toBe('1');
+    expect(spec.env.HOME).toBe(join(dir, 'clones', '.homes', run.id));
+    expect(spec.unsetEnv).toEqual(expect.arrayContaining(['GIT_*', 'GH_TOKEN']));
+    await until(run.id, finished);
+    const fin = await named('sessions.workspace.finalized');
+    expect(fin).toHaveLength(1);
+    expect((fin[0]!.inputs as { landing: { state: string } }).landing.state).toBe('empty');
+  });
+
+  it('a write outside the clone (the residual an OS boundary would close) ends the run as a policy outcome with an event, and nothing lands', async () => {
+    const repo = join(dir, 'repo-clone-bad');
+    mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+    git('init', '-q');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const options = { repo, root: join(dir, 'clones-bad') };
+    const run = await reserve('[sleep=2000] hi', { workspace: { plugin: 'ws-clone', options } });
+    await sessions.start({ commandId: 'scb', runId: run.id });
+    // While the run is going, something with the user's rights writes the source's hooks by path.
+    writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n');
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('policy');
+    const policy = await named('sessions.run.policy');
+    expect(policy).toHaveLength(1);
+    expect(JSON.stringify(policy[0]!.inputs)).toContain('source .git/hooks changed');
+    const fin = await named('sessions.workspace.finalized');
+    expect((fin.at(-1)!.inputs as { landing: { state: string } }).landing.state).toBe('none');
   });
 });
 

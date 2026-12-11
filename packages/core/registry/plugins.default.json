@@ -10,6 +10,7 @@
     { "id": "gemini", "package": "@kimbiseo/provider-gemini" },
     { "id": "workspace-none", "package": "@kimbiseo/workspace-none" },
     { "id": "workspace-git-worktree", "package": "@kimbiseo/workspace-git-worktree" },
+    { "id": "workspace-git-clone", "package": "@kimbiseo/workspace-git-clone" },
     { "id": "workspace-p4", "package": "@kimbiseo/workspace-p4" },
     { "id": "main-db", "package": "@kimbiseo/storage-pglite" },
     { "id": "memory-db", "package": "@kimbiseo/storage-memory" },

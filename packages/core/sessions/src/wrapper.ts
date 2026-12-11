@@ -4,7 +4,8 @@
 // Files in <run-dir> (all written atomically):
 //   Every JSON file carries formatVersion (this wrapper has no imports, so the number is written here too;
 //   a test keeps it equal to FORMAT_VERSIONS.runFile). A missing one is read as 0.
-//   spec.json      (input)  { file, args, env, cwd, stdin?, timeoutSec }
+//   spec.json      (input)  { file, args, env, unsetEnv?, cwd, stdin?, timeoutSec }
+//                  unsetEnv: variables the child does not inherit from this process (a name, or a prefix ending in `*`)
 //   receipt.json   { runId, wrapperPid, wrapperBornAt, childPid, childBornAt, startedAt }
 //   cancel         (input, optional) marker written by the server: stop the child and exit
 //   heartbeat      mtime refreshed every few seconds
@@ -22,6 +23,7 @@ interface Spec {
   file: string;
   args: string[];
   env: Record<string, string>;
+  unsetEnv?: string[];
   cwd: string;
   stdin?: string;
   timeoutSec: number;
@@ -103,11 +105,23 @@ if (cancelled()) {
 beat();
 heartbeat = setInterval(beat, 5000);
 
+/** This process's environment without the names the spec unsets (compared without case, as Windows does), then the spec's own. */
+function childEnv(): Record<string, string | undefined> {
+  const drop = (spec.unsetEnv ?? []).map((n) => n.toUpperCase());
+  const out: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    const K = k.toUpperCase();
+    if (drop.some((d) => (d.endsWith('*') ? K.startsWith(d.slice(0, -1)) : K === d))) continue;
+    out[k] = v;
+  }
+  return { ...out, ...spec.env };
+}
+
 let child: ReturnType<typeof spawn>;
 try {
   child = spawn(spec.file, spec.args, {
     cwd: spec.cwd,
-    env: { ...process.env, ...spec.env },
+    env: childEnv(),
     stdio: [spec.stdin !== undefined ? 'pipe' : 'ignore', outFd, errFd],
     windowsHide: true,
   });

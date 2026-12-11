@@ -17,8 +17,13 @@ export interface RunRef {
 export type WorkspaceOutcome = 'done' | 'next' | 'wait' | 'fail';
 
 export interface WorkspaceInstance {
-  /** Before a run: prepare a folder (a worktree, a change list) and return where the run starts. `ref` is kept as it is for `finalize`. */
-  prepare(task: TaskRef, run: RunRef): Promise<{ cwd: string; ref: unknown }>;
+  /**
+   * Before a run: prepare a folder (a worktree, a change list) and return where the run starts. `ref` is kept as it is for `finalize`.
+   * `env` (optional) is added to the run's environment, for example to pin git to the prepared repository and give the run its own
+   * HOME. It must not carry secrets: the run folder keeps it. `unsetEnv` (optional) names variables the run must not inherit from the
+   * server (exact names, or a prefix ending in `*`), for example the git location variables and credential tokens.
+   */
+  prepare(task: TaskRef, run: RunRef): Promise<{ cwd: string; ref: unknown; env?: Record<string, string>; unsetEnv?: string[] }>;
   /** After a run: clean up or keep. Never an irreversible clean-up: leftovers are only reported by `classify`. */
   finalize(ref: unknown, outcome: WorkspaceOutcome): Promise<{ kept: boolean; detail?: unknown }>;
   /**
@@ -39,6 +44,11 @@ export const WorkspaceManifestSchema = z.object({
     isolated: z.boolean(),
     /** The plugin needs the `repo` option, a git repository. */
     needsGit: z.boolean(),
+    /**
+     * The run's folder is a repository of its own (its own `.git`: refs, config, hooks, stash), so nothing git does in it reaches the
+     * source repository or another run. A git worktree shares all of these with its repository, so it is not. Missing means no.
+     */
+    ownRepository: z.boolean().optional(),
   }),
 });
 

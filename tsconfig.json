@@ -50,6 +50,9 @@
       "path": "./packages/plugins/workspace/git-worktree"
     },
     {
+      "path": "./packages/plugins/workspace/git-clone"
+    },
+    {
       "path": "./packages/plugins/workspace/p4"
     },
     {

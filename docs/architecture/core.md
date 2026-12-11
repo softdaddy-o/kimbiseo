@@ -116,7 +116,7 @@ kimbiseo/
       tracker/jira/                          default tracker plugin (Jira)
       resource/{process,app-editor}/      default resource plugins (process: register one process name; app-editor: example connection point for an external actor that receives release directives)
       channel/{webhook,web,telegram}/        default channel plugins (webhook: `send-only` notifications; web: `apps/web` chat; telegram: a Telegram bot. web and telegram are `conversation` channels, 4.15.7)
-      workspace/{none,git-worktree}/         default workspaces (4.15.1)
+      workspace/{none,git-worktree,git-clone}/  default workspaces (4.15.1)
       secrets/env/                           default secret resolution (environment variables, 4.15.14)
       judgment/llm/                          default judgment engine (builds a judgment-run specification from the built-in persona plus a per-point prompt, 4.17)
     sdk/
@@ -706,7 +706,7 @@ Every external dependency has the same shape (NOD 20). The feature package owns 
 | External tracker | `tracker` (4.10) | `TrackerPlugin` | `tracker-jira` | private tracker plugins (adapter) |
 | Resource | `resources` (4.6) | `ResourcePlugin` | `resource-process`, `resource-app-editor` | machine registration in an adapter |
 | Channel (notification, chat) | `notify`, the chat entrance (`inbox`, `thread`) | `Channel` (4.15.7) | `channel-webhook` (`send-only`), `channel-web`, `channel-telegram` (`conversation`) | team-chat channels (packs, 4.16). Values such as chat ids are user settings |
-| Workspace (VCS) | `sessions` (before and after a run) | `WorkspacePlugin` (4.15.1) | `workspace-none`, `workspace-git-worktree` | `workspace-p4` (pack `p4`, 4.16) |
+| Workspace (VCS) | `sessions` (before and after a run) | `WorkspacePlugin` (4.15.1) | `workspace-none`, `workspace-git-worktree`, `workspace-git-clone` | `workspace-p4` (pack `p4`, 4.16) |
 | Policy decision | check just before an action (`hookd`, `sessions`, `tracker`) | `PolicyPlugin` (4.15.4) | none | submission scope and merge gates (a generic pack policy + private values), tracker content rules (public pack `content-policy` + private pattern values) |
 | Secrets | settings resolution | `SecretResolver` (4.15.14) | `secrets-env` | OS secret store (adapter) |
 | Account usage reading | `tokens` (4.15.16) | `UsageReader` | `usage-claude` (on by default); one for Codex follows `provider-codex` | a reader for an environment that needs its own lookup, for example a team account (adapter) |

@@ -156,12 +156,34 @@ interface ExitFile {
   error?: string;
 }
 
+/**
+ * The part of a workspace's environment a run takes: only the variables that pin where the run works and which git configuration
+ * and home it reads. Anything else (a secret by mistake, a variable that changes what a program does) is dropped, because the run
+ * folder keeps this record.
+ */
+export const WORKSPACE_ENV_KEYS: readonly string[] = ['GIT_CEILING_DIRECTORIES', 'HOME', 'XDG_CONFIG_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT'];
+export function confinementEnv(env: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of WORKSPACE_ENV_KEYS) if (typeof env?.[k] === 'string' && env[k]) out[k] = env[k] as string;
+  return out;
+}
+
+/** The names a workspace asks the run not to inherit: a variable name, or a prefix ending in `*`. Anything else is dropped. */
+export function confinementUnset(names: unknown): string[] {
+  if (!Array.isArray(names)) return [];
+  return [...new Set(names.filter((n): n is string => typeof n === 'string' && /^[A-Za-z_][A-Za-z0-9_]*\*?$/.test(n)))];
+}
+
 interface WorkspaceRecord {
   formatVersion: number;
   plugin: string;
   options: Record<string, unknown>;
   ref: unknown;
   cwd: string;
+  /** What the workspace added to the run's environment (no secrets). */
+  env?: Record<string, string>;
+  /** The variables the run does not inherit from the server (names or `PREFIX*`). */
+  unsetEnv?: string[];
 }
 
 interface RunWorkspace {
@@ -263,7 +285,9 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       if (!inst) return;
       const r = await inst.finalize(rec.ref, outcome);
       writeFileSync(join(runDir, 'workspace.finalized'), String(Date.now()));
-      await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.finalized', reason: outcome, inputs: { plugin: rec.plugin, kept: r.kept }, outcome: r.kept ? 'kept' : 'cleaned' })));
+      // A workspace that hands the run's work back (a landing) reports its state in `detail.landing`; the trace carries a copy.
+      const landing = (r.detail as { landing?: unknown } | undefined)?.landing;
+      await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.finalized', reason: outcome, inputs: { plugin: rec.plugin, kept: r.kept, ...(landing !== undefined ? { landing } : {}) }, outcome: r.kept ? 'kept' : 'cleaned' })));
     } catch (e) {
       logger.warn('workspace finalize failed', { runId: row.id as string, error: (e as Error).message });
     }
@@ -510,8 +534,14 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const next: RunSpec = { ...spec, prompt: resume ? correction : `${spec.prompt}\n\n${correction}`, ...(resume ? { resumeSessionId: first.sessionId as string } : {}) };
     let cmd: ReturnType<Provider['command']>;
     let file: string;
+    let unsetEnv: string[] = [];
     try {
       cmd = provider.command(next);
+      // The second pass keeps the environment the workspace pinned for the first one.
+      const wsRec = readJson<WorkspaceRecord>(join(runDir, 'workspace.json'));
+      const wsEnv = confinementEnv(wsRec?.env);
+      if (Object.keys(wsEnv).length) cmd = { ...cmd, env: { ...cmd.env, ...wsEnv } };
+      unsetEnv = confinementUnset(wsRec?.unsetEnv);
       file = resolveExecutable(cmd.file);
     } catch {
       return markLost(row, 'rerequest-command-failed');
@@ -524,7 +554,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         // a file the first pass never wrote
       }
     }
-    writeFileSync(join(runDir, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }));
+    writeFileSync(join(runDir, 'spec.json'), JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, ...(unsetEnv.length ? { unsetEnv } : {}), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }));
     const relaunch = await advance(
       row.id,
       ['launching', 'running'],
@@ -793,6 +823,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const runDir = row.runDir as string;
       mkdirSync(runDir, { recursive: true });
       const ws = (row.spec as { workspace?: RunWorkspace | null }).workspace ?? null;
+      let workspaceEnv: Record<string, string> = {};
+      let workspaceUnset: string[] = [];
       if (ws) {
         // Before the command is built: the run starts in the folder the workspace plugin prepares (core 4.15.1).
         const inst = await opts.workspaces?.open(ws.plugin, ws.options);
@@ -803,7 +835,17 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         try {
           const prepared = await inst.prepare({ id: row.taskId as string | null, project: ws.project }, { id: row.id });
           spec = { ...spec, cwd: prepared.cwd };
-          const record: WorkspaceRecord = { formatVersion: FORMAT_VERSIONS.runFile, plugin: ws.plugin, options: ws.options, ref: prepared.ref, cwd: prepared.cwd };
+          workspaceEnv = confinementEnv(prepared.env);
+          workspaceUnset = confinementUnset(prepared.unsetEnv);
+          const record: WorkspaceRecord = {
+            formatVersion: FORMAT_VERSIONS.runFile,
+            plugin: ws.plugin,
+            options: ws.options,
+            ref: prepared.ref,
+            cwd: prepared.cwd,
+            ...(Object.keys(workspaceEnv).length ? { env: workspaceEnv } : {}),
+            ...(workspaceUnset.length ? { unsetEnv: workspaceUnset } : {}),
+          };
           writeFileSync(join(runDir, 'workspace.json'), JSON.stringify(record));
           await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.prepared', reason: 'prepared', inputs: { plugin: ws.plugin }, outcome: 'prepared' })));
         } catch (e) {
@@ -815,6 +857,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       let cmd: ReturnType<Provider['command']>;
       try {
         cmd = provider.command(spec);
+        // The workspace's environment wins over the provider's: it pins where the run may work.
+        if (Object.keys(workspaceEnv).length) cmd = { ...cmd, env: { ...cmd.env, ...workspaceEnv } };
       } catch (e) {
         // The provider refused to assemble the command (for example a guard it cannot keep): nothing is started.
         const lost = await markLost(row, 'command-refused');
@@ -829,7 +873,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       mkdirSync(spec.cwd, { recursive: true });
       writeFileSync(
         join(runDir, 'spec.json'),
-        JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
+        JSON.stringify({ formatVersion: FORMAT_VERSIONS.runFile, file, args: cmd.args, env: cmd.env, ...(workspaceUnset.length ? { unsetEnv: workspaceUnset } : {}), cwd: spec.cwd, ...(cmd.stdin !== undefined ? { stdin: cmd.stdin } : {}), timeoutSec: spec.timeoutSec }),
       );
 
       const startedAt = iso(clock.now());
