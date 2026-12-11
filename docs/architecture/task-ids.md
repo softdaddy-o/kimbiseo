@@ -41,7 +41,7 @@
 | dispatcher `judgment_cursor` | `id` (a task id per row) | `*since`, `inbox:<id>`, `wait:<waitId>` |
 | resources `leases` | `taskId` (an external session's work item, also imported grants) | any value that is no known task, also a decimal one (counted as kept, not a failure) |
 | notify `notify_task_channels` | `id` (a task id per row) | |
-| `trace_outbox` in ledger, dispatcher, resources, sessions, server; trace log | `taskId` | a value that is no known task (a rejected command's typed id) is kept as it is, never nulled |
+| every `<module>__trace_outbox` table found in the catalog (ledger, dispatcher, resources, sessions, tokens, tracker, server, and any later module); trace log | `taskId` | a value that is no known task (a rejected command's typed id) is kept as it is, never nulled |
 | tracker `policyHolds` | `key` and `id` (both `<taskId>:field:hash`; the id equals the key and is looked up by it) | |
 | ledger `asks` | `subject` when it starts with `policy:` (`policy:<action>:<taskId>:field:hash`): the task id part | every other subject (free text) |
 | ledger `waits` | `wakeKey` (`task:<id>`) | other wake keys |

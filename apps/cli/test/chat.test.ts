@@ -124,6 +124,10 @@ describe('kim chat "<text>" and kim "<text>" (one-shot)', { timeout: 150_000 }, 
     const trace = await kim(h, ['trace', '--task', taskId]);
     expect(trace.code).toBe(0);
 
+    const hashed = await kim(h, ['chat', 'with a hash', '--task', `#${taskId}`]);
+    expect(hashed.code, hashed.stderr).toBe(0);
+    expect(hashed.stdout).toMatch(new RegExp(`on task #${taskId}`));
+
     const refused = await kim(h, ['chat', 'hi', '--task', '999']);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toMatch(/refused: /);

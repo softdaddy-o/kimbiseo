@@ -187,7 +187,7 @@ function writeTold(file: string, ids: Set<string>): void {
 export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollMs: number; hasJudgment?: () => Promise<boolean> }): Promise<void> {
   const input = io.input ?? process.stdin;
   const rl = createInterface({ input, terminal: false });
-  let current: string | null = o.task ?? null;
+  let current: string | null = o.task === undefined ? null : (parseTaskId(o.task.trim()) ?? o.task);
   const asks = new Map<number, AskView>();
   const shownAsks = new Set<string>();
   const shownReplies = new Set<string>();
@@ -343,7 +343,7 @@ export function registerChat(program: Command, io: ChatIo, d: ChatDeps): void {
   program
     .command('chat')
     .argument('[text]', 'one sentence to send (without it, an interactive conversation opens in this terminal)')
-    .option('--task <id>', 'send the sentence as a comment on this task instead of as a new request')
+    .option('--task <id>', 'send the sentence as a comment on this task (123 or #123; quote #123 in a shell, a bare # starts a comment) instead of as a new request')
     .option('--wait <seconds>', 'one-shot: wait up to this long for the assistant\'s reply', '0')
     .option('--command-id <id>', 'one-shot: the command id, so that a repeat writes nothing')
     .option('--json', 'one-shot: print one JSON document')
@@ -382,7 +382,7 @@ export function registerChat(program: Command, io: ChatIo, d: ChatDeps): void {
         io,
         async (b) => {
           const commandId = o.commandId ?? d.newCommandId('chat');
-          const sent = await sendEntry(b, commandId, text, o.task ?? null);
+          const sent = await sendEntry(b, commandId, text, o.task === undefined ? null : (parseTaskId(o.task.trim()) ?? o.task));
           if (!sent.ok) {
             d.emit(io, o.json, { ok: false, reason: sent.reason, commandId }, () => io.err(`refused: ${sent.reason}`));
             process.exitCode = 1;

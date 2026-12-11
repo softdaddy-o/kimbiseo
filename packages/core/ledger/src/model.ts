@@ -84,7 +84,7 @@ export const ledgerSchema: CollectionSchema[] = [
       createdAt: { type: 'timestamp' },
       updatedAt: { type: 'timestamp' },
     },
-    indexes: [['state'], ['nextRunAt']],
+    indexes: [['state'], ['nextRunAt'], ['project']],
   },
   {
     name: 'waits',

@@ -44,11 +44,6 @@ const TEXT_COLUMNS: ReadonlyArray<{ ns: string; collection: string; field: strin
   { ns: 'resources', collection: 'leases', field: 'taskId', kind: 'plain' },
   { ns: 'notify', collection: 'notify_task_channels', field: 'id', kind: 'plain' },
   { ns: 'trace', collection: 'trace', field: 'taskId', kind: 'plain' },
-  { ns: 'ledger', collection: 'trace_outbox', field: 'taskId', kind: 'plain' },
-  { ns: 'dispatcher', collection: 'trace_outbox', field: 'taskId', kind: 'plain' },
-  { ns: 'resources', collection: 'trace_outbox', field: 'taskId', kind: 'plain' },
-  { ns: 'sessions', collection: 'trace_outbox', field: 'taskId', kind: 'plain' },
-  { ns: 'server', collection: 'trace_outbox', field: 'taskId', kind: 'plain' },
   { ns: 'tracker', collection: 'policyHolds', field: 'key', kind: 'key-prefix' },
   { ns: 'tracker', collection: 'policyHolds', field: 'id', kind: 'key-prefix' },
   { ns: 'ledger', collection: 'asks', field: 'subject', kind: 'policy-subject' },
@@ -56,7 +51,8 @@ const TEXT_COLUMNS: ReadonlyArray<{ ns: string; collection: string; field: strin
 ];
 
 /** Collections whose task column may hold the work item of an external session or a rejected typed id: a decimal value that names no task is kept. */
-const EXTERNAL_ITEM_COLUMNS: ReadonlySet<string> = new Set(['resources.leases', 'trace.trace', 'ledger.trace_outbox', 'dispatcher.trace_outbox', 'resources.trace_outbox', 'sessions.trace_outbox', 'server.trace_outbox']);
+/** Every module's `trace_outbox` is found in the catalog (see `plan`), so a new module cannot be missed. */
+const EXTERNAL_ITEM_COLUMNS: ReadonlySet<string> = new Set(['resources.leases', 'trace.trace']);
 
 const tbl = (ns: string, collection: string): string => `${ns}__${collection}`;
 const q = (name: string): string => `"${name.replace(/"/g, '""')}"`;
@@ -191,6 +187,12 @@ async function plan(db: Q): Promise<Plan> {
   for (const c of TEXT_COLUMNS) {
     const table = tbl(c.ns, c.collection);
     if ((await tableExists(db, table)) && (await columnType(db, table, c.field)) !== null) p.textCols.push({ ...c, table });
+  }
+  // Every `<module>__trace_outbox` table of the catalog (not a fixed list): a module added later is not missed.
+  const outboxes = await db.query<{ table_name: string }>(`SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE '%\\_\\_trace\\_outbox' ORDER BY table_name`);
+  for (const t of outboxes.rows) {
+    if ((await columnType(db, t.table_name, 'taskId')) === null) continue;
+    p.textCols.push({ ns: t.table_name.slice(0, -'__trace_outbox'.length), collection: 'trace_outbox', field: 'taskId', kind: 'plain', table: t.table_name });
   }
   // Modules: exactly the version before this change. A namespace without tables never ran: skipped.
   for (const [ns, v] of Object.entries(BEFORE)) {
@@ -413,6 +415,15 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
           );
         }
 
+        // An external work item whose value is a decimal inside 1..N would read as a new task number after the migration: refuse and name it.
+        const clash: string[] = [];
+        for (const c of p.textCols) {
+          if (!(EXTERNAL_ITEM_COLUMNS.has(`${c.ns}.${c.collection}`) || c.collection === 'trace_outbox')) continue;
+          const vals = (await tx.query<{ v: string }>(`SELECT DISTINCT ${q(c.field)} AS v FROM ${q(c.table)} WHERE CASE WHEN ${q(c.field)} ~ '^[1-9][0-9]{0,17}$' THEN ${q(c.field)}::bigint <= $1 ELSE false END ORDER BY 1 LIMIT 20`, [tasks.length])).rows;
+          if (vals.length > 0) clash.push(`${c.ns}.${c.collection}.${c.field}: ${vals.map((x) => x.v).join(', ')}`);
+        }
+        check('no external work item has a value inside the new task numbers 1..N', clash.length === 0, clash.length === 0 ? `none in 1..${tasks.length}` : `${clash.join('; ')} (these would read as task numbers; the owner decides what to do with them before the migration)`);
+
         // 4. Every 1.1 column: dangling references are counted and nulled (or the migration fails), the rest go through the map.
         say('rewriting the task references');
         for (const c of p.intCols) {
@@ -517,7 +528,7 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
           // The cast only runs where the CASE says the value is a decimal (no reliance on the order of AND).
           const unknown = Number((await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${q(c.table)} WHERE CASE WHEN ${decimalOnly} ${guard(c)} THEN ${text(c)}::bigint NOT IN (SELECT id FROM ${q(p.tasksTable)}) ELSE false END`)).rows[0]?.n ?? 0);
           // A decimal value that names no task in an external-work-item column is a work item of someone else: kept, counted, not a failure.
-          if (unknown > 0 && EXTERNAL_ITEM_COLUMNS.has(`${c.ns}.${c.collection}`)) keptExternal[`${c.ns}.${c.collection}.${c.field}`] = unknown;
+          if (unknown > 0 && (EXTERNAL_ITEM_COLUMNS.has(`${c.ns}.${c.collection}`) || c.collection === 'trace_outbox')) keptExternal[`${c.ns}.${c.collection}.${c.field}`] = unknown;
           else if (unknown > 0) badText.push(`${c.ns}.${c.collection}.${c.field}: ${unknown}`);
           const left = Number((await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${q(c.table)} WHERE ${text(c)} IN (SELECT old FROM task_id_map) ${guard(c)}`)).rows[0]?.n ?? 0);
           if (left > 0) keysLeft.push(`${c.ns}.${c.collection}.${c.field}: ${left}`);

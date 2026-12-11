@@ -83,7 +83,7 @@ const open = async (dataDir: string): Promise<Storage> => {
 };
 
 /** Builds a database as the previous program left it: text ids, ULIDs, mixed subjects, JSON references and a dangling reference. */
-async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; ledgerVersion?: number } = {}): Promise<Fixture> {
+async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; ledgerVersion?: number; clashingLease?: boolean } = {}): Promise<Fixture> {
   const h = makeHome();
   homes.push(h);
   const dataDir = join(h.home, 'data', 'db');
@@ -142,12 +142,14 @@ async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; l
   await s.namespace('tokens').transaction(async (tx) => {
     await tx.insert('reservations', row(tokensSchema, 'reservations', { id: 'r1', taskId: A, runKey: 'k1' }));
     await tx.insert('usage', row(tokensSchema, 'usage', { id: 'u1', taskId: A }));
+    await tx.append('trace_outbox', row([traceOutboxSchema], 'trace_outbox', { taskId: C }));
   });
   await s.namespace('tracker').transaction(async (tx) => {
     await tx.insert('links', row(trackerSchema, 'links', { id: 'l1', taskId: A, tracker: 't', externalId: 'E1' }));
     await tx.insert('assignments', row(trackerSchema, 'assignments', { id: 'as1', taskId: null, commandId: 'c1' }));
     await tx.insert('policyHolds', row(trackerSchema, 'policyHolds', { id: `${A}:state:abc`, key: `${A}:state:abc`, taskId: A }));
     await tx.insert('policyHolds', row(trackerSchema, 'policyHolds', { id: `${C}:state:def`, key: `${C}:state:def`, taskId: C }));
+    await tx.append('trace_outbox', row([traceOutboxSchema], 'trace_outbox', { taskId: A }));
   });
   await s.namespace('notify').transaction(async (tx) => {
     await tx.insert('notify_deliveries', row(notifySchema, 'notify_deliveries', { id: '1:ch', taskId: A }));
@@ -162,6 +164,7 @@ async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; l
     await tx.insert('leases', row(resourcesSchema, 'leases', { id: 'ls2', requestKey: 'rk2', taskId: 'external-work-item' }));
     await tx.insert('leases', row(resourcesSchema, 'leases', { id: 'ls3', requestKey: 'rk3', taskId: '9999' })); // an external work item that looks like a number
     await tx.append('trace_outbox', row([traceOutboxSchema], 'trace_outbox', { taskId: A }));
+    if (o.clashingLease) await tx.insert('leases', row(resourcesSchema, 'leases', { id: 'ls4', requestKey: 'rk4', taskId: '2' }));
   });
   await s.namespace('trace').transaction(async (tx) => {
     await tx.append('trace', row(traceSchema, 'trace', { src: 'x1', taskId: A, inputs: { t: A } }));
@@ -261,6 +264,8 @@ describe('kim migrate task-ids', () => {
     expect((await all('dispatcher', 'trace_outbox')).map((x) => x.taskId)).toEqual(['3']);
     expect((await all('resources', 'trace_outbox')).map((x) => x.taskId)).toEqual(['2']);
     expect((await all('server', 'trace_outbox')).map((x) => x.taskId)).toEqual(['2']);
+    expect((await all('tracker', 'trace_outbox')).map((x) => x.taskId)).toEqual(['2']);
+    expect((await all('tokens', 'trace_outbox')).map((x) => x.taskId)).toEqual(['3']);
     expect((await all('trace', 'trace'))[0]).toMatchObject({ taskId: '2', inputs: { t: '2' } });
 
     // No map key is left anywhere: every JSON value and every task column of every collection, as a whole string.
@@ -376,6 +381,14 @@ describe('kim migrate task-ids', () => {
     const r = await migrate(f, { rewriteExternalFiles: true });
     expect(r.files.skipped).toBe(0);
     expect(JSON.parse(readFileSync(outsideSpec, 'utf8')).env.KIM_TASK).toBe('2');
+  }, 180_000);
+
+  it('refuses when an external work item has a value inside the new task numbers, and names it', async () => {
+    const f = await oldDatabase({ clashingLease: true });
+    await expect(migrate(f)).rejects.toThrow(/inside the new task numbers.*resources\.leases\.taskId: 2/);
+    const s = await open(f.dataDir);
+    await s.namespace('ledger').define(oldShape(ledgerSchema));
+    expect(await s.namespace('ledger').storedType?.('tasks', 'id')).toBe('text'); // rolled back
   }, 180_000);
 
   it('refuses a dangling reference in a column that cannot be empty, and writes nothing', async () => {
