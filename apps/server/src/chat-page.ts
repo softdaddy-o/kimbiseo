@@ -153,7 +153,7 @@ export const CHAT_SCRIPT = `
       Array.prototype.forEach.call(n.childNodes, function (c) {
         if (c.nodeType !== 3) return;
         var raw = c.nodeValue; var trimmed = raw.trim();
-        if (trimmed !== '' && Object.prototype.hasOwnProperty.call(STR, trimmed)) c.nodeValue = raw.replace(trimmed, T(trimmed));
+        if (trimmed !== '' && Object.prototype.hasOwnProperty.call(STR, trimmed)) c.nodeValue = raw.replace(trimmed, function () { return T(trimmed); });
       });
     });
   })();

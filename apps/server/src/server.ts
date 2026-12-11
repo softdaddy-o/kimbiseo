@@ -485,7 +485,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 /** The page text of the reader's language: a JSON object {english text: translation} in the config folder. A missing or broken file means English (the page never fails over it). */
 function readWebStrings(file: string): Record<string, string> {
   try {
-    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'));
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
     return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
   } catch {
