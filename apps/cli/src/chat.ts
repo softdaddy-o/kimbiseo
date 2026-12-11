@@ -2,7 +2,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
-import { isHumanActor, sleep } from '@kimbiseo/contracts';
+import { formatTaskId, isHumanActor, parseTaskId, sleep } from '@kimbiseo/contracts';
 import type { AskView } from '@kimbiseo/contracts';
 import { listPlugins } from '@kimbiseo/host';
 import type { Backend } from './backend.js';
@@ -102,7 +102,7 @@ async function sendEntry(b: Backend, commandId: string, text: string, taskId: st
 }
 
 function describeSent(s: Extract<Sent, { ok: true }>): string {
-  return s.entry === 'inbox' ? `sent: inbox entry ${s.id}` : `sent: thread entry ${s.seq} on task ${s.taskId}`;
+  return s.entry === 'inbox' ? `sent: inbox entry ${s.id}` : `sent: thread entry ${s.seq} on task ${formatTaskId(s.taskId)}`;
 }
 
 /** The answer a typed reply stands for: an option (by its number or its words) or, for a question with no options, free text. */
@@ -148,16 +148,16 @@ async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<strin
   if (!a.ok) return a.reason;
   if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
   const task = await b.ledger.get({ id: ask.taskId });
-  if (!task) return `no such task ${ask.taskId}`;
+  if (!task) return `no such task ${formatTaskId(ask.taskId)}`;
   const r = await b.ledger.transition({ commandId: `chat-answer:${ask.id}`, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
   if (!r.ok) return `the answer was refused: ${r.reason}`;
   // The command id is the question, so an answer sent twice (or from another session) gives back the first one: say which answer stands.
   const stored = (await b.ledger.asks({ taskId: ask.taskId, limit: 200 })).find((x) => x.id === ask.id);
   if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return `already answered: ${JSON.stringify(stored.answer)} stands; this answer was not recorded`;
-  return `answered: task ${r.taskId} is now ${r.state}`;
+  return `answered: task ${formatTaskId(r.taskId)} is now ${r.state}`;
 }
 
-const HELP = ['type a sentence and press enter to send it as one entry;', '/answer <n> <option number or words>   answer open question n', '/task <id>   send the next lines as comments on this task;  /inbox   back to new requests', '/quit   leave (also end of input or Ctrl-C)'].join('\n');
+const HELP = ['type a sentence and press enter to send it as one entry;', '/answer <n> <option number or words>   answer open question n', '/task <n>   send the next lines as comments on this task;  /inbox   back to new requests', '/quit   leave (also end of input or Ctrl-C)'].join('\n');
 
 /** The interactive loop: every typed line is one entry; replies and open questions show up in place. Ends on end of input or /quit. */
 function readTold(file: string): string[] {
@@ -203,7 +203,7 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
   const switchTo = (taskId: string): void => {
     if (current === taskId) return;
     current = taskId;
-    note(`the next lines are comments on task ${taskId} (/inbox for a new request)`);
+    note(`the next lines are comments on task ${formatTaskId(taskId)} (/inbox for a new request)`);
   };
 
   /** Shows what is new since the last look: open questions, and the assistant's replies to the entries of this user. */
@@ -216,12 +216,12 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
       const n = nextNumber++;
       asks.set(n, ask);
       if (ask.kind === 'spec_gap') {
-        note(`question [${n}] on ${ask.ownerKind ?? 'milestone'} ${ask.ownerId ?? ask.taskId} (specification): ${ask.question}`);
+        note(`question [${n}] on ${ask.ownerKind ?? 'milestone'} ${ask.ownerId ?? (ask.taskId ? formatTaskId(ask.taskId) : '-')} (specification): ${ask.question}`);
         for (const item of ask.items ?? []) note(`  - ${item.path} (${item.reason})${item.recommend !== undefined ? `: recommended ${JSON.stringify(item.recommend)}` : ': no recommendation, give a value'}`);
         note(`  answer with: /answer ${n} ${ask.options.length > 0 ? '1   (accept every recommended value and approve)' : '{"values": {"<path>": <value>}}'}`);
         continue;
       }
-      note(`question [${n}] on task ${ask.taskId} (${ask.kind}): ${ask.question}`);
+      note(`question [${n}] on task ${ask.taskId ? formatTaskId(ask.taskId) : '-'} (${ask.kind}): ${ask.question}`);
       if (ask.options.length > 0) note(`  options: ${ask.options.map((x, i) => `${i + 1}) ${x}`).join('  ')}${ask.recommend ? `  (recommended: ${ask.recommend})` : ''}`);
       note(`  answer with: /answer ${n} ${ask.options.length > 0 ? '<option>' : '<words>'}`);
       // What was open before this session started is history: it does not take the next lines.
@@ -247,7 +247,7 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
       }
       if (x.assistant) note(`assistant: ${x.assistant}`);
       if (x.outcome.taskId) {
-        note(`  ${x.outcome.status === 'created' ? 'created' : x.outcome.status === 'routed' ? 'added to' : 'dropped:'} task ${x.outcome.taskId}${x.outcome.reason ? ` (${x.outcome.reason})` : ''}`);
+        note(`  ${x.outcome.status === 'created' ? 'created' : x.outcome.status === 'routed' ? 'added to' : 'dropped:'} task ${x.outcome.taskId ? formatTaskId(x.outcome.taskId) : '-'}${x.outcome.reason ? ` (${x.outcome.reason})` : ''}`);
         if (x.outcome.status !== 'dropped') switchTo(x.outcome.taskId);
       } else if (x.outcome.reason) note(`  dropped: ${x.outcome.reason}`);
     }
@@ -272,8 +272,13 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
     }
     const taskCmd = /^\/task\s+(\S+)$/.exec(line);
     if (taskCmd) {
-      current = taskCmd[1] as string;
-      note(`the next lines are comments on task ${current}`);
+      const typed = parseTaskId(taskCmd[1] as string);
+      if (typed === null) {
+        note(`"${taskCmd[1]}" is not a task number; use /task 123`);
+        return true;
+      }
+      current = typed;
+      note(`the next lines are comments on task ${formatTaskId(current)}`);
       return true;
     }
     const answerCmd = /^\/answer\s+(\d+)\s+(.+)$/.exec(line);

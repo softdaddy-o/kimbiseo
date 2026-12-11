@@ -15,6 +15,8 @@ export const CHAT_SCRIPT = `
     if (vals) Object.keys(vals).forEach(function (k) { t = t.split('{' + k + '}').join(String(vals[k])); });
     return t;
   }
+  // A task is shown as #123 (docs/architecture/task-ids.md); a value that is not a task number is shown as it is.
+  function ref(id) { return /^[1-9][0-9]{0,17}$/.test(String(id)) ? '#' + id : String(id); }
   var AUTHOR = 'user';
   // The ledger stores the caller's principal as the author (the same rule as isHumanActor of the contracts): the owner, a session or an unknown caller is a person here.
   function isHuman(by) { return by === 'user' || by === 'unknown' || /^(coordinator|session|declared|worker):./.test(by); }
@@ -79,12 +81,12 @@ export const CHAT_SCRIPT = `
       if (!a.ok) return a.reason;
       if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
       var task = await call('get', { id: ask.taskId });
-      if (!task) return 'no such task ' + ask.taskId;
+      if (!task) return 'no such task ' + ref(ask.taskId);
       var r = await call('transition', { commandId: 'chat-answer:' + ask.id, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
       if (!r.ok) return 'the answer was refused: ' + r.reason;
       var stored = (await call('asks', { taskId: ask.taskId, limit: 200 })).filter(function (x) { return x.id === ask.id; })[0];
       if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return 'already answered: ' + JSON.stringify(stored.answer) + ' stands; this answer was not recorded';
-      return 'answered: task ' + r.taskId + ' is now ' + r.state;
+      return 'answered: task ' + ref(r.taskId) + ' is now ' + r.state;
     }
 
     /** A result that is only a tool call written out is no summary (older runs kept such text): the page shows none rather than markup. */
@@ -192,7 +194,7 @@ export const CHAT_SCRIPT = `
       var card = el('li', 'card');
       var review = ask.kind === 'result_review';
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
-      card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ask.taskId })));
+      card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
       if (review) {
         card.appendChild(el('p', '', ask.summary ? lines(ask.summary, 6) : T('There is no result summary. Open the task for details.')));
         if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
@@ -262,7 +264,7 @@ export const CHAT_SCRIPT = `
       item.appendChild(el('p', 'me', x.text));
       if (x.assistant) item.appendChild(el('p', 'bot', x.assistant));
       var o = x.outcome;
-      if (o.taskId) item.appendChild(el('p', 'meta', (o.status === 'created' ? T('Task created') : o.status === 'routed' ? T('Added to task') : T('Dropped')) + ': ' + o.taskId));
+      if (o.taskId) item.appendChild(el('p', 'meta', (o.status === 'created' ? T('Task created') : o.status === 'routed' ? T('Added to task') : T('Dropped')) + ': ' + ref(o.taskId)));
       else if (o.reason) item.appendChild(el('p', 'meta', T('Dropped: ') + o.reason));
       box.appendChild(item);
     });
@@ -316,7 +318,7 @@ export const CHAT_SCRIPT = `
       list.forEach(function (x) {
         var a = el('a', 'card link');
         a.href = '#/item/' + encodeURIComponent(x.t.id);
-        a.appendChild(el('span', 'ct', x.t.title));
+        a.appendChild(el('span', 'ct', ref(x.t.id) + ' ' + x.t.title));
         var meta = (x.t.project ? x.t.project + ' · ' : '') + when(x.t.updatedAt);
         a.appendChild(el('span', 'meta', meta));
         if (x.g === 'review') a.appendChild(el('span', 'tag', T('Result waiting for review')));
@@ -332,8 +334,8 @@ export const CHAT_SCRIPT = `
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
     var review = asks.some(function (a) { return a.kind === 'result_review'; });
-    box.appendChild(el('h2', 'item-title', t.title));
-    box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + t.id));
+    box.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
+    box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
     box.appendChild(el('h3', '', T('Recent runs')));

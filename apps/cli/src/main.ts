@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, client, healthContract, ledgerContract, sleep } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep } from '@kimbiseo/contracts';
 import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
@@ -125,7 +125,7 @@ type Snapshot = NonNullable<Awaited<ReturnType<typeof taskSnapshot>>>;
 
 function renderTask(s: Snapshot, io: Io): void {
   const { task, runs, usage } = s;
-  io.out(`task ${task.id}`);
+  io.out(`task ${formatTaskId(task.id)}`);
   io.out(`  title:  ${task.title}`);
   io.out(`  state:  ${task.state} (rev ${task.rev}, lane ${task.lane})`);
   if (task.nextRunAt) io.out(`  next run at: ${task.nextRunAt}`);
@@ -159,21 +159,13 @@ function oneLine(text: string, max = 100): string {
 const OPEN_STATES = ['backlog', 'ready', 'running', 'waiting', 'held'] as const;
 const LIST_STATES = [...OPEN_STATES, 'done'] as const;
 
-/** How many characters of the end of a task id `kim list` shows (the start of an id is a time stamp, so most ids share it). */
-const SHORT_ID = 8;
-
-/** A task id as typed: the whole id, or the end (as `kim list` prints it) or the start of exactly one task. */
-async function resolveTaskId(b: Backend, given: string): Promise<string> {
-  if (await b.ledger.get({ id: given })) return given;
-  if (given === '') return given;
-  // The ledger reads the oldest 1000 of a set: the open tasks (what `kim list` prints) first, then every task.
-  for (const states of [[...OPEN_STATES], undefined]) {
-    const all = await b.ledger.find({ ...(states ? { states } : {}), limit: 1000 });
-    const hits = all.filter((t) => t.id.endsWith(given) || t.id.startsWith(given));
-    if (hits.length === 1) return hits[0]!.id;
-    if (hits.length > 1) return given;
-  }
-  return given;
+/**
+ * A task as a person typed it: `123` or `#123`, parsed exactly (docs/architecture/task-ids.md 4). Anything else is returned as it was
+ * typed, and the ledger answers "no such task". The one place that turns typed text into a task id, so a way to resolve another
+ * form can be added here.
+ */
+async function resolveTaskId(_b: Backend | null, given: string): Promise<string> {
+  return parseTaskId(given.trim()) ?? given;
 }
 
 
@@ -182,7 +174,14 @@ async function listTasks(b: Backend, o: { state?: string; project?: string; limi
   const wanted = o.state === undefined ? [...OPEN_STATES] : o.state === 'all' ? [...LIST_STATES] : o.state.split(',').map((x) => x.trim()).filter(Boolean);
   const bad = wanted.filter((x) => !(LIST_STATES as readonly string[]).includes(x));
   if (bad.length > 0) return { error: `unknown state: ${bad.join(', ')} (use ${LIST_STATES.join(', ')}, or all)` };
-  const [tasks, asks] = await Promise.all([b.ledger.find({ states: wanted as Array<(typeof LIST_STATES)[number]>, limit: 1000 }), b.ledger.asks({ status: 'open', limit: 1000 })]);
+  // One query per state, the most recently changed first, so a state with many tasks never hides the newest of another one (and the
+  // list never reads "the oldest 1000"). A project filter is applied after the read, so it reads the most that one query can give.
+  const per = o.project === undefined ? o.limit : 1000;
+  const [found, asks] = await Promise.all([
+    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: Math.min(1000, per) }))),
+    b.ledger.asks({ status: 'open', limit: 1000 }),
+  ]);
+  const tasks = found.flat();
   const open = new Map<string, { count: number; review: boolean }>();
   for (const a of asks) {
     if (a.taskId === null) continue;
@@ -195,7 +194,7 @@ async function listTasks(b: Backend, o: { state?: string; project?: string; limi
     .slice(0, o.limit)
     .map((t) => {
       const q = open.get(t.id) ?? { count: 0, review: false };
-      return { id: t.id, short: t.id.slice(-SHORT_ID), state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, openQuestions: q.count, updatedAt: t.updatedAt };
+      return { id: t.id, state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, openQuestions: q.count, updatedAt: t.updatedAt };
     });
   return { rows };
 }
@@ -205,7 +204,7 @@ async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise
   const s = await taskSnapshot(b, id);
   if (!s) {
     if (json) io.out(JSON.stringify({ ok: false, reason: 'no-such-task', taskId: id }));
-    else io.out(`no such task: ${id}`);
+    else io.out(`no such task: ${formatTaskId(id)}`);
     return false;
   }
   emit(io, json, { ok: true, ...s }, () => renderTask(s, io));
@@ -263,7 +262,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   program
     .command('show')
-    .argument('<id>', 'task id')
+    .argument('<id>', 'task number (123 or #123)')
     .description('show a task, its runs and token usage')
     .option('--json', 'print one JSON document')
     .action(async (id: string, o: { json?: boolean }) => {
@@ -301,8 +300,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           }
           emit(io, o.json, { ok: true, tasks: r.rows }, () => {
             if (r.rows.length === 0) io.out('no tasks');
-            for (const t of r.rows) io.out(`${t.short}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${oneLine(t.title, 80)}`);
-            if (r.rows.length > 0) io.out('(kim show <id> accepts the 8 characters printed here)');
+            for (const t of r.rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${oneLine(t.title, 80)}`);
+            if (r.rows.length > 0) io.out('(kim show <n> shows one task; the number is the one printed here)');
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },
@@ -315,7 +314,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   // V24: the owner (or a coordinator) sets a task's priority with a reason. The caller named here is `user`; the server replaces it with the bound principal.
   taskCmd
     .command('priority')
-    .argument('<taskId>', 'task id (with --http the whole id)')
+    .argument('<taskId>', 'task number (123 or #123)')
     .argument('<priority>', 'a whole number from 0 to 1000')
     .requiredOption('--reason <text>', 'why (kept on the task thread; at most 500 characters)')
     .option('--http <url>', 'call the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
@@ -337,12 +336,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       type Out = Awaited<ReturnType<Backend['ledger']['setPriority']>>;
       const show = (id: string, r: Out): void => {
         emit(io, o.json, r, () => {
-          if (r.ok) io.out(`priority of ${id}: ${r.priority?.from ?? priority} -> ${r.priority?.to ?? priority}`);
+          if (r.ok) io.out(`priority of ${formatTaskId(id)}: ${r.priority?.from ?? priority} -> ${r.priority?.to ?? priority}`);
           else io.err(`refused: ${r.reason}`);
         });
         if (!r.ok) process.exitCode = 2;
       };
       const req = { commandId: newCommandId('prio'), actor: 'user', priority, reason };
+      taskId = await resolveTaskId(null, taskId);
       if (o.http) {
         try {
           const token = process.env.KIM_HTTP_TOKEN ?? '';
@@ -391,7 +391,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             } else io.out('server: not running (commands run in this process)');
             io.out(`tasks: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}`);
             if (queued > 0) io.out(`queued commands: ${queued}`);
-            for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: ${i.taskId ? `task ${i.taskId}` : `assignment ${i.assignmentId ?? '-'}`} run ${i.runId ?? '-'} for ${i.ageSec}s`);
+            for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: ${i.taskId ? `task ${formatTaskId(i.taskId)}` : `assignment ${i.assignmentId ?? '-'}`} run ${i.runId ?? '-'} for ${i.ageSec}s`);
           });
         },
         { quiet: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
@@ -527,6 +527,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           if (o.follow && b.mode === 'local') io.err('note: no server is running, so nothing new can happen; showing the existing events only');
+          const taskFilter = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
           let seq = after;
           let printed = 0;
           let stop = false;
@@ -539,8 +540,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               const rows = await b.ledger.events({ afterSeq: seq, limit: 200 });
               for (const e of rows) {
                 seq = e.seq;
-                if (o.task && e.taskId !== o.task) continue;
-                io.out(o.json ? JSON.stringify(e) : `#${e.seq}  ${e.at}  ${e.type}  task=${e.taskId}  by ${e.actor}`);
+                if (taskFilter !== undefined && e.taskId !== taskFilter) continue;
+                io.out(o.json ? JSON.stringify(e) : `#${e.seq}  ${e.at}  ${e.type}  task=${formatTaskId(e.taskId)}  by ${e.actor}`);
                 if (++printed >= max) break;
               }
               if (rows.length === 0) {
@@ -571,7 +572,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const events = await traceEvents(b, { ...(o.task ? { taskId: o.task } : {}), ...(o.run ? { runId: o.run } : {}) });
+          const events = await traceEvents(b, { ...(o.task ? { taskId: await resolveTaskId(b, o.task) } : {}), ...(o.run ? { runId: o.run } : {}) });
           emit(io, o.json, { ok: true, events }, () => renderTrace(events, io));
         },
         { quiet: true, json: o.json ?? false },
@@ -602,7 +603,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         const commandId = newCommandId('take');
         const r = await b.tracker.assign({ commandId, tracker: tracker.id, externalId: o.externalId, via: `cli:${commandId}` });
         emit(io, o.json, { ...r, tracker: tracker.id, externalId: o.externalId, commandId }, () => {
-          if (r.ok) io.out(`${o.verb} ${o.externalId} from ${tracker.id} as task ${r.taskId}`);
+          if (r.ok) io.out(`${o.verb} ${o.externalId} from ${tracker.id} as task ${formatTaskId(r.taskId)}`);
           else io.err(`${o.refusal}: ${r.reason}`);
         });
         if (!r.ok) process.exitCode = 1;
@@ -717,7 +718,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         emit(io, o.json, { ok: !failed, dryRun: false, imported: results.filter((r) => r.ok).length, skipped: skipped.length, results, warnings: prepared.flatMap((p) => p.warnings) }, () => {
           if (skipped.length > 0) io.out(`resumed: ${skipped.length} file(s) were already imported and were skipped`);
           for (const r of results) {
-            if (r.ok) io.out(`imported ${r.file}: task ${r.taskId} ${r.created ? 'created' : 'known'}, state ${r.state}${r.stateApplied ? ' (moved)' : ''}, +${r.threadAdded} thread entries, +${r.artifactsAdded} artifacts`);
+            if (r.ok) io.out(`imported ${r.file}: task ${r.taskId ? formatTaskId(r.taskId) : '-'} ${r.created ? 'created' : 'known'}, state ${r.state}${r.stateApplied ? ' (moved)' : ''}, +${r.threadAdded} thread entries, +${r.artifactsAdded} artifacts`);
             else io.err(`import refused ${r.file}: ${r.reason}`);
           }
           if (failed) io.err('the import stopped at the first refusal; running it again is safe (a task already imported only gets what is new)');
@@ -825,9 +826,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           }
           const r = await verifyFiles(b, kept, { sample, seed });
           emit(io, o.json, r, () => {
-            for (const x of r.results) for (const d of x.differences) io.err(`difference ${x.file}${x.taskId ? ` (task ${x.taskId})` : ''}: ${d.code}${d.ref ? ` ${d.ref}` : ''}`);
+            for (const x of r.results) for (const d of x.differences) io.err(`difference ${x.file}${x.taskId ? ` (task ${formatTaskId(x.taskId)})` : ''}: ${d.code}${d.ref ? ` ${d.ref}` : ''}`);
             io.out(`verified ${r.totals.files} files (${r.totals.open} open, ${r.totals.history} finished): ${r.totals.withDifferences} with differences, ${r.totals.differences} differences in all`);
-            const line = (s: { file: string; taskId: string | null; title: string }): string => `  ${s.file} -> task ${s.taskId ?? '-'} "${s.title}"`;
+            const line = (s: { file: string; taskId: string | null; title: string }): string => `  ${s.file} -> task ${s.taskId ? formatTaskId(s.taskId) : '-'} "${s.title}"`;
             io.out(`spot-check list (seed ${r.spotCheck.seed}); open tasks:`);
             for (const s of r.spotCheck.open) io.out(line(s));
             io.out('finished tasks:');
@@ -982,11 +983,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   for (const [name, event, description] of queued) {
     program
       .command(name)
-      .argument('<id>', 'task id')
+      .argument('<id>', 'task number (123 or #123)')
       .description(description)
       .option('--json', 'print one JSON document')
-      .action(async (id: string, o: { json?: boolean }) => {
+      .action(async (given: string, o: { json?: boolean }) => {
         const commandId = newCommandId(name);
+        const id = await resolveTaskId(null, given);
         const opened = await openBackend({}).catch((e: unknown) => {
           process.exitCode = reportFailure(io, e);
           return undefined;
@@ -1004,12 +1006,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         try {
           const task = await b.ledger.get({ id });
           if (!task) {
-            emit(io, o.json, { ok: false, reason: 'no-such-task' }, () => io.err(`no such task: ${id}`));
+            emit(io, o.json, { ok: false, reason: 'no-such-task' }, () => io.err(`no such task: ${formatTaskId(id)}`));
             process.exitCode = 1;
             return;
           }
           const r = await b.ledger.transition({ commandId, taskId: id, event, rev: task.rev, actor: 'user', evidence: event === 'hold' ? { reason: 'user' } : {} });
-          emit(io, o.json, r, () => (r.ok ? io.out(`${name}: task ${id} is now ${r.state}`) : io.err(`${name} refused: ${r.reason}`)));
+          emit(io, o.json, r, () => (r.ok ? io.out(`${name}: task ${formatTaskId(id)} is now ${r.state}`) : io.err(`${name} refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 1;
         } finally {
           await b.close();
@@ -1026,7 +1028,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         const items = listOutbox(loadConfig().home).map((e) => ({ file: e.file, status: e.status, ...(e.item ? { item: e.item } : {}), ...(e.reason ? { reason: e.reason } : {}) }));
         emit(io, o.json, { items }, () => {
           if (items.length === 0) io.out('no queued commands');
-          for (const i of items) io.out(i.status === 'ready' && i.item ? `${i.item.event} ${i.item.taskId} (${i.item.commandId}, queued ${i.item.queuedAt})` : `${i.file}: not sent (${i.reason})`);
+          for (const i of items) io.out(i.status === 'ready' && i.item ? `${i.item.event} ${formatTaskId(i.item.taskId)} (${i.item.commandId}, queued ${i.item.queuedAt})` : `${i.file}: not sent (${i.reason})`);
         });
       } catch (e) {
         process.exitCode = reportFailure(io, e);

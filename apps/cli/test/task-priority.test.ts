@@ -10,14 +10,14 @@ afterEach(async () => {
 });
 
 describe('kim task priority', () => {
-  it('sets the priority, prints old -> new, leaves a note on the thread and takes the short id', async () => {
+  it('sets the priority, prints old -> new, leaves a note on the thread and takes #<number>', async () => {
     const h = makeHome();
     homes.push(h);
     const id = await seedTask(h, 'rank me');
     const r = await kim(h, ['task', 'priority', id, '900', '--reason', 'customer is waiting']);
     expect(r.code).toBe(0);
-    expect(r.stdout.trim()).toBe(`priority of ${id}: 500 -> 900`);
-    const short = await kim(h, ['task', 'priority', id.slice(-8), '100', '--reason', 'less urgent', '--json']);
+    expect(r.stdout.trim()).toBe(`priority of #${id}: 500 -> 900`);
+    const short = await kim(h, ['task', 'priority', `#${id}`, '100', '--reason', 'less urgent', '--json']);
     expect(short.code).toBe(0);
     expect(JSON.parse(short.stdout)).toMatchObject({ ok: true, taskId: id, priority: { from: 900, to: 100 } });
     const shown = await kim(h, ['show', id, '--json']);
@@ -27,7 +27,7 @@ describe('kim task priority', () => {
     // the same value again answers ok and adds nothing
     const again = await kim(h, ['task', 'priority', id, '100', '--reason', 'same']);
     expect(again.code).toBe(0);
-    expect(again.stdout.trim()).toBe(`priority of ${id}: 100 -> 100`);
+    expect(again.stdout.trim()).toBe(`priority of #${id}: 100 -> 100`);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).thread).toHaveLength(2);
   });
 

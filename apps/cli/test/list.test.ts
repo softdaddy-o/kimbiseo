@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 describe('kim list', () => {
-  it('lists open tasks with the end of the id and the open question count; --state, --project and --json narrow it; show takes the printed id', async () => {
+  it('lists open tasks as #<number> with the open question count; --state, --project and --json narrow it; show takes the printed number', async () => {
     const h = makeHome();
     homes.push(h);
     const a = await seedTask(h, 'first task');
@@ -37,8 +37,8 @@ describe('kim list', () => {
 
     const human = await kim(h, ['task', 'list']);
     expect(human.code).toBe(0);
-    expect(human.stdout).toMatch(new RegExp(`${a.slice(-8)} .*first task`));
-    expect(human.stdout).toMatch(new RegExp(`${b.slice(-8)} +review .*\\?1 +second task`));
+    expect(human.stdout).toMatch(new RegExp(`#${a} .*first task`));
+    expect(human.stdout).toMatch(new RegExp(`#${b} +review .*\\?1 +second task`));
 
     const json = JSON.parse((await kim(h, ['ls', '--json'])).stdout);
     expect(json.tasks.map((x: { id: string }) => x.id).sort()).toEqual([a, b].sort());
@@ -50,8 +50,18 @@ describe('kim list', () => {
     expect(bad.code).toBe(2);
     expect(bad.stderr).toMatch(/unknown state/);
 
-    const shown = await kim(h, ['show', b.slice(-8)]);
-    expect(shown.stdout).toContain(`task ${b}`);
+    const shown = await kim(h, ['show', b]);
+    expect(shown.stdout).toContain(`task #${b}`);
+    expect((await kim(h, ['show', `#${b}`])).stdout).toContain(`task #${b}`);
+    // The number is parsed exactly: no prefix or suffix match, no leading zero, no old id.
+    for (const bad of [`0${b}`, `${b}0`, 'task-0001', '01HZZ00000000000000000AAAA']) {
+      const none = await kim(h, ['show', bad]);
+      expect(none.code, bad).toBe(1);
+      expect(none.stdout, bad).toContain('no such task');
+    }
+    // `--limit` cuts the most recently changed first.
+    const newest = JSON.parse((await kim(h, ['ls', '--json', '--limit', '1'])).stdout);
+    expect(newest.tasks.map((x: { id: string }) => x.id)).toEqual([b]);
     expect(shown.stdout).toMatch(/open question .*\(result_review\).*\[approve \/ changes\]/);
     expect(shown.stdout).toMatch(/waiting for your acceptance/);
   });

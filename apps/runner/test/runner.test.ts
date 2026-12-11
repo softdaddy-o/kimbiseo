@@ -65,10 +65,10 @@ afterEach(async () => {
 let n = 0;
 function assignment(dir: string, prompt: string, timeoutSec = 30) {
   n++;
-  taskIds.add(`task${n}`);
+  taskIds.add(String(n));
   return {
     runKey: `task${n}:1:0`,
-    taskId: `task${n}`,
+    taskId: String(n),
     taskRev: 1,
     provider: 'p1',
     model: 'test-model',
@@ -222,7 +222,7 @@ describe('remote runner', () => {
     expect(err?.message).toMatch(/^timed out: never\n/);
     expect(err?.message).toMatch(/runner tracking \[.*\], last report \{"linked":true/);
     expect(err?.message).toMatch(/log \(last 30 of \d+\):/);
-    expect(err?.message).toMatch(/run \S+ task task\d+ status /);
+    expect(err?.message).toMatch(/run \S+ task \d+ status /);
     await endTracked(runner, sessions);
   });
 

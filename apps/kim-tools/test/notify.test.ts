@@ -99,7 +99,7 @@ describe('notify: which events are told', () => {
     const d = await w.mk('d');
     await w.fail(d);
     expect(await n.tick()).toBe(3);
-    expect(all.sent.map((m) => m.text.split('\n')[0])).toEqual([`Done: a (${a})`, `A question on b (${b})`, `The runs failed and the task waits for a decision: d (${d})`]);
+    expect(all.sent.map((m) => m.text.split('\n')[0])).toEqual([`Done: a (#${a})`, `A question on b (#${b})`, `The runs failed and the task waits for a decision: d (#${d})`]);
     expect(all.sent[1]).toMatchObject({ options: ['left', 'right'], taskId: b });
     expect(quiet.sent).toHaveLength(0);
     expect(await n.tick()).toBe(0);

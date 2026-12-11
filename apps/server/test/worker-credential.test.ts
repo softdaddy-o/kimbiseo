@@ -158,7 +158,7 @@ describe('worker credential of a run', () => {
       const { run } = await host.sessions.reserveRun({
         commandId: `c${n}`,
         runKey: `t${n}:1:0`,
-        taskId: `t${n}`,
+        taskId: String(n),
         taskRev: 1,
         provider: 'fake-llm',
         model: 'test-model',

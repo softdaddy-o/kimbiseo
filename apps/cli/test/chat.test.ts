@@ -116,7 +116,7 @@ describe('kim chat "<text>" and kim "<text>" (one-shot)', { timeout: 150_000 }, 
     const taskId = await seedTask(h, 'say hello');
     const sent = await kim(h, ['chat', 'use the cheaper one', '--task', taskId]);
     expect(sent.code).toBe(0);
-    expect(sent.stdout).toMatch(new RegExp(`sent: thread entry \\d+ on task ${taskId}`));
+    expect(sent.stdout).toMatch(new RegExp(`sent: thread entry \\d+ on task #${taskId}`));
     const shown = JSON.parse((await kim(h, ['show', taskId, '--json'])).stdout);
     expect(shown.thread).toEqual(expect.arrayContaining([expect.objectContaining({ by: 'user', kind: 'comment', text: 'use the cheaper one' })]));
     const human = await kim(h, ['show', taskId]);
@@ -124,7 +124,7 @@ describe('kim chat "<text>" and kim "<text>" (one-shot)', { timeout: 150_000 }, 
     const trace = await kim(h, ['trace', '--task', taskId]);
     expect(trace.code).toBe(0);
 
-    const refused = await kim(h, ['chat', 'hi', '--task', 'no-such-task']);
+    const refused = await kim(h, ['chat', 'hi', '--task', '999']);
     expect(refused.code).toBe(1);
     expect(refused.stderr).toMatch(/refused: /);
   });
@@ -176,7 +176,7 @@ describe('kim chat (conversation) against a real ledger', { timeout: 150_000 }, 
     expect(r.out).toMatch(/options: 1\) a {2}2\) b/);
     expect(r.out).toMatch(/answered: task .* is now ready/);
     // a question shown at the start does not take the lines; /task does
-    expect(r.out).toMatch(new RegExp(`sent: thread entry \\d+ on task ${taskId}`));
+    expect(r.out).toMatch(new RegExp(`sent: thread entry \\d+ on task #${taskId}`));
 
     const after = await inLedger(h, async (be) => ({ ask: (await be.ledger.asks({ taskId }))[0], task: await be.ledger.get({ id: taskId }), thread: await be.ledger.thread({ taskId }), transitions: await be.ledger.transitions({ taskId }) }));
     expect(after.ask).toMatchObject({ id: askId, status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
@@ -203,7 +203,7 @@ describe('kim chat with no server', { timeout: 150_000 }, () => {
   it('a command id that was used for another kind of entry is refused, not reported as written', async () => {
     const h = home();
     expect((await kim(h, ['chat', 'first text', '--command-id', 'dup-1'])).code).toBe(0);
-    const r = await kim(h, ['chat', 'different text', '--task', 'no-such-task', '--command-id', 'dup-1', '--json']);
+    const r = await kim(h, ['chat', 'different text', '--task', '999', '--command-id', 'dup-1', '--json']);
     expect(r.code).toBe(1);
     expect(`${r.stdout}${r.stderr}`).toMatch(/already used for another kind of entry/);
     expect(await inLedger(h, (be) => be.ledger.inbox({}))).toHaveLength(1);

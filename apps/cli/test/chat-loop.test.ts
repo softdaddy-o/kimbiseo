@@ -294,20 +294,23 @@ describe('kim chat conversation loop', () => {
     const { state, backend } = stub();
     const c = run(backend);
     await c.until('started', () => c.lines.some((l) => /^kim chat:/.test(l)));
-    state.asks.push(ask('ask-9', { taskId: 'task-9' }));
-    await c.until('question', () => c.lines.some((l) => /^question \[1\] on task task-9/.test(l)));
-    expect(c.lines).toContain('the next lines are comments on task task-9 (/inbox for a new request)');
+    state.asks.push(ask('ask-9', { taskId: '9' }));
+    await c.until('question', () => c.lines.some((l) => /^question \[1\] on task #9/.test(l)));
+    expect(c.lines).toContain('the next lines are comments on task #9 (/inbox for a new request)');
     c.type('use the cheaper one');
     c.type('/inbox');
     c.type('something else');
-    c.type('/task task-2');
+    c.type('/task task-2'); // not a task number: refused, the next line stays an inbox entry
+    c.type('another thing');
+    c.type('/task #2');
     c.type('and this');
     c.end();
     await c.done;
     expect(state.written.map((w) => [w.kind, w.taskId ?? null, w.text])).toEqual([
-      ['thread', 'task-9', 'use the cheaper one'],
+      ['thread', '9', 'use the cheaper one'],
       ['inbox', null, 'something else'],
-      ['thread', 'task-2', 'and this'],
+      ['inbox', null, 'another thing'],
+      ['thread', '2', 'and this'],
     ]);
   });
 

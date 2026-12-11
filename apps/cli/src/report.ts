@@ -1,4 +1,4 @@
-import { client, contractMajors, dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
+import { client, compareTaskIds, contractMajors, dispatcherContract, formatTaskId, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
 import type { AskView, ContractClient, HealthReport, HealthScoreSignal, LeaseView, MilestoneView, ProjectView, ResourceView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 import type { Backend } from './backend.js';
 import { parseSince } from './export-since.js';
@@ -406,10 +406,10 @@ export interface AwayOpts {
 
 const list = <T>(all: T[], limit: number): List<T> => ({ total: all.length, rows: all.slice(0, limit) });
 const taskRow = (t: TaskView): TaskRow => ({ id: t.id, title: t.title, state: t.state, priority: t.priority });
-const byPriorityThenId = (a: TaskView, b: TaskView): number => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
+const byPriorityThenId = (a: TaskView, b: TaskView): number => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt) || compareTaskIds(a.id, b.id);
 const goalTitle = (goal: Record<string, unknown>, fallback: string): string => (typeof goal.title === 'string' && goal.title !== '' ? goal.title : fallback);
 const milestoneRef = (m: MilestoneView): MilestoneRef => ({ id: m.id, order: m.order, title: goalTitle(m.goal, m.id), status: m.status });
-const threadRow = (e: ThreadView, titles: Map<string, string>): ThreadRow => ({ taskId: e.taskId, title: titles.get(e.taskId) ?? e.taskId, at: e.at, by: e.by, kind: e.kind, text: oneLine(e.text, 160) });
+const threadRow = (e: ThreadView, titles: Map<string, string>): ThreadRow => ({ taskId: e.taskId, title: titles.get(e.taskId) ?? formatTaskId(e.taskId), at: e.at, by: e.by, kind: e.kind, text: oneLine(e.text, 160) });
 
 function warnings(data: BaseData): Warning[] {
   return [...data.failures, ...data.notes];
@@ -425,7 +425,7 @@ function buildOwner(data: BaseData, limit: number, isNew: ((time: string) => boo
 
   if (data.submits && tasks) {
     const rows = [...data.submits].sort((a, b) => (priorityOf.get(b.taskId) ?? 0) - (priorityOf.get(a.taskId) ?? 0) || a.registeredAt.localeCompare(b.registeredAt) || a.ref.localeCompare(b.ref));
-    out.submit = list(rows.map((s) => mark<SubmitRow>({ ref: s.ref, description: s.description, taskId: s.taskId, title: titleOf.get(s.taskId) ?? s.taskId, registeredAt: s.registeredAt }, s.registeredAt)), limit);
+    out.submit = list(rows.map((s) => mark<SubmitRow>({ ref: s.ref, description: s.description, taskId: s.taskId, title: titleOf.get(s.taskId) ?? formatTaskId(s.taskId), registeredAt: s.registeredAt }, s.registeredAt)), limit);
   }
   if (data.asks && tasks) {
     // Without the milestones (their source failed) a milestone question shows its owner id and has priority 0.
@@ -436,7 +436,7 @@ function buildOwner(data: BaseData, limit: number, isNew: ((time: string) => boo
       .filter((a) => a.status === 'open')
       .map((a) => {
         const own = a.ownerKind === 'milestone' && a.ownerId !== null;
-        const title = own ? goalTitle(ms_.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? a.taskId) : a.subject;
+        const title = own ? goalTitle(ms_.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? formatTaskId(a.taskId)) : a.subject;
         const priority = own ? milestonePriority(a.ownerId as string) : a.taskId ? (priorityOf.get(a.taskId) ?? 0) : 0;
         const row = mark<AskRow>({ askId: a.id, taskId: a.taskId, ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, title, kind: a.kind, question: a.question, options: a.options, createdAt: a.createdAt }, a.createdAt);
         return { row, priority };
@@ -641,7 +641,7 @@ export function buildAway(data: AwayData, opts: AwayOpts): AwayDoc {
       const result = det.thread.find((e) => e.kind === 'result');
       rows.push({ ...taskRow(t), doneAt: last.at, rule: last.rule, actor: last.actor, result: result ? threadRow(result, titles) : null });
     }
-    rows.sort((a, b) => ms(b.doneAt) - ms(a.doneAt) || a.id.localeCompare(b.id));
+    rows.sort((a, b) => ms(b.doneAt) - ms(a.doneAt) || compareTaskIds(a.id, b.id));
     done = list(rows, limit);
     for (const r of rows) claimed.add(r.id);
   }
@@ -752,7 +752,7 @@ export function parseReportSince(text: string, now: Date): string | { error: str
 
 // ---- text ------------------------------------------------------------------------------------------------------------------
 
-const taskLine = (t: TaskRow): string => `${t.id} (${t.state}, ${t.priority}) ${oneLine(t.title, 70)}`;
+const taskLine = (t: TaskRow): string => `${formatTaskId(t.id)} (${t.state}, ${t.priority}) ${oneLine(t.title, 70)}`;
 
 /** The rows of a list, then "and N more". An absent list says it could not be read. */
 function listLines<T>(label: string, l: List<T> | undefined, fmt: (r: T) => string, indent: string): string[] {
@@ -771,7 +771,7 @@ const head = (doc: DocCommon, title: string): string[] => {
 };
 
 const askLine = (a: AskRow): string => `${a.new ? '[new] ' : ''}${a.askId} ${a.kind} - ${oneLine(a.title, 50)}: ${oneLine(a.question, 90)}${a.options.length ? ` [${a.options.map((o) => oneLine(o, 20)).join(' | ')}]` : ''}`;
-const submitLine = (s: SubmitRow): string => `${s.new ? '[new] ' : ''}${s.ref} (${s.taskId}) ${oneLine(s.description, 90)}`;
+const submitLine = (s: SubmitRow): string => `${s.new ? '[new] ' : ''}${s.ref} (${formatTaskId(s.taskId)}) ${oneLine(s.description, 90)}`;
 
 function ownerLines(o: OwnerTurn): string[] {
   return [
@@ -820,7 +820,7 @@ export function renderProgress(doc: ProgressDoc): string[] {
           '    ',
         ),
       );
-      out.push(...listLines('recent', p.recent, (e) => `${e.at} ${e.kind} by ${e.by} on ${e.taskId}: ${oneLine(e.text, 80)}`, '    '));
+      out.push(...listLines('recent', p.recent, (e) => `${e.at} ${e.kind} by ${e.by} on ${formatTaskId(e.taskId)}: ${oneLine(e.text, 80)}`, '    '));
     }
     if (doc.projects.total > doc.projects.rows.length) out.push(`  and ${doc.projects.total - doc.projects.rows.length} more projects`);
   }
@@ -831,7 +831,7 @@ export function renderProgress(doc: ProgressDoc): string[] {
 export function renderAway(doc: AwayDoc): string[] {
   const out = head(doc, 'Away report');
   out.push(`Window starts ${doc.since.at} (${doc.since.basis === 'option' ? 'from --since' : doc.since.basis === 'last-input' ? 'the last input of the owner' : 'fallback: 24 hours'})`, '');
-  out.push('Decided for the owner', ...listLines('decisions', doc.decisions, (e) => `${e.at} by ${e.by} on ${e.taskId} (${oneLine(e.title, 40)}): ${oneLine(e.text, 100)}`, '  '), '');
+  out.push('Decided for the owner', ...listLines('decisions', doc.decisions, (e) => `${e.at} by ${e.by} on ${formatTaskId(e.taskId)} (${oneLine(e.title, 40)}): ${oneLine(e.text, 100)}`, '  '), '');
   out.push('Finished', ...listLines('done', doc.done, (d) => `${taskLine(d)} at ${d.doneAt} by ${d.actor} (${d.rule})${d.result ? `: ${oneLine(d.result.text, 80)}` : ''}`, '  '), '');
   out.push(...ownerLines(doc.owner), '');
   out.push('Running', ...listLines('running', doc.running, (r) => `${taskLine(r)}${r.startedAt ? `, started ${r.startedAt}${r.startedInWindow ? ' (in the window)' : ''}` : ''}`, '  '), '');
@@ -849,7 +849,7 @@ export function renderAway(doc: AwayDoc): string[] {
           case 'held':
             return `${taskLine(s)} - held${s.heldFrom ? ` from ${s.heldFrom}` : ''}${s.heldAt ? ` at ${s.heldAt}` : ''}${s.note ? `: ${oneLine(s.note, 80)}` : ''}`;
           default:
-            return `inconsistency ${s.row}${s.taskId ? ` task ${s.taskId}` : s.assignmentId ? ` assignment ${s.assignmentId}` : ''}${s.runId ? ` run ${s.runId}` : ''} for ${s.ageSec}s`;
+            return `inconsistency ${s.row}${s.taskId ? ` task ${formatTaskId(s.taskId)}` : s.assignmentId ? ` assignment ${s.assignmentId}` : ''}${s.runId ? ` run ${s.runId}` : ''} for ${s.ageSec}s`;
         }
       },
       '  ',

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { ContractClient, Logger, ledgerContract } from '@kimbiseo/contracts';
-import { isHumanActor } from '@kimbiseo/contracts';
+import { formatTaskId, isHumanActor } from '@kimbiseo/contracts';
 
 /** The stop-gap's own send-only channel shape (the `channel` slot of 6.3 replaces it; see docs/architecture/notify-migration.md). */
 export interface ChannelMessage {
@@ -120,7 +120,7 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
     const known = titleOf.get(taskId);
     if (known !== undefined) return known;
     const task = await ledger.get({ id: taskId });
-    const name = task ? task.title : taskId;
+    const name = task ? `${formatTaskId(taskId)} ${task.title}` : formatTaskId(taskId);
     titleOf.set(taskId, name);
     if (titleOf.size > 500) titleOf.delete(titleOf.keys().next().value as string);
     return name;

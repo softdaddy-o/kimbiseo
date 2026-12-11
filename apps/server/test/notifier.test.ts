@@ -21,25 +21,25 @@ function fakeChannel(ok = true) {
 }
 const dir = () => mkdtempSync(join(tmpdir(), 'kim-notify-'));
 const ask = (id: string, taskId: string, kind = 'question') => ({ id, taskId, kind, question: 'Which one?', status: 'open' });
-const ev = (seq: number, rule: string, actor = 'system') => ({ seq, type: 'task.transitioned', taskId: 't1', actor, payload: { rule, to: 'done' }, at: '' });
+const ev = (seq: number, rule: string, actor = 'system') => ({ seq, type: 'task.transitioned', taskId: '1', actor, payload: { rule, to: 'done' }, at: '' });
 
 describe('notifier', () => {
   it('first poll tells only a count, then each new question once', async () => {
-    const st = { asks: [ask('a1', 't1')], events: [ev(1, 'V6')], titles: { t1: 'Task one' } };
+    const st = { asks: [ask('a1', '1')], events: [ev(1, 'V6')], titles: { '1': 'Task one' } };
     const { sent, ch } = fakeChannel();
     const stateFile = join(dir(), 's.json');
     const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile, settings, t: makeTranslate({}), logger: log });
     expect(await n.poll()).toBe(1);
     expect(sent).toHaveLength(1);
     expect(await n.poll()).toBe(0);
-    st.asks.push(ask('a2', 't1', 'result_review'));
+    st.asks.push(ask('a2', '1', 'result_review'));
     expect(await n.poll()).toBe(1);
-    expect(sent[1].title).toContain('Result waiting for your review: Task one');
-    expect(sent[1].body).toContain('#/item/t1');
+    expect(sent[1].title).toContain('Result waiting for your review: #1 Task one');
+    expect(sent[1].body).toContain('#/item/1');
     expect(await n.poll()).toBe(0);
   });
   it('tells finished and stuck tasks, skips the user own actions, caps per poll', async () => {
-    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const st: any = { asks: [], events: [], titles: { '1': 'T' } };
     const { sent, ch } = fakeChannel();
     const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile: join(dir(), 's.json'), settings, t: makeTranslate({}), logger: log });
     await n.poll();
@@ -52,13 +52,13 @@ describe('notifier', () => {
     const bad = fakeChannel(false);
     const stateFile = join(dir(), 's.json');
     await createNotifier({ ledger: fakeLedger(st), channel: bad.ch, stateFile, settings, t: makeTranslate({}), logger: log }).poll();
-    st.asks.push(ask('a1', 't1'));
+    st.asks.push(ask('a1', '1'));
     expect(await createNotifier({ ledger: fakeLedger(st), channel: bad.ch, stateFile, settings, t: makeTranslate({}), logger: log }).poll()).toBe(0);
     const good = fakeChannel();
     expect(await createNotifier({ ledger: fakeLedger(st), channel: good.ch, stateFile, settings, t: makeTranslate({}), logger: log }).poll()).toBe(1);
   });
   it('does not repeat an event after a later send failed', async () => {
-    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const st: any = { asks: [], events: [], titles: { '1': 'T' } };
     const sent: any[] = [];
     let fail = false;
     const ch: any = { id: 'f', send: async (m: any) => (fail && sent.length >= 1 ? { delivered: false } : (sent.push(m), { delivered: true })) };
@@ -72,10 +72,10 @@ describe('notifier', () => {
     expect(sent).toHaveLength(1);
     fail = false;
     await mk().poll();
-    expect(sent.map((m) => m.title)).toEqual(['Finished: T', 'Finished: T']);
+    expect(sent.map((m) => m.title)).toEqual(['Finished: #1 T', 'Finished: #1 T']);
   });
   it('keeps no event keys after a successful poll', async () => {
-    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const st: any = { asks: [], events: [], titles: { '1': 'T' } };
     const { ch } = fakeChannel();
     const stateFile = join(dir(), 's.json');
     const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile, settings, t: makeTranslate({}), logger: log });
@@ -87,26 +87,26 @@ describe('notifier', () => {
     expect(saved.afterSeq).toBe(2);
   });
   it('tells a change list only when the ledger lists it as ready to hand in', async () => {
-    const st: any = { asks: [], events: [], titles: { t1: 'T' }, ready: [] };
+    const st: any = { asks: [], events: [], titles: { '1': 'T' }, ready: [] };
     const { sent, ch } = fakeChannel();
     const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile: join(dir(), 's.json'), settings, t: makeTranslate({}), logger: log });
     await n.poll();
-    st.events.push({ seq: 1, type: 'artifact.registered', taskId: 't1', actor: 'ledger', payload: { artifactId: 'x', kind: 'change' }, at: '' });
+    st.events.push({ seq: 1, type: 'artifact.registered', taskId: '1', actor: 'ledger', payload: { artifactId: 'x', kind: 'change' }, at: '' });
     await n.poll();
     expect(sent).toHaveLength(0);
     st.ready = [{ ref: '123', artifactId: 'y' }];
-    st.events.push({ seq: 2, type: 'artifact.registered', taskId: 't1', actor: 'ledger', payload: { artifactId: 'y', kind: 'change' }, at: '' });
+    st.events.push({ seq: 2, type: 'artifact.registered', taskId: '1', actor: 'ledger', payload: { artifactId: 'y', kind: 'change' }, at: '' });
     await n.poll();
     expect(sent.map((m) => m.title)).toEqual(['Ready to hand in: Change list 123']);
   });
   it('translates through the string map', async () => {
-    const st: any = { asks: [], events: [], titles: { t1: 'T' } };
+    const st: any = { asks: [], events: [], titles: { '1': 'T' } };
     const { sent, ch } = fakeChannel();
     const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile: join(dir(), 's.json'), settings, t: makeTranslate({ Finished: 'Done!' }), logger: log });
     await n.poll();
     st.events.push(ev(1, 'V6'));
     await n.poll();
-    expect(sent[0].title).toBe('Done!: T');
+    expect(sent[0].title).toBe('Done!: #1 T');
   });
   it('settings need enabled and a telegram channel', () => {
     const d = dir();
