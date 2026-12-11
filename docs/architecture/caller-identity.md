@@ -1,6 +1,6 @@
 # Caller identity (ID1)
 
-Status: direction approved by the owner (2026-12-11). ID1a is implemented; ID1b to ID1d follow in that order.
+Status: direction approved by the owner (2026-12-11). ID1a, ID1b and ID1c are implemented; ID1d (worker tokens) follows after WC1 lands, ID1e (reviewedBy) after that.
 
 ## Executive summary
 
@@ -95,3 +95,8 @@ ID1b decisions (as built):
 2. ID1b: the ledger write ops use the principal; `ActorClass` and `EVENT_ACTORS`; the CLI and the web page stop sending `by`.
 3. ID1c: `resources` caller checks use the principal; `kim grant` takes the session from it.
 4. ID1d: `sessions` issues and revokes worker tokens and strips `KIM_HTTP_TOKEN` and `KIM_TOKEN` of the server from a child's environment.
+
+ID1c decisions (as built):
+- `bindResourceCaller` wraps the grant handlers. For a `session`, `declared` or `worker` principal, `caller.sessionId`, the key of an `external` holder and `approver` become the principal's id; a replaced name is logged as `identity.claim.overridden`.
+- The user and a coordinator keep the names they give, because they act for other sessions (for example the release of a grant whose session is gone). An `unknown` caller keeps them too, as before identity was bound. A `run` holder belongs to the module and is not touched.
+- `kim grant` needs no `--session` when `KIM_TOKEN` is set: the server takes the session from the credential.

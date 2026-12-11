@@ -1,5 +1,6 @@
 import { ADOPT_UNVERSIONED, START_TOLERANCE_MS, SCHEMA_VERSIONS, ensureSchema, resourcesContract as resourcesContractDef } from '@kimbiseo/contracts';
 import type {
+  CallContext,
   Clock,
   CollectionSchema,
   DbMigration,
@@ -22,7 +23,7 @@ import type {
   Tx,
   resourcesContract,
 } from '@kimbiseo/contracts';
-import { SYSTEM_CONTEXT, createOutbox, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import { SYSTEM_CONTEXT, createOutbox, principalString, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import { DIRECTIVE_OPEN, directiveNext, escalationOptions, leaseNext } from './tables.js';
 import type { DirectiveEvent, LeaseEvent } from './tables.js';
 import { queueOrder } from './grant.js';
@@ -1687,5 +1688,42 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       return { removed: await outbox.ack(uptoSeq) };
     },
   };
-  return { handlers };
+  return { handlers: bindResourceCaller(handlers, logger) };
+}
+
+/**
+ * Binds the caller of a grant call (caller-identity.md, ID1c). A session, a declared session or a worker acts only as itself:
+ * `caller.sessionId`, the key of an external holder and `approver` become its id (a different name is replaced and logged as
+ * `identity.claim.overridden`). The user and a coordinator act for other sessions (a release left by a session that is gone),
+ * so their names stand; an unknown caller's names stand too, as before identity was bound. Calls of the host itself are not touched.
+ */
+export function bindResourceCaller<H extends Record<string, (req: never, ctx: CallContext) => Promise<unknown>>>(handlers: H, logger?: Pick<Logger, 'info'>): H {
+  const out: Record<string, (req: never, ctx: CallContext) => Promise<unknown>> = {};
+  for (const [op, fn] of Object.entries(handlers)) {
+    out[op] = (req, ctx) => {
+      const p = ctx?.principal;
+      if (!p || !(p.kind === 'session' || p.kind === 'declared' || p.kind === 'worker') || p.id === null || req === null || typeof req !== 'object') return fn(req, ctx);
+      const me = p.id;
+      const r = { ...(req as Record<string, unknown>) };
+      const replace = (field: string, claimed: unknown): void => {
+        if (claimed !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'resources.' + op, field, claimed: String(claimed), principal: principalString(p) });
+      };
+      const caller = r.caller as { sessionId?: unknown } | undefined;
+      if (caller && typeof caller === 'object') {
+        replace('caller.sessionId', caller.sessionId);
+        r.caller = { ...caller, sessionId: me };
+      }
+      const holder = r.holder as { key?: unknown; kind?: unknown } | undefined;
+      if (holder && typeof holder === 'object' && holder.kind === 'external') {
+        replace('holder.key', holder.key);
+        r.holder = { ...holder, key: me };
+      }
+      if (typeof r.approver === 'string') {
+        replace('approver', r.approver);
+        r.approver = me;
+      }
+      return fn(r as never, ctx);
+    };
+  }
+  return out as H;
 }

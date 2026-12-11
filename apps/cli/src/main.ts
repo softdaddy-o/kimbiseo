@@ -984,7 +984,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   // ---- grants ---------------------------------------------------------------------------------------------------------
   // A session asks for, holds and gives back a grant of a machine or an editor. Everything here is read-only except the caller's own lease.
   const grantCmd = program.command('grant').description('ask for, hold and give back a grant of a machine or an editor');
-  const sessionOf = (o: { session?: string }): string | null => o.session ?? process.env.KIM_SESSION_ID ?? null;
+  // With a credential (KIM_TOKEN) the server names the session from it (caller-identity.md, ID1c), so no id is needed here.
+  const sessionOf = (o: { session?: string }): string | null => o.session ?? process.env.KIM_SESSION_ID ?? (process.env.KIM_TOKEN ? 'from-credential' : null);
   const grantId = (): string => `grant:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
   // A request imported from an earlier system keeps that system's key, a JSON list such as ["T-1","k1-pp-1","pc.editor"], and its
   // sessions know only the plain request id inside it. A key that names a request is used as given; otherwise a plain id names the
