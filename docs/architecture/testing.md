@@ -69,6 +69,24 @@ The selector fails open: when it cannot tell what a change touches, it selects e
 
 Known limits of the selector: a reference without a file extension or built from pieces at run time is not seen, and a script that calls another script is followed only one level (by the file name written in a test). Over-selection is accepted; under-selection from these limits is not expected today (a sweep of the repository found no such case).
 
+## Receipts
+
+A unit is handed to review with a receipt: `npm run receipt` (`tools/receipt.mjs`) runs the gate and the tests it is told to run on the current commit and writes `.kimbiseo/receipts/<commit>.json` (ignored by git, `--out` picks another file).
+
+| Step | Command |
+|---|---|
+| `typecheck` | `tsc -b` |
+| `boundaries` | `tools/check-boundaries.mjs` |
+| `gate-tree`, `gate-commits`, `gate-history` | `tools/public-gate.mjs` with `--tree`, and `--commits` and `--history` over `<base>..HEAD` (`--base`, default `origin/main`) |
+| `test-1`, `test-2`, ... | each `--test "<command>"` in order; without one, `tools/changed-tests.mjs --base <base>` |
+
+- The receipt names the commit, the tree, the base (ref and resolved commit), Node and the platform, and per step the command, exit code, time and the last 30 lines of output. Every step runs even after a failure; `ok` is true only when all passed.
+- `gate-commits` also fails on an author or committer email that is not a GitHub noreply address, so a commit made in a worktree without the repository's `user.email` fails the receipt before it is pushed. Every worker writes a receipt before pushing; no extra hook is needed.
+- A test command is split on spaces and started without a shell; `node` and `npm` run on the current Node. So `--test "npm run test:unit"` and `--test "node tools/changed-tests.mjs --level integration"` both work; a command with quotes is refused.
+- The receipt is bound to the commit only when `git status` shows no change (tracked or untracked, ignored files aside) before and after the run and `HEAD` and its tree are the same at the end. A working tree with changes is refused before the run; a run that changes the tree or moves `HEAD` gives a failed receipt with `clean: false` and the list of changes. `--allow-dirty` writes the receipt anyway; a receipt with `clean: false` is never `ok` and never verifies.
+- The reviewer runs `npm run receipt -- --verify <file>` (with `--commit <ref>` for a commit other than `HEAD`): it checks the format, that the commit and tree match, that the tree was clean, that the first steps are exactly the gate rebuilt from the recorded base (names and commands, in order), that the rest are `test-1`, `test-2`, ... with at least one, and that every step passed. Running the writer again on the same commit reproduces the receipt, apart from times and output.
+- `tools/test/receipt.test.ts` checks the plan, the receipt and the verification with a scripted git and runner (unit level).
+
 ## Known limits of the unit guard
 
 - It does not stop disk use: unit tests may create temp folders and files of their own.

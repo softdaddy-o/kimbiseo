@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import { GATE_STEPS, makeReceipt, parseArgs, planSteps, toArgv, verifyReceipt } from '../receipt.mjs';
+
+const COMMIT = 'c'.repeat(40);
+const TREE = 't'.repeat(40);
+const BASE = 'b'.repeat(40);
+
+/** A scripted git: fixed commit, tree and base; `status` answers from the list (one answer per call). */
+function fakeGit(status: string[] = ['', ''], { badBase = false, movedTo = '' } = {}) {
+  const calls: string[][] = [];
+  let heads = 0;
+  const git = (args: string[]) => {
+    calls.push(args);
+    if (args[0] === 'rev-parse' && args[1] === 'HEAD') return heads++ > 0 && movedTo ? movedTo : COMMIT;
+    if (args[0] === 'rev-parse' && args[1] === 'HEAD^{tree}') return TREE;
+    if (args[0] === 'rev-parse' && args[1] === '--verify') {
+      if (badBase) throw new Error('unknown revision');
+      return BASE;
+    }
+    if (args[0] === 'status') return status.shift() ?? '';
+    throw new Error(`unexpected git ${args.join(' ')}`);
+  };
+  return { git, calls };
+}
+
+/** A scripted runner: every step passes unless named in `fail`. */
+function fakeRun(fail: string[] = []) {
+  const ran: string[] = [];
+  const run = async (step: { name: string; command: string }) => {
+    ran.push(step.command);
+    return { exitCode: fail.includes(step.name) ? 1 : 0, output: `out of ${step.name}\nlast line\n`, durationMs: 5 };
+  };
+  return { run, ran };
+}
+
+describe('receipt writer', () => {
+  it('plans the gate in its three public modes over base..HEAD, then the changed tests by default', () => {
+    const steps = planSteps({ baseSha: BASE, tests: [] });
+    expect(steps.map((s) => s.name)).toEqual([...GATE_STEPS, 'test-1']);
+    expect(steps.find((s) => s.name === 'gate-commits')?.command).toBe(`node tools/public-gate.mjs --commits ${BASE}..HEAD`);
+    expect(steps.find((s) => s.name === 'gate-history')?.command).toBe(`node tools/public-gate.mjs --history ${BASE}..HEAD`);
+    expect(steps.at(-1)?.command).toBe(`node tools/changed-tests.mjs --base ${BASE}`);
+  });
+
+  it('runs the test commands it is told to run, in order', () => {
+    const steps = planSteps({ baseSha: BASE, tests: ['npm run test:unit', 'node tools/changed-tests.mjs --level integration'] });
+    expect(steps.slice(-2)).toEqual([
+      { name: 'test-1', command: 'npm run test:unit' },
+      { name: 'test-2', command: 'node tools/changed-tests.mjs --level integration' },
+    ]);
+  });
+
+  it('starts commands without a shell: node and npm on the current Node', () => {
+    expect(toArgv('node tools/x.mjs --a b', { execPath: '/n/node' })).toEqual(['/n/node', ['tools/x.mjs', '--a', 'b']]);
+    expect(toArgv('npm run test:unit', { execPath: '/n/node', npmCli: '/n/npm-cli.js' })).toEqual(['/n/node', ['/n/npm-cli.js', 'run', 'test:unit']]);
+    expect(toArgv('npm run x', { execPath: '/n/node', npmCli: undefined })[1][0].replace(/\\/g, '/')).toBe('/n/node_modules/npm/bin/npm-cli.js');
+    expect(toArgv('git status', { execPath: '/n/node' })).toEqual(['git', ['status']]);
+  });
+
+  it('parses arguments and refuses unknown ones', () => {
+    expect(parseArgs(['--base', 'x', '--test', 'npm test', '--test', 'node a.mjs', '--out', 'r.json'])).toMatchObject({ base: 'x', tests: ['npm test', 'node a.mjs'], out: 'r.json', allowDirty: false });
+    expect(parseArgs(['--verify', 'r.json', '--commit', 'abc'])).toMatchObject({ verify: 'r.json', commit: 'abc' });
+    expect(() => parseArgs(['--bogus'])).toThrow(/unknown argument/);
+    expect(() => parseArgs(['--base'])).toThrow(/needs a value/);
+    expect(() => parseArgs(['--test', 'node a.mjs "two words"'])).toThrow(/quotes are not supported/);
+  });
+
+  it('writes a receipt that names the commit, the tree, the base, the commands and their results', async () => {
+    const { git } = fakeGit();
+    const { run, ran } = fakeRun();
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git, run });
+    expect(r).toMatchObject({ formatVersion: 1, commit: COMMIT, tree: TREE, base: { ref: 'origin/main', sha: BASE }, clean: true, ok: true });
+    expect(r.steps).toHaveLength(GATE_STEPS.length + 1);
+    expect(r.steps[0]).toMatchObject({ name: 'typecheck', exitCode: 0, ok: true, durationMs: 5, outputTail: ['out of typecheck', 'last line'] });
+    expect(ran).toHaveLength(GATE_STEPS.length + 1);
+    expect(verifyReceipt(r, { commit: COMMIT, tree: TREE })).toEqual([]);
+  });
+
+  it('runs every step after a failure and marks the receipt failed', async () => {
+    const { git } = fakeGit();
+    const { run, ran } = fakeRun(['boundaries']);
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git, run });
+    expect(ran).toHaveLength(GATE_STEPS.length + 1);
+    expect(r.ok).toBe(false);
+    expect(verifyReceipt(r, { commit: COMMIT, tree: TREE })).toEqual(['step boundaries (node tools/check-boundaries.mjs) failed with exit code 1']);
+  });
+
+  it('refuses a working tree with changes unless allowed, and such a receipt is not bound to the commit', async () => {
+    await expect(makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git: fakeGit([' M a.ts']).git, run: fakeRun().run })).rejects.toThrow(/working tree has changes/);
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: true, git: fakeGit([' M a.ts', ' M a.ts']).git, run: fakeRun().run });
+    expect(r).toMatchObject({ clean: false, ok: false, changes: [' M a.ts'] });
+    expect(verifyReceipt(r, { commit: COMMIT, tree: TREE })).toContain('the receipt was written on a working tree with changes, so it is not bound to the commit');
+  });
+
+  it('fails a receipt when a step changed the working tree', async () => {
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git: fakeGit(['', '?? leftover.txt']).git, run: fakeRun().run });
+    expect(r).toMatchObject({ clean: false, ok: false, changes: ['?? leftover.txt'] });
+  });
+
+  it('fails a receipt when HEAD moved during the run', async () => {
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git: fakeGit(undefined, { movedTo: 'f'.repeat(40) }).git, run: fakeRun().run });
+    expect(r).toMatchObject({ commit: COMMIT, clean: false, ok: false, changes: ['HEAD moved during the run'] });
+    expect(verifyReceipt(r, { commit: COMMIT, tree: TREE })).toContain('the receipt was written on a working tree with changes, so it is not bound to the commit');
+  });
+
+  it('fails clearly when the base names no commit', async () => {
+    await expect(makeReceipt({ base: 'nope', tests: [], allowDirty: false, git: fakeGit(undefined, { badBase: true }).git, run: fakeRun().run })).rejects.toThrow(/base nope does not name a commit/);
+  });
+
+  it('verify refuses another commit or tree, a missing gate step and a receipt without tests', async () => {
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git: fakeGit().git, run: fakeRun().run });
+    expect(verifyReceipt(r, { commit: 'd'.repeat(40), tree: TREE })[0]).toMatch(/is for commit cccccccc, not dddddddd/);
+    expect(verifyReceipt(r, { commit: COMMIT, tree: 'e'.repeat(40) })[0]).toMatch(/tree tttttttt is not the tree eeeeeeee/);
+    const noGate = { ...r, steps: r.steps.filter((s: { name: string }) => s.name !== 'gate-history' && !s.name.startsWith('test-')) };
+    expect(verifyReceipt(noGate, { commit: COMMIT, tree: TREE })).toEqual([`the gate step gate-history is missing or is not \`node tools/public-gate.mjs --history ${BASE}..HEAD\``, 'no test command was run']);
+    // a gate command replaced by another command that exits 0 does not verify
+    const swapped = { ...r, steps: r.steps.map((s: { name: string }) => (s.name === 'gate-commits' ? { ...s, command: 'node -e 0' } : s)) };
+    expect(verifyReceipt(swapped, { commit: COMMIT, tree: TREE })[0]).toMatch(/gate step gate-commits is missing or is not `node tools\/public-gate.mjs --commits/);
+    // a receipt whose base was edited no longer matches its own gate commands
+    expect(verifyReceipt({ ...r, base: { ref: 'x', sha: 'a'.repeat(40) } }, { commit: COMMIT, tree: TREE }).length).toBe(2);
+    const misnamed = { ...r, steps: r.steps.map((s: { name: string }) => (s.name === 'test-1' ? { ...s, name: 'test-7' } : s)) };
+    expect(verifyReceipt(misnamed, { commit: COMMIT, tree: TREE })).toEqual(['step 6 is not test-1 with a command']);
+    expect(verifyReceipt({ formatVersion: 99 }, { commit: COMMIT, tree: TREE })).toEqual(['unknown receipt format 99']);
+  });
+});

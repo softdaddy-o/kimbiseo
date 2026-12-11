@@ -25,6 +25,7 @@
     "test:unit": "npm run build && vitest run -c vitest.unit.config.ts",
     "test:changed": "node tools/changed-tests.mjs",
     "test:integration": "npm run build && vitest run -c vitest.integration.config.ts",
+    "receipt": "node tools/receipt.mjs",
     "ci": "npm run check && npm test",
     "golden": "npm run build && node tools/gen-golden.mjs"
   },

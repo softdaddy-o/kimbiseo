@@ -12,7 +12,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | M3 Tokens | done |
 | M4 Dispatcher, server, CLI and packs | done |
 | M5 part A (build) | done |
-| W0 to W6 Work milestones (test infrastructure, migration, observation, chat, specification, resource grants, cutover) | W1, W2, W4 and W5 done; W0 and W3 partly done (see the Work milestones table); W6 remaining, last |
+| W0 to W6 Work milestones (test infrastructure, migration, observation, chat, specification, resource grants, cutover) | W1, W2, W4 and W5 done; W0 (W0d follow-up remaining) and W3 partly done (see the Work milestones table); W6 remaining, last |
 | M4G Follow-through gates | G1 is built on a branch and parked; G2 planned; both after cutover |
 | M5 part B (switchover and observation) | B1 done; B2a to B4b planned, after cutover |
 | SP2 to SP5 (with SP4a and SP4b) Specification at run time, exception table, check runner, result judgment, measurement | planned, after cutover (baseline collection starts before) |
@@ -43,7 +43,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
 
 | Milestone | Delivers | Units (done / remaining) | Depends on |
 |---|---|---|---|
-| W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b, W0c. Remaining: W0d, W0e | nothing |
+| W0 Test infrastructure | fast, trustworthy tests so that every later milestone is checked by rerunning only what changed | done: W0a, W0b, W0c, W0e. Remaining: W0d (follow-up) | nothing |
 | W1 Migration | open tasks are imported in full and keep progressing, finished tasks are selected (only those with history value are imported, with only the entries the key-entry table selects), and the import is verified | done: MG1, MG2a, MG2b, MG2c, MG3, MG4, MG6. Remaining: none | W0 by order; no code dependency |
 | W2 Observation | the events that show how the dispatcher, sessions and server behave around the cutover | done: D0a, U1a, U1b | none |
 | W3 Chat | the user talks to KimBiseo in natural language, from the command line and from a phone browser | done: CH1a, CH1b, CH1c, CH2a, CH2b-1, CH2b-2, CH2b-3, CH3a, CH3 (code). Remaining: the phone-browser check of the page (360 px layout and one real send and answer from a phone) | CH2b-2 needs CH1a to CH2b-1; CH3 needs CH2a (done) and CH3a (done) |
@@ -64,6 +64,7 @@ Status marks: done (merged to `main`), remaining. The marks were taken from the 
     - Open, cause not confirmed: `apps/cli/test/starting-marker.test.ts` ("the lock is free and a live server waits") failed once on ubuntu CI (exit 0, expected 3) and passed on rerun. The suspected cause, a plain write of the marker in the test that a client can read half written, is fixed in the test, but the failure was not reproduced to prove it; watch for a repeat.
     - Candidates found in W0b: the database file lock reads the process start time by starting a system process (`selfBornAt`), which makes every lock test slow, so the process lookup should be injectable; and the flaky cases of the runner test file (restart and file-lock timing) should get a deterministic wait instead of timing.
   - W0e Receipt writer: one command that runs the gate (type check, boundary check, public gate in tree, history and commit modes) and the tests it was told to run, and writes a receipt file that names the commit, the tree, the commands and their results.
+    - Done: `npm run receipt` (`tools/receipt.mjs`) writes `.kimbiseo/receipts/<commit>.json`, and `--verify <file>` checks it against a commit (testing.md, "Receipts").
 - Success definition: the whole `test:unit` suite passes on a clean checkout with no network and runs in at most 10 seconds of vitest time, build excluded (the owner's bar: with fakes it must be that fast; real integration runs once per milestone); a test that starts a process in `test:unit` fails the gate; `test:changed` on a one-package change runs only that package and its dependents (shown by a test of the selection); the command-line test files run in at most half their previous time, with both numbers recorded in the receipt; the receipt of a commit is reproducible from the commit.
 - Depends on: nothing. It goes first because every later unit is reviewed with it.
 
