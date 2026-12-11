@@ -52,6 +52,8 @@ const enums = {
 export const ledgerSchema: CollectionSchema[] = [
   {
     name: 'tasks',
+    // The number of a task is assigned by the database (docs/architecture/task-ids.md); code handles it as a decimal string.
+    idKind: 'serial',
     fields: {
       state: { type: 'string', enum: enums.state },
       rev: { type: 'int' },
@@ -87,7 +89,7 @@ export const ledgerSchema: CollectionSchema[] = [
   {
     name: 'waits',
     fields: {
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       taskRev: { type: 'int' },
       kind: { type: 'string', enum: enums.waitKind },
       on: { type: 'json' },
@@ -108,7 +110,7 @@ export const ledgerSchema: CollectionSchema[] = [
     name: 'asks',
     fields: {
       // Null for a question owned by a milestone (`ownerKind='milestone'`).
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       kind: { type: 'string', enum: ['direction', 'decision', 'user_action', 'result_review', 'spec_gap'] },
       ownerKind: { type: 'string', enum: ['task', 'milestone'], nullable: true },
       ownerId: { type: 'string', nullable: true },
@@ -136,7 +138,7 @@ export const ledgerSchema: CollectionSchema[] = [
       text: { type: 'string' },
       channel: { type: 'string' },
       status: { type: 'string', enum: ['new', 'clarifying', 'routed', 'created', 'dropped'] },
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       runId: { type: 'string', nullable: true },
       reply: { type: 'string', nullable: true },
       reason: { type: 'string', nullable: true },
@@ -148,7 +150,7 @@ export const ledgerSchema: CollectionSchema[] = [
     kind: 'log',
     fields: {
       v: rowVersionField,
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       at: { type: 'timestamp' },
       by: { type: 'string' },
       kind: { type: 'string', enum: ['comment', 'note', 'system', 'decision', 'question', 'answer', 'result'] },
@@ -185,7 +187,7 @@ export const ledgerSchema: CollectionSchema[] = [
   {
     name: 'artifacts',
     fields: {
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       runId: { type: 'string', nullable: true },
       kind: { type: 'string', enum: ['result', 'report', 'evidence', 'change', 'review'] },
       path: { type: 'string' },
@@ -229,7 +231,7 @@ export const ledgerSchema: CollectionSchema[] = [
   {
     name: 'imports',
     fields: {
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       importedRev: { type: 'int' },
       profile: { type: 'string', enum: ['full', 'history'], nullable: true },
       entries: { type: 'json' },

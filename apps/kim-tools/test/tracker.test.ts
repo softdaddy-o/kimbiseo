@@ -857,7 +857,7 @@ describe('stored data and trace', () => {
   it('the tracker namespace records its schema version', async () => {
     const h = await boot();
     const row = await h.storage.namespace('tracker').transaction((tx) => tx.get('_schema', 'tracker'));
-    expect(row).toMatchObject({ version: 1 });
+    expect(row).toMatchObject({ version: 2 });
   });
 
   it('assignment, push and pull leave trace events that the trace module can pull', async () => {

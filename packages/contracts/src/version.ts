@@ -1,5 +1,6 @@
 // Format versions of everything KimBiseo stores. A version is a plain integer written into the data
 // itself; readers decide by the number, never by guessing the shape.
+import { ContractError } from './contract.js';
 import type { Storage, Tx } from './storage.js';
 
 /** The newest version of each stored format this code reads and writes. A format that is not here has no version place. */
@@ -28,11 +29,11 @@ export const FORMAT_VERSIONS = {
 
 /** The newest `_schema` version of each module's data this code knows. A backup head records these. */
 export const SCHEMA_VERSIONS: Record<string, number> = {
-  ledger: 4,
-  sessions: 1,
-  tokens: 2,
+  ledger: 5,
+  sessions: 2,
+  tokens: 3,
   trace: 1,
-  tracker: 1,
+  tracker: 2,
   resources: 3,
   dispatcher: 3,
 };
@@ -109,6 +110,11 @@ export interface DbMigration {
   from: number;
   to: number;
   name: string;
+  /**
+   * Optional. Runs before the transaction of the step (so it may ask the storage about its catalog, which a transaction must not do).
+   * A step that throws here changes nothing and the namespace stays at the last good version.
+   */
+  check?(storage: Storage): Promise<void>;
   run(tx: Tx): Promise<void>;
 }
 
@@ -140,6 +146,7 @@ export async function ensureSchema(o: EnsureSchemaOptions): Promise<{ from: numb
   if (row && at === o.current) return { from: found, to: at };
   for (const step of o.migrations) {
     if (step.from < at) continue;
+    await step.check?.(o.storage);
     await o.storage.transaction(async (tx) => {
       await step.run(tx);
       const patch = { version: step.to, appliedAt: o.now().toISOString(), appVersion: o.appVersion };
@@ -184,3 +191,54 @@ export function rowReadable(rec: Record<string, unknown>, current: number): bool
 
 /** Step 0 -> 1 for a module whose first versioned layout is the layout it already had: it only stamps the version. */
 export const ADOPT_UNVERSIONED: DbMigration = { from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} };
+
+// ---------------------------------------------------------------------------------------------
+// Task ids are short integers (docs/architecture/task-ids.md)
+
+/**
+ * Every column that holds only task numbers and so has type `bigint` (spec 1.1), by namespace. The module schemas declare them
+ * as `intid`; this list is what the schema steps check and what `kim migrate task-ids` converts. `notify` has no schema version.
+ */
+export const TASK_ID_COLUMNS: Readonly<Record<string, ReadonlyArray<readonly [collection: string, field: string]>>> = {
+  ledger: [
+    ['tasks', 'id'],
+    ['waits', 'taskId'],
+    ['asks', 'taskId'],
+    ['inbox', 'taskId'],
+    ['thread', 'taskId'],
+    ['artifacts', 'taskId'],
+    ['imports', 'taskId'],
+  ],
+  sessions: [['runs', 'taskId']],
+  tokens: [
+    ['reservations', 'taskId'],
+    ['usage', 'taskId'],
+  ],
+  tracker: [
+    ['links', 'taskId'],
+    ['assignments', 'taskId'],
+    ['policyHolds', 'taskId'],
+  ],
+  notify: [['notify_deliveries', 'taskId']],
+};
+
+/** The one message a module gives when its task id columns are still the old text columns. */
+export const TASK_IDS_MIGRATE_MESSAGE = 'run `kim migrate task-ids`';
+
+/**
+ * The check of the schema step that moves a module to integer task ids. It passes when every listed column is already `bigint`
+ * (a new install, or a database that `kim migrate task-ids` has converted). A column that is still `text` refuses with a
+ * ContractError, so a new program never stamps an unmigrated database as migrated. A storage that cannot report its column
+ * types (no `storedType`) passes: nothing can be judged, and the work goes on.
+ */
+export function requireTaskIdColumns(columns: ReadonlyArray<readonly [collection: string, field: string]>): (storage: Storage) => Promise<void> {
+  return async (storage) => {
+    if (!storage.storedType) return;
+    const old: string[] = [];
+    for (const [collection, field] of columns) {
+      const type = await storage.storedType(collection, field);
+      if (type !== null && type !== 'bigint') old.push(`${collection}.${field}`);
+    }
+    if (old.length > 0) throw new ContractError(`task ids are still text in ${old.join(', ')}: ${TASK_IDS_MIGRATE_MESSAGE}`);
+  };
+}

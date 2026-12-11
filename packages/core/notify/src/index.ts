@@ -3,7 +3,7 @@ import type { z } from 'zod';
 import type { LedgerEventRow as LedgerEventRowSchema } from '@kimbiseo/contracts';
 
 type LedgerEventRow = z.infer<typeof LedgerEventRowSchema>;
-import { iso, isHumanActor } from '@kimbiseo/contracts';
+import { formatTaskId, iso, isHumanActor } from '@kimbiseo/contracts';
 
 // ---- notify (core 4.13 `notify`, core-extensions 4.15.7, roadmap M6 6.3) -------------------------------------------------------------
 // Reads the ledger events from its own cursor, turns the ones a person should hear about into one message per event and channel, and
@@ -40,7 +40,7 @@ export const notifySchema: CollectionSchema[] = [
       channelId: { type: 'string' },
       eventSeq: { type: 'int' },
       kind: { type: 'string' },
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       askId: { type: 'string', nullable: true },
       text: { type: 'string' },
       options: { type: 'json', nullable: true },
@@ -85,7 +85,7 @@ const plain: Translate = (en, values) => {
 /** The text of one message. English keys; a translation map may replace them (the public repository holds no other language). */
 export function messageText(kind: NotifyKind, task: Pick<TaskView, 'id' | 'title'> | null, ask: Pick<AskView, 'question' | 'options'> | null, t: Translate = plain, link?: string): string {
   const title = task?.title ?? '';
-  const id = task?.id ?? '';
+  const id = task ? formatTaskId(task.id) : '';
   const lines: string[] = [];
   if (kind === 'done') lines.push(t('Done: {title} ({id})', { title, id }));
   else if (kind === 'result') lines.push(t('A result waits for your review: {title} ({id})', { title, id }));

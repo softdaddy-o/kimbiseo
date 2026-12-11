@@ -6,18 +6,18 @@ import { boot, mk } from './helpers.js';
 describe('ledger data versions', () => {
   it('a fresh ledger is stamped with the current version', async () => {
     const h = await boot();
-    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(4);
+    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(5);
   });
 
   it('a ledger without a _schema row (data from before versions) is adopted and brought to the current version and keeps its rows', async () => {
     const h = await boot();
     const ns = h.storage.namespace('ledger');
     await ns.transaction(async (tx) => {
-      await tx.append('thread', { taskId: 'T', at: h.iso(), by: 'u', kind: 'comment', text: 'old', runId: null });
+      await tx.append('thread', { taskId: '1', at: h.iso(), by: 'u', kind: 'comment', text: 'old', runId: null });
       await tx.update('_schema', 'ledger', { version: 0 });
     });
     await createLedger({ storage: ns, clock: h.clock });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(4);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(5);
     const rows = await ns.transaction((tx) => tx.read('thread', 0, 10));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.v ?? null).toBeNull();
@@ -26,9 +26,9 @@ describe('ledger data versions', () => {
   it('a ledger from a newer program refuses to start and changes nothing', async () => {
     const h = await boot();
     const ns = h.storage.namespace('ledger');
-    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 5 }));
+    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 6 }));
     await expect(createLedger({ storage: ns, clock: h.clock })).rejects.toBeInstanceOf(VersionError);
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(5);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(6);
   });
 
   it('appended rows carry v; a row of a newer v is kept but not returned', async () => {

@@ -219,7 +219,7 @@ describe('the usage slot: a value the reader returns is checked', () => {
       expect(r).toMatchObject({ ok: false, reason: 'failed', applied: 0 });
       expect((await c.status({}))[0]?.windows[0]).toMatchObject({ state: 'none' });
       // The reservation does not throw and does not take the bad value as a measurement.
-      expect(await c.reserve({ commandId: 'r1', runKey: 'k', taskId: 't', provider: 'p', tier: 'small', estimate: 10 })).toMatchObject({ allow: true, reasonCode: 'unmeasured' });
+      expect(await c.reserve({ commandId: 'r1', runKey: 'k', taskId: '1', provider: 'p', tier: 'small', estimate: 10 })).toMatchObject({ allow: true, reasonCode: 'unmeasured' });
       const trace = await c.traceOutbox({ afterSeq: 0, limit: 50 });
       expect(trace.some((e) => e.name === 'tokens.usage.read_failed' && e.reason === 'invalid-reading')).toBe(true);
     });

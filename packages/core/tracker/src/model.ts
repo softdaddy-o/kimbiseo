@@ -158,7 +158,7 @@ export const trackerSchema: CollectionSchema[] = [
   {
     name: 'links',
     fields: {
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       tracker: { type: 'string' },
       externalId: { type: 'string' },
       externalUrl: { type: 'string', nullable: true },
@@ -192,7 +192,7 @@ export const trackerSchema: CollectionSchema[] = [
       via: { type: 'string' },
       state: { type: 'string', enum: ['assigning', 'done', 'cancelled'] },
       at: { type: 'timestamp' },
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       reason: { type: 'string', nullable: true },
     },
     unique: [['commandId']],
@@ -202,7 +202,7 @@ export const trackerSchema: CollectionSchema[] = [
     name: 'policyHolds',
     fields: {
       key: { type: 'string' },
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       action: { type: 'string' },
       field: { type: 'string' },
       payloadHash: { type: 'string' },

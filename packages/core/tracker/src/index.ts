@@ -1,5 +1,5 @@
-import type { Clock, ContractClient, Handlers, LinkState, Logger, PolicyGate, Rec, Ref, RemoteView, Storage, TaskView, TraceInput, TrackerLookup, TrackerPlugin } from '@kimbiseo/contracts';
-import { ADOPT_UNVERSIONED, RemoteViewSchema, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, nullLogger, redact, systemClock, trackerContract } from '@kimbiseo/contracts';
+import type { Clock, ContractClient, DbMigration, Handlers, LinkState, Logger, PolicyGate, Rec, Ref, RemoteView, Storage, TaskView, TraceInput, TrackerLookup, TrackerPlugin } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, RemoteViewSchema, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, nullLogger, redact, systemClock, trackerContract } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
 import { ACTIVE_LINK_STATES, DEFAULT_TIMINGS, backoffMs, hashValue, nextLinkState, overwriteGate, parseAnswerCommand, pulls, pushes, trackerSchema } from './model.js';
 import type { LinkEvent, TrackerTimings } from './model.js';
@@ -7,6 +7,17 @@ import type { LinkEvent, TrackerTimings } from './model.js';
 export * from './model.js';
 
 export const TRACKER_SCHEMA_VERSION = SCHEMA_VERSIONS.tracker!;
+/** 1 -> 2: task ids are integers (docs/architecture/task-ids.md); only `kim migrate task-ids` converts an existing database. */
+const TRACKER_MIGRATIONS: ReadonlyArray<DbMigration> = [
+  ADOPT_UNVERSIONED,
+  {
+    from: 1,
+    to: 2,
+    name: 'task ids are integers',
+    check: requireTaskIdColumns(TASK_ID_COLUMNS.tracker!),
+    run: async () => {},
+  },
+];
 
 /** Where an assignment can be stopped by a test, to look like a process that died right after that step. */
 export type AssignStep = 'intent' | 'mark' | 'create';
@@ -94,7 +105,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
   const logger = opts.logger ?? nullLogger;
   const T: TrackerTimings = { ...DEFAULT_TIMINGS, ...opts.timings };
   await storage.define(trackerSchema);
-  await ensureSchema({ storage, namespace: 'tracker', migrations: [ADOPT_UNVERSIONED], current: TRACKER_SCHEMA_VERSION, appVersion: trackerContract.version, now: () => clock.now() });
+  await ensureSchema({ storage, namespace: 'tracker', migrations: TRACKER_MIGRATIONS, current: TRACKER_SCHEMA_VERSION, appVersion: trackerContract.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
   const trace = (t: Omit<TraceInput, 'component'>) => outbox.recordAlone({ component: 'tracker', ...t });
   const nowIso = (): string => iso(clock.now());

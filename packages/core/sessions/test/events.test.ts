@@ -41,7 +41,7 @@ async function setup(o: { idleAfterMs?: number; executable?: string } = {}) {
       await sessions.reserveRun({
         commandId: `c${n}`,
         runKey: `task${n}:1:0`,
-        taskId: `task${n}`,
+        taskId: String(n),
         taskRev: 1,
         provider: 'p1',
         model: 'test-model',

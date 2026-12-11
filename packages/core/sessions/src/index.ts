@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -39,16 +39,22 @@ import {
   systemClock,
   traceOutboxSchema,
 } from '@kimbiseo/contracts';
-import type { RunView, sessionsContract } from '@kimbiseo/contracts';
+import type { DbMigration, RunView, sessionsContract } from '@kimbiseo/contracts';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
 export { resolveExecutable, ExecutableNotFound } from './exe.js';
+
+/** 1 -> 2: task ids are integers (docs/architecture/task-ids.md); only `kim migrate task-ids` converts an existing database. */
+export const SESSIONS_MIGRATIONS: ReadonlyArray<DbMigration> = [
+  ADOPT_UNVERSIONED,
+  { from: 1, to: 2, name: 'task ids are integers', check: requireTaskIdColumns(TASK_ID_COLUMNS.sessions!), run: async () => {} },
+];
 
 export const sessionsSchema: CollectionSchema[] = [
   {
     name: 'runs',
     fields: {
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       taskRev: { type: 'int' },
       runKey: { type: 'string' },
       kind: { type: 'string', enum: ['work', 'judgment'] },
@@ -288,7 +294,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const idleAfterMs = opts.idleAfterMs ?? 600_000;
   const wrapperPath = opts.wrapperPath ?? fileURLToPath(new URL('./wrapper.js', import.meta.url));
   await storage.define(sessionsSchema);
-  await ensureSchema({ storage: storage, namespace: 'sessions', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.sessions!, appVersion: sessionsContractDef.version, now: () => clock.now() });
+  await ensureSchema({ storage: storage, namespace: 'sessions', migrations: SESSIONS_MIGRATIONS, current: SCHEMA_VERSIONS.sessions!, appVersion: sessionsContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
 
   const getRow = (id: string): Promise<RunRow | null> =>

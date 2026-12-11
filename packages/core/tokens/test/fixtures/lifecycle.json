@@ -7,7 +7,7 @@
       "req": {
         "commandId": "r1",
         "runKey": "task-0001:1:0",
-        "taskId": "task-0001",
+        "taskId": "1",
         "provider": "p",
         "tier": "small",
         "estimate": 100
@@ -25,7 +25,7 @@
       "req": {
         "commandId": "r1",
         "runKey": "task-0001:1:0",
-        "taskId": "task-0001",
+        "taskId": "1",
         "provider": "p",
         "tier": "small",
         "estimate": 100
@@ -89,7 +89,7 @@
       "req": {
         "commandId": "r2",
         "runKey": "task-0002:1:0",
-        "taskId": "task-0002",
+        "taskId": "2",
         "provider": "p",
         "tier": "small",
         "estimate": 400
@@ -107,7 +107,7 @@
       "req": {
         "commandId": "r3",
         "runKey": "task-0003:1:0",
-        "taskId": "task-0003",
+        "taskId": "3",
         "provider": "p",
         "tier": "small",
         "estimate": 1
@@ -125,7 +125,7 @@
       "req": {
         "commandId": "r4",
         "runKey": "task-0004:1:0",
-        "taskId": "task-0004",
+        "taskId": "4",
         "provider": "p",
         "tier": "small",
         "estimate": 1,
@@ -204,7 +204,7 @@
       "req": {
         "commandId": "u1",
         "runId": "run-1",
-        "taskId": "task-0001",
+        "taskId": "1",
         "reservationId": "tok-0001",
         "provider": "p",
         "model": "m",
@@ -225,7 +225,7 @@
       "req": {
         "commandId": "u1",
         "runId": "run-1",
-        "taskId": "task-0001",
+        "taskId": "1",
         "reservationId": "tok-0001",
         "provider": "p",
         "model": "m",
@@ -244,12 +244,12 @@
     {
       "op": "usage",
       "req": {
-        "taskId": "task-0001"
+        "taskId": "1"
       },
       "res": [
         {
           "runId": "run-1",
-          "taskId": "task-0001",
+          "taskId": "1",
           "account": "default",
           "provider": "p",
           "model": "m",

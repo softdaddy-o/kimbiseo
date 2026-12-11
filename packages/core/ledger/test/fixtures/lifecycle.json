@@ -16,7 +16,7 @@
       },
       "res": {
         "ok": true,
-        "id": "task-0001",
+        "id": "1",
         "state": "ready",
         "rev": 1
       }
@@ -35,7 +35,7 @@
       },
       "res": {
         "ok": true,
-        "id": "task-0001",
+        "id": "1",
         "state": "ready",
         "rev": 1
       }
@@ -58,10 +58,10 @@
     {
       "op": "get",
       "req": {
-        "id": "task-0001"
+        "id": "1"
       },
       "res": {
-        "id": "task-0001",
+        "id": "1",
         "state": "ready",
         "rev": 1,
         "lane": "fast",
@@ -100,7 +100,7 @@
       "op": "transition",
       "req": {
         "commandId": "t1",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-start",
         "rev": 1,
         "actor": "dispatcher",
@@ -110,7 +110,7 @@
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "running",
         "rev": 2,
         "transitionSeq": 2
@@ -120,7 +120,7 @@
       "op": "transition",
       "req": {
         "commandId": "t2",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-start",
         "rev": 1,
         "actor": "dispatcher",
@@ -139,7 +139,7 @@
       "op": "transition",
       "req": {
         "commandId": "t3",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-end:fail",
         "rev": 2,
         "actor": "dispatcher",
@@ -151,7 +151,7 @@
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "ready",
         "rev": 3,
         "transitionSeq": 3
@@ -160,10 +160,10 @@
     {
       "op": "get",
       "req": {
-        "id": "task-0001"
+        "id": "1"
       },
       "res": {
-        "id": "task-0001",
+        "id": "1",
         "state": "ready",
         "rev": 3,
         "lane": "fast",
@@ -202,7 +202,7 @@
       "op": "transition",
       "req": {
         "commandId": "t4",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-start",
         "rev": 3,
         "actor": "dispatcher",
@@ -212,7 +212,7 @@
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "running",
         "rev": 4,
         "transitionSeq": 4
@@ -222,32 +222,32 @@
       "op": "registerArtifact",
       "req": {
         "commandId": "a1",
-        "taskId": "task-0001",
+        "taskId": "1",
         "kind": "result",
         "path": "out/result.md"
       },
       "res": {
         "ok": true,
-        "id": "task-0002"
+        "id": "task-0001"
       }
     },
     {
       "op": "transition",
       "req": {
         "commandId": "t5",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-end:result",
         "rev": 4,
         "actor": "dispatcher",
         "evidence": {
           "runId": "run-3",
-          "artifactId": "task-0002",
+          "artifactId": "task-0001",
           "summary": "hello"
         }
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "done",
         "rev": 5,
         "transitionSeq": 5
@@ -256,12 +256,12 @@
     {
       "op": "transitions",
       "req": {
-        "taskId": "task-0001"
+        "taskId": "1"
       },
       "res": [
         {
           "seq": 1,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": null,
           "to": "ready",
           "rule": "V1",
@@ -274,7 +274,7 @@
         },
         {
           "seq": 2,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "ready",
           "to": "running",
           "rule": "V4",
@@ -289,7 +289,7 @@
         },
         {
           "seq": 3,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "running",
           "to": "ready",
           "rule": "V10",
@@ -306,7 +306,7 @@
         },
         {
           "seq": 4,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "ready",
           "to": "running",
           "rule": "V4",
@@ -321,7 +321,7 @@
         },
         {
           "seq": 5,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "running",
           "to": "done",
           "rule": "V6",
@@ -330,7 +330,7 @@
           "rev": 5,
           "evidence": {
             "runId": "run-3",
-            "artifactId": "task-0002",
+            "artifactId": "task-0001",
             "summary": "hello"
           },
           "commandId": "t5",
@@ -347,7 +347,7 @@
       },
       "res": [
         {
-          "id": "task-0001",
+          "id": "1",
           "state": "done",
           "rev": 5,
           "lane": "fast",

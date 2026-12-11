@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { createElicitation } from './elicit.js';
@@ -59,6 +59,14 @@ const MIGRATIONS = [
     from: 3,
     to: 4,
     name: 'spec_gap question items',
+    run: async () => {},
+  },
+  {
+    // Task ids are database-assigned integers (docs/architecture/task-ids.md). Only `kim migrate task-ids` converts an existing database.
+    from: 4,
+    to: 5,
+    name: 'task ids are integers',
+    check: requireTaskIdColumns(TASK_ID_COLUMNS.ledger!),
     run: async () => {},
   },
 ];
@@ -316,9 +324,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (g.refuse) return { ok: false, reason: g.refuse };
       specEvents.push(...g.events);
     }
-    const id = env.ids();
-    await tx.insert('tasks', {
-      id,
+    const id = (await tx.insert('tasks', {
       state,
       rev: 1,
       lane: req.lane,
@@ -346,7 +352,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       pin,
       createdAt: at,
       updatedAt: at,
-    });
+    })) as string;
     await logTransition(tx, {
       taskId: id,
       from: null,
@@ -933,7 +939,6 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         let state: TaskView['state'];
         let importedRev: number;
         if (!known) {
-          id = env.ids();
           created = true;
           state = req.state;
           rev = 1;
@@ -942,8 +947,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           // written at the first import only, so a repeated import adds no second draft, and it never asks and never refuses.
           const drafted = state !== 'done' && profile !== 'history' ? draftFromLegacy({ title: req.title, body: req.body }) : null;
           const draftSpec = drafted && Spec.safeParse(drafted).success ? drafted : null;
-          await tx.insert('tasks', {
-            id,
+          id = (await tx.insert('tasks', {
             state,
             rev,
             lane: 'normal',
@@ -971,7 +975,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             pin: await pinFor(tx, templates, req.project),
             createdAt: norm(req.createdAt),
             updatedAt: norm(req.updatedAt),
-          });
+          })) as string;
           if (draftSpec) await tx.append('events', { v: ROW_V, type: 'spec.draft_imported', taskId: id, actor: `import:${req.source}`, payload: { paths: Object.keys(draftSpec.basis ?? {}) }, at });
           await logTransition(tx, { taskId: id, from: null, to: state, rule: 'import', branch: 'import', event: 'import', actor: `import:${req.source}`, rev, evidence: { source: req.source, sourceId: req.sourceId }, commandId: req.commandId, at });
           await assertTask(tx, id);
@@ -1318,6 +1322,7 @@ export const module: ModulePlugin<typeof ledgerContract> = {
       const step = o.deterministic.stepMs ?? 0;
       clock = { now: () => { const d = new Date(t); t += step; return d; } };
       let n = 0;
+      // A task takes the storage counter (1, 2, ...); every other collection keeps this prefixed counter (docs/architecture/task-ids.md 1.3).
       const prefix = o.deterministic.idPrefix ?? 'task';
       ids = () => `${prefix}-${String(++n).padStart(4, '0')}`;
     }

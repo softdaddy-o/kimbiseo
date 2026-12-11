@@ -167,6 +167,26 @@ export interface BackupableStorage extends Storage {
   dumpDataDir(): Promise<Uint8Array>;
 }
 
+/** The small part of a SQL database a one-time offline conversion needs. */
+export interface RawSqlDb {
+  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<{ rows: T[]; affectedRows?: number }>;
+  exec(sql: string): Promise<unknown>;
+  /** All or nothing; a throw inside rolls back. */
+  transaction<T>(fn: (tx: RawSqlDb) => Promise<T>): Promise<T>;
+}
+
+/**
+ * A storage that can hand out its SQL database (the database plugin). Only for an offline conversion such as `kim migrate task-ids`,
+ * which changes column types across every module's tables; the storage contract has no DDL. Only the root handle has it.
+ */
+export interface RawSqlStorage extends Storage {
+  rawSql<T>(fn: (db: RawSqlDb) => Promise<T>): Promise<T>;
+}
+
+export function isRawSqlStorage(s: Storage): s is RawSqlStorage {
+  return typeof (s as Partial<RawSqlStorage>).rawSql === 'function';
+}
+
 export function isBackupable(s: Storage): s is BackupableStorage {
   return typeof (s as Partial<BackupableStorage>).dumpDataDir === 'function';
 }

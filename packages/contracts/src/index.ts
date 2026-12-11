@@ -1,5 +1,6 @@
 export * from './util.js';
 export * from './storage.js';
+export * from './task-id.js';
 export * from './proc.js';
 export * from './contract.js';
 export * from './principal.js';

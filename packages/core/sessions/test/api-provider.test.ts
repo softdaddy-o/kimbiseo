@@ -68,7 +68,7 @@ async function runOnce(allowModels: string[]): Promise<RunView> {
   const { run } = await sessions.reserveRun({
     commandId: `api${n}`,
     runKey: `apitask${n}:1:0`,
-    taskId: `apitask${n}`,
+    taskId: String(n),
     taskRev: 1,
     provider: 'api',
     model: 'claude-test',

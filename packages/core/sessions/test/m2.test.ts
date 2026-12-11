@@ -61,7 +61,7 @@ async function reserve(prompt: string, o: { provider?: string; model?: string; s
   const { run } = await sessions.reserveRun({
     commandId: `m2c${n}`,
     runKey: `m2task${n}:1:0`,
-    taskId: `m2task${n}`,
+    taskId: String(n),
     taskRev: 1,
     provider: o.provider ?? 'p1',
     model,
