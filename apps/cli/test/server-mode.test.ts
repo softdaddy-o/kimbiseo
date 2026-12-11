@@ -200,7 +200,8 @@ describe('kim chat with a resident server', { timeout: 180_000 }, () => {
     try {
       const asks = await after.backend.ledger.asks({ taskId });
       expect(asks).toHaveLength(1);
-      expect(asks[0]).toMatchObject({ id: askId, status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
+      // The server records who answered from the connection (caller-identity.md, ID1b): this socket has no credential and no session id, so `unknown`.
+      expect(asks[0]).toMatchObject({ id: askId, status: 'answered', answer: { choice: 'b' }, answeredBy: 'unknown' });
       expect((await after.backend.ledger.transitions({ taskId })).filter((x) => x.rule === 'V14')).toHaveLength(1);
     } finally {
       await after.backend.close();
