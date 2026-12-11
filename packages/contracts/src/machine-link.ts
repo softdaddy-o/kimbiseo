@@ -108,8 +108,26 @@ export interface LinkProbe {
   latencyMs: number;
 }
 
+/**
+ * A script a plugin ships for its own operations on a machine (a remote workspace, for example). It is one CommonJS file that the machine's own `node`
+ * runs as `node <file> <values.json>`: node is on every target that can run sessions, so one script serves every shell. The link copies it once (named
+ * by the hash of its text), runs it with the working folder `workRoot`, and returns what it printed between `LINK_RESULT_BEGIN` and `LINK_RESULT_END`.
+ */
+export interface ExecScript {
+  /** A short name for logs. */
+  name: string;
+  /** The text of the script. At most `EXEC_SCRIPT_MAX` characters. */
+  node: string;
+}
+
+export const EXEC_SCRIPT_MAX = 512 * 1024;
+export const LINK_RESULT_BEGIN = '@@KB-RESULT-BEGIN@@';
+export const LINK_RESULT_END = '@@KB-RESULT-END@@';
+
 export interface ExecOptions {
   timeoutSec: number;
+  /** When given, `op` is only a label and the link runs this script with the values; without it `op` is one of the link's own ops. */
+  script?: ExecScript;
 }
 
 export interface ExecResult {
@@ -195,7 +213,7 @@ export interface MachineLink {
   runRel(runId: string): string;
   /** Never throws. */
   probe(options?: LinkProbeOptions): Promise<LinkProbe>;
-  /** Runs one op of the plugin's script set. Every link has the op `echo`, which prints its values back. */
+  /** Runs one op of the link's own script set (every link has the op `echo`, which prints its values back), or the plugin script in `options.script`. */
   exec(op: string, values: Record<string, unknown>, options: ExecOptions): Promise<ExecResult>;
   /** Copies named local files into one folder under `workRoot` (never a recursive folder copy). */
   put(localFiles: string[], remoteRel: string): Promise<{ bytes: number }>;

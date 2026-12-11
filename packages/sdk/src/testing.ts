@@ -82,6 +82,12 @@ export interface FakeLinkWorld {
   reachable: boolean;
   /** Every call, in order. */
   calls: Array<{ op: string; target?: string }>;
+  /** What `probe` reports about the machine (the fields a test wants to change). */
+  probe: Record<string, unknown>;
+  /** Every plugin script run through `exec`, with its values. */
+  scripts: Array<{ op: string; name: string; values: Record<string, unknown> }>;
+  /** What a plugin script answers (its JSON result). Without it the answer is `{ ok: true }`. */
+  script?: (call: { op: string; name: string; values: Record<string, unknown> }) => unknown;
   nextPid: number;
 }
 

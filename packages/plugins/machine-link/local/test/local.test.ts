@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -223,6 +223,54 @@ describe('stop', () => {
     expect((await link.stop(b.runId)).stopped).toBe(true);
     for (let i = 0; i < 60 && pidExists(wrapper.pid as number); i++) await sleep(50);
     expect(pidExists(wrapper.pid as number)).toBe(false);
+  });
+});
+
+describe('exec of a plugin script (machine-transport.md, 4.2)', () => {
+  const script = (body: string) => ({ name: 'test-script', node: `const fs = require('fs'); const v = JSON.parse(fs.readFileSync(process.argv[2], 'utf8')); ${body}` });
+  const print = (expr: string) => `process.stdout.write('\\n@@KB-RESULT-BEGIN@@\\n' + JSON.stringify(${expr}) + '\\n@@KB-RESULT-END@@\\n');`;
+
+  it('runs the script with the values, in the work folder, and returns what it printed between the sentinel lines', async () => {
+    const { link, root } = await open();
+    const r = await link.exec('t.op', { a: 1, text: 'héllo' }, { timeoutSec: 20, script: script(`${print('{ ok: true, got: v, cwd: process.cwd() }')}`) });
+    expect(r.exitCode).toBe(0);
+    expect(r.timedOut).toBe(false);
+    const res = r.result as { ok: boolean; got: unknown; cwd: string };
+    expect(res.got).toEqual({ a: 1, text: 'héllo' });
+    expect(realpathSync(res.cwd)).toBe(realpathSync(root));
+  });
+
+  it('copies the script once under ops by the hash of its text, and removes the values file', async () => {
+    const { link, root } = await open();
+    const sc = script(`${print('{ ok: true }')}`);
+    await link.exec('t.op', {}, { timeoutSec: 20, script: sc });
+    await link.exec('t.op', {}, { timeoutSec: 20, script: sc });
+    await link.exec('t.op', {}, { timeoutSec: 20, script: script(`${print('{ ok: 2 }')}`) });
+    const names = readdirSync(join(root, 'ops'));
+    expect(names.filter((n) => n.endsWith('.cjs'))).toHaveLength(2);
+    expect(names.filter((n) => n.startsWith('v-'))).toEqual([]);
+  });
+
+  it('a script that prints no result, or fails, gives result null and its exit code; it is not an error of the link', async () => {
+    const { link } = await open();
+    const none = await link.exec('t.op', {}, { timeoutSec: 20, script: script(`console.log('nothing');`) });
+    expect(none).toMatchObject({ exitCode: 0, result: null, timedOut: false });
+    const bad = await link.exec('t.op', {}, { timeoutSec: 20, script: script(`process.exit(3);`) });
+    expect(bad).toMatchObject({ exitCode: 3, result: null });
+  });
+
+  it('ends a script that runs past its timeout, and says so', async () => {
+    const { link } = await open();
+    const t0 = Date.now();
+    const r = await link.exec('t.op', {}, { timeoutSec: 1, script: script(`setInterval(function () {}, 1000);`) });
+    expect(r.timedOut).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  });
+
+  it('refuses an empty script, and still needs a timeout', async () => {
+    const { link } = await open();
+    await expect(link.exec('t.op', {}, { timeoutSec: 5, script: { name: 'x', node: '' } })).rejects.toBeInstanceOf(LinkError);
+    await expect(link.exec('t.op', {}, { timeoutSec: 0, script: script('') })).rejects.toBeInstanceOf(LinkError);
   });
 });
 

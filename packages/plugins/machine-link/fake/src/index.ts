@@ -61,11 +61,15 @@ export interface FakeLinkWorld {
   calls: Array<{ op: FakeOp; target?: string }>;
   /** What `probe` reports about the machine (the fields a test wants to change). */
   probe: Partial<LinkProbe>;
+  /** Every plugin script run through `exec`, with its values. */
+  scripts: Array<{ op: string; name: string; values: Record<string, unknown> }>;
+  /** What a plugin script answers (its JSON result). Without it the answer is `{ ok: true }`. */
+  script?: (call: { op: string; name: string; values: Record<string, unknown> }) => unknown;
   nextPid: number;
 }
 
 export function createFakeWorld(): FakeLinkWorld {
-  return { files: new Map(), processes: new Map(), failNext: [], reachable: true, calls: [], probe: {}, nextPid: 4000 };
+  return { files: new Map(), processes: new Map(), failNext: [], reachable: true, calls: [], probe: {}, scripts: [], nextPid: 4000 };
 }
 
 /** The pid that a fake wrapper of `runId` has, or undefined. */
@@ -148,6 +152,11 @@ export function create(ctx: PluginContext): MachineLink & { world: FakeLinkWorld
     async exec(op: string, values: Record<string, unknown>, eo: ExecOptions): Promise<ExecResult> {
       enter('exec', op);
       if (!Number.isInteger(eo?.timeoutSec) || eo.timeoutSec < 1) throw new LinkError('failed', 'exec needs a timeoutSec of at least 1');
+      if (eo.script) {
+        const copy = JSON.parse(JSON.stringify(values)) as Record<string, unknown>;
+        world.scripts.push({ op, name: eo.script.name, values: copy });
+        return { exitCode: 0, result: world.script ? world.script({ op, name: eo.script.name, values: copy }) : { ok: true }, timedOut: false };
+      }
       if (op === 'echo') return { exitCode: 0, result: JSON.parse(JSON.stringify(values)) as unknown, timedOut: false };
       throw new LinkError('failed', `the fake link has no op "${String(op).slice(0, 40)}"`);
     },

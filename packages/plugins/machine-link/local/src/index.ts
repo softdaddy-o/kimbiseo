@@ -1,9 +1,13 @@
 import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
+  EXEC_SCRIPT_MAX,
   FORMAT_VERSIONS,
+  LINK_RESULT_BEGIN,
+  LINK_RESULT_END,
   LinkError,
   RUN_FOLDER_FILES,
   WRAPPER_LOCK_STALE_SEC,
@@ -265,6 +269,64 @@ export function create(ctx: PluginContext): MachineLink {
     return Number.isFinite(startedMs) && Date.now() > startedMs + (timeoutSec + KILL_GRACE_SEC) * 1000;
   }
 
+  /**
+   * A plugin script (machine-transport.md, 4.2): copied once under `<workRoot>/ops/` by the hash of its text, run by this machine's `node` with
+   * the work folder as its working folder and the values file as its one argument, and read back from between the two sentinel lines.
+   */
+  async function runScript(script: NonNullable<ExecOptions['script']>, values: Record<string, unknown>, timeoutSec: number): Promise<ExecResult> {
+    if (typeof script?.node !== 'string' || script.node.length === 0 || script.node.length > EXEC_SCRIPT_MAX) throw new LinkError('failed', 'the script is empty or too large');
+    const opsDir = join(workRoot, 'ops');
+    const file = join(opsDir, `${createHash('sha256').update(script.node).digest('hex').slice(0, 32)}.cjs`);
+    const valuesFile = join(opsDir, `v-${randomUUID()}.json`);
+    try {
+      mkdirSync(opsDir, { recursive: true });
+      if (!existsSync(file)) {
+        const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+        writeFileSync(tmp, script.node);
+        renameSync(tmp, file);
+      }
+      writeFileSync(valuesFile, JSON.stringify(values));
+    } catch (e) {
+      fail(e, 'staging a script failed');
+    }
+    try {
+      return await new Promise<ExecResult>((resolveRun) => {
+        const child = spawn(process.execPath, [file, valuesFile], { cwd: workRoot, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let timedOut = false;
+        const cap = (s: string): string => (s.length > 4 * 1024 * 1024 ? s.slice(0, 4 * 1024 * 1024) : s);
+        child.stdout.setEncoding('utf8').on('data', (d: string) => (out = cap(out + d)));
+        child.stderr.resume();
+        const timer = setTimeout(() => {
+          timedOut = true;
+          if (child.pid) killTree(child.pid);
+        }, timeoutSec * 1000);
+        const done = (exitCode: number): void => {
+          clearTimeout(timer);
+          const b = out.lastIndexOf(LINK_RESULT_BEGIN);
+          const e = b >= 0 ? out.indexOf(LINK_RESULT_END, b) : -1;
+          let result: unknown = null;
+          if (b >= 0 && e > b) {
+            try {
+              result = JSON.parse(out.slice(b + LINK_RESULT_BEGIN.length, e));
+            } catch {
+              result = null;
+            }
+          }
+          resolveRun({ exitCode, result, timedOut });
+        };
+        child.once('error', () => done(-1));
+        child.once('close', (code) => done(code ?? -1));
+      });
+    } finally {
+      try {
+        unlinkSync(valuesFile);
+      } catch {
+        // already gone
+      }
+    }
+  }
+
   return {
     runRel,
 
@@ -328,6 +390,7 @@ export function create(ctx: PluginContext): MachineLink {
       if (!Number.isInteger(eo?.timeoutSec) || eo.timeoutSec < 1) throw new LinkError('failed', 'exec needs a timeoutSec of at least 1');
       // The script set of this link is one op. The values are copied through JSON, as a remote link would carry them.
       const copy = JSON.parse(JSON.stringify(values)) as Record<string, unknown>;
+      if (eo.script) return runScript(eo.script, copy, eo.timeoutSec);
       if (op === 'echo') return { exitCode: 0, result: copy, timedOut: false };
       throw new LinkError('failed', `link-local has no op "${String(op).slice(0, 40)}"`);
     },

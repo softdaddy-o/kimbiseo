@@ -10,6 +10,7 @@ import { ResourceManifestSchema } from './resource.js';
 import { JudgmentManifestSchema } from './judgment.js';
 import { ChannelManifestSchema, SecretsManifestSchema } from './channel.js';
 import { MachineLinkManifestSchema } from './machine-link.js';
+import type { MachineLink } from './machine-link.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
 
@@ -192,6 +193,8 @@ export interface PluginContext {
   options: Record<string, unknown>;
   clock: Clock;
   logger: Logger;
+  /** Set only when a workspace plugin is opened for a linked machine: the plugin then works on that machine through it (machine-transport.md, 2). */
+  link?: MachineLink;
 }
 
 export interface ProviderPlugin {
