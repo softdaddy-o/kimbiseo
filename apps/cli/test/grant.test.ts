@@ -177,6 +177,40 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(json(req.stdout)).toMatchObject({ state: 'held', event: 'granted' });
   });
 
+  it('a plain request id names the one imported request whose key lists it; an id that two requests list is refused with both keys', async () => {
+    const home = fresh();
+    const file = join(home.home, 'grants.json');
+    const held = JSON.stringify(['T-1', 'k1-pp-1', 'pc.editor']);
+    const waitA = JSON.stringify(['T-2', 'k2-pp-1', 'pc.editor']);
+    const waitB = JSON.stringify(['T-2', 'k2-pp-2', 'pc.editor']);
+    const e = (requestKey: string, holder: string, extra: Record<string, unknown> = {}) => ({ requestKey, resource: 'm1', mode: 'write', holder, requestedAt: '2020-12-31T10:00:00.000Z', ...extra });
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e(held, 'sess-a', { grantedAt: '2020-12-31T10:05:00.000Z' }), e(waitA, 'sess-b'), e(waitB, 'sess-c')] }));
+    expect((await kim(home, ['import', 'grants', file])).code).toBe(0);
+
+    const st = await kim(home, ['grant', 'status', 'k1-pp-1', '--json']);
+    expect(st.code, st.stderr).toBe(0);
+    expect(json(st.stdout)).toMatchObject({ requestKey: held, state: 'held' });
+    expect(json((await kim(home, ['grant', 'status', 'k2-pp-2', '--json'])).stdout)).toMatchObject({ requestKey: waitB, reply: { rank: 2 } });
+
+    // T-2 is listed by two requests: refused, nothing picked, both keys named
+    const amb = await kim(home, ['grant', 'status', 'T-2', '--json']);
+    expect(amb.code).toBe(2);
+    expect(json(amb.stdout)).toMatchObject({ refusal: 'ambiguous-request', candidates: [waitA, waitB] });
+    const ambRel = await kim(home, ['grant', 'release', 'T-2', '--session', 'sess-b', '--json']);
+    expect(ambRel.code).toBe(2);
+    expect(json((await kim(home, ['grant', 'status', 'k2-pp-1', '--json'])).stdout).leases[0].state).toBe('requested');
+
+    // an id that nothing lists is still refused as unknown
+    expect((await kim(home, ['grant', 'status', 'k9-none', '--json'])).code).toBe(2);
+
+    // the owner releases with the plain id, and the next request is granted
+    const rel = await kim(home, ['grant', 'release', 'k1-pp-1', '--session', 'sess-a', '--contract-protection', 'free', '--json']);
+    expect(rel.code, rel.stderr).toBe(0);
+    expect(json(rel.stdout)).toMatchObject({ requestKey: held });
+    expect(json(rel.stdout).released).toHaveLength(1);
+    expect(json((await kim(home, ['grant', 'status', 'k2-pp-1', '--json'])).stdout)).toMatchObject({ state: 'held' });
+  });
+
   it('kim import grants refuses a file that does not match the schema', async () => {
     const home = fresh();
     const file = join(home.home, 'bad.json');

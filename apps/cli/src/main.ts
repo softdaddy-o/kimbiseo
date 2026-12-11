@@ -986,6 +986,36 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   const grantCmd = program.command('grant').description('ask for, hold and give back a grant of a machine or an editor');
   const sessionOf = (o: { session?: string }): string | null => o.session ?? process.env.KIM_SESSION_ID ?? null;
   const grantId = (): string => `grant:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+  // A request imported from an earlier system keeps that system's key, a JSON list such as ["T-1","k1-pp-1","pc.editor"], and its
+  // sessions know only the plain request id inside it. A key that names a request is used as given; otherwise a plain id names the
+  // one imported request whose key lists it. Two or more such requests are refused (ambiguous), so a plain id never picks a guess.
+  const resolveKey = async (b: Backend, key: string): Promise<{ key: string } | { refusal: 'ambiguous-request'; candidates: string[] }> => {
+    if (!(await b.resources.requestStatus({ requestKey: key })).refusal) return { key };
+    const listed = (k: string): boolean => {
+      if (!k.startsWith('[')) return false;
+      try {
+        const parts: unknown = JSON.parse(k);
+        return Array.isArray(parts) && parts.some((p) => p === key);
+      } catch {
+        return false;
+      }
+    };
+    const candidates = [...new Set((await b.resources.leases({})).map((l) => l.requestKey).filter(listed))].sort();
+    if (candidates.length === 1) return { key: candidates[0] as string };
+    if (candidates.length > 1) return { refusal: 'ambiguous-request', candidates };
+    return { key };
+  };
+  /** Resolves the key for a grant command; on an ambiguous plain id it reports the candidates, sets exit code 2 and returns null. */
+  const keyFor = async (b: Backend, given: string, json: boolean | undefined): Promise<string | null> => {
+    const r = await resolveKey(b, given);
+    if ('key' in r) return r.key;
+    process.exitCode = 2;
+    emit(io, json, { requestKey: given, refusal: r.refusal, candidates: r.candidates }, () => {
+      io.err(`request id ${given} is ambiguous; it names ${r.candidates.length} requests, give the full key:`);
+      for (const c of r.candidates) io.err(`  ${c}`);
+    });
+    return null;
+  };
   const showGrant = (status: RequestStatus): void => {
     for (const l of status.leases) io.out(`${l.resourceId} ${l.mode}: ${l.state}${l.blockedReason ? ` (waits: ${l.blockedReason})` : ''}${l.endReason ? ` (${l.endReason})` : ''}`);
     if (status.reply) io.out(`place in the queue: ${status.reply.rank}${status.reply.conflicts.length > 0 ? `; waits for ${status.reply.conflicts.join(', ')}` : ''}`);
@@ -1049,13 +1079,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   grantCmd
     .command('status')
-    .argument('<key>', 'the request id')
+    .argument('<key>', 'the request id, or the plain id inside an imported key (refused when it names more than one request)')
     .option('--json', 'print one JSON document')
     .description('the leases of a request, its place in the queue, and how it ended')
-    .action(async (key: string, o: { json?: boolean }) => {
+    .action(async (given: string, o: { json?: boolean }) => {
       await withBackend(
         io,
         async (b) => {
+          const key = await keyFor(b, given, o.json);
+          if (key === null) return;
           const status = await b.resources.requestStatus({ requestKey: key });
           if (status.refusal) process.exitCode = 2;
           emit(io, o.json, { requestKey: key, ...status }, () => {
@@ -1068,11 +1100,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   grantCmd
     .command('wait')
-    .argument('<key>', 'the request id')
+    .argument('<key>', 'the request id, or the plain id inside an imported key (refused when it names more than one request)')
     .option('--timeout <sec>', 'give up after this many seconds (exit 4)', '600')
     .option('--json', 'print one JSON document')
     .description('wait (needs a running server) until the request is granted or ends; an id that no lease carries is refused. Stopping the wait does not cancel the request: release it to give it up')
-    .action(async (key: string, o: { timeout: string; json?: boolean }) => {
+    .action(async (given: string, o: { timeout: string; json?: boolean }) => {
       const seconds = Number(o.timeout);
       if (!Number.isFinite(seconds) || seconds < 0) {
         io.err('error: --timeout is a number of seconds');
@@ -1087,6 +1119,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           reached = true;
+          const key = await keyFor(b, given, o.json);
+          if (key === null) return;
           for (;;) {
             const status = await b.resources.requestStatus({ requestKey: key });
             if (status.refusal) {
@@ -1135,14 +1169,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   grantCmd
     .command('heartbeat')
-    .argument('<key>', 'the request id')
+    .argument('<key>', 'the request id, or the plain id inside an imported key (refused when it names more than one request)')
     .option('--session <id>', 'the full id of the owner or a registered actor (or KIM_SESSION_ID)')
     .option('--phase <phase>', 'idle, working or critical (a critical phase is never reclaimed)')
     .option('--job-open', 'a job of the session is still running (an open job is never reclaimed)')
     .option('--no-job-open', 'no job is running')
     .option('--json', 'print one JSON document')
     .description('tell the manager that the holder is alive; the newest sign of life keeps a grant that is past its estimate from being reclaimed')
-    .action(async (key: string, o: { session?: string; phase?: string; jobOpen?: boolean; json?: boolean }) => {
+    .action(async (given: string, o: { session?: string; phase?: string; jobOpen?: boolean; json?: boolean }) => {
       const session = sessionOf(o);
       if (!session) {
         io.err('error: give --session <id> (or set KIM_SESSION_ID)');
@@ -1157,6 +1191,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
+          const key = await keyFor(b, given, o.json);
+          if (key === null) return;
           const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted');
           if (leases.length === 0) {
             process.exitCode = 2;
@@ -1181,12 +1217,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   grantCmd
     .command('extend')
-    .argument('<key>', 'the request id')
+    .argument('<key>', 'the request id, or the plain id inside an imported key (refused when it names more than one request)')
     .requiredOption('--eta <minutes>', 'the new estimate in minutes; it must be higher than the current one')
     .option('--session <id>', 'the full id of the owner (or KIM_SESSION_ID)')
     .option('--json', 'print one JSON document')
     .description('raise the estimated time of your own grant (the estimate is information for the queue and for reclaim)')
-    .action(async (key: string, o: { eta: string; session?: string; json?: boolean }) => {
+    .action(async (given: string, o: { eta: string; session?: string; json?: boolean }) => {
       const session = sessionOf(o);
       if (!session) {
         io.err('error: give --session <id> (or set KIM_SESSION_ID)');
@@ -1202,6 +1238,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
+          const key = await keyFor(b, given, o.json);
+          if (key === null) return;
           const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted');
           if (leases.length === 0) {
             process.exitCode = 2;
@@ -1226,13 +1264,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   grantCmd
     .command('release')
-    .argument('<key>', 'the request id')
+    .argument('<key>', 'the request id, or the plain id inside an imported key (refused when it names more than one request)')
     .option('--session <id>', 'the full id of the releasing session (or KIM_SESSION_ID)')
     .option('--contract-protection <state>', 'needed or free: the check that the session no longer needs the grant; without it the check counts as unreadable')
     .option('--outcome <outcome>', 'ok, fail, invalid, aborted or partial')
     .option('--json', 'print one JSON document')
     .description('give back the grant of your own request; a lease that is not yours is refused and nothing changes')
-    .action(async (key: string, o: { session?: string; contractProtection?: string; outcome?: string; json?: boolean }) => {
+    .action(async (given: string, o: { session?: string; contractProtection?: string; outcome?: string; json?: boolean }) => {
       const session = sessionOf(o);
       if (!session) {
         io.err('error: give --session <id> (or set KIM_SESSION_ID)');
@@ -1247,6 +1285,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
+          const key = await keyFor(b, given, o.json);
+          if (key === null) return;
           const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted' || l.state === 'requested');
           if (leases.length === 0) {
             process.exitCode = 2;
