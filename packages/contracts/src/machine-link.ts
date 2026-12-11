@@ -179,6 +179,8 @@ export interface StopHint {
   wrapperBornAt: string | null;
   childPid: number | null;
   childBornAt: string | null;
+  /** The run folder the caller recorded (local link only); the no-pid search uses it, so a changed runs folder setting still finds the run. */
+  runDir?: string | null;
 }
 
 export interface MachineLink {

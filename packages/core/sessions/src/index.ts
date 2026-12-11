@@ -1187,6 +1187,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
           wrapperBornAt: (row.bornAt as string | null) ?? null,
           childPid: (row.childPid as number | null) ?? null,
           childBornAt: (row.childBornAt as string | null) ?? null,
+          runDir: (row.runDir as string | null) ?? null,
         });
       } catch (e) {
         logger.warn('the processes of a cancelled run could not be stopped through the link', { runId, error: (e as Error).message });

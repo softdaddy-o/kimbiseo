@@ -461,7 +461,6 @@ export function create(ctx: PluginContext): MachineLink {
 
     async stop(runId: string, hint?: StopHint): Promise<{ stopped: boolean }> {
       const dir = runDirOf(runId);
-      if (!existsSync(dir)) return { stopped: false };
       if (hint) {
         // The caller's own record decides, exactly as the sessions module did before the link: only a verified identity is ended.
         let ended = false;
@@ -474,10 +473,11 @@ export function create(ctx: PluginContext): MachineLink {
             if ((await processState(hint.childPid, Number.isFinite(cb) ? cb : null)) === 'alive') ended = killTree(hint.childPid);
           }
         } else {
-          for (const p of (await findNodeProcessesByCommandLine(dir).catch(() => null)) ?? []) ended = killTree(p.pid) || ended;
+          for (const p of (await findNodeProcessesByCommandLine(hint.runDir ?? dir).catch(() => null)) ?? []) ended = killTree(p.pid) || ended;
         }
         return { stopped: ended };
       }
+      if (!existsSync(dir)) return { stopped: false };
       const launch = readLaunch(join(dir, F.launch));
       const receipt = readSmall(join(dir, F.receipt));
       const wid = wrapperIdentity(launch, receipt);
