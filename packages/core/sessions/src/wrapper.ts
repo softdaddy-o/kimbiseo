@@ -4,7 +4,10 @@
 // Files in <run-dir> (all written atomically):
 //   Every JSON file carries formatVersion (this wrapper has no imports, so the number is written here too;
 //   a test keeps it equal to FORMAT_VERSIONS.runFile). A missing one is read as 0.
-//   spec.json      (input)  { file, args, env, unsetEnv?, cwd, stdin?, timeoutSec }
+//   spec.json      (input)  { file, args, env, unsetEnv?, cwd, stdin?, timeoutSec, resolveFile? }
+//                  resolveFile: `file` is a name or a path the server could not resolve (the run is on another machine); this wrapper resolves
+//                  it here, in its own environment. A name that does not resolve (or resolves to a batch file) ends the run with exit.json
+//                  `reason: "executable-not-found"` before any process is started.
 //                  unsetEnv: variables the child does not inherit from this process (a name, or a prefix ending in `*`)
 //   KIM_RUN_CREDENTIAL (start environment, not a file)  the run's worker credential. Read once at start, removed from this process's
 //                  environment, and given to the child as KIM_TOKEN after the unset list and the spec environment are applied.
@@ -12,10 +15,11 @@
 //   cancel         (input, optional) marker written by the server: stop the child and exit
 //   heartbeat      mtime refreshed every few seconds
 //   stdout.jsonl / stderr.log   the child's streams, connected as files so a dead server never breaks the pipe
-//   exit.json      { code, signal, endedAt, timedOut, error? }  written last
+//   exit.json      { code, signal, endedAt, timedOut, error?, reason? }  written last
 import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
 /** Newest run file version this wrapper reads and writes. */
 const RUN_FILE_VERSION = 1;
@@ -29,6 +33,7 @@ interface Spec {
   cwd: string;
   stdin?: string;
   timeoutSec: number;
+  resolveFile?: boolean;
 }
 
 function arg(name: string): string {
@@ -79,7 +84,7 @@ function beat(): void {
   }
 }
 
-function finish(info: { code: number | null; signal?: string | null; error?: string }): void {
+function finish(info: { code: number | null; signal?: string | null; error?: string; reason?: string }): void {
   if (finished) return;
   finished = true;
   if (heartbeat) clearInterval(heartbeat);
@@ -91,6 +96,7 @@ function finish(info: { code: number | null; signal?: string | null; error?: str
     endedAt: new Date().toISOString(),
     timedOut,
     ...(info.error ? { error: info.error } : {}),
+    ...(info.reason ? { reason: info.reason } : {}),
   });
   try {
     closeSync(outFd);
@@ -130,9 +136,19 @@ function childEnv(): Record<string, string | undefined> {
   return env;
 }
 
+// A run on another machine arrives with the program as the provider named it; it is looked up here, where it will run.
+let file = spec.file;
+if (spec.resolveFile === true) {
+  try {
+    file = resolveExecutable(spec.file);
+  } catch (e) {
+    finish({ code: -1, error: (e as Error).message, reason: e instanceof ExecutableNotFound ? 'executable-not-found' : 'resolve-failed' });
+  }
+}
+
 let child: ReturnType<typeof spawn>;
 try {
-  child = spawn(spec.file, spec.args, {
+  child = spawn(file, spec.args, {
     cwd: spec.cwd,
     env: childEnv(),
     stdio: [spec.stdin !== undefined ? 'pipe' : 'ignore', outFd, errFd],
