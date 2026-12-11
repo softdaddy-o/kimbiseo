@@ -42,6 +42,7 @@
     "packages/core/packs/test/source-security.test.ts",
     "packages/core/registry/test/registry-shipped.test.ts",
     "packages/core/resources/test/versions.test.ts",
+    "packages/core/sessions/test/api-provider.test.ts",
     "packages/core/sessions/test/events.test.ts",
     "packages/core/sessions/test/m2.test.ts",
     "packages/core/sessions/test/sessions.test.ts",

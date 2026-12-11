@@ -19,7 +19,7 @@ This document lists the milestones, deliverables and success criteria of KimBise
 | AU Auditor (D0b, U2 to U9) | planned, after cutover (D0a and U1a to U1b are done) |
 | M5D Dashboards | planned, after cutover |
 | RS Resource spec gaps | planned (design only); the decisions that grants need are in RG1a on the path, the rest after cutover |
-| M5C HTTP API provider | C1 and C2 implemented, in review |
+| M5C HTTP API provider | done (C1, C2) |
 | M5R Report storage interface | planned, after cutover |
 | M5X Import and export plugins | planned, after cutover |
 | M6 to M10 | planned; the part of M7 that RG1a to RG1e deliver is on the path before cutover, the rest after |
@@ -808,6 +808,11 @@ C2. Base URL and proxy
 - Success definition: with a fake proxy that changes the model name, the run is `invalid` and an alert is raised; usage rows are recorded for proxy runs; no secret appears in a trace event or a run file (test).
 
 Depends on: M2, M3. Parallel: M5 part B, M7, M8.
+
+Status: done. C1 and C2 are merged (`provider-anthropic-api`); the review closed with the sessions-level test `packages/core/sessions/test/api-provider.test.ts`, which runs the provider conformance suite and a detached run against a fake proxy. Differences from the text above, as built:
+- The base URL and key reference are plugin options, one `plugins.json` entry per account or proxy, not `accounts/*.json`: a provider instance is the unit the dispatcher selects, so a second account is a second entry.
+- A renamed model ends the run as `policy` (not `invalid`) with the `sessions.run.policy` alert, the same outcome as any other guard the run broke; it is not retried.
+- The plugin is opt-in: it is not in the built-in list and is enabled by its `plugins.json` entry.
 
 ### M5R. Report storage interface
 
