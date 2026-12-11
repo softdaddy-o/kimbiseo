@@ -97,6 +97,14 @@ describe('p4 change lists', () => {
     expect(await reg(h, t.id, 'worker', { state: 'shelved', ref: '0100' })).toMatchObject({ ok: false, reason: 'change-ref-invalid' });
   });
 
+  it('an exclude list that cannot be read stops hand-in requests (fails closed)', async () => {
+    const h = await boot({ submitExclude: 'unreadable' });
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-exclude-unreadable' });
+    expect(await h.c.submitRequests({})).toEqual([]);
+  });
+
   it('other version control systems keep the loose rule', async () => {
     const h = await boot();
     const t = await mk(h, { title: 'x' });

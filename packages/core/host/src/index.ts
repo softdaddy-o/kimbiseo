@@ -38,16 +38,16 @@ import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
 /** Id the shipped plugin list gives to the same-process transport. */
 const SAME_PROCESS_TRANSPORT = 'inproc';
 
-/** The phrases (a JSON array of strings, `submit-exclude.json` in the settings folder) that keep a change list out of the hand-in requests; none when the file is absent or not valid. */
-function readExcludePhrases(file: string, log: Logger): string[] {
+/** The phrases (a JSON array of strings, `submit-exclude.json` in the settings folder) that keep a change list out of the hand-in requests; none when the file is absent, `unreadable` (no request is shown) when it exists but is not valid. */
+function readExcludePhrases(file: string, log: Logger): string[] | 'unreadable' {
   try {
     if (!existsSync(file)) return [];
     const v = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as unknown;
     if (!Array.isArray(v)) throw new Error('not a JSON array of strings');
     return v.filter((x): x is string => typeof x === 'string' && x.trim() !== '');
   } catch (e) {
-    log.warn('the hand-in exclude phrases could not be read; none are applied', { event: 'ledger.submit_exclude_unreadable', error: (e as Error).message });
-    return [];
+    log.warn('the hand-in exclude phrases could not be read; no hand-in request is shown until it is fixed', { event: 'ledger.submit_exclude_unreadable', error: (e as Error).message });
+    return 'unreadable';
   }
 }
 

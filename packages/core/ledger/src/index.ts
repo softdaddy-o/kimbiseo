@@ -73,7 +73,7 @@ export interface LedgerOptions {
   waits?: Partial<WaitPolicy>;
   exhaustion?: Exhaustion;
   /** Phrases (case-insensitive) that keep a change list out of the hand-in requests when its description has one; the host reads them from its settings. */
-  submitExclude?: string[];
+  submitExclude?: string[] | 'unreadable';
   /** The specification templates (`spec-templates.json`, core-schema 5.3b); the shipped ones when absent. */
   templates?: SpecTemplates;
   /**
@@ -144,7 +144,7 @@ function changesOf(rows: unknown, ref?: string): Rec[] {
   return (rows as Rec[]).filter((r) => (r.meta as Rec).vcs === 'p4' && (ref === undefined || (r.meta as Rec).ref === ref)).sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0));
 }
 
-async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[]): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
+async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[], unreadable: boolean): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
   if (!P4_STATES.includes(meta.state as string)) return { ok: false, reason: 'change-state-invalid' };
   if (meta.intent !== undefined && meta.intent !== 'deliverable' && meta.intent !== 'prototype') return { ok: false, reason: 'change-intent-invalid' };
   if (typeof meta.ref !== 'string' || !/^[1-9][0-9]*$/.test(meta.ref)) return { ok: false, reason: 'change-ref-invalid' };
@@ -166,6 +166,8 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
     if (!checks || checks.shelved !== true || checks.built !== true || checks.tested !== true || typeof checks.reviewedBy !== 'string' || checks.reviewedBy.trim() === '') return { ok: false, reason: 'change-checks-incomplete' };
     if (prev === undefined || (prev.state !== 'shelved' && prev.state !== 'submit_ready')) return { ok: false, reason: 'change-not-shelved' };
     if (authors.has(checks.reviewedBy) || authors.has(by) || authors.has('unknown')) return { ok: false, reason: 'change-self-review' };
+    // A list of excluded phrases that exists but cannot be read stops hand-in requests altogether (a request to a person is the guarded action).
+    if (unreadable) return { ok: false, reason: 'change-exclude-unreadable' };
     if (isExcluded(String(meta.description ?? prev.description ?? ''), excluded)) return { ok: false, reason: 'change-description-excluded' };
   }
   return { ok: true, meta: { ...meta, intent, by, rev: before.length + 1, description: meta.description ?? prev?.description ?? '' } };
@@ -173,7 +175,8 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
-  const excluded = opts.submitExclude ?? [];
+  const unreadable = opts.submitExclude === 'unreadable';
+  const excluded = Array.isArray(opts.submitExclude) ? opts.submitExclude : [];
   const clock = opts.clock ?? systemClock;
   const ids = opts.ids ?? newId;
   const cfg: LedgerConfig = {
@@ -873,7 +876,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
         let stored: Rec = meta;
         if (req.kind === 'change' && meta.vcs === 'p4') {
-          const judged = await p4ChangeRules(tx, meta, req.by ?? 'unknown', excluded);
+          const judged = await p4ChangeRules(tx, meta, req.by ?? 'unknown', excluded, unreadable);
           if (!judged.ok) return { ok: false as const, reason: judged.reason, state: null, rev: null };
           stored = judged.meta;
         }
@@ -1224,6 +1227,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async submitRequests({ limit }) {
+      if (unreadable) return [];
       const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } }));
       const latest = new Map<string, Rec>();
       for (const r of changesOf(rows)) {
