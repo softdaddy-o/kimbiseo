@@ -10,6 +10,7 @@ import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
 import { importBatch } from './import-batch.js';
 import { exportSince, outFolderProblem, parseSince } from './export-since.js';
 import { verifyFiles } from './import-verify.js';
+import { countPlan, missingProjects, parseProjectsFile, planProjects } from './import-projects.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
@@ -526,7 +527,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const problems = missing.map((p) => ({ file: p.file, field: 'project', message: `no such project here: ${p.task.project}` }));
           emit(io, o.json, { ok: false, dryRun: false, imported: 0, problems }, () => {
             for (const x of problems) io.err(line(x));
-            io.err(`nothing was imported: ${missing.length} of ${files.length} files name a project that does not exist`);
+            io.err(`nothing was imported: ${missing.length} of ${files.length} files name a project that does not exist (kim import projects <projects file> creates them)`);
           });
           process.exitCode = 1;
           return;
@@ -670,6 +671,76 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
 
+  importCmd
+    .command('projects')
+    .argument('<file>', 'the projects file the adapter wrote (schema kimbiseo.import-projects, version 1), usually meta/projects.json of the export folder')
+    .description('create the projects that the task files name and this ledger lacks; run it before "kim import dir". A project that exists is never changed')
+    .option('--tasks <folder>', 'also check that every project the task files of this folder name is in the file or already here; a gap refuses the whole run')
+    .option('--dry-run', 'print what would be created; write nothing')
+    .option('--json', 'print one JSON document')
+    .action(async (file: string, o: { tasks?: string; dryRun?: boolean; json?: boolean }) => {
+      let parsed: ReturnType<typeof parseProjectsFile>;
+      try {
+        parsed = parseProjectsFile(JSON.parse(readFileSync(file, 'utf8')));
+      } catch (e) {
+        parsed = { ok: false, error: `cannot read ${file}: ${(e as Error).message}` };
+      }
+      if (!parsed.ok) {
+        const reason = parsed.error;
+        emit(io, o.json, { ok: false, reason }, () => io.err(`refused ${file}: ${reason}`));
+        process.exitCode = 1;
+        return;
+      }
+      const projects = parsed.projects;
+      let taskProjects: (string | null)[] = [];
+      if (o.tasks !== undefined) {
+        const l = listTaskFiles(o.tasks);
+        if ('error' in l) {
+          const reason = l.error;
+          emit(io, o.json, { ok: false, reason }, () => io.err(`error: ${reason}`));
+          process.exitCode = 1;
+          return;
+        }
+        taskProjects = readItems(l.files).map((x) => x.task.project ?? null);
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const here = await b.ledger.projects({});
+          const missing = missingProjects(taskProjects, projects.map((p) => p.id), here.map((p) => p.id));
+          if (missing.length > 0) {
+            // Checked before any write: a gap found here would otherwise first show as a refusal of `import dir`.
+            emit(io, o.json, { ok: false, reason: 'missing-projects', missing }, () => {
+              io.err(`refused ${file}: the task files name project(s) that are neither in the file nor here: ${missing.join(', ')}`);
+              io.err('nothing was written');
+            });
+            process.exitCode = 1;
+            return;
+          }
+          const plan = planProjects(projects, here);
+          const refused: { id: string; reason: string }[] = [];
+          if (!o.dryRun) {
+            for (const x of plan) {
+              if (x.action !== 'create') continue;
+              // The command id is the project id: a second run of the same file replays instead of writing again.
+              const r = await b.ledger.putProject({ commandId: `import-projects:${x.id}`, id: x.id, title: x.title, status: x.status, goal: {}, settings: {} });
+              if (!r.ok) refused.push({ id: x.id, reason: r.reason });
+            }
+          }
+          const counts = countPlan(plan);
+          if (refused.length > 0) process.exitCode = 1;
+          emit(io, o.json, { ok: refused.length === 0, dryRun: o.dryRun ?? false, counts, plan, refused, missing }, () => {
+            for (const x of plan) {
+              if (x.action === 'create') io.out(`${o.dryRun ? 'would create' : 'created'} ${x.id} (${x.status}) "${x.title}"`);
+              if (x.action === 'differs') io.err(`warning ${x.id}: exists here as ${x.here.status} "${x.here.title}", the file says ${x.file.status} "${x.file.title}"; left as it is`);
+            }
+            for (const x of refused) io.err(`refused ${x.id}: ${x.reason}`);
+            io.out(`${projects.length} projects in the file: ${counts.create} ${o.dryRun ? 'would be created' : 'created'}, ${counts.unchanged} already here, ${counts.differs} differ (left as they are)${o.dryRun ? '; nothing was written' : ''}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
 
   importCmd
     .command('grants')

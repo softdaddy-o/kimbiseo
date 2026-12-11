@@ -280,6 +280,60 @@ describe('kim import dir', { timeout: 180_000 }, () => {
     const copied = existsSync(join(home.home, 'reports')) ? listAll(join(home.home, 'reports')).filter((p) => /\.(md|txt)$/.test(p)) : [];
     expect(copied).toEqual([]);
   });
+
+  it('kim import projects creates the missing projects (MG5 B1); then the folder imports; a second run creates nothing; a differing project is left as it is', async () => {
+    const home = newHome();
+    const folder = newFolder();
+    writeSample(folder, 'a.json', { project: 'P-1' });
+    const meta = newFolder();
+    const projects = join(meta, 'projects.json');
+    writeFileSync(projects, JSON.stringify({ schema: 'kimbiseo.import-projects', version: 1, projects: [{ id: 'P-1', title: 'First', status: 'retired' }] }));
+    const refusedFirst = await kim(home, ['import', 'dir', folder]);
+    expect(refusedFirst.stderr).toMatch(/kim import projects <projects file> creates them/);
+    const dry = await kim(home, ['import', 'projects', projects, '--dry-run']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(dry.stdout).toMatch(/would create P-1 \(retired\) "First"/);
+    const r = await kim(home, ['import', 'projects', projects, '--json']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, dryRun: false, counts: { create: 1, unchanged: 0, differs: 0 } });
+    const again = await kim(home, ['import', 'projects', projects, '--json']);
+    expect(JSON.parse(again.stdout)).toMatchObject({ ok: true, counts: { create: 0, unchanged: 1, differs: 0 } });
+    const d = await kim(home, ['import', 'dir', folder]);
+    expect(d.code, d.stderr).toBe(0);
+    expect(d.stdout).toMatch(/imported .*a\.json: task \S+ created/);
+    writeFileSync(projects, JSON.stringify({ schema: 'kimbiseo.import-projects', version: 1, projects: [{ id: 'P-1', title: 'First', status: 'active' }] }));
+    const differs = await kim(home, ['import', 'projects', projects]);
+    expect(differs.code, differs.stderr).toBe(0);
+    expect(differs.stderr).toMatch(/warning P-1: exists here as retired "First", the file says active "First"; left as it is/);
+    // the project was not changed: a further run still finds it retired
+    expect((await kim(home, ['import', 'projects', projects])).stderr).toMatch(/exists here as retired "First"/);
+  });
+
+  it('kim import projects --tasks refuses, before any write, when a task file names a project that is neither in the file nor here', async () => {
+    const home = untouchedHome();
+    const folder = newFolder();
+    writeSample(folder, 'a.json', { project: 'P-1' });
+    writeSample(folder, 'b.json', { sourceId: 'L-101', project: 'P-2' });
+    const meta = newFolder();
+    const projects = join(meta, 'projects.json');
+    writeFileSync(projects, JSON.stringify({ schema: 'kimbiseo.import-projects', version: 1, projects: [{ id: 'P-1', title: 'First', status: 'active' }] }));
+    const r = await kim(home, ['import', 'projects', projects, '--tasks', folder, '--json']);
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: false, reason: 'missing-projects', missing: ['P-2'] });
+    const dry = await kim(home, ['import', 'projects', projects, '--tasks', folder, '--dry-run']);
+    expect(dry.code).toBe(1);
+    expect(dry.stderr).toMatch(/neither in the file nor here: P-2/);
+  });
+
+  it('kim import projects refuses a file with an unknown key and writes nothing', async () => {
+    const home = untouchedHome();
+    const meta = newFolder();
+    const projects = join(meta, 'projects.json');
+    writeFileSync(projects, JSON.stringify({ schema: 'kimbiseo.import-projects', version: 1, projects: [{ id: 'P-1', title: 'First', status: 'active', owner: 'x' }] }));
+    const r = await kim(home, ['import', 'projects', projects]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toMatch(/refused .*projects.json: projects\[0\]: unknown key owner/);
+  });
 });
 
 describe('kim import select, and --select of import dir and import verify (roadmap MG6)', { timeout: 180_000 }, () => {

@@ -39,6 +39,7 @@ The public side reads typed fields only; no text decides anything.
 | A1.7 | SP1c draft fields on open tasks that have them: `body.purpose`, `body.detail`, `body.successDefinition` | `kimh import dir <dir> SEL --dry-run --json`; after the import, `kimh events` shows `spec.draft_imported` for those tasks | one draft per such open task, none for finished tasks, no question |
 | A1.8 | Grants file `PortableGrantsV1` (held grants and the queue, in the old queue order) | `kimh import grants <file> --dry-run --json` | accepted; `orderDiffers` listed for each resource whose rule order differs |
 | A1.9 | The adapter sets no `profile` (a file that declares one is refused) | `kimh import dir <dir> SEL --dry-run --json` | no `profile` refusal |
+| A1.10 | The projects file `{schema: "kimbiseo.import-projects", version: 1, projects: [{id, title, status}]}` (`<dir>/meta/projects.json`) lists every project a task file names, with the status from the adapter's typed status map | `kimh import projects <dir>/meta/projects.json --tasks <dir> --dry-run --json` | accepted; `missing` is empty (every project a task file names is listed); `counts.create` = the adapter's project count on an empty home |
 
 ## 2. Export and dry run on the copy (idempotent)
 
@@ -47,6 +48,7 @@ The public side reads typed fields only; no text decides anything.
 | E2.1 | Export every legacy task to portable files | `<adapter> export --out <dir>` | file count = legacy task count |
 | E2.2 | Selection dry run: candidates, decision and reason, counts add up, nothing written (MG6) | `kimh import select <dir> --exceptions <exceptions-file> --references <references-file> --json` | totals = open + kept + skipped |
 | E2.2b | The owner confirms the candidate list of E2.2 before any real import | the owner's confirmation, logged with the list file | confirmed; no import step runs before this line is logged |
+| E2.3a | Projects dry run, with the coverage check | `kimh import projects <dir>/meta/projects.json --tasks <dir> --dry-run --json` | no refusal; `missing` empty; `counts.create` recorded in the walk log; nothing written |
 | E2.3 | Import dry run | `kimh import dir <dir> SEL --dry-run --json` | no refusal; open count = legacy open count |
 | E2.4 | Grants import dry run | `kimh import grants <grants-file> --dry-run --json` | held and waiting counts = legacy active and queued counts |
 
@@ -56,6 +58,7 @@ The home guard (H) passes before each write step.
 
 | Id | Item | Verify | Pass |
 |---|---|---|---|
+| I3.0 | Projects first: `import dir` refuses a task whose project is missing | `kimh import projects <dir>/meta/projects.json --tasks <dir> --json`; run again | first run: `counts.create` as recorded in E2.3a; second run: zero created |
 | I3.1 | Bulk import (open in full, selected finished as history). This is **the first import**: later "new" means created after it | `kimh import dir <dir> SEL --resume --json` | exit 0; counts as in E2.3 |
 | I3.2 | A second run changes nothing (idempotent) | the same command | zero new, zero changed |
 | I3.3 | Verification | `kimh import verify <dir> SEL --seed <seed> --json` | zero differences; skipped files not reported |
@@ -83,6 +86,7 @@ The real freeze is S9.4. This section walks the same steps against a **copy** of
 |---|---|---|---|
 | D5.1 | Export again from the frozen legacy copy. The export happens after the freeze, so nothing written between the freeze and the export can be missing | `<adapter> export --out <dir2>` | file count = legacy count at F4.4 |
 | D5.2 | **Before** the delta import: the tasks that were imported in full and finished before the freeze are listed, so that the selection cannot drop them (decision row 0 of MG6) | `kimh import select <dir2> --exceptions <exceptions-file> --references <references-file> --json` (MG6; `import select` has no `--select` option) | those tasks show `already-imported`; the count equals the adapter's count of tasks imported in full that finished since the first export |
+| D5.2b | Projects added since the first export are created; a project that exists is never changed (a `differs` warning goes to the walk log for a person) | `kimh import projects <dir2>/meta/projects.json --tasks <dir2> --json` (dry run first with `--dry-run`, before the freeze window ends) | exit 0; `missing` empty; `counts.create` = projects new since the first export |
 | D5.3 | The delta import appends only what is new since the first import, in three counts: new tasks, new entries on tasks that already exist, state changes on tasks that already exist; each task of D5.2 receives its new entries and its final state | `kimh import dir <dir2> SEL --resume --json`; `kimh show <task>` for each task of D5.2 | each of the three counts equals the adapter's own count of the same since the first export (`<adapter> delta-counts --since <first-export>`); each task of D5.2 shows its new entries and state; nothing else changed |
 | D5.4 | A task keeps the profile of its import record (a task imported in full stays `full`) | `kimh import verify <dir2> SEL --json` | zero differences; no `full` task reduced |
 | D5.5 | A second delta run changes nothing (idempotent) | the D5.3 command | zero new, zero changed |
@@ -132,7 +136,7 @@ The shell uses `KIMBISEO_HOME=<real-home>` and the adapter is pointed at the **r
 |---|---|---|---|
 | S9.1 | Home guard (H) on the real home: `KIMBISEO_HOME=<real-home>`, `KIMBISEO_CONFIG_DIR` empty, config path `<real-home>/config`, storage under `<real-home>` | the three checks of the home guard | all pass |
 | S9.2 | The real home is backed up | `kimh backup --to <backup-dir>` | backup written |
-| S9.3 | First import on the real home: E2.1 to E2.3 and E2.2b (the owner confirms the list for the real run too), then I3.1 to I3.4, I3.6 and I3.7 (not I3.5: no run before the freeze) with `<home>` = real | the same commands | as in sections 2 and 3 |
+| S9.3 | First import on the real home: E2.1 to E2.3 (with E2.3a) and E2.2b (the owner confirms the list for the real run too), then I3.0 to I3.4, I3.6 and I3.7 (not I3.5: no run before the freeze) with `<home>` = real | the same commands | as in sections 2 and 3 |
 | S9.4 | **The real freeze.** The adapter is pointed at the real legacy ledger; sessions that use the legacy system are told the time and the expected length of the gap (the legacy ledger refuses writes from S9.5, `kim` takes requests from S9.11), and what to do meanwhile: wait, or write the request down for S9.11; then freeze | `<adapter> status --target` prints the real ledger; announcement logged; `<adapter> freeze` | exit 0 |
 | S9.5 | A write to the real frozen ledger is refused | `<adapter> write-probe` | refused, nothing changed |
 | S9.6 | The freeze point of the real ledger is recorded: time, task count, entry count, state counts | the walk log | recorded; baseline of S9.7 |
