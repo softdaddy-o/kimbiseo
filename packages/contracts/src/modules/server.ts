@@ -24,7 +24,7 @@ export type ServerInfo = z.infer<typeof ServerInfo>;
 /** The module the resident server itself implements: control and metrics, never task data. */
 export const serverContract = defineContract({
   module: 'server',
-  version: '1.0.0',
+  version: '1.1.0',
   commands: {
     /** Asks for a round soon (a client just wrote something). Harmless to repeat. */
     wake: { req: z.object({}).default({}), res: z.object({ ok: z.literal(true) }), naturallyIdempotent: true },
