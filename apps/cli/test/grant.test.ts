@@ -148,6 +148,15 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       const w = await waiting;
       expect(w.code, w.stderr).toBe(0);
       expect(json(w.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+
+      // A wait on a request that its own retry supersedes ends at once with the reason (exit 1), so no waiter hangs.
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--task', 'w1', '--key', 'k7-x-1']);
+      const waitOld = kimProcess(home, ['grant', 'wait', 'k7-x-1', '--timeout', '60', '--json']);
+      await new Promise((r) => setTimeout(r, 1500));
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--task', 'w1', '--key', 'k7-x-2']);
+      const wo = await waitOld;
+      expect(wo.code, wo.stderr).toBe(1);
+      expect(json(wo.stdout)).toMatchObject({ state: 'ended', event: 'withdrawn', reason: 'superseded' });
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill();
       await exited;
