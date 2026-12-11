@@ -1,5 +1,5 @@
 import type { CollectionSchema, FieldDef, Query, Rec, Storage, StoragePlugin, Tx } from '@kimbiseo/contracts';
-import { ConflictError, checkField, isOpObject } from '@kimbiseo/contracts';
+import { ConflictError, checkField, compareIntId, isIntId, isOpObject } from '@kimbiseo/contracts';
 import type { PluginContext } from '@kimbiseo/contracts';
 
 export const manifest: StoragePlugin['manifest'] = {
@@ -13,6 +13,9 @@ const IDENT = /^_?[A-Za-z][A-Za-z0-9_]*$/;
 interface Table {
   kind: 'collection' | 'log';
   keyField: 'id' | 'seq';
+  idKind: 'string' | 'serial';
+  /** The next id of a `serial` collection. Never reused, also after a rolled-back insert. */
+  nextId: number;
   fields: Record<string, FieldDef>;
   unique: string[][];
   rows: Map<string | number, Rec>;
@@ -50,23 +53,36 @@ function cmp(a: unknown, b: unknown): number {
   return stable(a) < stable(b) ? -1 : 1;
 }
 
+function keyDef(t: Table, field: string): FieldDef | undefined {
+  if (field === t.keyField) return { type: t.keyField === 'seq' ? 'int' : t.idKind === 'serial' ? 'intid' : 'string' };
+  return t.fields[field];
+}
+
+/** Compares two values of a field; an `intid` compares by number, like the bigint column of a database. */
+function cmpField(def: FieldDef | undefined, a: unknown, b: unknown): number {
+  if (def?.type === 'intid' && typeof a === 'string' && typeof b === 'string') return compareIntId(a, b);
+  return cmp(a, b);
+}
+
 function matches(t: Table, row: Rec, where: Query['where']): boolean {
   for (const [field, cond] of Object.entries(where ?? {})) {
-    const def: FieldDef | undefined = field === t.keyField ? { type: t.keyField === 'id' ? 'string' : 'int' } : t.fields[field];
+    const def = keyDef(t, field);
     if (!def) throw new Error(`unknown field ${field}`);
     const v = row[field] ?? null;
+    // On an intid field a value that is not a decimal string matches nothing.
+    const bad = (x: unknown): boolean => def.type === 'intid' && !isIntId(x);
     const norm = (x: unknown) => checkField(field, { ...def, nullable: true }, x);
     if (isOpObject(cond)) {
-      if ('eq' in cond && !(cond.eq === null ? v === null : v !== null && same(v, norm(cond.eq)))) return false;
-      if (cond.in && !cond.in.some((x) => v !== null && same(v, norm(x)))) return false;
-      if ('lt' in cond && !(v !== null && cmp(v, norm(cond.lt)) < 0)) return false;
-      if ('lte' in cond && !(v !== null && cmp(v, norm(cond.lte)) <= 0)) return false;
-      if ('gt' in cond && !(v !== null && cmp(v, norm(cond.gt)) > 0)) return false;
-      if ('gte' in cond && !(v !== null && cmp(v, norm(cond.gte)) >= 0)) return false;
+      if ('eq' in cond && !(cond.eq === null ? v === null : v !== null && !bad(cond.eq) && same(v, norm(cond.eq)))) return false;
+      if (cond.in && !cond.in.some((x) => v !== null && !bad(x) && same(v, norm(x)))) return false;
+      if ('lt' in cond && !(v !== null && !bad(cond.lt) && cmpField(def, v, norm(cond.lt)) < 0)) return false;
+      if ('lte' in cond && !(v !== null && !bad(cond.lte) && cmpField(def, v, norm(cond.lte)) <= 0)) return false;
+      if ('gt' in cond && !(v !== null && !bad(cond.gt) && cmpField(def, v, norm(cond.gt)) > 0)) return false;
+      if ('gte' in cond && !(v !== null && !bad(cond.gte) && cmpField(def, v, norm(cond.gte)) >= 0)) return false;
       if (cond.isNull !== undefined && (v === null) !== cond.isNull) return false;
     } else if (cond === null) {
       if (v !== null) return false;
-    } else if (v === null || !same(v, norm(cond))) return false;
+    } else if (v === null || bad(cond) || !same(v, norm(cond))) return false;
   }
   return true;
 }
@@ -92,6 +108,8 @@ class MemStorage implements Storage {
       for (const f of Object.keys(s.fields)) if (!IDENT.test(f)) throw new Error(`invalid identifier: ${f}`);
       const full = this.qual(s.name);
       const kind = s.kind ?? 'collection';
+      const idKind = s.idKind ?? 'string';
+      if (idKind === 'serial' && kind === 'log') throw new Error(`${s.name}: a log has no serial id`);
       const existing = this.core.tables.get(full);
       if (existing) {
         // A column added to a collection that already has rows reads as null in those rows (nullable or not), like an added database column.
@@ -105,6 +123,8 @@ class MemStorage implements Storage {
         this.core.tables.set(full, {
           kind,
           keyField: kind === 'log' ? 'seq' : 'id',
+          idKind,
+          nextId: 1,
           fields: { ...s.fields },
           unique: [...(s.unique ?? [])],
           rows: new Map(),
@@ -114,6 +134,14 @@ class MemStorage implements Storage {
     }
   }
 
+  async storedType(collection: string, field: string): Promise<string | null> {
+    const t = this.core.tables.get(this.qual(collection));
+    if (!t) return null;
+    const def = keyDef(t, field);
+    if (!def) return null;
+    return { string: 'text', timestamp: 'text', int: 'integer', bool: 'boolean', json: 'jsonb', intid: 'bigint' }[def.type];
+  }
+
   async transaction<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     if (this.core.closed) throw new Error('storage is closed');
     const run = async (): Promise<T> => {
@@ -121,7 +149,13 @@ class MemStorage implements Storage {
       try {
         return await fn(this.txFor());
       } catch (e) {
+        // A number handed out inside the failed transaction is skipped forever, like a database identity.
+        const used = new Map([...this.core.tables].map(([k, t]) => [k, t.nextId]));
         this.core.tables = snapshot;
+        for (const [k, n] of used) {
+          const t = snapshot.get(k);
+          if (t && n > t.nextId) t.nextId = n;
+        }
         throw e;
       }
     };
@@ -152,6 +186,7 @@ class MemStorage implements Storage {
       async get(c, id) {
         const t = self.table(c);
         if (t.kind !== 'collection') throw new Error(`${c} is a log`);
+        if (t.idKind === 'serial' && !isIntId(id)) return null;
         const r = t.rows.get(id);
         return r ? clone(r) : null;
       },
@@ -159,11 +194,11 @@ class MemStorage implements Storage {
         const t = self.table(c);
         let rows = [...t.rows.values()].filter((r) => matches(t, r, q.where));
         if (q.orderBy?.length) {
-          for (const o of q.orderBy) if (o.field !== t.keyField && !t.fields[o.field]) throw new Error(`unknown field ${o.field}`);
+          for (const o of q.orderBy) if (!keyDef(t, o.field)) throw new Error(`unknown field ${o.field}`);
           const order = q.orderBy;
           rows = rows.sort((a, b) => {
             for (const o of order) {
-              const d = cmp(a[o.field], b[o.field]);
+              const d = cmpField(keyDef(t, o.field), a[o.field], b[o.field]);
               if (d !== 0) return o.dir === 'desc' ? -d : d;
             }
             return 0;
@@ -175,14 +210,20 @@ class MemStorage implements Storage {
       async insert(c, rec) {
         const t = self.table(c);
         if (t.kind !== 'collection') throw new Error(`${c} is a log; use append`);
-        const { id, ...rest } = rec;
-        if (typeof id !== 'string' || !id) throw new Error('insert requires a string id');
+        const { id: given, ...rest } = rec;
+        const serial = t.idKind === 'serial';
+        if (serial ? given !== undefined : typeof given !== 'string' || !given) throw new Error(serial ? `${c} assigns its own id; do not supply one` : 'insert requires a string id');
         for (const k of Object.keys(rest)) if (!(k in t.fields)) throw new Error(`unknown field ${k} on ${c}`);
-        const row: Rec = { id };
-        for (const [n, f] of Object.entries(t.fields)) row[n] = clone(checkField(n, f, rest[n]));
+        const checked: Rec = {};
+        for (const [n, f] of Object.entries(t.fields)) checked[n] = clone(checkField(n, f, rest[n]));
+        const id = serial ? String(t.nextId) : (given as string);
+        const row: Rec = { id, ...checked };
         if (t.rows.has(id)) throw new ConflictError(`unique violation on ${c}`);
         checkUnique(t, c, row, null);
+        // The number is spent even when the transaction later rolls back.
+        if (serial) t.nextId++;
         t.rows.set(id, row);
+        return serial ? id : undefined;
       },
       async update(c, id, patch, expect) {
         const t = self.table(c);
@@ -197,8 +238,10 @@ class MemStorage implements Storage {
         for (const [k, v] of Object.entries(expect ?? {})) {
           const f = t.fields[k];
           if (!f) throw new Error(`unknown field ${k} on ${c}`);
+          if (f.type === 'intid' && v !== null && !isIntId(v)) return false;
           exp[k] = checkField(k, { ...f, nullable: true }, v);
         }
+        if (t.idKind === 'serial' && !isIntId(id)) return false;
         const row = t.rows.get(id);
         if (!row) return false;
         if (Object.keys(next).length === 0) return true;

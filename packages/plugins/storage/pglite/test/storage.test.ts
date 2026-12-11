@@ -158,3 +158,57 @@ describe('storage-pglite', () => {
     expect(existsSync(`${dir}.lock.takeover`)).toBe(false);
   });
 });
+
+describe('storage-pglite integer ids', () => {
+  const jobs: CollectionSchema[] = [{ name: 'jobs', idKind: 'serial', fields: { ref: { type: 'intid', nullable: true }, note: { type: 'string' } }, indexes: [['ref']] }];
+
+  it('reads bigint as a decimal string, also above the safe integer range', async () => {
+    const s = await make({ dataDir: undefined });
+    await s.define(jobs);
+    const big = '9007199254740993'; // 2^53 + 1: a number or a BigInt would be wrong or not JSON-safe
+    await s.transaction(async (tx) => {
+      const id = await tx.insert('jobs', { ref: big, note: 'a' });
+      expect(id).toBe('1');
+      const row = await tx.get('jobs', '1');
+      expect(row?.ref).toBe(big);
+      expect(typeof row?.id).toBe('string');
+      expect(JSON.stringify(row)).toContain(`"ref":"${big}"`);
+      expect((await tx.find('jobs', { where: { ref: big } })).length).toBe(1);
+    });
+  });
+
+  it('keeps a text column of an older table as it is and reports it', async () => {
+    const s = await make();
+    await s.define([{ name: 'jobs', fields: { ref: { type: 'string', nullable: true }, note: { type: 'string' } } }]);
+    await s.transaction((tx) => tx.insert('jobs', { id: '01HOLD', ref: '01HOLD', note: 'x' }));
+    // The same collection now declares integer ids: `define` never changes the type of an existing column.
+    await s.define(jobs);
+    expect(await s.storedType?.('jobs', 'id')).toBe('text');
+    expect(await s.storedType?.('jobs', 'ref')).toBe('text');
+    expect(await s.storedType?.('jobs', 'note')).toBe('text');
+  });
+
+  it('puts the new column type on a new table: bigint id with an identity, bigint reference', async () => {
+    const s = await make();
+    await s.define(jobs);
+    expect(await s.storedType?.('jobs', 'id')).toBe('bigint');
+    expect(await s.storedType?.('jobs', 'ref')).toBe('bigint');
+    await expect(s.transaction((tx) => tx.insert('jobs', { id: '7', ref: null, note: 'x' }))).rejects.toThrow(/assigns its own id/);
+  });
+
+  it('keeps the identity after a restart of a persistent database', async () => {
+    const base = mkdtempSync(join(tmpdir(), 'kb-intid-'));
+    scratch.push(base);
+    const dir = join(base, 'db');
+    const a = await make({ dataDir: dir });
+    await a.define(jobs);
+    await a.transaction(async (tx) => {
+      await tx.insert('jobs', { ref: null, note: 'a' });
+      await tx.insert('jobs', { ref: null, note: 'b' });
+    });
+    await a.close();
+    const b = await make({ dataDir: dir });
+    await b.define(jobs);
+    expect(await b.transaction((tx) => tx.insert('jobs', { ref: null, note: 'c' }))).toBe('3');
+  });
+});

@@ -1,6 +1,10 @@
 // Storage interface shared by every module. Implementations are plugins.
 
-export type FieldType = 'string' | 'int' | 'bool' | 'timestamp' | 'json';
+/**
+ * `intid`: a short integer id (a task number). Stored as `bigint`, read and written as a decimal string
+ * (`"123"`, matching `^[1-9][0-9]{0,17}$`). A lookup value that is not such a string matches nothing.
+ */
+export type FieldType = 'string' | 'int' | 'bool' | 'timestamp' | 'json' | 'intid';
 
 export interface FieldDef {
   type: FieldType;
@@ -16,6 +20,11 @@ export interface CollectionSchema {
    * `log`: append-only rows keyed by an increasing integer `seq` (implicit field).
    */
   kind?: 'collection' | 'log';
+  /**
+   * `string` (default): the caller supplies a string `id`.
+   * `serial`: the `id` is an `intid` assigned by the storage; `insert` takes no `id` and returns the assigned one.
+   */
+  idKind?: 'string' | 'serial';
   fields: Record<string, FieldDef>;
   indexes?: string[][];
   unique?: string[][];
@@ -43,8 +52,11 @@ export interface Query {
 export interface Tx {
   get(collection: string, id: string): Promise<Rec | null>;
   find(collection: string, q?: Query): Promise<Rec[]>;
-  /** Throws ConflictError on a unique or primary key violation. */
-  insert(collection: string, rec: Rec): Promise<void>;
+  /**
+   * Throws ConflictError on a unique or primary key violation. On a `serial` collection the record has no `id`
+   * (one is refused) and the assigned id is returned as a decimal string; on any other collection nothing is returned.
+   */
+  insert(collection: string, rec: Rec): Promise<string | void>;
   /** Conditional write: returns false when the row is missing or `expect` does not match. */
   update(collection: string, id: string, patch: Rec, expect?: Rec): Promise<boolean>;
   /** Appends to a log and returns the new `seq`. */
@@ -66,6 +78,12 @@ export interface Storage {
    * `ensureSchema` calls it after the module's migrations, so a module does not have to call `define` twice.
    */
   revalidate?(): Promise<void>;
+  /**
+   * Optional. The column type this storage actually keeps for a field (`id` or `seq` included): `bigint`, `text`, `integer`,
+   * `boolean` or `jsonb`; null when the collection or field is unknown. A new table is created with the declared type, an
+   * existing column is never changed by `define`, so this can differ from the declared type on an older database.
+   */
+  storedType?(collection: string, field: string): Promise<string | null>;
   /** Optional. The enum checks of this namespace that are still NOT VALID because a row holds a value outside the list. */
   pendingChecks?(): Promise<PendingCheck[]>;
 }
@@ -114,9 +132,24 @@ export function checkField(field: string, f: FieldDef, v: unknown): unknown {
     case 'bool':
       if (typeof v !== 'boolean') throw new Error(`field ${field} must be a boolean`);
       return v;
+    case 'intid':
+      if (typeof v !== 'string' || !isIntId(v)) throw new Error(`field ${field} must be a decimal task number string`);
+      return v;
     case 'json':
       return v;
   }
+}
+
+const INT_ID = /^[1-9][0-9]{0,17}$/;
+
+/** True for a decimal id string the `intid` type accepts (`"1"`, `"123"`; not `"0"`, `"007"`, `"12a"`, a number or a ULID). */
+export function isIntId(v: unknown): v is string {
+  return typeof v === 'string' && INT_ID.test(v);
+}
+
+/** Orders two `intid` strings by value (shorter is smaller, then text order). */
+export function compareIntId(a: string, b: string): number {
+  return a.length !== b.length ? a.length - b.length : a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** What kind of files a dump holds. Two dumps are readable by the same engine only when `format` is equal. */

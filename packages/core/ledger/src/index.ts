@@ -200,7 +200,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     const prev = await tx.get('commands', commandId);
     return prev ? prev.result : undefined;
   }
-  const remember = (tx: Tx, commandId: string, result: unknown, at: string): Promise<void> => tx.insert('commands', { id: commandId, result, at });
+  const remember = async (tx: Tx, commandId: string, result: unknown, at: string): Promise<void> => {
+    await tx.insert('commands', { id: commandId, result, at });
+  };
 
   async function logTransition(
     tx: Tx,

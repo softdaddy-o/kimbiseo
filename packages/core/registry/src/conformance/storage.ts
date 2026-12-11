@@ -20,6 +20,15 @@ const schema: CollectionSchema[] = [
   { name: 'journal', kind: 'log', fields: { text: { type: 'string' } } },
 ];
 
+const serialSchema: CollectionSchema[] = [
+  {
+    name: 'jobs',
+    idKind: 'serial',
+    fields: { title: { type: 'string' }, ref: { type: 'intid', nullable: true }, state: { type: 'string' } },
+    indexes: [['ref'], ['state']],
+  },
+];
+
 const thing = (id: string, n: number, over: Record<string, unknown> = {}) => ({ id, state: 'a', n, flag: true, at: null, data: {}, ...over });
 
 async function rejects(p: Promise<unknown>, test: (e: Error) => boolean, what: string): Promise<void> {
@@ -154,6 +163,85 @@ export const storageCases: ConformanceCase<MakeStorage>[] = [
         assert.equal(await s.transaction((tx) => tx.trim('journal', seqs[1]!)), 2);
         assert.deepEqual((await s.transaction((tx) => tx.read('journal', 0, 10))).map((r) => r.text), ['c']);
         await rejects(s.transaction((tx) => tx.insert('journal', { id: 'x', text: 't' })), () => true, 'insert into a log');
+      }),
+  },
+  {
+    name: 'assigns serial ids, never reuses a skipped one and orders them as numbers',
+    run: (make) =>
+      withStorage(make, async (s) => {
+        await s.define(serialSchema);
+        const ids = await s.transaction(async (tx) => [await tx.insert('jobs', { title: 'a', ref: null, state: 'x' }), await tx.insert('jobs', { title: 'b', ref: null, state: 'x' })]);
+        assert.deepEqual(ids, ['1', '2']);
+        await rejects(
+          s.transaction(async (tx) => {
+            await tx.insert('jobs', { title: 'gone', ref: null, state: 'x' });
+            throw new Error('boom');
+          }),
+          (e) => e.message === 'boom',
+          'rollback',
+        );
+        const next = await s.transaction((tx) => tx.insert('jobs', { title: 'c', ref: '1', state: 'y' }));
+        assert.equal(next, '4', 'the number of a rolled-back insert is skipped, not reused');
+        for (let i = 0; i < 7; i++) await s.transaction((tx) => tx.insert('jobs', { title: `n${i}`, ref: null, state: 'y' }));
+        await s.transaction(async (tx) => {
+          const rows = await tx.find('jobs', { orderBy: [{ field: 'id', dir: 'desc' }], limit: 3 });
+          assert.deepEqual(
+            rows.map((r) => r.id),
+            ['11', '10', '9'],
+          );
+          assert.equal(typeof rows[0]?.id, 'string');
+          assert.deepEqual(await tx.get('jobs', '4'), { id: '4', title: 'c', ref: '1', state: 'y' });
+          assert.equal((await tx.find('jobs', { where: { ref: '1' } })).length, 1);
+        });
+      }),
+  },
+  {
+    name: 'refuses an id supplied to a serial collection and a non-decimal value in an intid field',
+    run: (make) =>
+      withStorage(make, async (s) => {
+        await s.define(serialSchema);
+        await rejects(s.transaction((tx) => tx.insert('jobs', { id: '5', title: 'a', ref: null, state: 'x' })), (e) => /assigns its own id/.test(e.message), 'supplied id');
+        for (const bad of ['abc', '0', '012', '01HZZ', '1.5', ' 1', '1'.repeat(19), 12]) {
+          await rejects(s.transaction((tx) => tx.insert('jobs', { title: 'a', ref: bad, state: 'x' })), (e) => /decimal task number/.test(e.message), `ref ${String(bad)}`);
+        }
+        assert.equal(await s.transaction(async (tx) => (await tx.find('jobs')).length), 0);
+      }),
+  },
+  {
+    name: 'a non-decimal lookup on an intid field matches nothing and never raises',
+    run: (make) =>
+      withStorage(make, async (s) => {
+        await s.define(serialSchema);
+        await s.transaction(async (tx) => {
+          await tx.insert('jobs', { title: 'a', ref: '7', state: 'x' });
+        });
+        await s.transaction(async (tx) => {
+          assert.equal(await tx.get('jobs', '01HZZ'), null);
+          assert.equal(await tx.get('jobs', 'task-0001'), null);
+          assert.equal(await tx.get('jobs', ''), null);
+          assert.equal((await tx.find('jobs', { where: { id: 'abc' } })).length, 0);
+          assert.equal((await tx.find('jobs', { where: { ref: 'abc' } })).length, 0);
+          assert.equal((await tx.find('jobs', { where: { ref: { in: ['abc', '7'] } } })).length, 1, 'a bad value in "in" is skipped');
+          assert.equal((await tx.find('jobs', { where: { ref: { in: ['abc'] } } })).length, 0);
+          assert.equal((await tx.find('jobs', { where: { ref: { gt: 'abc' } } })).length, 0);
+          assert.equal(await tx.update('jobs', 'abc', { title: 'z' }), false);
+          assert.equal(await tx.update('jobs', '1', { title: 'z' }, { ref: 'abc' }), false);
+          assert.equal(await tx.update('jobs', '1', { title: 'z' }, { ref: '7' }), true);
+          assert.equal((await tx.get('jobs', '1'))?.title, 'z');
+        });
+      }),
+  },
+  {
+    name: 'reports the stored column type when the storage can',
+    run: (make) =>
+      withStorage(make, async (s) => {
+        await s.define(serialSchema);
+        if (!s.storedType) return;
+        assert.equal(await s.storedType('jobs', 'id'), 'bigint');
+        assert.equal(await s.storedType('jobs', 'ref'), 'bigint');
+        assert.equal(await s.storedType('jobs', 'title'), 'text');
+        assert.equal(await s.storedType('jobs', 'nope'), null);
+        assert.equal(await s.storedType('nowhere', 'id'), null);
       }),
   },
   {
