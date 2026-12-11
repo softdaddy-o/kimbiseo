@@ -40,6 +40,9 @@ import type {
   ChannelPlugin,
   SecretResolver,
   SecretsPlugin,
+  MachineLink,
+  MachineLinkLookup,
+  MachineLinkPlugin,
   UsagePlugin,
   UsageReader,
 } from '@kimbiseo/contracts';
@@ -151,6 +154,8 @@ export interface Registry {
   judgment: JudgmentLookup;
   /** Loaded channel plugins (core-extensions 4.15.7); each opens one channel per `channels/<id>.json`. */
   channels: ChannelLookup;
+  /** Opens machine-link plugins by id with the options of a machine's `link` entry (machine-transport.md, section 1). */
+  links: MachineLinkLookup;
   /** The secret resolver (4.15.14): the loaded `secrets` plugins, asked in load order; the first value found wins. With none loaded, no secret resolves. */
   secrets: SecretResolver;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
@@ -304,6 +309,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const workspacePlugins = new Map<string, { plugin: WorkspacePlugin; options: Record<string, unknown> }>();
   const workspaceInstances = new Map<string, WorkspaceInstance>();
   const resourcePlugins = new Map<string, ResourcePlugin>();
+  const linkPlugins = new Map<string, { plugin: MachineLinkPlugin; options: Record<string, unknown> }>();
   const manifests = new Map<string, Manifest>();
   const trackers = new Map<string, TrackerPlugin>();
   const policies = new Map<string, PolicyPlugin>();
@@ -489,6 +495,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         policies.set(id, plugin);
       } else if (manifest.slot === 'workspace') {
         workspacePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as WorkspacePlugin, options });
+      } else if (manifest.slot === 'machine-link') {
+        linkPlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as MachineLinkPlugin, options });
       } else if (manifest.slot === 'resource') {
         const plugin = await ({ manifest, create: mod.create } as unknown as ResourcePluginObject).create({ id, options });
         if (Boolean(plugin.bind) !== manifest.capabilities.bind || Boolean(plugin.stop) !== manifest.capabilities.stop) throw new Error('resource plugin capabilities differ from its manifest');
@@ -535,6 +543,15 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
           workspaceInstances.set(key, inst);
         }
         return inst;
+      },
+    },
+    links: {
+      async open(id, extra) {
+        const found = linkPlugins.get(id);
+        if (!found) return undefined;
+        // A link keeps per-machine state of its own, so each open is a new instance; the caller keeps the one it opened.
+        const link: MachineLink = await found.plugin.create({ id, options: { ...found.options, ...extra }, clock: opts.clock, logger: opts.logger });
+        return link;
       },
     },
     resources: {
