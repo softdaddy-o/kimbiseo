@@ -1060,7 +1060,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         return;
       }
       // A closed request id is never reused (R9), so a default id is new for every request; repeat a request with the id this command printed.
-      const key = o.key ?? `${session}:${resources.join('+')}:${o.mode}:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      // The default key ends in one digits-only segment (R9), so keyless requests of one session, resource set and mode are one family and the newer closes the older.
+      const key = o.key ?? `${session}:${resources.join('+')}:${o.mode}-${Date.now()}${String(Math.floor(Math.random() * 10000)).padStart(4, '0')}`;
       await withBackend(
         io,
         async (b) => {

@@ -108,6 +108,18 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(json(second.stdout).requestKey).not.toBe(first.requestKey);
   });
 
+  it('R9: a second keyless request of the same session, resource and task closes the older waiting one', async () => {
+    const home = fresh();
+    expect(json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka', '--json'])).stdout).state).toBe('held');
+    const first = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', 'T-9', '--json'])).stdout);
+    expect(first.state).toBe('open');
+    const second = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', 'T-9', '--json'])).stdout);
+    expect(second.state).toBe('open');
+    expect(second.requestKey).not.toBe(first.requestKey);
+    const old = json((await kim(home, ['grant', 'status', first.requestKey, '--json'])).stdout);
+    expect(old.leases[0]).toMatchObject({ state: 'released', endReason: 'superseded' });
+  });
+
   it('a timeout that is not a number is refused', async () => {
     const home = fresh();
     const r = await kim(home, ['grant', 'wait', 'k', '--timeout', 'abc']);

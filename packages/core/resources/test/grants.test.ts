@@ -448,7 +448,7 @@ describe('R9 request changes and replies', () => {
     expect(await traceNames(b)).toContain('resources.lease.superseded');
   });
 
-  it('R9-f: a request of another family under the same work item and session (another subagent) waits beside the older one', async () => {
+  it('R9-g: a request of another family under the same work item and session (another subagent) waits beside the older one', async () => {
     const b = await make();
     await sync(b, def('m', { readCapacity: 2 }));
     await one(b, { key: 'holder', resource: 'm', mode: 'exclusive' });
