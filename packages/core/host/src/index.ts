@@ -232,6 +232,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         ...(config.judgment?.backoffMaxSec !== undefined ? { backoffMaxSec: config.judgment.backoffMaxSec } : {}),
         ...(config.judgment?.clarifyExpireHours !== undefined ? { clarifyExpireHours: config.judgment.clarifyExpireHours } : {}),
         ...(config.judgment?.waitMinGapMin !== undefined ? { waitMinGapMin: config.judgment.waitMinGapMin } : {}),
+        ...(config.judgment?.waitDailyMax !== undefined ? { waitDailyMax: config.judgment.waitDailyMax } : {}),
         // Layers 1 (`persona.json`) and 3 (packs) of the built-in persona, resolved by the config loader.
         persona: {
           ...(loaded.persona.name ? { name: loaded.persona.name } : {}),

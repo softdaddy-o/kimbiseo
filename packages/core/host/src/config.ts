@@ -73,6 +73,8 @@ export const ConfigSchema = z
         clarifyExpireHours: z.number().min(1).optional(),
         /** Minutes between two runs of the wait site J3 (`judgmentMinGapMin`). Default 10. */
         waitMinGapMin: z.number().min(0).optional(),
+        /** Runs of the wait site J3 in 24 hours (`judgmentDailyMax`), apart from the user sites' cap. Default 48. */
+        waitDailyMax: z.number().int().min(1).optional(),
       })
       .strict()
       .optional(),

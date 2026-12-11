@@ -7,6 +7,8 @@ import { iso } from '@kimbiseo/contracts';
 
 /** Defaults of the wait step. `scanMs` spaces the reads of the open waits; the round itself runs at most every 2 seconds. */
 export const WAIT_DEFAULTS = { scanMs: 5_000, limit: 1000 } as const;
+/** The longest a file wait's look at the disk may take. */
+export const FILE_STAT_TIMEOUT_MS = 2_000;
 
 export interface WaitEngineOptions {
   /** Milliseconds between two looks at the open waits. Default 5 seconds. */
@@ -58,7 +60,8 @@ export async function decidePart(part: Part, task: Pick<TaskView, 'blockedBy'>, 
     case 'file': {
       const path = typeof on.path === 'string' ? on.path : '';
       const after = Date.parse(String(on.after));
-      if (!isAbsolute(path) || !Number.isFinite(after)) return null;
+      // A network or device path (`\\host\share`, `//host`, `\\?\`) is never opened: the host would connect to a server a worker named.
+      if (!isAbsolute(path) || /^[\\/]{2}/.test(path) || !Number.isFinite(after)) return null;
       const m = await facts.fileMtimeMs(path);
       if (m === null) return null;
       return m !== undefined && m >= after;
@@ -99,10 +102,19 @@ export function liveFacts(ledger: ContractClient<typeof ledgerContract>, resourc
       }
     },
     async fileMtimeMs(path) {
+      // A slow disk never holds the round: no answer within the limit is "cannot tell".
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<null>((res) => {
+        timer = setTimeout(() => res(null), FILE_STAT_TIMEOUT_MS);
+      });
+      const read = stat(path).then(
+        (s) => s.mtimeMs,
+        (e: NodeJS.ErrnoException) => (e.code === 'ENOENT' ? undefined : null),
+      );
       try {
-        return (await stat(path)).mtimeMs;
-      } catch (e) {
-        return (e as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
+        return await Promise.race([read, late]);
+      } finally {
+        clearTimeout(timer);
       }
     },
   };
@@ -162,9 +174,12 @@ export function createWaitEngine(d: Deps): WaitEngine {
           const met = await decideWait(w, task, nowMs, d.facts);
           if (met === true) {
             const r = await d.ledger.transition({ commandId: `wait-met:${w.id}`, taskId: task.id, event: 'wait-met', rev: task.rev, actor: 'dispatcher', evidence: { waitId: w.id, kind: w.kind } });
-            if (r.ok) applied++;
-            else await once(`met:${w.id}:${r.reason}`, { kind: 'failure', name: 'dispatcher.wait.refused', taskId: task.id, reason: r.reason, inputs: { waitId: w.id, kind: w.kind, event: 'wait-met' }, outcome: 'refused' });
-            continue;
+            if (r.ok) {
+              applied++;
+              continue;
+            }
+            // A refused release still lets the deadline work, so a wait never stalls on a refusal.
+            await once(`met:${w.id}:${r.reason}`, { kind: 'failure', name: 'dispatcher.wait.refused', taskId: task.id, reason: r.reason, inputs: { waitId: w.id, kind: w.kind, event: 'wait-met' }, outcome: 'refused' });
           }
           if (met === null && !due) await once(`undecided:${w.id}`, { kind: 'decision', name: 'dispatcher.wait.undecided', taskId: task.id, reason: w.kind, inputs: { waitId: w.id, kind: w.kind, until: w.until }, outcome: 'recheck-at-until' });
         }

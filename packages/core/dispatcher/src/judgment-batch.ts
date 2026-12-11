@@ -21,7 +21,7 @@ export const judgmentCursorSchema: CollectionSchema = { name: 'judgment_cursor',
 export const judgmentSchema: CollectionSchema[] = [judgmentLogSchema, judgmentCursorSchema];
 
 /** Defaults. The documents give 10 minutes for the wait site J3 only; the user sites have no stated values, so these are the code defaults (settings `judgmentMinGapSec`, `judgmentDailyMax`). */
-export const JUDGMENT_DEFAULTS = { clarifyExpireHours: 72, minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800, prepareTimeoutMs: 30_000, waitMinGapMin: 10 } as const;
+export const JUDGMENT_DEFAULTS = { clarifyExpireHours: 72, minGapSec: 10, dailyMax: 200, threadScanMs: 5_000, pollMs: 500, maxAttempts: 3, maxRunFailures: 6, backoffBaseSec: 60, backoffMaxSec: 1800, prepareTimeoutMs: 30_000, waitMinGapMin: 10, waitDailyMax: 48 } as const;
 
 export interface JudgmentBatchOptions {
   /** The loaded judgment engines. Looked up at every wake, so a plugin that is switched off stops the batch and entries stay `new`. */
@@ -49,8 +49,10 @@ export interface JudgmentBatchOptions {
   backoffMaxSec?: number;
   /** Hours after which a `clarifying` entry with no follow-up from its author is closed by code (`clarify-expired`). Default 72 (core 4.3). */
   clarifyExpireHours?: number;
-  /** Minutes between the start of one wait-site (J3) run and the next (`judgmentMinGapMin`, core-schema 5.6 step 5). Default 10. J3 runs also count against `dailyMax`. */
+  /** Minutes between the start of one wait-site (J3) run and the next (`judgmentMinGapMin`, core-schema 5.6 step 5). Default 10. */
   waitMinGapMin?: number;
+  /** J3 runs in 24 hours (`judgmentDailyMax`), counted apart from the user sites so background waits never use their cap. Default 48. */
+  waitDailyMax?: number;
 }
 
 interface Deps {
@@ -126,6 +128,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   /** Start times (ms) of the J3 runs, for their own minimum interval. */
   let waitStarts: number[] = [];
   const waitGapMs = (opts.waitMinGapMin ?? JUDGMENT_DEFAULTS.waitMinGapMin) * 60_000;
+  const waitDailyMax = opts.waitDailyMax ?? JUDGMENT_DEFAULTS.waitDailyMax;
 
   async function load(): Promise<void> {
     if (loaded) return;
@@ -301,7 +304,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   }
 
   /** The newest `wait.judgment-queued` event of each wait (read from the ledger events, the source; rebuilt from them after a restart). */
-  const queued = new Map<string, { seq: number; at: string }>();
+  const queued = new Map<string, { seq: number; at: string; taskId: string }>();
   let queueSeq = 0;
   async function readQueued(): Promise<void> {
     for (;;) {
@@ -309,7 +312,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       for (const e of page) {
         queueSeq = e.seq;
         const id = (e.payload as { waitId?: unknown } | null)?.waitId;
-        if (e.type === 'wait.judgment-queued' && typeof id === 'string') queued.set(id, { seq: e.seq, at: e.at });
+        if (e.type === 'wait.judgment-queued' && typeof id === 'string') queued.set(id, { seq: e.seq, at: e.at, taskId: e.taskId });
       }
       if (page.length < 1000) return;
     }
@@ -323,12 +326,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   async function waitCandidate(nowMs: number): Promise<Candidate | null> {
     await readQueued();
     const pending = [...queued.entries()].filter(([id, q]) => q.seq > (waitHandled.get(id) ?? 0)).sort((a, b) => a[1].seq - b[1].seq);
-    if (pending.length === 0) return null;
-    const open = new Map((await ledger.waits({ open: true, limit: 1000 })).map((x) => [x.id, x]));
     let probe: Candidate | null = null;
     for (const [waitId, q] of pending) {
       const key = `wait:${waitId}:${q.seq}`;
-      const w = open.get(waitId);
+      // The wake key names the task (`task:<id>`), so the wait is read with its task, not from a capped list of all open waits.
+      const w = (await ledger.waits({ taskId: q.taskId, open: true, limit: 5 })).find((x) => x.id === waitId);
       const task = w ? await ledger.get({ id: w.taskId }) : null;
       if (!w || w.kind !== 'judgment' || !task || task.state !== 'waiting') {
         await setWaitHandled(waitId, q.seq);
@@ -362,10 +364,15 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
   // ---- the run -------------------------------------------------------------------------------------------------------------
 
   async function gate(nowMs: number, site: Candidate['site']): Promise<string | null> {
-    const day = starts.filter((t) => nowMs - t < DAY_MS);
-    if (day.length >= dailyMax) return 'daily-cap';
-    // J3 has its own, longer interval (`judgmentMinGapMin`); it also keeps the shared one below.
-    if (site === 'wait' && waitStarts.length > 0 && nowMs - Math.max(...waitStarts) < waitGapMs) return 'wait-min-gap';
+    // J3 has its own daily cap and longer interval (`judgmentDailyMax`, `judgmentMinGapMin`); the user sites count only their own runs.
+    if (site === 'wait') {
+      if (waitStarts.filter((t) => nowMs - t < DAY_MS).length >= waitDailyMax) return 'wait-daily-cap';
+      if (waitStarts.length > 0 && nowMs - Math.max(...waitStarts) < waitGapMs) return 'wait-min-gap';
+    } else {
+      const waitSet = new Set(waitStarts);
+      const day = starts.filter((t) => nowMs - t < DAY_MS && !waitSet.has(t));
+      if (day.length >= dailyMax) return 'daily-cap';
+    }
     const last = starts.length > 0 ? Math.max(...starts) : null;
     if (last !== null && nowMs - last < minGapMs) return 'min-gap';
     return null;
@@ -654,6 +661,11 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       }
       // J3 comes after the user sites; J4 has the lowest priority: it is asked only when no entry waits at J1, J2 or J3.
       if (!c) c = await waitCandidate(nowMs);
+      // A J3 entry held back by its own interval or cap does not hold back J4.
+      if (c?.site === 'wait' && (await gate(nowMs, 'wait'))) {
+        const spec = await specCandidate(nowMs);
+        if (spec && !(await gate(nowMs, 'spec'))) c = spec;
+      }
       if (!c) c = await specCandidate(nowMs);
       if (!c) return;
       const why = await gate(nowMs, c.site);

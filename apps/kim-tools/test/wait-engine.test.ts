@@ -15,7 +15,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const T0 = '2030-01-01T00:00:00.000Z';
 
-async function world(o: { leases?: Record<string, string>; engine?: JudgmentEngine; waitMinGapMin?: number } = {}) {
+async function world(o: { leases?: Record<string, string>; engine?: JudgmentEngine; waitMinGapMin?: number; waitDailyMax?: number; dailyMax?: number } = {}) {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
   const clock = fixedClock(T0, 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
@@ -31,7 +31,7 @@ async function world(o: { leases?: Record<string, string>; engine?: JudgmentEngi
     ...(resources ? { resources: resources as never } : {}),
     providers: () => [],
     profiles: { 'worker-small': { model: 'm', timeoutSec: 60, prefer: [] }, judgment: { model: 'm', timeoutSec: 60, prefer: [] } },
-    ...(o.engine ? { judgment: { engines: (): JudgmentLookup => ({ get: (id) => (id === 'fake' ? o.engine : undefined), list: () => [{ id: 'fake', llm: false }] }), sandboxDir: 'sandbox', threadScanMs: 0, pollMs: 1, minGapSec: 0, ...(o.waitMinGapMin !== undefined ? { waitMinGapMin: o.waitMinGapMin } : {}) } } : {}),
+    ...(o.engine ? { judgment: { engines: (): JudgmentLookup => ({ get: (id) => (id === 'fake' ? o.engine : undefined), list: () => [{ id: 'fake', llm: false }] }), sandboxDir: 'sandbox', threadScanMs: 0, pollMs: 1, minGapSec: 0, ...(o.waitMinGapMin !== undefined ? { waitMinGapMin: o.waitMinGapMin } : {}), ...(o.waitDailyMax !== undefined ? { waitDailyMax: o.waitDailyMax } : {}), ...(o.dailyMax !== undefined ? { dailyMax: o.dailyMax } : {}) } } : {}),
     workDir: 'work',
     clock,
     logger: nullLogger,
@@ -226,6 +226,11 @@ describe('decideWait (pure)', () => {
     expect(await decideWait({ kind: 'task', on: { mode: 'all' } }, { blockedBy: [] }, 0, facts())).toBe(false);
     expect(await decideWait({ kind: 'file', on: { path: 'rel/out.txt', after: T0 } }, { blockedBy: [] }, 0, facts())).toBeNull();
     expect(await decideWait({ kind: 'external', on: { source: 's', key: 'k' } }, { blockedBy: [] }, 0, facts())).toBeNull();
+    // A network or device path is never opened.
+    let opened = 0;
+    const counting = facts({ fileMtimeMs: async () => (opened++, 0) });
+    for (const path of ['\\\\host\\share\\x', '//host/share/x', '\\\\?\\C:\\x']) expect(await decideWait({ kind: 'file', on: { path, after: T0 } }, { blockedBy: [] }, 0, counting)).toBeNull();
+    expect(opened).toBe(0);
   });
   it('a lease that cannot be read keeps the wait undecided unless another lease already refuses it', async () => {
     const two = { kind: 'lease' as const, on: { leaseIds: ['a', 'b'] } };
@@ -327,5 +332,20 @@ describe('J3: the judgment wait site', () => {
     expect(calls).toHaveLength(2);
     expect((await w.get(a.id)).state).toBe('ready');
     expect((await w.get(b.id)).state).toBe('ready');
+  });
+
+  it('J3 has its own daily cap, apart from the user sites: a user entry is still judged when J3 used its cap', async () => {
+    const { engine, calls } = scripted((i) => (i.site === 'wait' ? [{ op: 'resolve-judgment', waitId: waitIdOf(i), verdict: 'extend' }] : [{ op: 'drop', inboxId: i.bundle.entries[0]!.id, reason: 'noise' }]));
+    const w = await world({ engine, waitMinGapMin: 0, waitDailyMax: 1, dailyMax: 1 });
+    await w.waiting({ kind: 'judgment', on: { question: 'a' }, until: w.iso(HOUR) });
+    await w.waiting({ kind: 'judgment', on: { question: 'b' }, until: w.iso(HOUR) });
+    w.clock.advance(HOUR);
+    await w.round();
+    await w.round();
+    expect(calls.filter((c) => c.site === 'wait')).toHaveLength(1);
+    expect((await w.events()).some((e) => e.name === 'dispatcher.judgment.deferred' && e.reason === 'wait-daily-cap')).toBe(true);
+    await w.c.addInbox({ commandId: 'in1', by: 'user', text: 'hello' });
+    await w.round();
+    expect(calls.filter((c) => c.site === 'inbox')).toHaveLength(1);
   });
 });
