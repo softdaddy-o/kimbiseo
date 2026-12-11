@@ -7,11 +7,12 @@ import { createNotifier, loadNotifySettings, makeTranslate } from '../src/notifi
 const settings = { enabled: true, webBase: 'http://example.invalid:1', maxPerPoll: 2, channel: { kind: 'telegram' as const, tokenEnv: 'A', chatIdEnv: 'B' } };
 const log = { warn: () => {}, info: () => {} };
 
-function fakeLedger(state: { asks: any[]; events: any[]; titles: Record<string, string> }) {
+function fakeLedger(state: { asks: any[]; events: any[]; titles: Record<string, string>; ready?: any[] }) {
   return {
     asks: async () => state.asks,
     events: async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => state.events.filter((e) => e.seq > afterSeq).slice(0, limit),
     get: async ({ id }: { id: string }) => ({ id, title: state.titles[id] ?? id }),
+    submitRequests: async () => state.ready ?? [],
   } as any;
 }
 function fakeChannel(ok = true) {
@@ -84,6 +85,19 @@ describe('notifier', () => {
     const saved = JSON.parse(readFileSync(stateFile, 'utf8'));
     expect(saved.told).toEqual([]);
     expect(saved.afterSeq).toBe(2);
+  });
+  it('tells a change list only when the ledger lists it as ready to hand in', async () => {
+    const st: any = { asks: [], events: [], titles: { t1: 'T' }, ready: [] };
+    const { sent, ch } = fakeChannel();
+    const n = createNotifier({ ledger: fakeLedger(st), channel: ch, stateFile: join(dir(), 's.json'), settings, t: makeTranslate({}), logger: log });
+    await n.poll();
+    st.events.push({ seq: 1, type: 'artifact.registered', taskId: 't1', actor: 'ledger', payload: { artifactId: 'x', kind: 'change' }, at: '' });
+    await n.poll();
+    expect(sent).toHaveLength(0);
+    st.ready = [{ ref: '123', artifactId: 'y' }];
+    st.events.push({ seq: 2, type: 'artifact.registered', taskId: 't1', actor: 'ledger', payload: { artifactId: 'y', kind: 'change' }, at: '' });
+    await n.poll();
+    expect(sent.map((m) => m.title)).toEqual(['Ready to hand in: Change list 123']);
   });
   it('translates through the string map', async () => {
     const st: any = { asks: [], events: [], titles: { t1: 'T' } };

@@ -158,6 +158,15 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
         if (rows.length === 0) break;
         for (const e of rows) {
           seq = e.seq;
+          if (e.type === 'artifact.registered' && (e.payload as { kind?: string }).kind === 'change') {
+            const key = `ev:${e.seq}`;
+            if (told.has(key)) continue;
+            // a change list that became ready to hand in (the ledger's own list decides: deliverable, checked, not excluded)
+            const artifactId = (e.payload as { artifactId?: string }).artifactId;
+            const hit = (await ledger.submitRequests({ limit: 500 })).find((r) => r.artifactId === artifactId);
+            if (hit) todo.push({ key, message: { title: `${t('Ready to hand in')}: ${t('Change list {ref}', { ref: hit.ref })}`, body: `${await title(e.taskId)}${link(e.taskId)}`, level: 'warn', dedupeKey: key } });
+            continue;
+          }
           if (e.type !== 'task.transitioned') continue;
           const p = e.payload as { rule?: string; from?: string | null; to?: string };
           if (!p.rule || !EVENT_RULES.has(p.rule) || e.actor === 'user') continue;

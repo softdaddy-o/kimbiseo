@@ -485,6 +485,8 @@ export const ledgerContract = defineContract({
         path: z.string().min(1),
         hash: z.string().default(''),
         meta: json.default({}),
+        /** Who registers it. A p4 `change` keeps it (`meta.by`): who may mark a change list ready, and who may call a prototype a deliverable, depends on it. */
+        by: z.string().min(1).optional(),
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
     },
@@ -582,6 +584,14 @@ export const ledgerContract = defineContract({
     artifactsList: {
       req: z.object({ taskId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),
       res: z.array(ArtifactView),
+    },
+    /**
+     * The change lists the user may be asked to hand in: of every p4 `change` (the latest registration per `ref` is its state), those in `submit_ready` whose `intent` is `deliverable`
+     * and whose description is not excluded by the host's list of phrases. Computed, never stored. See the p4 change rules at `registerArtifact`.
+     */
+    submitRequests: {
+      req: z.object({ limit: z.number().int().min(1).max(500).default(100) }).default({ limit: 100 }),
+      res: z.array(z.object({ ref: z.string(), taskId: z.string(), artifactId: z.string(), description: z.string(), checks: json, by: z.string(), registeredAt: ts })),
     },
     /** `artifacts.get` of 09 4.15.11. */
     artifactsGet: { req: z.object({ id: z.string() }), res: ArtifactView.nullable() },

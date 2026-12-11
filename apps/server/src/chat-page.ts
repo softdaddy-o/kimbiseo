@@ -125,6 +125,7 @@ export const CHAT_SCRIPT = `
         call('recentExchanges', { by: AUTHOR, channel: CHANNEL, limit: 20 }),
         call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], limit: 1000 }),
         call('find', { states: ['done'], order: 'updated_desc', limit: 20 }),
+        call('submitRequests', { limit: 50 }).catch(function () { return []; }), // a server without the query shows none
       ]);
       var inbox = results[1].filter(function (e) { return e.by === AUTHOR && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
@@ -137,7 +138,7 @@ export const CHAT_SCRIPT = `
         (groups[g] || (groups[g] = [])).push({ id: t.id, title: t.title, project: t.project, state: t.state, updatedAt: t.updatedAt });
       });
       var questions = await Promise.all(open.map(enrich));
-      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups };
+      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, handIn: results[5] };
     }
 
     return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
@@ -231,6 +232,22 @@ export const CHAT_SCRIPT = `
         actions.appendChild(input); actions.appendChild(go);
         card.appendChild(actions);
       }
+      box.appendChild(card);
+    });
+  }
+
+  /** The change lists that are ready to hand in: only those the ledger lists as ready (a deliverable, checked and reviewed). */
+  function renderHandIn(list) {
+    $('handin-head').hidden = list.length === 0;
+    var box = $('handin');
+    box.textContent = '';
+    list.forEach(function (r) {
+      var card = el('li', 'card');
+      card.appendChild(el('p', 'q', T('Change list {ref}', { ref: r.ref })));
+      if (r.description) card.appendChild(el('p', '', lines(r.description, 3)));
+      card.appendChild(el('p', 'meta', T('Checked and reviewed by {who}', { who: (r.checks && r.checks.reviewedBy) || '' })));
+      var go = el('a', 'meta', T('Open the task')); go.href = '#/item/' + encodeURIComponent(r.taskId);
+      card.appendChild(go);
       box.appendChild(card);
     });
   }
@@ -382,6 +399,7 @@ export const CHAT_SCRIPT = `
       $('nav-badge').hidden = mine === 0;
       if (r.name === 'board') {
         $('questions-head').hidden = mine === 0;
+        renderHandIn(state.handIn || []);
         if (!typingIn('questions')) renderQuestions(state.questions, $('questions'));
         renderBoard(state.tasks);
       } else if (r.name === 'item') {
@@ -523,6 +541,8 @@ const BODY = `
   <div id="app" hidden>
     <p id="flash" class="note" role="status"></p>
     <section id="view-board">
+      <h2 id="handin-head" hidden>Ready to hand in</h2>
+      <ul id="handin"></ul>
       <h2 id="questions-head" hidden>Questions for you</h2>
       <ul id="questions"></ul>
       <h2>Task board</h2>

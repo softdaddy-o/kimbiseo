@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import type { ContractClient, Logger, MountableTransport, Storage, Transport, TransportKit } from '@kimbiseo/contracts';
@@ -37,6 +37,17 @@ import type { DrainResult, Profile } from '@kimbiseo/dispatcher';
 
 /** Id the shipped plugin list gives to the same-process transport. */
 const SAME_PROCESS_TRANSPORT = 'inproc';
+
+/** The phrases (a JSON array of strings, `submit-exclude.json` in the settings folder) that keep a change list out of the hand-in requests; none when the file is absent or not valid. */
+function readExcludePhrases(file: string): string[] {
+  try {
+    if (!existsSync(file)) return [];
+    const v = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as unknown;
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.trim() !== '') : [];
+  } catch {
+    return [];
+  }
+}
 
 export * from './config.js';
 export * from './backup.js';
@@ -146,6 +157,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       storage: scoped('ledger'),
       clock,
       ids,
+      submitExclude: readExcludePhrases(join(loaded.configDir, 'submit-exclude.json')),
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },
     });
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });

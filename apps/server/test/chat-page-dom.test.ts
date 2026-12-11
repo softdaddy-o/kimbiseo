@@ -10,6 +10,7 @@ interface Fake {
   calls: Array<{ op: string; req: any }>;
   delay: Record<string, Promise<void>>; // by task id: a detail that waits for this before it answers
   failOps: Set<string>;
+  handIn?: any[];
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
@@ -46,7 +47,8 @@ function boot(fake: Fake, hash = '') {
         else if (op === 'get') {
           if (fake.delay[req.id]) await fake.delay[req.id];
           res = fake.tasks[req.id] ?? null;
-        } else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
+        } else if (op === 'submitRequests') res = fake.handIn ?? [];
+        else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
       };
@@ -73,6 +75,22 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('nav-badge')!.textContent).toBe('1');
     expect(d.getElementById('questions')!.textContent).toContain('First task');
     expect(d.getElementById('board')!.textContent).toContain('Second task');
+  });
+
+  it('lists only what the ledger gives as ready to hand in, and none when the query is missing', async () => {
+    const fake = fresh();
+    fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }];
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.getElementById('handin-head')!.hidden).toBe(false);
+    expect(d.getElementById('handin')!.textContent).toContain('Change list 123');
+    expect(d.getElementById('handin')!.textContent).toContain('rev');
+    fake.failOps.add('submitRequests');
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.getElementById('handin-head')!.hidden).toBe(true);
+    expect(d.getElementById('status')!.textContent).toBe('Connected');
   });
 
   it('keeps what is typed in a change request across a refresh', async () => {

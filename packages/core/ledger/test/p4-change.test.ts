@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { boot, mk } from './helpers.js';
+
+// A p4 change list as a `change` artifact: its intent (deliverable or prototype) and state decide whether it is a hand-in request.
+
+async function reg(h: Awaited<ReturnType<typeof boot>>, taskId: string, by: string, meta: Record<string, unknown>) {
+  return h.c.registerArtifact({ commandId: h.cid(), taskId, kind: 'change', path: 'cl', by, meta: { vcs: 'p4', ref: '100', ...meta } });
+}
+const checks = { shelved: true, built: true, tested: true, reviewedBy: 'reviewer' };
+
+describe('p4 change lists', () => {
+  it('a first registration without intent is a prototype and cannot be made ready', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    expect(await reg(h, t.id, 'worker', { state: 'shelved', description: 'd' })).toMatchObject({ ok: true });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-prototype-not-ready' });
+    expect(await h.c.submitRequests({})).toEqual([]);
+  });
+
+  it('a deliverable needs its basis; a run may register one first, only the user or coordinator may turn a prototype into one', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    expect(await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable' })).toMatchObject({ ok: false, reason: 'change-basis-missing' });
+    expect(await reg(h, t.id, 'worker', { state: 'shelved', intent: 'prototype', description: 'd' })).toMatchObject({ ok: true });
+    expect(await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1' })).toMatchObject({ ok: false, reason: 'change-intent-needs-user' });
+    expect(await reg(h, t.id, 'user', { state: 'shelved', intent: 'deliverable', basis: 'T-1' })).toMatchObject({ ok: true });
+    // later registrations keep the intent
+    expect(await reg(h, t.id, 'worker', { state: 'shelved' })).toMatchObject({ ok: true });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+    expect(await h.c.submitRequests({})).toHaveLength(1);
+  });
+
+  it('ready needs every check, an earlier shelved registration and a reviewer other than the author', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    expect(await reg(h, t.id, 'worker', { state: 'submit_ready', intent: 'deliverable', basis: 'T-1', checks })).toMatchObject({ ok: false, reason: 'change-not-shelved' });
+    await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks: { ...checks, built: false } })).toMatchObject({ ok: false, reason: 'change-checks-incomplete' });
+    expect(await reg(h, t.id, 'worker', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker' } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+  });
+
+  it('the latest state per change list decides; submitted or demoted lists leave the requests', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks });
+    expect((await h.c.submitRequests({})).map((r) => r.ref)).toEqual(['100']);
+    await reg(h, t.id, 'worker', { state: 'shelved' });
+    expect(await h.c.submitRequests({})).toEqual([]);
+    await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks });
+    await reg(h, t.id, 'poller', { state: 'submitted' });
+    expect(await h.c.submitRequests({})).toEqual([]);
+  });
+
+  it('a description with an excluded phrase is refused as ready and hidden from the requests', async () => {
+    const h = await boot({ submitExclude: ['proto'] });
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'worker', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'a Proto trial' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-description-excluded' });
+    // the description can be corrected by a later registration
+    await reg(h, t.id, 'worker', { state: 'shelved', description: 'real change' });
+    expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+    expect(await h.c.submitRequests({})).toHaveLength(1);
+  });
+
+  it('other version control systems keep the loose rule', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'change', path: 'c', meta: { vcs: 'git', ref: 'abc', state: 'open' } })).toMatchObject({ ok: true });
+    expect(await h.c.submitRequests({})).toEqual([]);
+  });
+
+  it('an unknown state or intent is refused', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    expect(await reg(h, t.id, 'worker', { state: 'weird' })).toMatchObject({ ok: false, reason: 'change-state-invalid' });
+    expect(await reg(h, t.id, 'worker', { state: 'shelved', intent: 'maybe' })).toMatchObject({ ok: false, reason: 'change-intent-invalid' });
+  });
+});

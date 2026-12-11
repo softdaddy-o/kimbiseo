@@ -72,6 +72,8 @@ export interface LedgerOptions {
   retry?: Partial<RetryPolicy>;
   waits?: Partial<WaitPolicy>;
   exhaustion?: Exhaustion;
+  /** Phrases (case-insensitive) that keep a change list out of the hand-in requests when its description has one; the host reads them from its settings. */
+  submitExclude?: string[];
   /** The specification templates (`spec-templates.json`, core-schema 5.3b); the shipped ones when absent. */
   templates?: SpecTemplates;
   /**
@@ -122,8 +124,47 @@ function entryKeysOf(entries: ReadonlyArray<{ at: string; by: string; kind: stri
 }
 const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
 
+const P4_STATES = ['opened', 'shelved', 'submit_ready', 'submitted', 'withdrawn'];
+/** Who may call a prototype change list a deliverable (the user or the coordinating session). */
+const INTENT_JUDGES = ['user', 'coordinator'];
+
+function isExcluded(description: string, phrases: string[]): boolean {
+  const d = description.toLowerCase();
+  return phrases.some((p) => p !== '' && d.includes(p.toLowerCase()));
+}
+
+/**
+ * The rules of a p4 change list (a `change` artifact; the latest registration per `ref` is its state). `intent` is `deliverable` or `prototype` and is kept from the
+ * earlier registration when not given (a first registration without it is a prototype). A prototype becomes a deliverable (after it was registered as one) only by the user or the coordinator with a
+ * `basis` (the record that decided it). `submit_ready` needs a deliverable, all checks, a reviewer other than the one who registered the change list, an earlier shelved
+ * registration, and a description the host does not exclude.
+ */
+async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[]): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
+  if (!P4_STATES.includes(meta.state as string)) return { ok: false, reason: 'change-state-invalid' };
+  if (meta.intent !== undefined && meta.intent !== 'deliverable' && meta.intent !== 'prototype') return { ok: false, reason: 'change-intent-invalid' };
+  const before = ((await tx.find('artifacts', { where: { kind: 'change' }, orderBy: [{ field: 'registeredAt' }] })) as Rec[]).filter((r) => (r.meta as Rec).vcs === 'p4' && (r.meta as Rec).ref === meta.ref);
+  const prev = before.length > 0 ? (before[before.length - 1]!.meta as Rec) : undefined;
+  const first = before.length > 0 ? (before[0]!.meta as Rec) : undefined;
+  const intent = (meta.intent as string | undefined) ?? (prev?.intent as string | undefined) ?? 'prototype';
+  if (intent === 'deliverable' && prev?.intent !== 'deliverable') {
+    // A run may register a deliverable from the first time with the task record that says so; a prototype already registered is changed only by the user or the coordinator.
+    if (typeof meta.basis !== 'string' || meta.basis.trim() === '') return { ok: false, reason: 'change-basis-missing' };
+    if (prev !== undefined && !INTENT_JUDGES.includes(by)) return { ok: false, reason: 'change-intent-needs-user' };
+  }
+  if (meta.state === 'submit_ready') {
+    if (intent !== 'deliverable') return { ok: false, reason: 'change-prototype-not-ready' };
+    const checks = meta.checks as Rec | undefined;
+    if (!checks || checks.shelved !== true || checks.built !== true || checks.tested !== true || typeof checks.reviewedBy !== 'string' || checks.reviewedBy.trim() === '') return { ok: false, reason: 'change-checks-incomplete' };
+    if (prev === undefined || (prev.state !== 'shelved' && prev.state !== 'submit_ready')) return { ok: false, reason: 'change-not-shelved' };
+    if (checks.reviewedBy === first?.by || by === first?.by) return { ok: false, reason: 'change-self-review' };
+    if (isExcluded(String(meta.description ?? prev.description ?? ''), excluded)) return { ok: false, reason: 'change-description-excluded' };
+  }
+  return { ok: true, meta: { ...meta, intent, by, description: meta.description ?? prev?.description ?? '' } };
+}
+
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
+  const excluded = opts.submitExclude ?? [];
   const clock = opts.clock ?? systemClock;
   const ids = opts.ids ?? newId;
   const cfg: LedgerConfig = {
@@ -821,10 +862,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (req.kind === 'change' && !(typeof meta.vcs === 'string' && typeof meta.ref === 'string' && typeof meta.state === 'string')) {
           return { ok: false as const, reason: 'change-meta-invalid', state: null, rev: null };
         }
+        let stored: Rec = meta;
+        if (req.kind === 'change' && meta.vcs === 'p4') {
+          const judged = await p4ChangeRules(tx, meta, req.by ?? 'unknown', excluded);
+          if (!judged.ok) return { ok: false as const, reason: judged.reason, state: null, rev: null };
+          stored = judged.meta;
+        }
         const env = mkEnv(tx);
         const at = stamp(env);
         const id = env.ids();
-        await tx.insert('artifacts', { id, taskId: req.taskId, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: req.meta, registeredAt: at });
+        await tx.insert('artifacts', { id, taskId: req.taskId, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: stored, registeredAt: at });
         await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
         const result = { ok: true as const, id };
         await remember(tx, req.commandId, result, at);
@@ -1165,6 +1212,22 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (kind) where.kind = kind;
       if (since) where.registeredAt = { gte: since };
       return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))) as never;
+    },
+
+    async submitRequests({ limit }) {
+      const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' }, orderBy: [{ field: 'registeredAt' }] }));
+      const latest = new Map<string, Rec>();
+      for (const r of rows as Rec[]) {
+        const m = r.meta as Rec;
+        if (m.vcs === 'p4' && typeof m.ref === 'string') latest.set(m.ref, r);
+      }
+      const out: Array<Record<string, unknown>> = [];
+      for (const r of latest.values()) {
+        const m = r.meta as Rec;
+        if (m.state !== 'submit_ready' || m.intent !== 'deliverable' || isExcluded(String(m.description ?? ''), excluded)) continue;
+        out.push({ ref: m.ref, taskId: r.taskId, artifactId: r.id, description: String(m.description ?? ''), checks: m.checks ?? {}, by: String(m.by ?? ''), registeredAt: r.registeredAt });
+      }
+      return out.slice(0, limit) as never;
     },
 
     async artifactsGet({ id }) {
