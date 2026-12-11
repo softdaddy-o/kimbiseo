@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseSecrets, readSecrets, secretsAsEnv, secretsPath } from '@kimbiseo/host';
+import { parseSecrets, readSecrets, secretsAsEnv, secretsPath, storeSecrets } from '@kimbiseo/host';
 
 const home = () => mkdtempSync(join(tmpdir(), 'kb-sec-'));
 const put = (h: string, text: string) => {
@@ -36,5 +36,94 @@ describe('server secrets file', () => {
     put(h, 'HOOK_URL=file\n');
     const env = secretsAsEnv(readSecrets(h, { OTHER: 'env' }));
     expect([env.HOOK_URL, env.OTHER, env.MISSING, Object.keys(env)]).toEqual(['file', 'env', undefined, []]);
+  });
+  describe('storeSecrets', () => {
+    const ok = () => ({ ok: true });
+    const leftovers = (h: string) => readdirSync(dirname(secretsPath(h))).filter((f) => f.endsWith('.partial'));
+
+    it('adds and replaces the named secrets, keeps the others, and the file reads back through readSecrets', () => {
+      const h = home();
+      put(h, 'KEEP=kept-value\nT=old\n');
+      const r = storeSecrets(h, ['T', 'N'], { T: 'new-t', N: 'a=b c' }, ok);
+      expect(r).toEqual({ written: ['T', 'N'], missing: [], rejected: [], protection: { ok: true } });
+      const back = readSecrets(h, {});
+      expect([back.get('KEEP'), back.get('T'), back.get('N'), [...back.names].sort()]).toEqual(['kept-value', 'new-t', 'a=b c', ['KEEP', 'N', 'T']]);
+      expect(leftovers(h)).toEqual([]);
+    });
+
+    it('a missing or empty name is reported as missing and nothing is stored for it', () => {
+      const h = home();
+      const r = storeSecrets(h, ['A', 'B', 'C'], { A: 'a-val', B: '' }, ok);
+      expect([r.written, r.missing, readSecrets(h, {}).names]).toEqual([['A'], ['B', 'C'], ['A']]);
+    });
+
+    it('a value with a line break is rejected by name and the others are written; the file is not corrupted', () => {
+      const h = home();
+      const r = storeSecrets(h, ['GOOD', 'CR', 'LF', 'CRLF'], { GOOD: 'fine', CR: 'x\ry-secret', LF: 'x\ny-secret', CRLF: 'x\r\ny-secret' }, ok);
+      expect([r.written, r.rejected, r.missing]).toEqual([['GOOD'], ['CR', 'LF', 'CRLF'], []]);
+      expect(readSecrets(h, {}).names).toEqual(['GOOD']);
+      expect(readFileSync(secretsPath(h), 'utf8')).not.toContain('secret');
+    });
+
+    it('no value appears in a returned field or in an error message, in any outcome', () => {
+      const h = home();
+      const env = { A: 'value-one-9f3', BAD: 'line\nvalue-two-9f3' };
+      const done = storeSecrets(h, ['A', 'BAD', 'NONE'], env, ok);
+      const denied = storeSecrets(home(), ['A'], env, () => ({ ok: false, reason: 'icacls failed' }));
+      const thrown = (() => {
+        try {
+          storeSecrets(home(), ['not a name'], env, ok);
+        } catch (e) {
+          return (e as Error).message;
+        }
+        return '';
+      })();
+      const broken = (() => {
+        const bad = home();
+        put(bad, 'A=1\nvalue-three-9f3\n');
+        try {
+          storeSecrets(bad, ['A'], env, ok);
+        } catch (e) {
+          return (e as Error).message;
+        }
+        return '';
+      })();
+      for (const text of [JSON.stringify(done), JSON.stringify(denied), thrown, broken]) expect(text).not.toContain('9f3');
+      expect(thrown).toContain('not a name');
+    });
+
+    it('the file is restricted while it is still empty: the values are never in an unrestricted file', () => {
+      const h = home();
+      const seen: Array<{ file: string; content: string }> = [];
+      storeSecrets(h, ['A'], { A: 'value' }, (f) => {
+        seen.push({ file: f, content: readFileSync(f, 'utf8') });
+        return { ok: true };
+      });
+      expect(seen).toHaveLength(1);
+      expect(seen[0]!.content).toBe('');
+      expect(seen[0]!.file.endsWith('.partial')).toBe(true);
+      expect(readFileSync(secretsPath(h), 'utf8')).toContain('A=value');
+    });
+
+    it('when the restriction fails nothing is written, the old file is unchanged and no temporary file is left (a failure and a throw alike)', () => {
+      const h = home();
+      put(h, 'OLD=old-value\n');
+      const failed = storeSecrets(h, ['A'], { A: 'value' }, () => ({ ok: false, reason: 'icacls failed (exit 5)' }));
+      expect(failed).toEqual({ written: [], missing: [], rejected: [], protection: { ok: false, reason: 'icacls failed (exit 5)' } });
+      const thrown = storeSecrets(h, ['A'], { A: 'value' }, () => {
+        throw new Error('chmod failed');
+      });
+      expect(thrown).toMatchObject({ written: [], protection: { ok: false, reason: 'chmod failed' } });
+      expect(readFileSync(secretsPath(h), 'utf8')).toBe('OLD=old-value\n');
+      expect(leftovers(h)).toEqual([]);
+    });
+
+    it('a failing rename removes the temporary file and throws', () => {
+      const h = home();
+      mkdirSync(secretsPath(h), { recursive: true }); // the target is a directory: the rename fails
+      expect(() => storeSecrets(h, ['A'], { A: 'value-9f3' }, ok)).toThrow();
+      expect(statSync(secretsPath(h)).isDirectory()).toBe(true);
+      expect(leftovers(h)).toEqual([]);
+    });
   });
 });

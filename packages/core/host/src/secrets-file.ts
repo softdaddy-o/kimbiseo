@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { restrictToCurrentUser } from './server-file.js';
 import type { Protection } from './server-file.js';
@@ -62,26 +62,61 @@ export function secretsAsEnv(reader: SecretReader): Record<string, string | unde
 
 /**
  * Copies the named secrets from `env` into the file (adding or replacing those names, keeping the others) and restricts the
- * file to the current user. Returns the names written and those that `env` did not have; values are never returned.
+ * file to the current user. Returns the names written, those that `env` did not have or holds empty, and those that were
+ * refused because the value has a line break (it would split the line); values are never returned or put in a message.
+ * The file is built as `writeServerInfo` builds server.json: an empty temporary file is created and restricted first, the values go
+ * in only after that, and a rename puts it in place. When the restriction fails nothing is written and the temporary file is removed.
+ * `restrict` is the restriction (tests give their own).
  */
-export function storeSecrets(home: string, names: string[], env: NodeJS.ProcessEnv = process.env): { written: string[]; missing: string[]; protection: Protection } {
+export function storeSecrets(
+  home: string,
+  names: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  restrict: (file: string) => Protection = restrictToCurrentUser,
+): { written: string[]; missing: string[]; rejected: string[]; protection: Protection } {
   for (const n of names) if (!NAME.test(n)) throw new Error(`"${n}" is not an environment variable name`);
   const file = secretsPath(home);
   const held = existsSync(file) ? parseSecrets(readFileSync(file, 'utf8')) : {};
   const written: string[] = [];
   const missing: string[] = [];
+  const rejected: string[] = [];
   for (const n of names) {
     const v = env[n];
     if (v === undefined || v === '') missing.push(n);
+    else if (/[\r\n]/.test(v)) rejected.push(n);
     else {
       held[n] = v;
       written.push(n);
     }
   }
+  if (written.length === 0) return { written, missing, rejected, protection: { ok: true } };
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.partial`;
-  writeFileSync(tmp, '# Read by kim-server only. One NAME=value per line.\n' + Object.entries(held).map(([k, v]) => `${k}=${v}`).join('\n') + '\n', { mode: 0o600 });
-  const protection = restrictToCurrentUser(tmp);
-  renameSync(tmp, file);
-  return { written, missing, protection };
+  const drop = (): void => {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // Already gone.
+    }
+  };
+  // The values go in only after the file is restricted, so they are never in a file that others can read (on Windows the mode is ignored and the file inherits the folder's ACL).
+  writeFileSync(tmp, '', { mode: 0o600 });
+  let protection: Protection;
+  try {
+    protection = restrict(tmp);
+  } catch (e) {
+    protection = { ok: false, reason: (e as Error).message };
+  }
+  if (!protection.ok) {
+    drop();
+    return { written: [], missing, rejected, protection };
+  }
+  try {
+    writeFileSync(tmp, '# Read by kim-server only. One NAME=value per line.\n' + Object.entries(held).map(([k, v]) => `${k}=${v}`).join('\n') + '\n');
+    renameSync(tmp, file);
+  } catch (e) {
+    drop();
+    throw e;
+  }
+  return { written, missing, rejected, protection };
 }

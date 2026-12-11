@@ -541,10 +541,11 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
       try {
         const home = loadConfig().home;
         const r = storeSecrets(home, names);
-        if (r.missing.length > 0 || !r.protection.ok) process.exitCode = 1;
-        d.emit(io, o.json, { written: r.written, missing: r.missing, protected: r.protection.ok, ...(r.protection.ok ? {} : { reason: r.protection.reason }) }, () => {
+        if (r.missing.length > 0 || r.rejected.length > 0 || !r.protection.ok) process.exitCode = 1;
+        d.emit(io, o.json, { written: r.written, missing: r.missing, rejected: r.rejected, protected: r.protection.ok, ...(r.protection.ok ? {} : { reason: r.protection.reason }) }, () => {
           if (r.written.length > 0) io.out('stored: ' + r.written.join(', ') + ' (restart the server to use them)');
           if (r.missing.length > 0) io.err('not in this environment, not stored: ' + r.missing.join(', '));
+          if (r.rejected.length > 0) io.err('the value has a line break, not stored: ' + r.rejected.join(', '));
           if (!r.protection.ok) io.err('the file could not be restricted to the current user: ' + r.protection.reason);
         });
       } catch (e) {

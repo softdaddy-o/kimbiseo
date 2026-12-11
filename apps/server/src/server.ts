@@ -486,7 +486,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   if (notifySettings) {
     const token = secrets.get(notifySettings.channel.tokenEnv);
     const chatId = secrets.get(notifySettings.channel.chatIdEnv);
-    if (!token || !chatId) host.logger.warn('notifications are enabled but the channel secrets are not in the environment', { event: 'notify.no_secrets' });
+    if (!token || !chatId) host.logger.warn('notifications are enabled but the channel secrets are not in the secrets file or the environment', { event: 'notify.no_secrets' });
     else {
       const notifier = createNotifier({ ledger: host.ledger, channel: telegramChannel({ token, chatId, apiBase: notifySettings.channel.apiBase }), stateFile: join(host.home, 'notify-state.json'), settings: notifySettings, t: makeTranslate(readWebStrings(join(host.configDir, 'web-strings.json'))), logger: host.logger });
       let busy = false;
