@@ -16,6 +16,7 @@
 // The default file is `.kimbiseo/receipts/<commit>.json` (ignored by git). Running the same command on the same commit
 // reproduces the receipt, apart from times and output.
 import { spawn, execFileSync } from 'node:child_process';
+import { constants as osConstants, setPriority } from 'node:os';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -180,6 +181,20 @@ export function dependencyDrift(root) {
   return compareInstalled(read('package-lock.json'), read(join('node_modules', '.package-lock.json')));
 }
 
+/**
+ * A gate shares the machine with a live server. Its steps run below normal priority so a full typecheck and test run cannot starve
+ * the server (the 12-11 stall). The children the step starts inherit it on Windows. A refusal only leaves the default priority.
+ */
+export function lowerPriority(pid, set = setPriority) {
+  if (!pid) return false;
+  try {
+    set(pid, osConstants.priority.PRIORITY_BELOW_NORMAL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Starts a step without a shell, echoes its output and resolves with the exit code, the output and the time taken. */
 function runStep(root) {
   return (step) => new Promise((done) => {
@@ -187,7 +202,8 @@ function runStep(root) {
     const started = Date.now();
     let output = '';
     console.log(`\n== ${step.name}: ${step.command}`);
-    const child = spawn(file, args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(file, args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, KIM_SERVER_PRIORITY: 'inherit' } });
+    lowerPriority(child.pid);
     const take = (chunk, stream) => { output += chunk; stream.write(chunk); };
     child.stdout.on('data', (c) => take(c.toString(), process.stdout));
     child.stderr.on('data', (c) => take(c.toString(), process.stderr));

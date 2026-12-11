@@ -1,5 +1,6 @@
+import { constants } from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { GATE_STEPS, compareInstalled, makeReceipt, parseArgs, planSteps, toArgv, verifyReceipt } from '../receipt.mjs';
+import { GATE_STEPS, compareInstalled, lowerPriority, makeReceipt, parseArgs, planSteps, toArgv, verifyReceipt } from '../receipt.mjs';
 
 const COMMIT = 'c'.repeat(40);
 const TREE = 't'.repeat(40);
@@ -34,6 +35,14 @@ function fakeRun(fail: string[] = []) {
 }
 
 describe('receipt writer', () => {
+  it('lowers each step below normal priority so a gate cannot starve the live server, and a refusal is not fatal', () => {
+    const calls: Array<[number, number]> = [];
+    expect(lowerPriority(1234, (pid: number, p: number) => void calls.push([pid, p]))).toBe(true);
+    expect(calls).toEqual([[1234, constants.priority.PRIORITY_BELOW_NORMAL]]);
+    expect(lowerPriority(1234, () => { throw new Error('denied'); })).toBe(false);
+    expect(lowerPriority(undefined)).toBe(false);
+  });
+
   it('plans the gate in its three public modes over base..HEAD, then the changed tests by default', () => {
     const steps = planSteps({ baseSha: BASE, tests: [] });
     expect(steps.map((s) => s.name)).toEqual([...GATE_STEPS, 'test-1']);

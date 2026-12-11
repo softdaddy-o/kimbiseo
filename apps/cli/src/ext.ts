@@ -250,7 +250,10 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
           process.exitCode = 1;
           return;
         }
-        const child = spawn(process.execPath, [entry, '--home', loadConfig().home], { detached: true, stdio: 'ignore', windowsHide: true });
+        // The started server sets its own priority; a test-only opt-out in this environment must not reach it.
+        const env = { ...process.env };
+        delete env.KIM_SERVER_PRIORITY;
+        const child = spawn(process.execPath, [entry, '--home', loadConfig().home], { detached: true, stdio: 'ignore', windowsHide: true, env });
         child.unref();
         for (let i = 0; i < 300; i++) {
           await sleep(200);
