@@ -562,6 +562,8 @@ export const ledgerContract = defineContract({
         states: z.array(TaskState).optional(),
         /** Only tasks whose `nextRunAt` is empty or not later than this time. */
         dueBy: z.string().optional(),
+        /** Only tasks of this project (the database filters, so `limit` counts matching tasks). */
+        project: z.string().optional(),
         /** The order the `limit` cuts: `created_asc` (the default, oldest first) or `updated_desc` (the most recently changed first). */
         order: z.enum(['created_asc', 'updated_desc']).default('created_asc'),
         limit: z.number().int().min(1).max(1000).default(200),

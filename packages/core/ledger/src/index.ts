@@ -1160,10 +1160,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return row ? view(row) : null;
     },
 
-    async find({ states, dueBy, limit, order }) {
+    async find({ states, dueBy, limit, order, project }) {
       const rows = await storage.transaction((tx) =>
         tx.find('tasks', {
-          where: states ? { state: { in: states } } : undefined,
+          where: states || project !== undefined ? { ...(states ? { state: { in: states } } : {}), ...(project !== undefined ? { project } : {}) } : undefined,
           orderBy: [order === 'updated_desc' ? { field: 'updatedAt', dir: 'desc' } : { field: 'createdAt', dir: 'asc' }],
           limit: dueBy ? 1000 : limit,
         }),

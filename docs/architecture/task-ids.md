@@ -39,13 +39,14 @@
 | ledger `events`, `transitions` | `taskId` | `judgment`, `milestone:<id>` |
 | ledger `asks` | `ownerId` when `ownerKind = 'task'` | owners of other kinds |
 | dispatcher `judgment_cursor` | `id` (a task id per row) | `*since`, `inbox:<id>`, `wait:<waitId>` |
-| resources `leases` | `taskId` (an external session's work item, also imported grants) | any value that is no known task |
+| resources `leases` | `taskId` (an external session's work item, also imported grants) | any value that is no known task, also a decimal one (counted as kept, not a failure) |
 | notify `notify_task_channels` | `id` (a task id per row) | |
 | `trace_outbox` in ledger, dispatcher, resources, sessions, server; trace log | `taskId` | a value that is no known task (a rejected command's typed id) is kept as it is, never nulled |
-| tracker `policyHolds` | `key` (`<taskId>:field:hash`) | |
+| tracker `policyHolds` | `key` and `id` (both `<taskId>:field:hash`; the id equals the key and is looked up by it) | |
+| ledger `asks` | `subject` when it starts with `policy:` (`policy:<action>:<taskId>:field:hash`): the task id part | every other subject (free text) |
 | ledger `waits` | `wakeKey` (`task:<id>`) | other wake keys |
 | ledger `tasks` | `blockedBy` (JSON array) | |
-| every JSON column (events, transitions, trace inputs, command results, notify state) | any string equal to an old task id | everything else |
+| every JSON column (events, transitions, trace inputs, command results, notify state) | any string equal to an old task id; and `policyAsk.key` (`<taskId>:field:hash`), whose id part is rewritten | everything else |
 
 Ids of other collections (runs, leases, asks, inbox, thread entries, artifacts) stay ULIDs.
 
@@ -83,13 +84,19 @@ A pglite-level command (raw SQL in one transaction across all module schemas):
 8. Write the map to `<home>/backups/task-id-map-<time>.json` for audit.
 9. Files outside the database, rewritten by the rule of decision 6 and counted: the CLI outbox (commands queued while the server was down); ended runs' `spec.json` and `result.json`; kept workspaces' meta files.
 
+Files outside the state folder (step 9): a restored copy names the original's absolute run folders and workspace roots, and rewriting them would change the original's files. Before it writes anything (before the backup), the command checks every `runDir` and every workspace meta file it would rewrite. If any lies outside the state folder it refuses, unless one flag says what to do:
+- `--home-files-only`: rewrite only files inside the state folder. The files outside are left alone and counted: `MigrateReport.files.skipped`, and the check "files outside the state folder left alone" (visible with `--json`).
+- `--rewrite-external-files`: rewrite the files outside too (the state folder is the real one and the run folders live elsewhere).
+The two flags exclude each other. `--dry-run` does everything inside the transaction and rolls back; it writes no data (the database engine may still touch its lock or WAL files).
+
 Each module's new `ensureSchema` step passes when every 1.1 column of that module is already `bigint` (a new install, or a migrated database) and otherwise refuses with "run `kim migrate task-ids`" (decision 5).
 
 Checks on a copy before the switch, and on the real database after it:
 - Row count of every table equal before and after.
 - Every non-null value in a 1.1 column names an existing task; every decimal value in a 1.2 column does too.
 - No key of the map appears after the migration in any 1.2 column, in any JSON value as a whole string, or in the step-9 files as a whole string (free text such as thread entries is excluded by decision 6). This catches a column that was not rewritten.
-- No old id left in `blockedBy`, `wakeKey` or `policyHolds.key`.
+- No old id left in `blockedBy`, `wakeKey`, `policyHolds.key`, `policyHolds.id`, a `policy:` ask subject or a `policyAsk.key`.
+- A decimal value that names no task in `resources.leases`, the trace log or a `trace_outbox` is an external work item: kept and counted in the check detail, not a failure.
 - `kim ls`, `kim show <n>`, a create and a transition work on the migrated copy.
 
 ## 4. Display and input

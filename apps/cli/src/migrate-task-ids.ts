@@ -36,7 +36,7 @@ const BEFORE: Readonly<Record<string, { from: number; to: number; appVersion: st
 };
 
 /** Spec 1.2: text columns whose task values are rewritten to the number (other values are kept). Kind `plain`: the whole value. */
-const TEXT_COLUMNS: ReadonlyArray<{ ns: string; collection: string; field: string; kind: 'plain' | 'task-owner' | 'key-prefix' | 'wake-key' }> = [
+const TEXT_COLUMNS: ReadonlyArray<{ ns: string; collection: string; field: string; kind: 'plain' | 'task-owner' | 'key-prefix' | 'wake-key' | 'policy-subject' }> = [
   { ns: 'ledger', collection: 'events', field: 'taskId', kind: 'plain' },
   { ns: 'ledger', collection: 'transitions', field: 'taskId', kind: 'plain' },
   { ns: 'ledger', collection: 'asks', field: 'ownerId', kind: 'task-owner' },
@@ -50,8 +50,13 @@ const TEXT_COLUMNS: ReadonlyArray<{ ns: string; collection: string; field: strin
   { ns: 'sessions', collection: 'trace_outbox', field: 'taskId', kind: 'plain' },
   { ns: 'server', collection: 'trace_outbox', field: 'taskId', kind: 'plain' },
   { ns: 'tracker', collection: 'policyHolds', field: 'key', kind: 'key-prefix' },
+  { ns: 'tracker', collection: 'policyHolds', field: 'id', kind: 'key-prefix' },
+  { ns: 'ledger', collection: 'asks', field: 'subject', kind: 'policy-subject' },
   { ns: 'ledger', collection: 'waits', field: 'wakeKey', kind: 'wake-key' },
 ];
+
+/** Collections whose task column may hold the work item of an external session or a rejected typed id: a decimal value that names no task is kept. */
+const EXTERNAL_ITEM_COLUMNS: ReadonlySet<string> = new Set(['resources.leases', 'trace.trace', 'ledger.trace_outbox', 'dispatcher.trace_outbox', 'resources.trace_outbox', 'sessions.trace_outbox', 'server.trace_outbox']);
 
 const tbl = (ns: string, collection: string): string => `${ns}__${collection}`;
 const q = (name: string): string => `"${name.replace(/"/g, '""')}"`;
@@ -69,6 +74,8 @@ export interface MigrateOptions {
    * original, which must not be touched. Files outside are counted as skipped.
    */
   homeFilesOnly?: boolean;
+  /** Rewrite the files outside the state folder too (the run folders and workspaces the database names). Without this flag or `homeFilesOnly`, such files make the command refuse. */
+  rewriteExternalFiles?: boolean;
   now?: () => Date;
   progress?: (line: string) => void;
 }
@@ -97,7 +104,7 @@ export interface MigrateReport {
   /** References to a task that does not exist: counted, and set to null (nullable columns only). */
   dangling: Record<string, number>;
   modules: string[];
-  files: { outbox: FileCount; runs: FileCount; workspaces: FileCount };
+  files: { outbox: FileCount; runs: FileCount; workspaces: FileCount; /** Files outside the state folder that were left alone (`homeFilesOnly`). */ skipped: number };
   /** Every check of the spec and whether it held. */
   checks: Array<{ name: string; ok: boolean; detail: string }>;
 }
@@ -115,10 +122,23 @@ export function rewriteJson(v: unknown, map: ReadonlyMap<string, string>, hits: 
   if (Array.isArray(v)) return v.map((x) => rewriteJson(x, map, hits));
   if (v !== null && typeof v === 'object') {
     const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = rewriteJson(x, map, hits);
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = k === 'policyAsk' ? rewritePolicyAsk(x, map, hits) : rewriteJson(x, map, hits);
     return out;
   }
   return v;
+}
+
+/** A policy ask names its hold by `key` = `<taskId>:field:hash`: the id part goes through the map like the hold's own key does. */
+function rewritePolicyAsk(v: unknown, map: ReadonlyMap<string, string>, hits: { n: number }): unknown {
+  const base = rewriteJson(v, map, hits);
+  if (base === null || typeof base !== 'object' || Array.isArray(base)) return base;
+  const o = base as Record<string, unknown>;
+  if (typeof o.key !== 'string') return base;
+  const i = o.key.indexOf(':');
+  const n = i > 0 ? map.get(o.key.slice(0, i)) : undefined;
+  if (n === undefined) return base;
+  hits.n++;
+  return { ...o, key: n + o.key.slice(i) };
 }
 
 /** Counts the strings of a value that equal an old task id. */
@@ -321,10 +341,24 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
 
   // 1. Refuse: the database decides (read only).
   say('checking the database');
+  if (opts.homeFilesOnly && opts.rewriteExternalFiles) throw new MigrationRefused('--home-files-only and --rewrite-external-files exclude each other');
+  const homeRoot = resolve(loaded.home) + sep;
+  const inScope = (f: string): boolean => resolve(f).toLowerCase().startsWith(homeRoot.toLowerCase()) || !!opts.rewriteExternalFiles;
+  let outsideRunDirs: string[] = [];
   await withRawDatabase(loaded, async (db) => {
     await plan(db);
     await refuseActiveRuns(db);
+    const runsTable = tbl('sessions', 'runs');
+    if (await tableExists(db, runsTable)) outsideRunDirs = (await db.query<{ runDir: string }>(`SELECT "runDir" FROM ${q(runsTable)} WHERE "runDir" IS NOT NULL AND "runDir" <> ''`)).rows.map((r) => r.runDir);
   }).catch(lockedMessage);
+  // A restored copy names the run folders and workspaces of the original: rewriting them would change the original's files.
+  const insideHome = (f: string): boolean => resolve(f).toLowerCase().startsWith(homeRoot.toLowerCase());
+  const outside = [...outsideRunDirs.filter((d) => !insideHome(d)), ...workspaceFiles(loaded, opts.workspaceDirs ?? []).filter((f) => !insideHome(f))];
+  if (outside.length > 0 && !opts.homeFilesOnly && !opts.rewriteExternalFiles) {
+    throw new MigrationRefused(
+      `${outside.length} run folder(s) or workspace file(s) named by this database lie outside the state folder (for example ${outside[0]}). If this is a restored copy, they belong to the original: use --home-files-only to leave them alone. If this is the real state folder, use --rewrite-external-files to rewrite them`,
+    );
+  }
 
   // 2. Backup (the same dump and configuration copy as the deploy backup).
   let backup: string | null = null;
@@ -343,7 +377,7 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
     jsonStrings: {},
     dangling: {},
     modules: [],
-    files: { outbox: emptyCount(), runs: emptyCount(), workspaces: emptyCount() },
+    files: { outbox: emptyCount(), runs: emptyCount(), workspaces: emptyCount(), skipped: 0 },
     checks: [],
   };
   const check = (name: string, ok: boolean, detail: string): void => {
@@ -402,7 +436,11 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
           if (c.kind === 'plain') sql = `UPDATE ${q(c.table)} t SET ${col} = m.n::text FROM task_id_map m WHERE t.${col} = m.old`;
           else if (c.kind === 'task-owner') sql = `UPDATE ${q(c.table)} t SET ${col} = m.n::text FROM task_id_map m WHERE t.${col} = m.old AND t."ownerKind" = 'task'`;
           else if (c.kind === 'key-prefix') sql = `UPDATE ${q(c.table)} t SET ${col} = m.n::text || substr(t.${col}, length(m.old) + 1) FROM task_id_map m WHERE starts_with(t.${col}, m.old || ':')`;
-          else sql = `UPDATE ${q(c.table)} t SET ${col} = 'task:' || m.n::text FROM task_id_map m WHERE t.${col} = 'task:' || m.old`;
+          else if (c.kind === 'policy-subject') {
+            // `policy:<action>:<taskId>:<field>:<hash>`: the id is the third part.
+            const pre = `(length(split_part(t.${col}, ':', 1)) + length(split_part(t.${col}, ':', 2)) + 2)`;
+            sql = `UPDATE ${q(c.table)} t SET ${col} = substr(t.${col}, 1, ${pre}) || m.n::text || substr(t.${col}, ${pre} + length(m.old) + 1) FROM task_id_map m WHERE starts_with(t.${col}, 'policy:') AND split_part(t.${col}, ':', 3) = m.old`;
+          } else sql = `UPDATE ${q(c.table)} t SET ${col} = 'task:' || m.n::text FROM task_id_map m WHERE t.${col} = 'task:' || m.old`;
           const r = await tx.query(sql);
           report.rewritten[key] = r.affectedRows ?? 0;
         }
@@ -469,19 +507,23 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
           const n = Number((await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${q(c.table)} WHERE ${q(c.field)} IS NOT NULL AND ${q(c.field)} NOT IN (SELECT id FROM ${q(p.tasksTable)})`)).rows[0]?.n ?? 0);
           if (n > 0) badRefs.push(`${c.ns}.${c.collection}.${c.field}: ${n}`);
         }
-        const text = (c: (typeof p.textCols)[number]): string => (c.kind === 'key-prefix' ? `split_part(${q(c.field)}, ':', 1)` : c.kind === 'wake-key' ? `substr(${q(c.field)}, 6)` : q(c.field));
-        const guard = (c: (typeof p.textCols)[number]): string => (c.kind === 'task-owner' ? `AND "ownerKind" = 'task'` : c.kind === 'wake-key' ? `AND ${q(c.field)} LIKE 'task:%'` : '');
+        const text = (c: (typeof p.textCols)[number]): string => (c.kind === 'key-prefix' ? `split_part(${q(c.field)}, ':', 1)` : c.kind === 'policy-subject' ? `split_part(${q(c.field)}, ':', 3)` : c.kind === 'wake-key' ? `substr(${q(c.field)}, 6)` : q(c.field));
+        const guard = (c: (typeof p.textCols)[number]): string => (c.kind === 'task-owner' ? `AND "ownerKind" = 'task'` : c.kind === 'wake-key' ? `AND ${q(c.field)} LIKE 'task:%'` : c.kind === 'policy-subject' ? `AND ${q(c.field)} LIKE 'policy:%'` : '');
         const badText: string[] = [];
         const keysLeft: string[] = [];
+        const keptExternal: Record<string, number> = {};
         for (const c of p.textCols) {
           const decimalOnly = `${text(c)} ~ '^[1-9][0-9]{0,17}$'`;
-          const n = Number((await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${q(c.table)} WHERE ${decimalOnly} ${guard(c)} AND ${text(c)}::bigint NOT IN (SELECT id FROM ${q(p.tasksTable)})`)).rows[0]?.n ?? 0);
-          if (n > 0) badText.push(`${c.ns}.${c.collection}.${c.field}: ${n}`);
+          // The cast only runs where the CASE says the value is a decimal (no reliance on the order of AND).
+          const unknown = Number((await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${q(c.table)} WHERE CASE WHEN ${decimalOnly} ${guard(c)} THEN ${text(c)}::bigint NOT IN (SELECT id FROM ${q(p.tasksTable)}) ELSE false END`)).rows[0]?.n ?? 0);
+          // A decimal value that names no task in an external-work-item column is a work item of someone else: kept, counted, not a failure.
+          if (unknown > 0 && EXTERNAL_ITEM_COLUMNS.has(`${c.ns}.${c.collection}`)) keptExternal[`${c.ns}.${c.collection}.${c.field}`] = unknown;
+          else if (unknown > 0) badText.push(`${c.ns}.${c.collection}.${c.field}: ${unknown}`);
           const left = Number((await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${q(c.table)} WHERE ${text(c)} IN (SELECT old FROM task_id_map) ${guard(c)}`)).rows[0]?.n ?? 0);
           if (left > 0) keysLeft.push(`${c.ns}.${c.collection}.${c.field}: ${left}`);
         }
         check('every non-null task reference of a task column names an existing task', badRefs.length === 0, badRefs.join('; ') || `${p.intCols.length - 1} columns`);
-        check('every decimal value of a mixed column names an existing task', badText.length === 0, badText.join('; ') || `${p.textCols.length} columns`);
+        check('every decimal value of a mixed column names an existing task', badText.length === 0, badText.join('; ') || `${p.textCols.length} columns${Object.keys(keptExternal).length > 0 ? `; kept as external work items: ${Object.entries(keptExternal).map(([k, n]) => `${k} ${n}`).join(', ')}` : ''}`);
         check('no old id is left in a mixed column, in blockedBy, wakeKey or policyHolds.key', keysLeft.length === 0, keysLeft.join('; ') || 'none left');
         let jsonLeft = 0;
         const jleft: string[] = [];
@@ -532,9 +574,9 @@ export async function migrateTaskIds(opts: MigrateOptions = {}): Promise<Migrate
   say('rewriting the files outside the database');
   const write = !dryRun;
   const outbox = join(loaded.home, 'outbox');
-  const homeRoot = resolve(loaded.home) + sep;
-  const inScope = (f: string): boolean => !opts.homeFilesOnly || resolve(f).toLowerCase().startsWith(homeRoot.toLowerCase());
   const skipped = [...runFiles, ...workspaceFiles(loaded, opts.workspaceDirs ?? [])].filter((f) => !inScope(f)).length;
+  report.files.skipped = skipped;
+  report.checks.push({ name: 'files outside the state folder left alone', ok: true, detail: skipped === 0 ? 'none' : `${skipped} file(s) skipped (--home-files-only)` });
   if (skipped > 0) say(`skipped ${skipped} file(s) outside the state folder (--home-files-only)`);
   runFiles = runFiles.filter(inScope);
   const wsFiles = workspaceFiles(loaded, opts.workspaceDirs ?? []).filter(inScope);

@@ -126,6 +126,8 @@ async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; l
     await tx.append('events', L('events', { taskId: 'milestone:m1' }));
     await tx.append('transitions', L('transitions', { taskId: A, evidence: { by: C } }));
     await tx.append('transitions', L('transitions', { taskId: 'judgment' }));
+    await tx.append('transitions', L('transitions', { taskId: A, evidence: { policyAsk: { action: 'tracker.write', key: `${A}:state:abc`, reason: 'r' } } }));
+    await tx.insert('asks', L('asks', { id: 'q4', taskId: A, ownerKind: 'task', ownerId: A, options: [], subject: `policy:tracker.write:${A}:state:abc` }));
     await tx.insert('commands', L('commands', { id: 'cmd1', result: { ok: true, id: A, state: 'ready' } }));
     await tx.append('trace_outbox', row([traceOutboxSchema], 'trace_outbox', { taskId: A, inputs: { x: B } }));
     await tx.append('trace_outbox', row([traceOutboxSchema], 'trace_outbox', { taskId: 'typed-by-mistake' }));
@@ -144,8 +146,8 @@ async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; l
   await s.namespace('tracker').transaction(async (tx) => {
     await tx.insert('links', row(trackerSchema, 'links', { id: 'l1', taskId: A, tracker: 't', externalId: 'E1' }));
     await tx.insert('assignments', row(trackerSchema, 'assignments', { id: 'as1', taskId: null, commandId: 'c1' }));
-    await tx.insert('policyHolds', row(trackerSchema, 'policyHolds', { id: 'p1', key: `${A}:state:abc`, taskId: A }));
-    await tx.insert('policyHolds', row(trackerSchema, 'policyHolds', { id: 'p2', key: `${C}:state:def`, taskId: C }));
+    await tx.insert('policyHolds', row(trackerSchema, 'policyHolds', { id: `${A}:state:abc`, key: `${A}:state:abc`, taskId: A }));
+    await tx.insert('policyHolds', row(trackerSchema, 'policyHolds', { id: `${C}:state:def`, key: `${C}:state:def`, taskId: C }));
   });
   await s.namespace('notify').transaction(async (tx) => {
     await tx.insert('notify_deliveries', row(notifySchema, 'notify_deliveries', { id: '1:ch', taskId: A }));
@@ -158,6 +160,7 @@ async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; l
   await s.namespace('resources').transaction(async (tx) => {
     await tx.insert('leases', row(resourcesSchema, 'leases', { id: 'ls1', requestKey: 'rk1', taskId: A }));
     await tx.insert('leases', row(resourcesSchema, 'leases', { id: 'ls2', requestKey: 'rk2', taskId: 'external-work-item' }));
+    await tx.insert('leases', row(resourcesSchema, 'leases', { id: 'ls3', requestKey: 'rk3', taskId: '9999' })); // an external work item that looks like a number
     await tx.append('trace_outbox', row([traceOutboxSchema], 'trace_outbox', { taskId: A }));
   });
   await s.namespace('trace').transaction(async (tx) => {
@@ -238,13 +241,19 @@ describe('kim migrate task-ids', () => {
     // 1.2 columns: task values rewritten, other values kept.
     expect((await all('ledger', 'events')).map((x) => x.taskId)).toEqual(['2', 'judgment', 'milestone:m1']);
     expect((await all('ledger', 'events'))[0]?.payload).toEqual({ taskId: '2', runId: 'run-1', list: ['1'] });
-    expect((await all('ledger', 'transitions')).map((x) => x.taskId)).toEqual(['2', 'judgment']);
+    expect((await all('ledger', 'transitions')).map((x) => x.taskId)).toEqual(['2', 'judgment', '2']);
     expect((await all('ledger', 'transitions'))[0]?.evidence).toEqual({ by: '3' });
     expect((await row1('ledger', 'commands', 'cmd1'))?.result).toEqual({ ok: true, id: '2', state: 'ready' });
     expect((await all('dispatcher', 'judgment_cursor')).map((x) => x.id).sort()).toEqual(['*since', '2', 'inbox:i1', 'wait:w1']);
-    expect((await all('resources', 'leases')).map((x) => x.taskId).sort()).toEqual(['2', 'external-work-item']);
+    expect((await all('resources', 'leases')).map((x) => x.taskId).sort()).toEqual(['2', '9999', 'external-work-item']);
     expect((await all('notify', 'notify_task_channels')).map((x) => x.id)).toEqual(['2']);
     expect((await all('tracker', 'policyHolds')).map((x) => x.key).sort()).toEqual(['2:state:abc', '3:state:def']);
+    // The hold is found by id = key, as gateWrite looks it up; the ask and the evidence name the new key.
+    expect(await row1('tracker', 'policyHolds', '2:state:abc')).toMatchObject({ key: '2:state:abc', taskId: '2' });
+    expect(await row1('tracker', 'policyHolds', '3:state:def')).toMatchObject({ key: '3:state:def' });
+    expect(await row1('tracker', 'policyHolds', `${A}:state:abc`)).toBeNull();
+    expect((await row1('ledger', 'asks', 'q4'))?.subject).toBe('policy:tracker.write:2:state:abc');
+    expect((await all('ledger', 'transitions')).find((x) => (x.evidence as { policyAsk?: unknown })?.policyAsk)?.evidence).toEqual({ policyAsk: { action: 'tracker.write', key: '2:state:abc', reason: 'r' } });
     const outbox = await all('ledger', 'trace_outbox');
     expect(outbox.map((x) => x.taskId)).toEqual(['2', 'typed-by-mistake']); // a rejected command's typed id is kept, never nulled
     expect(outbox[0]?.inputs).toEqual({ x: '1' });
@@ -331,7 +340,7 @@ describe('kim migrate task-ids', () => {
     expect((await s.namespace('ledger').transaction((tx) => tx.get('tasks', A)))?.title).toBe('second');
   }, 180_000);
 
-  it('with homeFilesOnly, a run folder outside the state folder (a restored copy naming the original) is not touched', async () => {
+  async function withOutsideRun(): Promise<{ f: Fixture; outsideSpec: string; original: string }> {
     const f = await oldDatabase();
     const outside = mkdtempSync(join(tmpdir(), 'kim-outside-'));
     const outsideSpec = join(outside, 'spec.json');
@@ -341,9 +350,32 @@ describe('kim migrate task-ids', () => {
     await s.namespace('sessions').define(oldShape(sessionsSchema));
     expect(await s.namespace('sessions').transaction((tx) => tx.update('runs', 'run-1', { runDir: outside }))).toBe(true);
     await s.close();
+    opened.splice(opened.indexOf(s), 1);
+    return { f, outsideSpec, original };
+  }
+
+  it('a run folder outside the state folder (a restored copy naming the original) is refused unless a flag says what to do; nothing is written', async () => {
+    const { f, outsideSpec, original } = await withOutsideRun();
+    await expect(migrate(f)).rejects.toThrow(/outside the state folder.*--home-files-only.*--rewrite-external-files/);
+    expect(existsSync(join(f.home, 'backups'))).toBe(false); // refused before the backup
+    expect(readFileSync(outsideSpec, 'utf8')).toBe(original);
+    await expect(migrate(f, { homeFilesOnly: true, rewriteExternalFiles: true })).rejects.toThrow(/exclude each other/);
+  }, 180_000);
+
+  it('with homeFilesOnly, a run folder outside the state folder is not touched and the skipped count is reported', async () => {
+    const { f, outsideSpec, original } = await withOutsideRun();
     const r = await migrate(f, { homeFilesOnly: true });
     expect(r.checks.every((c) => c.ok)).toBe(true);
     expect(readFileSync(outsideSpec, 'utf8')).toBe(original);
+    expect(r.files.skipped).toBe(1);
+    expect(r.checks.find((c) => c.name.startsWith('files outside the state folder'))?.detail).toMatch(/1 file/);
+  }, 180_000);
+
+  it('with rewriteExternalFiles, a run folder outside the state folder is rewritten', async () => {
+    const { f, outsideSpec } = await withOutsideRun();
+    const r = await migrate(f, { rewriteExternalFiles: true });
+    expect(r.files.skipped).toBe(0);
+    expect(JSON.parse(readFileSync(outsideSpec, 'utf8')).env.KIM_TASK).toBe('2');
   }, 180_000);
 
   it('refuses a dangling reference in a column that cannot be empty, and writes nothing', async () => {

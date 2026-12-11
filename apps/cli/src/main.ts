@@ -176,10 +176,9 @@ async function listTasks(b: Backend, o: { state?: string; project?: string; limi
   const bad = wanted.filter((x) => !(LIST_STATES as readonly string[]).includes(x));
   if (bad.length > 0) return { error: `unknown state: ${bad.join(', ')} (use ${LIST_STATES.join(', ')}, or all)` };
   // One query per state, the most recently changed first, so a state with many tasks never hides the newest of another one (and the
-  // list never reads "the oldest 1000"). A project filter is applied after the read, so it reads the most that one query can give.
-  const per = o.project === undefined ? o.limit : 1000;
+  // list never reads "the oldest 1000"). A project filter is applied by the ledger, so the limit counts matching tasks only.
   const [found, asks] = await Promise.all([
-    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: Math.min(1000, per) }))),
+    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: Math.min(1000, o.limit), ...(o.project !== undefined ? { project: o.project } : {}) }))),
     b.ledger.asks({ status: 'open', limit: 1000 }),
   ]);
   const tasks = found.flat();
@@ -1092,13 +1091,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   migrateCmd
     .command('task-ids')
     .description('convert the database to short integer task ids (docs/architecture/task-ids.md); try it on a copy first, or with --dry-run')
-    .option('--dry-run', 'do everything and every check inside the transaction, then roll back; writes nothing')
+    .option('--dry-run', 'do everything and every check inside the transaction, then roll back; writes no data (the engine may still touch its lock or WAL files)')
     .option('--workspace-dir <dir...>', 'a folder that holds workspace meta files, besides the ones the plugin settings name')
     .option('--home-files-only', 'rewrite only files inside the state folder (for a restored copy, whose database names the original run folders and workspaces)')
+    .option('--rewrite-external-files', 'also rewrite the run folders and workspace files outside the state folder (without this flag or --home-files-only such files make the command refuse)')
     .option('--json', 'print one JSON document')
-    .action(async (o: { dryRun?: boolean; workspaceDir?: string[]; homeFilesOnly?: boolean; json?: boolean }) => {
+    .action(async (o: { dryRun?: boolean; workspaceDir?: string[]; homeFilesOnly?: boolean; rewriteExternalFiles?: boolean; json?: boolean }) => {
       try {
-        const r = await migrateTaskIds({ ...(o.dryRun ? { dryRun: true } : {}), ...(o.workspaceDir ? { workspaceDirs: o.workspaceDir } : {}), ...(o.homeFilesOnly ? { homeFilesOnly: true } : {}), progress: (l) => (o.json ? undefined : io.err(l)) });
+        const r = await migrateTaskIds({ ...(o.dryRun ? { dryRun: true } : {}), ...(o.workspaceDir ? { workspaceDirs: o.workspaceDir } : {}), ...(o.homeFilesOnly ? { homeFilesOnly: true } : {}), ...(o.rewriteExternalFiles ? { rewriteExternalFiles: true } : {}), progress: (l) => (o.json ? undefined : io.err(l)) });
         emit(io, o.json, { ok: true, ...r }, () => {
           io.out(`${r.dryRun ? 'dry run (nothing was written): ' : ''}${r.tasks} tasks numbered 1..${r.tasks}`);
           if (r.backup) io.out(`  backup: ${r.backup}`);
