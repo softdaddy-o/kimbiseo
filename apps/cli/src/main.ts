@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep } from '@kimbiseo/contracts';
@@ -12,6 +12,7 @@ import { importBatch } from './import-batch.js';
 import { exportSince, outFolderProblem, parseSince } from './export-since.js';
 import { verifyFiles } from './import-verify.js';
 import { countPlan, missingProjects, parseProjectsFile, planProjects } from './import-projects.js';
+import { parseRoadmap, parseTaskMap, renderResult, runRoadmapImport } from './import-roadmap.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
@@ -905,6 +906,68 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             }
             for (const x of refused) io.err(`refused ${x.id}: ${x.reason}`);
             io.out(`${projects.length} projects in the file: ${counts.create} ${o.dryRun ? 'would be created' : 'created'}, ${counts.unchanged} already here, ${counts.differs} differ (left as they are)${o.dryRun ? '; nothing was written' : ''}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  importCmd
+    .command('roadmap')
+    .argument('<file>', 'the roadmap export (format song-roadmap-export/1): projects, milestones and report pointers')
+    .description('write the projects, milestones and report pointers of the frozen roadmap into the ledger; running it again changes nothing')
+    .option('--task-map <file>', 'JSON { "<legacy task id>": { "taskId": <number> } }: the task a task-level report belongs to')
+    .option('--allow-unresolved', 'skip the reports whose task the task map does not give (they are listed); without it such a file is refused')
+    .option('--map-out <file>', 'write the table of legacy id -> KimBiseo id (projects, milestones, tasks, reports) to this JSON file')
+    .option('--dry-run', 'check the file and print what would change; write nothing')
+    .option('--json', 'print one JSON document (with the id table)')
+    .action(async (file: string, o: { taskMap?: string; allowUnresolved?: boolean; mapOut?: string; dryRun?: boolean; json?: boolean }) => {
+      const refuse = (reason: string, problems: string[]): void => {
+        emit(io, o.json, { ok: false, reason, problems }, () => {
+          io.err(`refused ${file}: ${reason}`);
+          for (const p of problems.slice(0, 20)) io.err(`  ${p}`);
+          if (problems.length > 20) io.err(`  ... and ${problems.length - 20} more`);
+          io.err('nothing was written');
+        });
+        process.exitCode = 1;
+      };
+      let doc: unknown;
+      try {
+        doc = JSON.parse(readFileSync(file, 'utf8'));
+      } catch (e) {
+        refuse('the file cannot be read', [(e as Error).message]);
+        return;
+      }
+      const parsed = parseRoadmap(doc);
+      if (!parsed.ok) {
+        refuse('the file is not a valid roadmap export', parsed.problems);
+        return;
+      }
+      let taskMap = new Map<string, { taskId: number }>();
+      if (o.taskMap !== undefined) {
+        let mapDoc: unknown;
+        try {
+          mapDoc = JSON.parse(readFileSync(o.taskMap, 'utf8'));
+        } catch (e) {
+          refuse('the task map cannot be read', [(e as Error).message]);
+          return;
+        }
+        const m = parseTaskMap(mapDoc);
+        if (!m.ok) {
+          refuse('the task map is not valid', m.problems);
+          return;
+        }
+        taskMap = m.value;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await runRoadmapImport(b.ledger, parsed.value, { dryRun: o.dryRun ?? false, taskMap, allowUnresolved: o.allowUnresolved ?? false });
+          if (r.outcome === 'refused' || r.failed.length > 0) process.exitCode = 1;
+          if (o.mapOut !== undefined) writeFileSync(o.mapOut, JSON.stringify(r.idMap, null, 2) + '\n');
+          emit(io, o.json, { ok: r.outcome !== 'refused' && r.failed.length === 0, ...r }, () => {
+            for (const l of renderResult(r, { dryRun: o.dryRun ?? false })) io.out(l);
+            if (o.mapOut !== undefined) io.out(`id table written to ${o.mapOut}`);
           });
         },
         { quiet: true, json: o.json ?? false },
