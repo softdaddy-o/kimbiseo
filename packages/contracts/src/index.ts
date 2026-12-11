@@ -2,6 +2,7 @@ export * from './util.js';
 export * from './storage.js';
 export * from './proc.js';
 export * from './contract.js';
+export * from './principal.js';
 export * from './trace.js';
 export * from './provider.js';
 export * from './profile.js';

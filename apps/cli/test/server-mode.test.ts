@@ -207,3 +207,29 @@ describe('kim chat with a resident server', { timeout: 180_000 }, () => {
     }
   });
 });
+
+describe('caller identity over the socket', { timeout: 180_000 }, () => {
+  it('names the caller from KIM_SESSION_ID or nothing, and refuses to issue a credential to a caller that is not the owner', async () => {
+    const home = fresh();
+    await startServerProc(home);
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    expect(JSON.parse((await kim(home, ['auth', 'whoami', '--json'])).stdout)).toMatchObject({ principal: 'unknown', proven: false });
+    home.env.KIM_SESSION_ID = guid;
+    try {
+      expect(JSON.parse((await kim(home, ['auth', 'whoami', '--json'])).stdout)).toMatchObject({ principal: `declared:${guid}`, kind: 'declared', proven: false });
+      const refused = await kim(home, ['auth', 'issue', '--kind', 'session', '--session', guid, '--json']);
+      expect(refused.code).toBe(1);
+      expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, refusal: 'not-allowed' });
+      expect(JSON.parse((await kim(home, ['auth', 'list', '--json'])).stdout)).toEqual([]);
+    } finally {
+      delete home.env.KIM_SESSION_ID;
+    }
+    // a credential the server does not know closes the connection: the command reports the server as unreachable instead of acting as someone
+    home.env.KIM_TOKEN = 'f'.repeat(64);
+    try {
+      expect((await kim(home, ['auth', 'whoami', '--json'])).code).not.toBe(0);
+    } finally {
+      delete home.env.KIM_TOKEN;
+    }
+  });
+});

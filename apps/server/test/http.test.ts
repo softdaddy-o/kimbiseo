@@ -209,3 +209,38 @@ describe('the chat page of the http entrance (CH3)', () => {
     await expect(make('wrong-token-wrong-token-wrong-token').load()).rejects.toThrow();
   }, 150_000);
 });
+
+describe('caller identity at the entrances', () => {
+  it('the web token is the owner; the owner issues a session credential that names its holder over the socket and the http entrance; a revoked one is refused', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}` });
+    const server = await start(home, { ...home.env, KIM_HTTP_TOKEN: TOKEN });
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }, { id: 'socket', package: '@kimbiseo/transport-socket' }] });
+    const http = (await registry.openTransport('http')).kit;
+    const socket = (await registry.openTransport('socket')).kit;
+    const dialHttp = (token: string) => (http.dial as NonNullable<typeof http.dial>)({ endpoint: `http://127.0.0.1:${port}`, token, contractMajor: contractMajors([serverContract]) });
+    const owner = client(serverContract, await dialHttp(TOKEN));
+    expect(await owner.whoami({})).toEqual({ principal: 'user', kind: 'user', proven: true });
+
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const issued = await owner.issueCredential({ commandId: 'i1', kind: 'session', subject: guid });
+    if (!issued.ok) throw new Error(issued.refusal);
+    expect(issued.principal).toBe(`session:${guid}`);
+    expect(readFileSync(join(home.home, 'state', 'credentials.json'), 'utf8')).not.toContain(issued.token);
+
+    const viaSocket = await (socket.dial as NonNullable<typeof socket.dial>)({ endpoint: server.info.endpoint, token: server.info.token, hello: { credential: issued.token } });
+    const asSession = client(serverContract, viaSocket);
+    expect(await asSession.whoami({})).toMatchObject({ principal: `session:${guid}`, proven: true });
+    // a session may not make a coordinator, and sees only the credentials it issued
+    expect(await asSession.issueCredential({ commandId: 'i2', kind: 'coordinator', subject: guid })).toEqual({ ok: false, refusal: 'not-allowed' });
+    expect(await asSession.credentials({})).toEqual([]);
+    await viaSocket.close();
+    expect(await client(serverContract, await dialHttp(issued.token)).whoami({})).toMatchObject({ principal: `session:${guid}` });
+
+    expect(await owner.revokeCredential({ commandId: 'r1', id: issued.id })).toEqual({ ok: true });
+    await expect(dialHttp(issued.token).then((r) => client(serverContract, r).whoami({}))).rejects.toThrow();
+    await expect((socket.dial as NonNullable<typeof socket.dial>)({ endpoint: server.info.endpoint, token: server.info.token, hello: { credential: issued.token } })).rejects.toThrow();
+  });
+});

@@ -201,9 +201,9 @@ export async function startTopologyHost(o: TopologyHostOptions): Promise<Topolog
   };
 
   const router: Transport = {
-    call(module, op, req) {
+    call(module, op, req, ctx) {
       const remote = byModule.get(module);
-      return remote ? remote.call(module, op, req) : localTransport.call(module, op, req);
+      return remote ? remote.call(module, op, req, ctx) : localTransport.call(module, op, req, ctx);
     },
   };
 

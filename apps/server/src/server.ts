@@ -1,7 +1,7 @@
 import { chatPagesFor } from './chat-page.js';
-import { ContractError, StorageLockedError, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
-import type { ContractDef, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
-import { appVersion, createHost, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
+import { ContractError, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import type { ContractDef, CredentialLookup, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
+import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
 import { existsSync, readFileSync } from 'node:fs';
 import { cpus } from 'node:os';
@@ -84,9 +84,9 @@ function planHttpEntrance(host: Host, opts: ServerOptions): HttpPlan | undefined
 }
 
 /** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
-async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[]): Promise<ListeningServer> {
+async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[], credentials: CredentialLookup): Promise<ListeningServer> {
   if (!kit.listen) throw new ContractError('the http transport cannot listen');
-  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))) }, served);
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials }, served);
   host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
   return server;
 }
@@ -347,6 +347,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     { host, configDir: host.configDir, rounds: () => roundLog, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups'), endpointProtection: () => protection },
     loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' })),
   );
+  const credentials = openCredentialStore(home);
   const inproc = await host.openTransport('inproc');
   const own = (inproc.local as NonNullable<typeof inproc.local>)();
   const handlers: Handlers<typeof serverContract> = {
@@ -377,6 +378,33 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         draining: !accepting,
       };
     },
+    async issueCredential(req, ctx) {
+      const r = credentials.issue(ctx.principal, principalString(ctx.principal), { kind: req.kind, ...(req.subject !== undefined ? { subject: req.subject } : {}), ttlMin: req.ttlMin });
+      if ('refusal' in r) {
+        host.logger.warn('credential refused', { event: 'server.credential.refused', kind: req.kind, by: principalString(ctx.principal), refusal: r.refusal });
+        return { ok: false as const, refusal: r.refusal };
+      }
+      const principal = principalString({ kind: r.row.kind, id: r.row.subject, credentialId: r.row.id });
+      host.logger.info('credential issued', { event: 'server.credential.issued', id: r.row.id, principal, by: r.row.issuedBy });
+      return { ok: true as const, id: r.row.id, token: r.token, principal, expiresAt: r.row.expiresAt };
+    },
+    async revokeCredential(req, ctx) {
+      const r = credentials.revoke(ctx.principal, principalString(ctx.principal), req.id);
+      if ('refusal' in r) return { ok: false as const, refusal: r.refusal };
+      host.logger.info('credential revoked', { event: 'server.credential.revoked', id: req.id, by: principalString(ctx.principal) });
+      return { ok: true as const };
+    },
+    async whoami(_req, ctx) {
+      return { principal: principalString(ctx.principal), kind: ctx.principal.kind, proven: isProven(ctx.principal) };
+    },
+    async credentials(_req, ctx) {
+      const me = principalString(ctx.principal);
+      const all = ctx.principal.kind === 'user' || ctx.principal.kind === 'system';
+      return credentials
+        .list()
+        .filter((r) => all || r.issuedBy === me)
+        .map(({ tokenHash: _h, ...rest }) => rest);
+    },
   };
   own.mount(serverContract, handlers);
   own.mount(healthContract, {
@@ -386,9 +414,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
   /** What the socket serves: the server's own module, and every module of the host, waking a round after a write. */
   const served: Transport = {
-    async call(module, op, req) {
-      if (module === 'server' || module === 'health') return own.call(module, op, req);
-      const res = await host.transport.call(module, op, req);
+    async call(module, op, req, ctx) {
+      if (module === 'server' || module === 'health') return own.call(module, op, req, ctx);
+      const res = await host.transport.call(module, op, req, ctx);
       if ((module === 'ledger' && WRITE_OPS.has(op)) || (module === 'tracker' && TRACKER_WAKE_OPS.has(op))) wake();
       return res;
     },
@@ -421,8 +449,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // Re-attach to runs left by an earlier server before anyone can talk to us.
   await runRound();
   try {
-    listener = await kit.listen({ endpoint, token }, served);
-    if (httpPlan && httpKit) httpListener = await openHttpEntrance(host, httpPlan, httpKit, served, () => [...host.transport.mounted(), ...own.mounted()]);
+    listener = await kit.listen({ endpoint, token, credentials: (t) => credentials.lookup(t) }, served);
+    if (httpPlan && httpKit) httpListener = await openHttpEntrance(host, httpPlan, httpKit, served, () => [...host.transport.mounted(), ...own.mounted()], (t) => credentials.lookup(t));
   } catch (e) {
     return failStart(e);
   }

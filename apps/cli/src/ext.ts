@@ -427,4 +427,106 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
         process.exitCode = d.reportFailure(io, e);
       }
     });
+
+  // ---- auth (caller identity, docs/architecture/caller-identity.md) ---------------------------------------------------
+  // The socket names the caller from KIM_TOKEN (a credential) or KIM_SESSION_ID (declared). --http calls the web entrance with
+  // the owner's bearer token instead (KIM_HTTP_TOKEN), which is how the owner gets the first user credential.
+  const authCmd = program.command('auth').description('caller identity: who am I, and issue, revoke and list credentials');
+  type Srv = ReturnType<typeof client<typeof serverContract>>;
+  const viaHttp = (base: string): Srv => {
+    const token = process.env.KIM_HTTP_TOKEN ?? '';
+    if (token === '') throw new Error('--http needs the owner token in KIM_HTTP_TOKEN');
+    const call = async (op: string, req: unknown): Promise<unknown> => {
+      const r = await fetch(new URL('/api/server/v1/' + op, base), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(req ?? {}) });
+      const body = (await r.json()) as { ok: boolean; res?: unknown; error?: { message?: string } };
+      if (!body.ok) throw new Error(body.error?.message ?? 'the call failed with HTTP ' + r.status);
+      return body.res;
+    };
+    return client(serverContract, { call: (_m, op, req) => call(op, req) });
+  };
+  const withSrv = async (o: { http?: string }, fn: (srv: Srv) => Promise<void>): Promise<void> => {
+    try {
+      if (o.http) return await fn(viaHttp(o.http));
+      const c = await serverClient();
+      if (!c) throw new Error('no server answers; start it first (kim server start)');
+      try {
+        await fn(c.srv);
+      } finally {
+        await c.remote.close();
+      }
+    } catch (e) {
+      process.exitCode = d.reportFailure(io, e);
+    }
+  };
+  const authId = (): string => 'auth:' + Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 8);
+  authCmd
+    .command('whoami')
+    .option('--http <url>', 'ask the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
+    .option('--json', 'print one JSON document')
+    .description('the caller this process is, as the server records it')
+    .action(async (o: { http?: string; json?: boolean }) =>
+      withSrv(o, async (srv) => {
+        const r = await srv.whoami({});
+        d.emit(io, o.json, r, () => io.out(r.principal + (r.proven ? '' : ' (not proven)')));
+      }),
+    );
+  authCmd
+    .command('issue')
+    .requiredOption('--kind <kind>', 'user, coordinator or session')
+    .option('--session <guid>', 'the session the credential is for (coordinator and session)')
+    .option('--ttl <minutes>', 'expire after this many minutes')
+    .option('--http <url>', 'call the web entrance with KIM_HTTP_TOKEN (the owner)')
+    .option('--json', 'print one JSON document')
+    .description('issue a credential; the token is printed once: give it to the caller as KIM_TOKEN')
+    .action(async (o: { kind: string; session?: string; ttl?: string; http?: string; json?: boolean }) => {
+      if (!['user', 'coordinator', 'session'].includes(o.kind)) {
+        io.err('error: --kind is user, coordinator or session');
+        process.exitCode = 2;
+        return;
+      }
+      const ttl = o.ttl === undefined ? null : Number(o.ttl);
+      if (ttl !== null && !(Number.isInteger(ttl) && ttl >= 1)) {
+        io.err('error: --ttl is a whole number of minutes');
+        process.exitCode = 2;
+        return;
+      }
+      await withSrv(o, async (srv) => {
+        const r = await srv.issueCredential({ commandId: authId(), kind: o.kind as 'user', ...(o.session ? { subject: o.session } : {}), ttlMin: ttl });
+        if (!r.ok) process.exitCode = 1;
+        d.emit(io, o.json, r, () => {
+          if (!r.ok) io.err('refused: ' + r.refusal);
+          else {
+            io.out('credential ' + r.id + ' for ' + r.principal + (r.expiresAt ? ' (expires ' + r.expiresAt + ')' : ''));
+            io.out('KIM_TOKEN=' + r.token);
+          }
+        });
+      });
+    });
+  authCmd
+    .command('revoke')
+    .argument('<id>', 'the credential id')
+    .option('--http <url>', 'call the web entrance with KIM_HTTP_TOKEN (the owner)')
+    .option('--json', 'print one JSON document')
+    .description('revoke a credential (the owner any, an issuer its own)')
+    .action(async (id: string, o: { http?: string; json?: boolean }) =>
+      withSrv(o, async (srv) => {
+        const r = await srv.revokeCredential({ commandId: authId(), id });
+        if (!r.ok) process.exitCode = 1;
+        d.emit(io, o.json, r, () => (r.ok ? io.out('revoked ' + id) : io.err('refused: ' + r.refusal)));
+      }),
+    );
+  authCmd
+    .command('list')
+    .option('--http <url>', 'call the web entrance with KIM_HTTP_TOKEN (the owner sees all)')
+    .option('--json', 'print one JSON document')
+    .description('the credentials (the owner sees all, others those they issued); hashes are never shown')
+    .action(async (o: { http?: string; json?: boolean }) =>
+      withSrv(o, async (srv) => {
+        const rows = await srv.credentials({});
+        d.emit(io, o.json, rows, () => {
+          if (rows.length === 0) io.out('no credentials');
+          for (const r of rows) io.out(r.id + ' ' + r.kind + ':' + r.subject + ' by ' + r.issuedBy + (r.revokedAt ? ' revoked' : r.expiresAt ? ' expires ' + r.expiresAt : ''));
+        });
+      }),
+    );
 }

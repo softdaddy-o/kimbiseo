@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ContractDef, Handlers, Transport } from './contract.js';
+import type { CredentialLookup, Hello } from './principal.js';
 import type { Clock, Logger } from './util.js';
 import type { Storage } from './storage.js';
 import type { PluginContext, ProviderPlugin, StoragePlugin, TransportManifestSchema } from './provider.js';
@@ -49,6 +50,10 @@ export interface ListenOptions {
   /** A Windows named pipe (the path starts with two backslashes, a dot and "pipe") or a Unix socket file path. */
   endpoint: string;
   token: string;
+  /** Listener: resolves a credential token that a client presents to its principal (caller-identity.md). Without it a client that presents a credential is refused. */
+  credentials?: CredentialLookup;
+  /** Dialer: the credential and the declared session this client presents. */
+  hello?: Hello;
   /**
    * The major version of a module's contract, or undefined for a module that is not served. The http transport puts it in the path
    * (`/api/<module>/v<major>/<op>`) and answers 404 when the path names another major; other transports ignore it.

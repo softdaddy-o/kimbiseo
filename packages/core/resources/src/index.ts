@@ -22,7 +22,7 @@ import type {
   Tx,
   resourcesContract,
 } from '@kimbiseo/contracts';
-import { createOutbox, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import { SYSTEM_CONTEXT, createOutbox, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import { DIRECTIVE_OPEN, directiveNext, escalationOptions, leaseNext } from './tables.js';
 import type { DirectiveEvent, LeaseEvent } from './tables.js';
 import { queueOrder } from './grant.js';
@@ -1566,7 +1566,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
     },
 
     async requestStatus({ requestKey }) {
-      const leases = await handlers.leases({ requestKey });
+      const leases = await handlers.leases({ requestKey }, SYSTEM_CONTEXT);
       const w = waiterView(leases);
       if (!w) return { refusal: 'unknown-request', state: null, event: null, reason: null, reply: null, leases: [] };
       return { refusal: null, state: w.state, event: w.event, reason: w.reason, reply: w.state === 'open' ? await replyFor(requestKey) : null, leases };

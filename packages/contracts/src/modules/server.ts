@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { defineContract } from '../contract.js';
+import { CredentialKind, PrincipalKind } from '../principal.js';
 
 /** What the resident server reports about itself (`kim status`, health checks, the upgrade check). */
 export const ServerInfo = z.object({
@@ -31,8 +32,28 @@ export const serverContract = defineContract({
     drain: { req: z.object({ commandId: z.string() }), res: z.object({ ok: z.literal(true) }) },
     /** Stops the server after the current round. Running runs are not killed. */
     stop: { req: z.object({ commandId: z.string() }), res: z.object({ ok: z.literal(true) }) },
+    /**
+     * Issues a credential (caller-identity.md): `user` and `coordinator` only by the user, `session` by the user or a coordinator,
+     * `worker` only by the server itself. The token is in this answer only; the server keeps its hash.
+     */
+    issueCredential: {
+      req: z.object({ commandId: z.string(), kind: CredentialKind, subject: z.string().optional(), ttlMin: z.number().int().min(1).nullable().default(null) }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), token: z.string(), principal: z.string(), expiresAt: z.string().nullable() }), z.object({ ok: z.literal(false), refusal: z.enum(['not-allowed', 'bad-subject']) })]),
+    },
+    /** Revokes a credential: the user any, an issuer its own. */
+    revokeCredential: {
+      req: z.object({ commandId: z.string(), id: z.string().min(1) }),
+      res: z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), refusal: z.enum(['not-found', 'not-allowed']) })]),
+    },
   },
   queries: {
     info: { req: z.object({}).default({}), res: ServerInfo },
+    /** The principal this connection is, as the server sees it. */
+    whoami: { req: z.object({}).default({}), res: z.object({ principal: z.string(), kind: PrincipalKind, proven: z.boolean() }) },
+    /** The credentials without their hashes. Read by the user only; others see their own issued ones. */
+    credentials: {
+      req: z.object({}).default({}),
+      res: z.array(z.object({ id: z.string(), kind: CredentialKind, subject: z.string(), issuedBy: z.string(), issuedAt: z.string(), expiresAt: z.string().nullable(), revokedAt: z.string().nullable() })),
+    },
   },
 });

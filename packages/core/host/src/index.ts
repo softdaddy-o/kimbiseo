@@ -61,6 +61,7 @@ export * from './plugins.js';
 export { makeLogger } from './logger.js';
 export * from './topology.js';
 export * from './server-file.js';
+export * from './credentials.js';
 export * from './server-events.js';
 export { appVersion } from './app-version.js';
 

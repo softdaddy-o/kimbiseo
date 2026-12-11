@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CallContext } from './principal.js';
 
 export interface OpSpec<Q extends z.ZodType = z.ZodType, S extends z.ZodType = z.ZodType> {
   req: Q;
@@ -42,9 +43,9 @@ type Qry<C extends ContractDef> = C['queries'];
 
 /** What a module implements: one function per command and query. */
 export type Handlers<C extends ContractDef> = {
-  [K in keyof Cmd<C> & string]: (req: z.output<Cmd<C>[K]['req']>) => Promise<z.input<Cmd<C>[K]['res']>>;
+  [K in keyof Cmd<C> & string]: (req: z.output<Cmd<C>[K]['req']>, ctx: CallContext) => Promise<z.input<Cmd<C>[K]['res']>>;
 } & {
-  [K in keyof Qry<C> & string]: (req: z.output<Qry<C>[K]['req']>) => Promise<z.input<Qry<C>[K]['res']>>;
+  [K in keyof Qry<C> & string]: (req: z.output<Qry<C>[K]['req']>, ctx: CallContext) => Promise<z.input<Qry<C>[K]['res']>>;
 };
 
 /** What a caller sees. */
@@ -55,7 +56,8 @@ export type ContractClient<C extends ContractDef> = {
 };
 
 export interface Transport {
-  call(module: string, op: string, req: unknown): Promise<unknown>;
+  /** `ctx` names the caller; a transport that serves a connection passes the principal it computed, an in-process call without one runs as the host. */
+  call(module: string, op: string, req: unknown, ctx?: CallContext): Promise<unknown>;
 }
 
 export interface GoldenFixture {
