@@ -78,7 +78,7 @@ The real freeze is S9.4. This section walks the same steps against a **copy** of
 | F4.1 | The adapter is pointed at the legacy **copy**, not the real ledger | `<adapter> status --target` | prints the copy |
 | F4.2 | Freeze the legacy copy | `<adapter> freeze` | exit 0 |
 | F4.3 | A write to the frozen copy is refused | `<adapter> write-probe` (a write that must fail) | refused, nothing changed |
-| F4.4 | The freeze point is recorded: freeze time, legacy task count, entry count and state counts at that time | the walk log | recorded; these counts are the baseline of D5.3 |
+| F4.4 | The freeze point is recorded: freeze time, legacy task count, entry count and state counts at that time. The freeze time is taken **after** F4.0b, so that the rehearsal changes are before it and the hand-back of R10.3 starts from it | the walk log | recorded; these counts are the baseline of D5.3 |
 
 ## 5. Final delta import on the copy (once, after F4.4)
 
@@ -102,7 +102,7 @@ The real freeze is S9.4. This section walks the same steps against a **copy** of
 | G6.3 | The imported queue order equals the order in the file; waiting requests are compared with the native queue | `kimh grant list --json`; compare with the `orderDiffers` ids of A1.8 | same order; each `orderDiffers` id reviewed by a person |
 | G6.4 | Running the import twice changes nothing (idempotent) | the G6.2 command | zero new |
 | G6.5 | A request in the legacy REQ form is answered with a GRANT by the adapter, from `requestStatus` | `<adapter> req-probe`, then `kimh grant status <request-id>` | granted; the adapter wrote the GRANT line |
-| G6.6 | One request is granted and released by the resource manager | `kimh grant request ...`, `kimh grant wait <request-id>`, `kimh grant release <request-id>` | granted, then released |
+| G6.6 | One request is granted and released by the resource manager (`grant wait` needs the server: start it as in C7.1 first) | `kimh server start`; `kimh grant request ...`, `kimh grant wait <request-id>`, `kimh grant release <request-id>` | granted, then released |
 | G6.7 | An imported holder keeps its lease alive | `kimh grant heartbeat <request-id> --session <id>`, `kimh grant extend <request-id> --session <id> --eta <min>` | both accepted; a lease past `etaMin` with no sign of life is reclaimed after `inactiveMin` (unit M-2) |
 | G6.8 | Machine and editor resources observe | `kimh health`; for each machine and editor resource file, `kimh plugin test <resource-plugin> --resource <resource-id>` (the generic probe does not fit the machine plugin's `match`) | no resource signal; pass |
 | G6.9 | Nothing is left on the legacy system | `<adapter> grants-left` | zero active, zero queued |
@@ -158,7 +158,7 @@ The shell uses `KIMBISEO_HOME=<real-home>` and the adapter is pointed at the **r
 | R10.3 | Export that work and hand it back to the legacy ledger: `kim export --since <freeze time of S9.6> --out <new folder>`, then the legacy adapter's hand-back tool on that folder, first as a dry run (its plan is compared with the list of R10.2), then with `--apply`. The hand-back covers new tasks, state changes, thread entries and result or report files; grants, run records and health signals stay on the R10.2 list for a person to judge | the dry-run plan lists every task of the export folder; after `--apply` a second run of the tool changes nothing | every item of R10.2 is in the legacy ledger, or is on the manual list that the tool prints |
 | R10.4 | Back up the current real home, then move it aside so that the restore finds an empty state folder | `KIMBISEO_HOME=<real-home> kim backup --to <backup-dir-2>`; then rename `<real-home>` to `<real-home>.rolled-back-<time>` and create an empty `<real-home>` | backup written; `<real-home>` exists and is empty; the renamed folder holds the old home |
 | R10.5 | Home guard (H) on the empty real home, restore the S9.2 backup, and unfreeze the legacy ledger | the home guard; `KIMBISEO_HOME=<real-home> kim restore --from <backup-dir>/kimbiseo-<time>`; `<adapter> unfreeze` | the restored home equals the backup; the legacy system accepts writes |
-| R10.6 | The rollback is walked once on the copy (R10.2 to R10.5) before the real cutover | the walk log | recorded |
+| R10.6 | The rollback is walked once on the copy (R10.2 to R10.5) before the real cutover. The hand-back runs on a writable clone of the frozen legacy copy (it opens the database in its own journal mode, which a read-only file refuses), and a fresh walk home is used whenever the adapter changed since the last walk | the walk log | recorded |
 | R10.7 | After S9.13 the legacy ledger is no longer the source: a rollback is a new cutover, decided by the owner | not applicable | recorded |
 
 ## 11. Walk log
