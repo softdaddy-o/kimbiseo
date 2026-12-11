@@ -16,7 +16,8 @@ import type {
   Tx,
 } from '@kimbiseo/contracts';
 import { ConflictError, FORMAT_VERSIONS, StorageLockedError, checkField, checkVersion, isIntId, isOpObject, processState, selfBornAt } from '@kimbiseo/contracts';
-import type { BackupableStorage, EngineInfo, PendingCheck } from '@kimbiseo/contracts';
+import type { EngineInfo, PendingCheck, RawSqlDb, RawSqlStorage } from '@kimbiseo/contracts';
+import type { BackupableStorage } from '@kimbiseo/contracts';
 
 export const manifest: StoragePlugin['manifest'] = {
   slot: 'storage',
@@ -141,7 +142,7 @@ function keyDef(t: Table, field: string): FieldDef | undefined {
   return t.fields[field];
 }
 
-class PgStorage implements BackupableStorage {
+class PgStorage implements BackupableStorage, RawSqlStorage {
   constructor(
     private readonly core: Core,
     private readonly prefix: string,
@@ -381,6 +382,13 @@ class PgStorage implements BackupableStorage {
         return r.rows.length;
       },
     };
+  }
+
+  /** The database itself, for an offline conversion (`kim migrate task-ids`). The int8 columns come back as decimal strings. */
+  async rawSql<T>(fn: (db: RawSqlDb) => Promise<T>): Promise<T> {
+    if (this.prefix) throw new Error('raw SQL is only available on the root storage handle');
+    if (this.core.closed) throw new Error('storage is closed');
+    return fn(this.core.db as unknown as RawSqlDb);
   }
 
   async engineInfo(): Promise<EngineInfo> {

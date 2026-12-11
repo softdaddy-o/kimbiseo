@@ -5,6 +5,7 @@ import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, 
 import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
+import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
 import { importBatch } from './import-batch.js';
@@ -1084,6 +1085,35 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io.out(`  configuration: ${r.configFiles} files, data: ${r.dataDir}`);
       } catch (e) {
         process.exitCode = reportFailure(io, e);
+      }
+    });
+
+  const migrateCmd = program.command('migrate').description('one-time conversions of an existing state folder (stop the server first)');
+  migrateCmd
+    .command('task-ids')
+    .description('convert the database to short integer task ids (docs/architecture/task-ids.md); try it on a copy first, or with --dry-run')
+    .option('--dry-run', 'do everything and every check inside the transaction, then roll back; writes nothing')
+    .option('--workspace-dir <dir...>', 'a folder that holds workspace meta files, besides the ones the plugin settings name')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { dryRun?: boolean; workspaceDir?: string[]; json?: boolean }) => {
+      try {
+        const r = await migrateTaskIds({ ...(o.dryRun ? { dryRun: true } : {}), ...(o.workspaceDir ? { workspaceDirs: o.workspaceDir } : {}), progress: (l) => (o.json ? undefined : io.err(l)) });
+        emit(io, o.json, { ok: true, ...r }, () => {
+          io.out(`${r.dryRun ? 'dry run (nothing was written): ' : ''}${r.tasks} tasks numbered 1..${r.tasks}`);
+          if (r.backup) io.out(`  backup: ${r.backup}`);
+          if (r.mapFile) io.out(`  map of old ids: ${r.mapFile}`);
+          io.out(`  columns converted: ${r.convertedColumns.length}; modules moved to the new version: ${r.modules.join(', ')}`);
+          for (const [k, n] of Object.entries(r.dangling)) io.out(`  dangling reference set to empty: ${k}: ${n}`);
+          const f = r.files;
+          io.out(`  files: outbox ${f.outbox.changed}/${f.outbox.scanned}, run folders ${f.runs.changed}/${f.runs.scanned}, workspaces ${f.workspaces.changed}/${f.workspaces.scanned} (changed/scanned)`);
+          for (const x of [...f.outbox.unreadable, ...f.runs.unreadable, ...f.workspaces.unreadable]) io.out(`  not readable as JSON, left as it is: ${x}`);
+          for (const c of r.checks) io.out(`  check ${c.ok ? 'ok  ' : 'FAIL'} ${c.name} (${c.detail})`);
+        });
+      } catch (e) {
+        if (e instanceof MigrationRefused) {
+          io.err(`refused: ${e.message}`);
+          process.exitCode = 2;
+        } else process.exitCode = reportFailure(io, e);
       }
     });
 
