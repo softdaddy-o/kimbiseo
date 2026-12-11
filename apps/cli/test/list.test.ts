@@ -35,7 +35,7 @@ describe('kim list', () => {
       await opened.backend.close();
     }
 
-    const human = await kim(h, ['list']);
+    const human = await kim(h, ['task', 'list']);
     expect(human.code).toBe(0);
     expect(human.stdout).toMatch(new RegExp(`${a.slice(-8)} .*first task`));
     expect(human.stdout).toMatch(new RegExp(`${b.slice(-8)} +review .*\\?1 +second task`));
@@ -44,9 +44,9 @@ describe('kim list', () => {
     expect(json.tasks.map((x: { id: string }) => x.id).sort()).toEqual([a, b].sort());
     expect(json.tasks.find((x: { id: string }) => x.id === b)).toMatchObject({ state: 'running', shown: 'review', openQuestions: 1 });
 
-    const onlyDone = await kim(h, ['list', '--state', 'done']);
+    const onlyDone = await kim(h, ['task', 'list', '--state', 'done']);
     expect(onlyDone.stdout).toMatch(/no tasks/);
-    const bad = await kim(h, ['list', '--state', 'nonsense']);
+    const bad = await kim(h, ['ls', '--state', 'nonsense']);
     expect(bad.code).toBe(2);
     expect(bad.stderr).toMatch(/unknown state/);
 

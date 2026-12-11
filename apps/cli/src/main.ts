@@ -271,9 +271,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
 
-  program
-    .command('list')
-    .alias('ls')
+  const defineList = (c: Command): Command =>
+    c
     .description('list tasks, newest change first (default: the open ones); a task that waits for your word on its result shows as "review"')
     .option('--state <states>', 'comma list of backlog, ready, running, waiting, held, done, or all (the ledger reads the oldest 1000 tasks of the chosen states)')
     .option('--project <id>', 'only this project')
@@ -304,6 +303,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false, readOnly: true },
       );
     });
+
+  const taskCmd = program.command('task').description('tasks of the ledger');
+  defineList(taskCmd.command('list'));
+  defineList(program.command('ls'));
+  defineList(program.command('list', { hidden: true }));
 
   program
     .command('status')
