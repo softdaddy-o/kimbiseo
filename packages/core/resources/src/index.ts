@@ -921,6 +921,33 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     });
   }
 
+  /** Every resource with the number of grants it holds, read inside the caller's transaction. */
+  const resourceViews = async (tx: Tx): Promise<ResourceView[]> => {
+    const out: ResourceView[] = [];
+    for (const d of await tx.find('resource_defs', { orderBy: [{ field: 'id' }] })) {
+      const held = (await tx.find('leases', { where: { resourceId: d.id as string, state: 'granted' } })).length;
+      const rdef = defOf(d);
+      out.push({
+        id: d.id as string,
+        plugin: d.plugin as string,
+        kind: d.kind as string,
+        machine: (d.machine as string | null) ?? null,
+        capacity: d.capacity as number,
+        readCapacity: rdef.readCapacity ?? 1,
+        startWithinMin: rdef.startWithinMin ?? null,
+        userProtected: d.userProtected as boolean,
+        active: d.active as boolean,
+        exclusiveWith: (d.exclusiveWith as string[]) ?? [],
+        observedAt: (d.observedAt as string | null) ?? null,
+        present: (d.present as boolean | null) ?? null,
+        available: (d.available as boolean | null) ?? null,
+        busyReason: (d.busyReason as string | null) ?? null,
+        held,
+      });
+    }
+    return out;
+  };
+
   const handlers: Handlers<typeof resourcesContract> = {
     // No command cache: loading the list is the same for the same input, and a repeat of an old list (A, B, A) must apply again.
     async syncDefs({ defs }) {
@@ -1576,38 +1603,18 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
     },
 
     async resources() {
-      return storage.transaction(async (tx) => {
-        const out: ResourceView[] = [];
-        for (const d of await tx.find('resource_defs', { orderBy: [{ field: 'id' }] })) {
-          const held = (await tx.find('leases', { where: { resourceId: d.id as string, state: 'granted' } })).length;
-          const rdef = defOf(d);
-          out.push({
-            id: d.id as string,
-            plugin: d.plugin as string,
-            kind: d.kind as string,
-            machine: (d.machine as string | null) ?? null,
-            capacity: d.capacity as number,
-            readCapacity: rdef.readCapacity ?? 1,
-            startWithinMin: rdef.startWithinMin ?? null,
-            userProtected: d.userProtected as boolean,
-            active: d.active as boolean,
-            exclusiveWith: (d.exclusiveWith as string[]) ?? [],
-            observedAt: (d.observedAt as string | null) ?? null,
-            present: (d.present as boolean | null) ?? null,
-            available: (d.available as boolean | null) ?? null,
-            busyReason: (d.busyReason as string | null) ?? null,
-            held,
-          });
-        }
-        return out;
-      });
+      return storage.transaction((tx) => resourceViews(tx));
     },
 
     async machines() {
-      const defs = await handlers.resources({}, SYSTEM_CONTEXT);
-      const granted = await handlers.leases({ state: 'granted' }, SYSTEM_CONTEXT);
-      const requested = await handlers.leases({ state: 'requested' }, SYSTEM_CONTEXT);
-      return groupMachines(defs, [...granted, ...requested]);
+      // one transaction: the resources, the grants and the waiting requests are one snapshot, so a lease never shows under a state the resources do not match
+      return storage.transaction(async (tx) => {
+        const defs = await resourceViews(tx);
+        const find = (state: string) => tx.find('leases', { where: { state }, orderBy: [{ field: 'requestedAt' }, { field: 'id' }], limit: 1000 });
+        const granted = await find('granted');
+        const requested = await find('requested');
+        return groupMachines(defs, [...granted, ...requested].map(leaseView));
+      });
     },
 
     async directives({ state, resourceId }) {

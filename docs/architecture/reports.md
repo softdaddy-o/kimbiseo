@@ -67,7 +67,7 @@ Order inside a category: the task priority descending (a milestone question take
 
 ### 2.3 Machines
 
-The groups come from the query `resources.machines` (resources contract 2.4): resources, granted leases and requested leases, grouped by machine (`machine` when set, an empty name included, else the part of the id before the first `.`), sorted in the module. This is the one place that groups; `kim machines`, this report and the web pages read the same answer, and the report only adds the task titles and `overdue`. `MachineState`:
+The groups come from the query `resources.machines` (resources contract 2.4): resources, granted leases and requested leases, grouped by machine (`machine` when set, an empty name included, else the part of the id before the first `.`), sorted in the module. This is the one place that groups; `kim machines`, this report and the web pages read the same answer, and the report only adds the task titles and `overdue`. The three reads happen in one transaction (one snapshot). Upgrade note: a CLI of this version asks a server for `resources.machines`; a server older than resources contract 2.4 has no such route and answers "missing route", so upgrade the server first (`kim service upgrade` replaces server and CLI together). `MachineState`:
 
 | Field | Source |
 |---|---|
