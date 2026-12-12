@@ -45,22 +45,37 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   function fromProgress1(doc) {
     var pr = doc.projects;
     var read = !!pr;
+    // the server sends a few projects and a few rows per list (each list keeps its full total); a section built from cut lists says so with cut
+    var projCut = !!pr && totalOf(pr) > rowsOf(pr).length;
     var KIM = { kind: 'kim', name: 'KimBiseo' };
+
+    // 4 and 5 first: the blocked lists of the projects. A task that waits on the owner is blocked; a timed wait is waiting; a hold is held.
+    var bl = across(pr, 'blocked');
+    var blockedIds = {};
+    var blocked = []; var waiting = [];
+    bl.items.forEach(function (x) {
+      var b = x.row; var proj = m('{p}', { p: x.project.title });
+      if (b.why === 'owner') { blockedIds[b.id] = true; blocked.push(taskRow(b, { lines: [m('Waits for the owner: {k}', { k: { kind: b.askKind } }), proj], side: null, who: { kind: 'owner', name: 'Owner' } })); }
+      else if (b.why === 'wait') waiting.push(taskRow(b, { state: 'waiting', lines: [m('Waits for {what}', { what: b.label }), proj], side: at(b.until) }));
+      else waiting.push(taskRow(b, { state: 'held', lines: [b.holdUntil ? m('Held until {t}', { t: at(b.holdUntil) }) : m('Held, no end time'), proj], side: null, who: b.heldBy ? { kind: b.heldBy.kind || 'person', name: b.heldBy.name || b.heldBy } : null }));
+    });
+    var blRead = read && rowsOf(pr).every(function (p) { return !!p.blocked; });
+    var blCut = projCut || bl.total > bl.items.length;
 
     // 1. now: the running tasks of every project; in this schema a task runs only under a run of the dispatcher, so KimBiseo has it
     var run = across(pr, 'running');
-    var now = section('now', run.items.map(function (x) { return taskRow(x.row, { who: x.row.assignee || KIM, lines: [m('{p}', { p: x.project.title })] }); }), run.total, { read: read });
+    var now = section('now', run.items.map(function (x) { return taskRow(x.row, { who: x.row.assignee || KIM, lines: [m('{p}', { p: x.project.title })] }); }), run.total, { read: read, cut: projCut });
 
-    // 2. next: the dispatcher starts only ready tasks, the higher priority number first. In this schema the candidates of a project are every open task of
-    // its current milestone (backlog too) and the list is cut, so only the ready ones shown can be listed; the schema has no start time and no queue.
+    // 2. next: the dispatcher starts only ready tasks, the higher priority number first, and not one that waits on the owner. In this schema the
+    // candidates of a project are every open task of its current milestone (backlog too) and the list is cut, so only the ready ones shown can be
+    // listed; the schema has no start time and no queue.
     var cand = across(pr, 'candidates');
-    var cut = cand.total > cand.items.length;
-    cand.items = cand.items.filter(function (x) { return x.row.state === 'ready'; });
-    cand.total = cand.items.length;
+    var cut = projCut || cand.total > cand.items.length;
+    cand.items = cand.items.filter(function (x) { return x.row.state === 'ready' && !blockedIds[x.row.id]; });
     var nextRows = cand.items.slice().sort(function (a, b) { return prio(a.row, b.row); }).map(function (x, i) {
       return taskRow(x.row, { lines: [m('{p}', { p: x.project.title })], side: m('#{n} in line', { n: i + 1 }) });
     });
-    var next = section('next', nextRows, cand.total, { read: read, timed: false, cut: cut });
+    var next = section('next', nextRows, nextRows.length, { read: read, timed: false, cut: cut });
 
     // 3. the owner's to-do: CLs to hand in, then the questions by kind (decide, do, review); each category may be missing when it could not be read
     var o = doc.owner || {};
@@ -81,19 +96,11 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
         return { id: a.taskId, title: a.title, state: null, who: { kind: 'owner', name: 'Owner' }, lines: [m('{q}', { q: a.question })], side: at(a.createdAt), href: a.taskId ? '#/item/' + encodeURIComponent(a.taskId) : null, isNew: !!a.new };
       }) });
     });
-    var owner = section('owner', [], ownerTotal, { groups: groups, read: ownerRead || groups.length > 0 });
+    // a category that could not be read makes the count a lower bound
+    var owner = section('owner', [], ownerTotal, { groups: groups, read: groups.length > 0, cut: !ownerRead && groups.length > 0 });
 
-    // 4 and 5. the blocked lists of the projects: a task that waits on the owner is blocked; a timed wait is waiting; a hold is held
-    var bl = across(pr, 'blocked');
-    var blocked = []; var waiting = [];
-    bl.items.forEach(function (x) {
-      var b = x.row; var proj = m('{p}', { p: x.project.title });
-      if (b.why === 'owner') blocked.push(taskRow(b, { lines: [m('Waits for the owner: {k}', { k: b.askKind }), proj], side: null, who: { kind: 'owner', name: 'Owner' } }));
-      else if (b.why === 'wait') waiting.push(taskRow(b, { state: 'waiting', lines: [m('Waits for {what}', { what: b.label }), proj], side: at(b.until) }));
-      else waiting.push(taskRow(b, { state: 'held', lines: [b.holdUntil ? m('Held until {t}', { t: at(b.holdUntil) }) : m('Held, no end time'), proj], side: null, who: b.heldBy ? { kind: b.heldBy.kind || 'person', name: b.heldBy.name || b.heldBy } : null }));
-    });
-    var blockedS = section('blocked', blocked, blocked.length, { read: read && rowsOf(pr).every(function (p) { return !!p.blocked; }) });
-    var waitingS = section('waiting', waiting, waiting.length, { read: blockedS.read });
+    var blockedS = section('blocked', blocked, blocked.length, { read: blRead, cut: blCut });
+    var waitingS = section('waiting', waiting, waiting.length, { read: blRead, cut: blCut });
     return [now, next, owner, blockedS, waitingS];
   }
 
@@ -103,27 +110,30 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return null;
   }
 
+  /** A count as shown: null when the section could not be read, else the number and more: true when it is a lower bound. */
+  function count(s) { return { n: s.read ? s.total : null, more: s.read && !!s.cut }; }
+
   /** The KPI strip: one number per section, with a tone when the number asks for attention. */
   function kpis(sections) {
     var by = {}; sections.forEach(function (s) { by[s.key] = s; });
-    return [
-      { key: 'now', label: 'Running now', n: by.now.total, tone: null },
-      { key: 'next', label: 'Next to run', n: by.next.total, more: !!by.next.cut, tone: null },
-      { key: 'owner', label: 'For the owner', n: by.owner.total, tone: by.owner.total > 0 ? 'accent' : null },
-      { key: 'blocked', label: 'Blocked', n: by.blocked.total, tone: by.blocked.total > 0 ? 'bad' : null },
-      { key: 'waiting', label: 'Waiting or held', n: by.waiting.total, tone: by.waiting.total > 0 ? 'warn' : null },
-    ];
+    function k(key, label, tone) { var c = count(by[key]); return { key: key, label: label, n: c.n, more: c.more, tone: c.n ? tone : null }; }
+    return [k('now', 'Running now', null), k('next', 'Next to run', null), k('owner', 'For the owner', 'accent'), k('blocked', 'Blocked', 'bad'), k('waiting', 'Waiting or held', 'warn')];
   }
 
-  /** The status line: what the owner must do, what moves, what is stuck. Parts with strong: true are the ones to read first. */
+  /** The status line: what the owner must do, what moves, what is stuck. Parts with strong: true are the ones to read first. A part whose section
+   * could not be read says so instead of saying "nothing". n is a number, or a text like 2+ when the count is a lower bound. */
   function status(sections) {
     var by = {}; sections.forEach(function (s) { by[s.key] = s; });
+    function n(key) { var c = count(by[key]); return c.more ? c.n + '+' : c.n; }
+    function has(key) { return by[key].read && by[key].total > 0; }
     var parts = [];
-    parts.push(by.owner.total > 0 ? { msg: m('{n} for you', { n: by.owner.total }), strong: true } : { msg: m('Nothing for you') });
-    parts.push(by.now.total > 0 ? { msg: m('{n} running', { n: by.now.total }) } : { msg: m('nothing running'), strong: by.next.total > 0 });
-    if (by.next.total > 0) parts.push({ msg: m('{n} next in line', { n: by.next.total }) });
-    if (by.blocked.total > 0) parts.push({ msg: m('{n} blocked', { n: by.blocked.total }), strong: true });
-    if (by.waiting.total > 0) parts.push({ msg: m('{n} waiting or held', { n: by.waiting.total }) });
+    if (!by.owner.read || (by.owner.cut && by.owner.total === 0)) parts.push({ msg: m('your to-do could not be read'), strong: true });
+    else parts.push(has('owner') ? { msg: m('{n} for you', { n: n('owner') }), strong: true } : { msg: m('Nothing for you') });
+    if (!by.now.read) parts.push({ msg: m('what runs could not be read'), strong: true });
+    else parts.push(has('now') ? { msg: m('{n} running', { n: n('now') }) } : { msg: m('nothing running'), strong: has('next') });
+    if (has('next')) parts.push({ msg: m('{n} next in line', { n: n('next') }) });
+    if (has('blocked')) parts.push({ msg: m('{n} blocked', { n: n('blocked') }), strong: true });
+    if (has('waiting')) parts.push({ msg: m('{n} waiting or held', { n: n('waiting') }) });
     return parts;
   }
 

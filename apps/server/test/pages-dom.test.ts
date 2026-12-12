@@ -139,7 +139,7 @@ describe('module pages in a DOM', () => {
   const PROGRESS = {
     schema: 'kim.report.progress/1', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
     projects: L([{ id: 'P-1', title: 'One', milestones: { done: 1, total: 2 }, current: { id: 'P-1/M2', order: 2, title: 'Second', status: 'active' }, next: null, running: L([{ id: '7', title: 'Run me', state: 'running', priority: 1 }]), candidates: L([]), blocked: L([{ id: '8', title: 'Blocked', state: 'waiting', priority: 1, why: 'owner', askId: 'a', askKind: 'decision' }]), recent: L([]) }]),
-    owner: { decide: L([{ askId: 'a', taskId: '8', ownerKind: 'task', ownerId: '8', title: 'Blocked', kind: 'decision', question: 'Which way?', options: [], createdAt: '2026-12-11T00:00:00Z' }]), submit: L([]) },
+    owner: { decide: L([{ askId: 'a', taskId: '8', ownerKind: 'task', ownerId: '8', title: 'Blocked', kind: 'decision', question: 'Which way?', options: [], createdAt: '2026-12-11T00:00:00Z' }]), submit: L([]), act: L([]), review: L([]) },
     machines: [{ id: 'pc', resources: L([]), held: L([]), queued: L([]) }],
   };
   const AWAY = {
@@ -152,7 +152,7 @@ describe('module pages in a DOM', () => {
     const { dom, d, calls } = await open('#/report', { ...ANSWERS, 'server.reportProgress': PROGRESS, 'server.reportAway': AWAY });
     expect(d.querySelector('#page h2')!.textContent).toBe('Report');
     expect(d.getElementById('nav-report')!.className).toBe('navlink on');
-    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim report progress');
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim report progress --limit 50 --projects 100');
     // the five sections in order, each with its count; the empty one is closed and says why
     expect([...d.querySelectorAll('#page .kw-sec__title')].map((x) => x.textContent)).toEqual(['Running now', 'Next to run', 'For the owner', 'Blocked', 'Waiting and held', 'Projects', 'Machines']);
     expect([...d.querySelectorAll('#page .kw-sec__n')].map((x) => x.textContent)).toEqual(['1', '0', '1', '1', '0', '1', '1']);
@@ -161,7 +161,7 @@ describe('module pages in a DOM', () => {
     expect(d.getElementById('rp-next')!.textContent).toContain('Nothing is ready to run.');
     expect(d.getElementById('rp-now')!.textContent).toContain('Run me');
     expect(d.getElementById('rp-now')!.querySelector('.kw-who')!.textContent).toContain('KimBiseo');
-    expect(d.getElementById('rp-blocked')!.textContent).toContain('Waits for the owner: decision');
+    expect(d.getElementById('rp-blocked')!.textContent).toContain('Waits for the owner: Decision');
     expect(d.getElementById('rp-owner')!.textContent).toContain('Which way?');
     expect(d.querySelector('#page .kw-status')!.textContent).toBe('1 for you, 1 running, 1 blocked.');
     expect([...d.querySelectorAll('#page .kw-kpi__n')].map((x) => x.textContent)).toEqual(['1', '0', '1', '1', '0']);

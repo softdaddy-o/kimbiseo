@@ -196,10 +196,10 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-status { font-size: 1.125rem; line-height: 1.45; margin: var(--sp-2) 0 var(--sp-3); white-space: normal; }
 .kw-status b { font-weight: 700; }
 .kw-kpis { display: flex; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); overflow: hidden; margin-bottom: var(--sp-4); }
-.kw-kpi { position: relative; flex: 1 1 8rem; display: grid; gap: 2px; align-content: center; min-height: 64px; padding: var(--sp-2) var(--sp-4); border-right: 1px solid var(--line); color: var(--fg); text-decoration: none; }
-.kw-kpi:last-child { border-right: 0; }
-button.kw-kpi { border: 0; border-right: 1px solid var(--line); border-radius: 0; background: transparent; text-align: left; min-height: 64px; padding: var(--sp-2) var(--sp-4); }
-button.kw-kpi:last-child { border-right: 0; }
+.kw-kpis__item { flex: 1 1 8rem; display: flex; min-width: 0; border-right: 1px solid var(--line); }
+.kw-kpis__item:last-child { border-right: 0; }
+.kw-kpi { position: relative; flex: 1; display: grid; gap: 2px; align-content: center; min-height: 64px; padding: var(--sp-2) var(--sp-4); color: var(--fg); text-decoration: none; }
+button.kw-kpi { border: 0; border-radius: 0; background: transparent; text-align: left; min-height: 64px; padding: var(--sp-2) var(--sp-4); }
 button.kw-kpi:hover:not(:disabled) { background: var(--surface-2); }
 .kw-kpi__n { font-size: 1.6rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .kw-kpi__label { font-size: .8125rem; color: var(--muted); }
@@ -258,7 +258,8 @@ a.kw-row:hover { background: var(--surface-2); }
 .kw-warnings p { color: var(--fg); }
 @media (max-width: 700px) {
   .kw-status { font-size: 1rem; }
-  .kw-kpi, button.kw-kpi { flex: 1 1 33%; min-height: 60px; padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--line); }
+  .kw-kpis__item { flex: 1 1 33%; border-bottom: 1px solid var(--line); }
+  .kw-kpi, button.kw-kpi { min-height: 60px; padding: var(--sp-2) var(--sp-3); }
   .kw-kpi__n { font-size: 1.3rem; }
   .kw-sec__head { padding: var(--sp-2) var(--sp-3); }
   .kw-sec__sum { display: none; }

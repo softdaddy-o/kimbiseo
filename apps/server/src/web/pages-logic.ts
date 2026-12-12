@@ -119,7 +119,10 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   /** The states part of a count line, as the CLI prints it: "1 ready, 2 done". */
   function statesText(c) { return TASK_STATES.filter(function (s) { return (c.byState[s] || 0) > 0; }).map(function (s) { return c.byState[s] + ' ' + s; }).join(', '); }
   /** The command of the report tab: the same text as the command line (a --since text is quoted for a shell). */
-  function reportCli(tab, since) { return tab === 'away' ? 'kim report away' + (since ? " --since '" + since.replace(/'/g, "'\\''") + "'" : '') : 'kim report progress'; }
+  // The progress tab asks for every project and longer lists than the command's defaults (2 rows per list, 5 projects), so its five sections are whole;
+  // the CLI line names the same options.
+  var REPORT_PROGRESS_OPTS = { limit: 50, projects: 100 };
+  function reportCli(tab, since) { return tab === 'away' ? 'kim report away' + (since ? " --since '" + since.replace(/'/g, "'\\''") + "'" : '') : 'kim report progress --limit ' + REPORT_PROGRESS_OPTS.limit + ' --projects ' + REPORT_PROGRESS_OPTS.projects; }
   var reportSince = '';
   var reportCache = { key: '', at: 0, doc: null };
   var reportNotice = '';
@@ -172,7 +175,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var doc;
       var asked = reportSince;
       try {
-        doc = tab === 'away' ? await call('server', 'reportAway', reportSince ? { since: reportSince } : {}) : await call('server', 'reportProgress', {});
+        doc = tab === 'away' ? await call('server', 'reportAway', reportSince ? { since: reportSince } : {}) : await call('server', 'reportProgress', REPORT_PROGRESS_OPTS);
       } catch (e) {
         // a since text the server refuses is not asked again every refresh: the page goes back to the last-input window and says why, until the next try
         if (tab !== 'away' || !asked) throw e;

@@ -184,7 +184,7 @@ export const WIDGETS_SCRIPT = String.raw`
 
   /** Who has a task: a glyph for the kind and the name. kind: owner, kim, session, person. */
   function who(kind, name, glyph) {
-    return h('span', { cls: 'kw-who kw-who--' + kind }, [h('span', { cls: 'kw-who__g', text: glyph || '', attrs: { 'aria-hidden': 'true' } }), h('span', { cls: 'kw-who__t', text: name })]);
+    return h('span', { cls: 'kw-who kw-who--' + kind, attrs: { title: name, 'aria-label': name } }, [h('span', { cls: 'kw-who__g', text: glyph || '', attrs: { 'aria-hidden': 'true' } }), h('span', { cls: 'kw-who__t', text: name })]);
   }
 
   /** The one-line status of a page. parts: [{ text, strong }]; the strong parts are bold. */
@@ -202,8 +202,8 @@ export const WIDGETS_SCRIPT = String.raw`
     var box = h('div', { cls: 'kw-kpis', attrs: { role: 'list', 'aria-label': label } });
     items.forEach(function (x) {
       var cls = 'kw-kpi' + (x.tone ? ' kw-kpi--' + x.tone : x.n === 0 ? ' kw-kpi--zero' : '');
-      var k = h(x.onClick ? 'button' : 'div', { cls: cls, attrs: { type: x.onClick ? 'button' : undefined, role: 'listitem' }, on: x.onClick ? { click: x.onClick } : {} }, [h('span', { cls: 'kw-kpi__n', text: String(x.n) }), h('span', { cls: 'kw-kpi__label', text: x.label })]);
-      box.appendChild(k);
+      var k = h(x.onClick ? 'button' : 'div', { cls: cls, attrs: { type: x.onClick ? 'button' : undefined }, on: x.onClick ? { click: x.onClick } : {} }, [h('span', { cls: 'kw-kpi__n', text: String(x.n) }), h('span', { cls: 'kw-kpi__label', text: x.label })]);
+      box.appendChild(h('div', { cls: 'kw-kpis__item', attrs: { role: 'listitem' } }, [k]));
     });
     return box;
   }

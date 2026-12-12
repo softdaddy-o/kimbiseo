@@ -27,6 +27,20 @@ function doc(over: object = {}) {
 }
 
 describe('the report page model', () => {
+  it('counts a cut list as a lower bound, and keeps a ready task that waits on the owner out of the next-to-run list', () => {
+    const d = doc({ projects: L([{ id: 'P-1', title: 'One', running: L([]), candidates: L([task('8', 'Ask', 'ready', 9), task('4', 'High', 'ready', 5)]),
+      blocked: L([task('8', 'Ask', 'ready', 9, { why: 'owner', askId: 'a', askKind: 'decision' }), task('9', 'Timer', 'waiting', 1, { why: 'wait', label: 'x', until: '2026-12-12T12:00:00.000Z' })], 5), recent: L([]) }], 3) });
+    const m = plain(R.model(d));
+    const by = Object.fromEntries(m.sections.map((s: any) => [s.key, s]));
+    expect(by.next.rows.map((r: any) => r.id)).toEqual(['4']);
+    expect([by.blocked.total, by.blocked.cut, by.waiting.total, by.waiting.cut, by.now.cut]).toEqual([1, true, 1, true, true]);
+    expect(m.kpis.find((k: any) => k.key === 'blocked')).toMatchObject({ n: 1, more: true, tone: 'bad' });
+    expect(m.status.find((p: any) => p.msg.en === '{n} blocked').msg.vals.n).toBe('1+');
+    const partOwner = plain(R.model(doc({ owner: { decide: L([]) } })));
+    expect(partOwner.sections[2]).toMatchObject({ read: true, cut: true, total: 0 });
+    expect(partOwner.status[0].msg.en).toBe('your to-do could not be read');
+  });
+
   it('derives the five sections from a progress/1 document: running without repeats, next in dispatch order, owner groups, blocked, waiting and held', () => {
     const m = R.model(doc());
     expect(m.known).toBe(true);
@@ -48,7 +62,7 @@ describe('the report page model', () => {
     const m = plain(R.model(doc()));
     expect(m.kpis.map((k: any) => [k.key, k.n, k.tone])).toEqual([['now', 1, null], ['next', 3, null], ['owner', 2, 'accent'], ['blocked', 1, 'bad'], ['waiting', 2, 'warn']]);
     expect(m.status.map((p: any) => [p.msg.en, p.msg.vals.n ?? null, !!p.strong])).toEqual([
-      ['{n} for you', 2, true], ['{n} running', 1, false], ['{n} next in line', 3, false], ['{n} blocked', 1, true], ['{n} waiting or held', 2, false],
+      ['{n} for you', 2, true], ['{n} running', 1, false], ['{n} next in line', '3+', false], ['{n} blocked', 1, true], ['{n} waiting or held', 2, false],
     ]);
     const idle = plain(R.model(doc({ projects: L([{ id: 'P-1', title: 'One', running: L([]), candidates: L([task('4', 'High', 'ready', 9)]), blocked: L([]), recent: L([]) }]), owner: { submit: L([]), decide: L([]), act: L([]), review: L([]) } })));
     // nothing runs while something is ready: that is the part to read
@@ -58,6 +72,9 @@ describe('the report page model', () => {
   it('marks what could not be read instead of showing it as empty, and refuses a schema it does not know', () => {
     const m = plain(R.model(doc({ projects: undefined, owner: {} })));
     expect(m.sections.map((s: any) => s.read)).toEqual([false, false, false, false, false]);
+    // an unread section is never shown as zero: the KPI has no number and the status line says it could not be read
+    expect(m.kpis.map((k: any) => k.n)).toEqual([null, null, null, null, null]);
+    expect(m.status.map((p: any) => p.msg.en)).toEqual(['your to-do could not be read', 'what runs could not be read']);
     expect(plain(R.model({ schema: 'kim.report.progress/9', at: 'x', warnings: [] }))).toMatchObject({ known: false, schema: 'kim.report.progress/9', sections: [] });
   });
 });
