@@ -837,7 +837,20 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
-  const handbackAction = async (taskId: string, o: { note?: string; to?: string; force?: boolean; json?: boolean }): Promise<void> => {
+  const handbackAction = async (taskId: string, o: { note?: string; to?: string; force?: boolean; waitFor?: string; json?: boolean }): Promise<void> => {
+    let waitFor: { kind: 'time' | 'task'; on: Record<string, unknown> } | null = null;
+    if (o.waitFor !== undefined) {
+      if (o.waitFor === 'task') waitFor = { kind: 'task', on: { mode: 'all' } };
+      else {
+        const at = parseWhen(o.waitFor, new Date());
+        if (at === null) {
+          io.err(`error: --wait-for is task, or a time (2h, tomorrow 09:00, an ISO time); "${o.waitFor}" is not one`);
+          process.exitCode = 2;
+          return;
+        }
+        waitFor = { kind: 'time', on: { at } };
+      }
+    }
     if (o.to !== undefined && o.to !== 'kim') {
       io.err('error: --to must be kim');
       process.exitCode = 2;
@@ -847,8 +860,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       io,
       async (b) => {
         const id = await resolveTaskId(b, taskId);
-        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false });
-        emit(io, o.json, r, () => (r.ok ? io.out(`handed back ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
+        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false, waitFor });
+        emit(io, o.json, r, () => (r.ok ? io.out(`${waitFor ? 'parked' : 'handed back'} ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
         if (!r.ok) process.exitCode = 2;
       },
       { quiet: true, json: o.json ?? false },
@@ -860,6 +873,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--note <text>', 'the next step for whoever takes the task next (default: released by <you>)')
     .option('--to <worker>', 'kim: also set the executor to kim so that the dispatcher takes the task (owner or coordinator)')
     .option('--force', 'release a claim someone else holds (owner or coordinator)')
+    .option('--wait-for <when>', 'park the task instead of giving it back: it waits until a time (2h, an ISO time) or, with task, until the tasks it is blocked by are done')
     .option('--json', 'print one JSON document')
     .description('give a claimed task back: it is ready again with your note as its next step')
     .action(handbackAction);

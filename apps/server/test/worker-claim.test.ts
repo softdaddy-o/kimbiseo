@@ -273,5 +273,19 @@ describe('review fixes', () => {
     expect(await h.handback(COORD, id, { force: true })).toMatchObject({ ok: true, state: 'ready' });
     expect(await h.handback(S1, id)).toMatchObject({ ok: false, reason: 'no-claim' });
   });
+
+  it('handback with a wait parks the task: waiting with a time wait; a past time or a task wait with nothing blocking is refused and keeps the claim', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    const past = '2029-12-31T00:00:00.000Z';
+    expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: past } } })).toMatchObject({ ok: false, reason: 'wait-time-not-in-future' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' } } })).toMatchObject({ ok: false, reason: 'nothing-to-wait-for' });
+    expect(await h.handback(COORD, id, { force: true, waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' } } })).toMatchObject({ ok: false, reason: 'wait-excludes-to-and-force' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    const r = await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' } } });
+    expect(r).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'waiting', runId: null });
+  });
 });
 

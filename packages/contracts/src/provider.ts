@@ -237,6 +237,8 @@ export const RunResultSchema = z.object({
   text: z.string(),
   artifact: z.string().nullable().default(null),
   ack: z.enum(['user', 'auto']).default('auto'),
+  /** A worker outside the dispatcher that parks its task: the wait the run ends with (outcome `wait`, V8). */
+  wait: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).optional(),
 });
 
 export const RunFailSchema = z.object({

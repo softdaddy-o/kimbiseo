@@ -285,7 +285,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
     const attempt = run.attempt;
     const evidenceBase = { runId: run.id, attempt, outcome: run.outcome, status: run.status };
-    let event: 'run-end:result' | 'run-end:next' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
+    let event: 'run-end:result' | 'run-end:wait' | 'run-end:next' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
     let evidence: Record<string, unknown>;
     if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
       event = 'run-end:result';
@@ -293,6 +293,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary } });
       if (!art.ok) throw new Error(`could not register the result of run ${run.id}: ${art.reason}`);
       evidence = { ...evidenceBase, artifactId: art.id, summary: run.result.summary, usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
+    } else if (run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {
+      // A worker outside the dispatcher parked its own task (X11 with a wait): V8 with the wait it named.
+      event = 'run-end:wait';
+      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, label: run.result.wait.label ?? 'handed back to wait' } };
     } else if (run.status === 'ended' && run.outcome === 'next' && run.result && 'text' in run.result) {
       // A worker outside the dispatcher gave the task back with a note (V7): the note is the next step.
       event = 'run-end:next';
@@ -313,6 +317,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
 
     let res = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event, rev: task.rev, actor: ACTOR, evidence });
+    if (!res.ok && event === 'run-end:wait') {
+      // The ledger refused the wait (a task wait whose blockers finished meanwhile, a cycle): the task goes back to ready with the note instead of staying with a dead run.
+      const text = run.result && 'text' in run.result ? run.result.text : 'handed back';
+      res = await ledger.transition({ commandId: `apply-wait-fallback:${run.id}`, taskId: task.id, event: 'run-end:next', rev: task.rev, actor: ACTOR, evidence: { ...evidenceBase, next: { text: `wait refused (${res.reason}): ${text}` } } });
+    }
     let heldReason: string | null = null;
     if (!res.ok && res.reason === 'retry-exhausted') {
       heldReason = 'failed';
@@ -1360,6 +1369,7 @@ ${history.text}` : basePrompt;
       const actor = actorOf(req.actor, ctx);
       const who = callerClass(actor);
       const owner = who === 'user' || who === 'coordinator';
+      if (req.waitFor && (req.to === 'kim' || req.force)) return { ok: false, reason: 'wait-excludes-to-and-force', state: task.state, rev: task.rev };
       if (req.to === 'kim' && !owner) return { ok: false, reason: 'not-owner', state: task.state, rev: task.rev };
       const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
       let live = externals.find((r) => r.status === 'running');
@@ -1373,6 +1383,17 @@ ${history.text}` : basePrompt;
         if (last && left && (owner || mayAct(actor, last)) && (byHandback || (owner && last.status === 'cancelled'))) live = last;
         else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       }
+      if (req.waitFor && !resumed) {
+        // Checked before the run ends: a wait the ledger would refuse must not cost the claim.
+        const w = req.waitFor;
+        if (w.kind === 'time') {
+          const at = Date.parse(String(w.on.at));
+          if (!Number.isFinite(at) || at <= clock.now().getTime()) return { ok: false, reason: 'wait-time-not-in-future', state: task.state, rev: task.rev };
+        } else {
+          const open = (await Promise.all(task.blockedBy.map((id) => ledger.get({ id })))).filter((t) => t && t.state !== 'done');
+          if (open.length === 0) return { ok: false, reason: 'nothing-to-wait-for', state: task.state, rev: task.rev };
+        }
+      }
       const note = req.note.trim() || `released by ${actor}`;
       const holds = live.claimedBy === actor || (who === 'user' && live.workerKind !== 'session');
       if (resumed) {
@@ -1384,7 +1405,7 @@ ${history.text}` : basePrompt;
         const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
         if (cancelled.run) await applyRun(cancelled.run);
       } else {
-        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: 'next', result: { summary: note, text: note, artifact: null, ack: 'auto' } as never, usage: null });
+        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(req.waitFor ? { wait: req.waitFor } : {}) } as never, usage: null });
         if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
       }
       let after = (await ledger.get({ id: task.id })) as TaskView;
