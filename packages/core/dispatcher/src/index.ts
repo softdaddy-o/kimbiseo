@@ -1022,12 +1022,17 @@ ${history.text}` : basePrompt;
       const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
       if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
       const res = await ledger.setExecutor({ commandId: req.commandId, taskId: req.taskId, actor, executor: req.executor, reason: req.reason });
-      // A claim may start between the check and the write. If a run is live now, the value goes back and the caller is told.
-      if (res.ok && (await live())) {
-        await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: 'undo: a run started at the same time' });
-        return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+      // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
+      // The answer is ok only when the value is in place and no run is live.
+      const now = await ledger.get({ id: req.taskId });
+      if (now && (now.executor ?? null) === req.executor && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
+      if (now && (now.executor ?? null) !== (task.executor ?? null) && (await live())) {
+        const undone = await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: 'undo: a run started at the same time' });
+        // The ledger refuses the undo when the run already holds the task (V25): the value stays and the caller is told so.
+        if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
       }
-      return res.ok ? { ok: true, reason: null, state: res.state, rev: res.rev } : { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+      return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
     },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;

@@ -87,6 +87,8 @@ interface World {
   refuseReserveWith?: RunView;
   /** Projects the scripted ledger answers with (`settings.executor` is the one field the dispatcher reads). */
   projects?: Array<{ id: string; settings: Record<string, unknown> }>;
+  /** A run that appears right after the first `setExecutor` write (a claim that raced it); `holds` also makes the task `running`, so the undo is refused. */
+  raceAfterWrite?: { holds: boolean };
   /** Calls of `setExecutor` that reached the ledger. */
   executorWrites?: Array<Record<string, unknown>>;
 }
@@ -114,7 +116,13 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
     setExecutor: async (req: Record<string, unknown>) => {
       (w.executorWrites ??= []).push(req);
       const t = w.tasks.get(req.taskId as string) as TaskView;
+      const refused = (w.tasks.get(t.id) as TaskView).state === 'running' && String(req.commandId).endsWith(':undo');
+      if (refused) return { ok: false, reason: 'running-task', state: t.state, rev: t.rev };
       w.tasks.set(t.id, { ...t, executor: req.executor } as TaskView);
+      if (w.raceAfterWrite && !String(req.commandId).endsWith(':undo')) {
+        w.runs.push(run({ id: 'raced', taskId: t.id, status: 'running' }));
+        if (w.raceAfterWrite.holds) w.tasks.set(t.id, { ...(w.tasks.get(t.id) as TaskView), state: 'running' } as TaskView);
+      }
       return { ok: true, state: t.state, rev: t.rev };
     },
     find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
@@ -508,6 +516,18 @@ describe('executor: a task meant for a local session is never started (dual-exec
     const ok = await d2.handlers.setExecutor({ commandId: 'c2', taskId: 't1', actor: 'user', executor: 'session', reason: 'mine' }, { principal: { kind: 'coordinator', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c' } } as never);
     expect(ok).toMatchObject({ ok: true });
     expect(w2.executorWrites![0]).toMatchObject({ actor: 'coordinator:0f8fad5b-d9cb-469f-a165-70867728950e', executor: 'session', reason: 'mine' });
+    // a claim that starts right after the write: the value goes back and the caller is told
+    const w3 = world({ tasks: [task()], runs: [] });
+    w3.raceAfterWrite = { holds: false };
+    const d3 = await build(w3);
+    expect(await d3.handlers.setExecutor({ commandId: 'c4', taskId: 't1', actor: 'user', executor: 'session', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect(w3.executorWrites!.map((x) => [x.commandId, x.executor])).toEqual([['c4', 'session'], ['c4:undo', null]]);
+    expect((w3.tasks.get('t1') as TaskView & { executor: unknown }).executor).toBeNull();
+    // the run already holds the task, so the ledger refuses the undo and the answer says the value stayed
+    const w4 = world({ tasks: [task()], runs: [] });
+    w4.raceAfterWrite = { holds: true };
+    const d4 = await build(w4);
+    expect(await d4.handlers.setExecutor({ commandId: 'c5', taskId: 't1', actor: 'user', executor: 'session', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'run-started-value-kept' });
     expect(await d2.handlers.setExecutor({ commandId: 'c3', taskId: 'nope', actor: 'user', executor: 'kim', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'unknown-task' });
   });
 });
