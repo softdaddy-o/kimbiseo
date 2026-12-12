@@ -293,10 +293,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary } });
       if (!art.ok) throw new Error(`could not register the result of run ${run.id}: ${art.reason}`);
       evidence = { ...evidenceBase, artifactId: art.id, summary: run.result.summary, usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
-    } else if (run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {
+    } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {
       // A worker outside the dispatcher parked its own task (X11 with a wait): V8 with the wait it named.
       event = 'run-end:wait';
-      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, label: run.result.wait.label ?? 'handed back to wait' } };
+      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, ...(run.result.wait.until ? { until: run.result.wait.until } : {}), label: run.result.wait.label ?? 'handed back to wait' } };
+    } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'text' in run.result) {
+      // A wait outcome without its wait: the task is given back with the note.
+      event = 'run-end:next';
+      evidence = { ...evidenceBase, next: { text: run.result.text } };
     } else if (run.status === 'ended' && run.outcome === 'next' && run.result && 'text' in run.result) {
       // A worker outside the dispatcher gave the task back with a note (V7): the note is the next step.
       event = 'run-end:next';
@@ -1383,13 +1387,17 @@ ${history.text}` : basePrompt;
         if (last && left && (owner || mayAct(actor, last)) && (byHandback || (owner && last.status === 'cancelled'))) live = last;
         else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       }
+      if (req.waitFor && req.waitFor.kind === 'task' && !req.waitFor.until) req.waitFor.until = iso(new Date(clock.now().getTime() + 86_400_000));
       if (req.waitFor && !resumed) {
         // Checked before the run ends: a wait the ledger would refuse must not cost the claim.
         const w = req.waitFor;
         if (w.kind === 'time') {
-          const at = Date.parse(String(w.on.at));
-          if (!Number.isFinite(at) || at <= clock.now().getTime()) return { ok: false, reason: 'wait-time-not-in-future', state: task.state, rev: task.rev };
+          const atText = String(w.on.at);
+          const at = Date.parse(atText);
+          if (Object.keys(w.on).join() !== 'at' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(atText) || !Number.isFinite(at)) return { ok: false, reason: 'wait-on-invalid', state: task.state, rev: task.rev };
+          if (at <= clock.now().getTime()) return { ok: false, reason: 'wait-time-not-in-future', state: task.state, rev: task.rev };
         } else {
+          if (Object.keys(w.on).join() !== 'mode' || (w.on.mode !== 'all' && w.on.mode !== 'any')) return { ok: false, reason: 'wait-on-invalid', state: task.state, rev: task.rev };
           const open = (await Promise.all(task.blockedBy.map((id) => ledger.get({ id })))).filter((t) => t && t.state !== 'done');
           if (open.length === 0) return { ok: false, reason: 'nothing-to-wait-for', state: task.state, rev: task.rev };
         }
@@ -1416,6 +1424,7 @@ ${history.text}` : basePrompt;
         if (!ex.ok) return { ok: false, reason: `executor-not-set:${ex.reason}`, state: after.state, rev: after.rev };
         after = (await ledger.get({ id: task.id })) as TaskView;
       }
+      if (req.waitFor && after.state !== 'waiting') return { ok: false, reason: `wait-refused:${after.state}`, state: after.state, rev: after.rev };
       return { ok: true, reason: null, state: after.state, rev: after.rev };
     },
     async traceOutbox({ afterSeq, limit }) {

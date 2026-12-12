@@ -287,5 +287,19 @@ describe('review fixes', () => {
     expect(r).toMatchObject({ ok: true, state: 'waiting' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'waiting', runId: null });
   });
+
+  it('a task wait with an open blocker parks the task; a wait with a bad shape is refused before the run ends', async () => {
+    const h = await boot();
+    const blocker = await h.mk('plain');
+    const r = await h.l.create({ commandId: 'mkb', title: 'blocked', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: 'core', blockedBy: [blocker], origin: 'local' } as never);
+    if (!r.ok) throw new Error(r.reason);
+    const id = r.id;
+    const claimed = await h.claim(S1, id);
+    expect(claimed.ok).toBe(true);
+    expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00+09:00' } } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z', note: 'x' } } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' } } })).toMatchObject({ ok: true, state: 'waiting' });
+  });
 });
 
