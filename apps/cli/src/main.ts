@@ -21,7 +21,8 @@ import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
 import { buildAway, buildProgress, machineLinesOf, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
 import type { ReportSource } from './report.js';
-import { buildRoadmap, FIND_LIMIT, roadmapLines, TASK_STATES } from './roadmap.js';
+import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
+import type { GoalChange, GroupBy, ListOptions, ListSort } from './roadmap.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
@@ -568,9 +569,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
-  program
-    .command('project')
-    .description('projects of the ledger')
+  const projectCmd = program.command('project').description('projects of the ledger');
+  projectCmd
     .command('add')
     .argument('<id>', 'the project id')
     .requiredOption('--title <text>', 'the title')
@@ -648,33 +648,121 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
 
-  const roadmapCmd = program.command('roadmap').description('the roadmap of the ledger: projects, milestones and the tasks linked to them (read-only)');
-  roadmapCmd
-    .command('show')
-    .argument('[project]', 'one project id; without it every project')
-    .description('per project: its goal and status; per milestone: goal, deliverable, success criteria, state and the count of linked tasks by state')
+  projectCmd
+    .command('set')
+    .argument('<id>', 'the project id')
+    .option('--group <name>', 'the category the roadmap list groups by, or none')
+    .option('--tag <tag>', 'add a tag (repeatable)', (v: string, all: string[] = []) => [...all, v])
+    .option('--untag <tag>', 'remove a tag (repeatable)', (v: string, all: string[] = []) => [...all, v])
+    .option('--rank <n>', 'the position among the roadmaps, smaller first, or none')
     .option('--json', 'print one JSON document')
-    .action(async (project: string | undefined, o: { json?: boolean }) => {
+    .description('set the grouping and the order of a project in the roadmap list (docs/architecture/roadmap-view.md); only those keys of its goal change')
+    .action(async (id: string, o: { group?: string; tag?: string[]; untag?: string[]; rank?: string; json?: boolean }) => {
+      const change: GoalChange = {};
+      if (o.group !== undefined) change.group = o.group === 'none' ? null : o.group;
+      if (o.tag) change.addTags = o.tag;
+      if (o.untag) change.removeTags = o.untag;
+      if (o.rank !== undefined) {
+        if (o.rank !== 'none' && !/^-?\d{1,9}$/.test(o.rank.trim())) {
+          io.err('error: --rank needs a whole number (or none)');
+          process.exitCode = 2;
+          return;
+        }
+        change.rank = o.rank === 'none' ? null : Number(o.rank.trim());
+      }
+      if (Object.keys(change).length === 0) {
+        io.err('error: give at least one of --group, --tag, --untag, --rank');
+        process.exitCode = 2;
+        return;
+      }
       await withBackend(
         io,
         async (b) => {
-          const projects = await b.ledger.projects(project !== undefined ? { id: project } : {});
-          if (project !== undefined && projects.length === 0) {
-            emit(io, o.json, { ok: false, reason: 'no-such-project', project }, () => io.err(`error: no project ${project}`));
-            process.exitCode = 1;
+          const [p] = await b.ledger.projects({ id });
+          if (!p) {
+            io.err(`refused: no project ${id}`);
+            process.exitCode = 2;
             return;
           }
+          const changed = applyGoalChange((p.goal ?? {}) as Record<string, unknown>, change);
+          if ('error' in changed) {
+            io.err(`error: ${changed.error}`);
+            process.exitCode = 2;
+            return;
+          }
+          const r = await b.ledger.putProject({ commandId: newCommandId('pset'), id, title: p.title, status: p.status, goal: changed.goal as never, settings: p.settings });
+          emit(io, o.json, r, () => (r.ok ? io.out(`project ${id}: ${['group', 'tags', 'order'].map((k) => `${k === 'order' ? 'rank' : k} ${JSON.stringify(changed.goal[k] ?? null)}`).join(', ')}`) : io.err(`refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  const roadmapCmd = program
+    .command('roadmap')
+    .description('the roadmap of the ledger (read-only): one line per project, grouped and ordered; "kim roadmap show <project>" opens one (docs/architecture/roadmap-view.md)')
+    .option('--group-by <by>', `group by ${GROUP_BY_KEYS.join(', ')}`, 'group')
+    .option('--sort <key>', `order inside a group: ${LIST_SORT_KEYS.join(', ')}`, 'rank')
+    .option('--status <list>', 'comma list of planned, active, parked, retired, done (default: all but retired and done)')
+    .option('--all', 'also the retired and done projects')
+    .option('--group <name>', 'only this group')
+    .option('--tag <tag>', 'only projects with this tag')
+    .option('--search <text>', 'only projects whose id, title, group, tags or current milestone hold every word')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { groupBy: string; sort: string; status?: string; all?: boolean; group?: string; tag?: string; search?: string; json?: boolean }) => {
+      if (!(GROUP_BY_KEYS as readonly string[]).includes(o.groupBy) || !(LIST_SORT_KEYS as readonly string[]).includes(o.sort)) {
+        io.err(`error: --group-by is one of ${GROUP_BY_KEYS.join(', ')}; --sort is one of ${LIST_SORT_KEYS.join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
+      const badStatus = (o.status ? o.status.split(',').map((x) => x.trim()).filter(Boolean) : []).filter((x) => !['planned', 'active', 'parked', 'retired', 'done'].includes(x));
+      if (badStatus.length > 0) {
+        io.err(`error: unknown status ${badStatus.join(', ')} (planned, active, parked, retired, done)`);
+        process.exitCode = 2;
+        return;
+      }
+      const opts: ListOptions = { groupBy: o.groupBy as GroupBy, sort: o.sort as ListSort, status: o.status ? o.status.split(',').map((x) => x.trim()).filter(Boolean) : [], all: o.all === true, ...(o.group !== undefined ? { group: o.group } : {}), ...(o.tag !== undefined ? { tag: o.tag } : {}), ...(o.search !== undefined ? { search: o.search } : {}) };
+      await withBackend(
+        io,
+        async (b) => {
+          const projects = await b.ledger.projects({});
           const milestones = new Map<string, Awaited<ReturnType<typeof b.ledger.milestones>>>();
           const tasks = new Map<string, Awaited<ReturnType<typeof b.ledger.find>>>();
           await Promise.all(
             projects.map(async (p) => {
-              const [ms, ts] = await Promise.all([b.ledger.milestones({ projectId: p.id }), b.ledger.find({ states: [...TASK_STATES], project: p.id, order: 'updated_desc', limit: FIND_LIMIT })]);
+              const [ms, ts] = await Promise.all([b.ledger.milestones({ projectId: p.id }), b.ledger.find({ states: [...OPEN_TASK_STATES], project: p.id, limit: FIND_LIMIT })]);
               milestones.set(p.id, ms);
               tasks.set(p.id, ts);
             }),
           );
-          const rows = buildRoadmap(projects, milestones, tasks);
-          emit(io, o.json, rows, () => {
+          const arranged = arrangeList(buildList(projects, milestones, tasks), opts);
+          emit(io, o.json, { groupBy: opts.groupBy, sort: opts.sort, shown: arranged.shown, hidden: arranged.hidden, groups: arranged.groups }, () => {
+            for (const line of listLines(arranged, opts)) io.out(line);
+          });
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
+      );
+    });
+  roadmapCmd
+    .command('show')
+    .argument('<project>', 'the project id (kim roadmap lists them)')
+    .description('one project: its goal and status; per milestone: goal, deliverable, success criteria, state and the count of linked tasks by state')
+    .option('--json', 'print one JSON document')
+    .action(async (project: string, own: { json?: boolean }, cmd: Command) => {
+      // `kim roadmap show x --json`: the parent command (the list) also has --json and takes it; either place means the same
+      const o = { json: own.json === true || (cmd.optsWithGlobals() as { json?: boolean }).json === true };
+      await withBackend(
+        io,
+        async (b) => {
+          const projects = await b.ledger.projects({ id: project });
+          if (projects.length === 0) {
+            emit(io, o.json, { ok: false, reason: 'no-such-project', project }, () => io.err(`error: no project ${project}`));
+            process.exitCode = 1;
+            return;
+          }
+          const [ms, ts] = await Promise.all([b.ledger.milestones({ projectId: project }), b.ledger.find({ states: [...TASK_STATES], project, order: 'updated_desc', limit: FIND_LIMIT })]);
+          const rows = buildRoadmap(projects, new Map([[project, ms]]), new Map([[project, ts]]));
+          emit(io, o.json, rows[0], () => {
             for (const line of roadmapLines(rows)) io.out(line);
           });
         },

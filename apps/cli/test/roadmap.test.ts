@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildRoadmap, FIND_LIMIT, roadmapLines } from '../src/roadmap.js';
+import { applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines } from '../src/roadmap.js';
+import type { ListOptions } from '../src/roadmap.js';
 
 const project = (id: string, goalText = ''): never => ({ id, title: `T ${id}`, status: 'active', goal: goalText ? { text: goalText } : {}, settings: {} }) as never;
 const ms = (id: string, projectId: string, order: number, goal: Record<string, unknown>, status = 'pending', dependsOn: string[] = []): never => ({ id, projectId, order, status, goal, dependsOn, spec: null, specRev: 0, specState: 'none', pin: null, importedBy: null }) as never;
@@ -44,5 +45,80 @@ describe('buildRoadmap', () => {
     const text = roadmapLines(rows).join('\n');
     expect(text).toContain('goal: a\n         b');
     expect(text).toContain('note: the project has 1000 or more tasks');
+  });
+});
+
+describe('the list (roadmap-view.md)', () => {
+  const proj = (id: string, status: string, goal: Record<string, unknown>): never => ({ id, title: `T ${id}`, status, goal, settings: {} }) as never;
+  const mm = (id: string, projectId: string, order: number, status: string, title?: string): never => ({ id, projectId, order, status, goal: title ? { title } : {}, dependsOn: [], spec: null, specRev: 0, specState: 'none', pin: null, importedBy: null }) as never;
+  const rows = buildList(
+    [
+      proj('a', 'active', { group: 'Work', tags: ['x', 'y'], order: 5 }),
+      proj('b', 'planned', { track: 'elpis', order: 2 }),
+      proj('c', 'active', { track: 'personal' }),
+      proj('d', 'retired', { group: 'Work', order: 1 }),
+      proj('e', 'active', { group: ' ', tags: ['x', 3, ''], order: 'no' }),
+    ],
+    new Map([['a', [mm('a/1', 'a', 1, 'done'), mm('a/2', 'a', 2, 'active', 'Two'), mm('a/3', 'a', 3, 'dropped'), mm('a/4', 'a', 4, 'pending')]]]),
+    new Map([['a', [{ state: 'ready' }, { state: 'held' }, { state: 'done' }, { state: 'running' }] as never]]),
+  );
+  const opt = (o: Partial<ListOptions> = {}): ListOptions => ({ groupBy: 'group', sort: 'rank', status: [], all: false, ...o });
+
+  it('builds a row: effective group (group, else track, else -), tags that are text, rank, progress without dropped, current milestone, open tasks', () => {
+    expect(rows.map((r) => [r.id, r.group, r.rank, r.tags])).toEqual([['a', 'Work', 5, ['x', 'y']], ['b', 'elpis', 2, []], ['c', 'personal', null, []], ['d', 'Work', 1, []], ['e', '-', null, ['x']]]);
+    expect(rows[0]).toMatchObject({ done: 1, total: 3, current: 'Two', openTasks: 2 });
+    expect(rows[1]).toMatchObject({ done: 0, total: 0, current: null, openTasks: 0 });
+  });
+
+  it('hides ended projects unless all or named, orders groups by their best rank with - last, and ties by id', () => {
+    const a = arrangeList(rows, opt());
+    expect(a.groups.map((g) => g.name)).toEqual(['elpis', 'Work', 'personal', '-']);
+    expect(a.hidden).toBe(1);
+    expect(a.shown).toBe(4);
+    expect(arrangeList(rows, opt({ all: true })).groups.find((g) => g.name === 'Work')!.rows.map((r) => r.id)).toEqual(['d', 'a']);
+    expect(arrangeList(rows, opt({ status: ['retired'] })).groups.map((g) => g.name)).toEqual(['Work']);
+  });
+
+  it('groups by tag (a project under each tag, none under -), by status or not at all, and filters by group, tag and words', () => {
+    expect(arrangeList(rows, opt({ groupBy: 'tag' })).groups.map((g) => [g.name, g.rows.map((r) => r.id)])).toEqual([['x', ['a', 'e']], ['y', ['a']], ['-', ['b', 'c']]]);
+    expect(arrangeList(rows, opt({ groupBy: 'status' })).groups.map((g) => g.name).sort()).toEqual(['active', 'planned']);
+    expect(arrangeList(rows, opt({ groupBy: 'none' })).groups).toHaveLength(1);
+    expect(arrangeList(rows, opt({ group: 'Work' })).shown).toBe(1);
+    expect(arrangeList(rows, opt({ tag: 'y' })).groups[0]!.rows[0]!.id).toBe('a');
+    expect(arrangeList(rows, opt({ search: 'two' })).groups[0]!.rows[0]!.id).toBe('a');
+    expect(arrangeList(rows, opt({ search: 'zzz' })).shown).toBe(0);
+  });
+
+  it('sorts by title, progress or open tasks inside a group, ranked projects before unranked', () => {
+    expect(arrangeList(rows, opt({ groupBy: 'none', sort: 'rank' })).groups[0]!.rows.map((r) => r.id)).toEqual(['b', 'a', 'c', 'e']);
+    expect(arrangeList(rows, opt({ groupBy: 'none', sort: 'tasks' })).groups[0]!.rows[0]!.id).toBe('a');
+    expect(arrangeList(rows, opt({ groupBy: 'none', sort: 'progress' })).groups[0]!.rows[0]!.id).toBe('a');
+    expect(arrangeList(rows, opt({ groupBy: 'none', sort: 'title' })).groups[0]!.rows.map((r) => r.id)).toEqual(['a', 'b', 'c', 'e']);
+  });
+
+  it('lines: a heading per group, one line per project, and a hint about hidden ones', () => {
+    const lines = listLines(arrangeList(rows, opt()), opt());
+    expect(lines[0]).toBe('elpis (1)');
+    expect(lines).toContain('   5  a  [active]  T a  1/3  now: Two  2 open  #x #y');
+    expect(lines.at(-1)).toBe('4 project(s), 1 ended hidden (--all shows them); kim roadmap show <id> opens one');
+    expect(listLines(arrangeList([], opt()), opt())).toEqual(['no project']);
+  });
+});
+
+describe('applyGoalChange', () => {
+  it('changes only the three keys, keeps the rest, and refuses values that break the table', () => {
+    const g = { text: 'goal', track: 'elpis', order: 3 };
+    expect(applyGoalChange(g, { group: 'G', addTags: ['a', 'a', 'b'], rank: 1 })).toEqual({ goal: { text: 'goal', track: 'elpis', order: 1, group: 'G', tags: ['a', 'b'] } });
+    expect(applyGoalChange({ ...g, group: 'G', tags: ['a', 'b'] }, { group: null, removeTags: ['a', 'b'], rank: null })).toEqual({ goal: { text: 'goal', track: 'elpis' } });
+    expect(applyGoalChange(g, { group: '  ' })).toHaveProperty('error');
+    expect(applyGoalChange(g, { group: 'x'.repeat(41) })).toHaveProperty('error');
+    expect(applyGoalChange(g, { addTags: ['x'.repeat(31)] })).toHaveProperty('error');
+    expect(applyGoalChange(g, { addTags: Array.from({ length: 11 }, (_, i) => `t${i}`) })).toHaveProperty('error');
+    expect(applyGoalChange(g, { rank: 1.5 })).toHaveProperty('error');
+    expect(applyGoalChange(g, { group: '-' })).toHaveProperty('error');
+    expect(applyGoalChange(g, { addTags: [' - '] })).toHaveProperty('error');
+    expect(applyGoalChange(g, { group: ' Work ' })).toEqual({ goal: { ...g, group: 'Work' } });
+    expect(applyGoalChange({ ...g, tags: ['x'] }, { addTags: ['x'], removeTags: [' x '] })).toEqual({ goal: g });
+    expect(g).toEqual({ text: 'goal', track: 'elpis', order: 3 });
   });
 });

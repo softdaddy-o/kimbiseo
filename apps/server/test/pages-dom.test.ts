@@ -53,38 +53,94 @@ const ROADMAP_FIND = [{ id: '5', state: 'done', milestone: 'P-1/M1' }, { id: '6'
 const text = (d: Document) => d.getElementById('page')!.textContent!;
 
 describe('module pages in a DOM', () => {
-  it('roadmap: a panel per project with its milestones in order, goal, deliverable, success and linked tasks; the same three queries as the CLI; a project link; the CLI line names the project', async () => {
-    const { dom, d, calls } = await open('#/roadmap', { ...ANSWERS, 'ledger.find': ROADMAP_FIND });
+  const RM = {
+    ...ANSWERS,
+    'ledger.projects': [
+      { id: 'P-1', title: 'One', status: 'active', goal: { text: 'goal: x', group: 'Work', tags: ['a'], order: 2 }, settings: {} },
+      { id: 'P-2', title: 'Two', status: 'retired', goal: { track: 'elpis' }, settings: {} },
+      { id: 'P-3', title: 'Three', status: 'planned', goal: { track: 'personal', order: 1 }, settings: {} },
+    ],
+    'ledger.find': ROADMAP_FIND,
+  };
+
+  it('roadmap list: one row per project in groups ordered by rank, ended ones hidden, with progress and the current milestone; the CLI line names the command of the view; a row opens the project', async () => {
+    const { dom, d } = await open('#/roadmap', RM);
     expect(d.querySelector('#page h2')!.textContent).toBe('Roadmap');
-    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('Same in the CLI: kim roadmap show');
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim roadmap');
     expect(d.getElementById('nav-roadmap')!.className).toBe('navlink on');
-    expect(new Set(calls.filter((c) => c.startsWith('ledger.') && c !== 'ledger.find').filter((c) => /projects|milestones/.test(c)))).toEqual(new Set(['ledger.projects', 'ledger.milestones']));
+    const names = [...d.querySelectorAll('.kw-rmgroup__name')].map((x) => x.textContent);
+    expect(names).toEqual(['personal', 'Work']);
+    const rows = [...d.querySelectorAll('.kw-rmrow')];
+    expect(rows).toHaveLength(2);
+    expect(rows[1]!.textContent).toContain('One');
+    expect(rows[1]!.textContent).toContain('#a');
+    expect(rows[1]!.textContent).toContain('Now: Second');
+    expect(rows[1]!.textContent).toContain('1/2');
+    expect(text(d)).toContain('2 projects, 1 ended hidden');
+    expect((rows[1] as HTMLAnchorElement).getAttribute('href')).toBe('#/roadmap/P-1');
+    // the list shows no milestone detail: that is the second level
+    expect(d.querySelector('#page table')).toBeNull();
+    expect(text(d)).not.toContain('goal: x');
+    (rows[1] as HTMLAnchorElement).click();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim roadmap show P-1');
+    expect(text(d)).toContain('goal: x');
+    expect(d.querySelector('#page .kw-back')!.getAttribute('href')).toBe('#/roadmap');
+    expect(text(d)).toContain('Group: Work');
+    expect(text(d)).toContain('Rank: 2');
+  });
+
+  it('roadmap list: the controls change the grouping and filters, keep the focus in the search box over a refresh, and the CLI line follows', async () => {
+    const { dom, d } = await open('#/roadmap', RM);
+    const seg = [...d.querySelectorAll('.kw-seg__btn')].find((b) => b.textContent === 'Tag') as HTMLButtonElement;
+    seg.click();
+    await tick(10);
+    expect([...d.querySelectorAll('.kw-rmgroup__name')].map((x) => x.textContent)).toEqual(['a', 'No group']);
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim roadmap --group-by tag');
+    const search = d.querySelector('#page input[type=search]') as HTMLInputElement;
+    search.focus();
+    search.value = 'three';
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    await tick(10);
+    expect(d.querySelectorAll('.kw-rmrow')).toHaveLength(1);
+    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('--search three');
+    // a refresh (hashchange triggers the same redraw path) leaves the focus and the text alone
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.activeElement).toBe(search);
+    expect(search.value).toBe('three');
+    const chip = [...d.querySelectorAll('.kw-chip')].find((b) => b.textContent!.startsWith('retired')) as HTMLButtonElement;
+    search.value = '';
+    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    chip.click();
+    await tick(10);
+    expect(d.querySelectorAll('.kw-rmrow')).toHaveLength(1);
+    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('--status retired');
+  });
+
+  it('roadmap list: an empty ledger says so, and the list is not drawn from the cache of another page', async () => {
+    const { d } = await open('#/roadmap', { ...RM, 'ledger.projects': [] });
+    expect(text(d)).toContain('No project');
+  });
+
+  it('roadmap detail: milestones in order with goal, deliverable, success and linked tasks, a back link; the same three queries as the CLI', async () => {
+    const { d, calls } = await open('#/roadmap/P-1', { ...RM, 'ledger.projects': [RM['ledger.projects'][0]] });
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim roadmap show P-1');
+    expect(new Set(calls.filter((c) => /^ledger\.(projects|milestones)$/.test(c)))).toEqual(new Set(['ledger.projects', 'ledger.milestones']));
     const t = text(d);
     expect(t).toContain('P-1 One');
-    expect(t).toContain('goal: x');
     expect(t).toContain('2 tasks: 1 ready, 1 done');
     const rows = [...d.querySelectorAll('#page tbody tr')].map((r) => r.textContent!);
     expect(rows[0]).toContain('First');
-    expect(rows[0]).toContain('s');
     expect(rows[1]).toContain('Second');
     expect(rows[1]).toContain('depends on P-1/M1');
-    const link = d.querySelector('#page h3 a') as HTMLAnchorElement;
-    expect(link.getAttribute('href')).toBe('#/roadmap/P-1');
-    // a click on the project link while it has the focus must open that project at once (the focus guard must not keep the old view)
-    link.focus();
-    link.click();
-    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
-    await tick();
-    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('kim roadmap show P-1');
-    const one = await open('#/roadmap/P-1', { ...ANSWERS, 'ledger.find': ROADMAP_FIND });
-    expect(one.d.querySelector('#page .kw-cli')!.textContent).toContain('Same in the CLI: kim roadmap show P-1');
-    expect(one.d.getElementById('nav-roadmap')!.className).toBe('navlink on');
+    expect(d.getElementById('nav-roadmap')!.className).toBe('navlink on');
   });
 
-  it('roadmap: a trailing slash means all projects, and a project with 1000 tasks says the counts are cut', async () => {
+  it('roadmap detail: a project with 1000 tasks says the counts are cut', async () => {
     const find = Array.from({ length: 1000 }, (_, i) => ({ id: String(i + 1), state: 'done', milestone: null }));
-    const { d } = await open('#/roadmap/', { ...ANSWERS, 'ledger.find': find });
-    expect(d.querySelector('#page h2')!.textContent).toBe('Roadmap');
+    const { d } = await open('#/roadmap/P-1', { ...RM, 'ledger.projects': [RM['ledger.projects'][0]], 'ledger.find': find });
     expect(text(d)).toContain('1000 or more tasks');
     expect(text(d)).toContain('Without a milestone: 1000 tasks: 1000 done');
   });

@@ -26,12 +26,96 @@ export const PAGES_VIEW_SCRIPT = `
       }), T('No milestones'));
   }
 
+  // ---- the roadmap: the list (#/roadmap) and one project (#/roadmap/<id>) ----
+  var RM_STATUS = { active: 'ok', planned: 'muted', parked: 'warn', retired: 'muted', done: 'ok' };
+  var rmUi = { view: JSON.parse(JSON.stringify(PG.ROADMAP_DEFAULTS)), built: false, list: [], groupsSig: '', collapsed: {} };
+  function rmView() { try { var v = JSON.parse(store.get('kim.roadmapView') || 'null'); if (v && typeof v === 'object') { if (PG.ROADMAP_GROUP_BY.indexOf(v.groupBy) >= 0) rmUi.view.groupBy = v.groupBy; if (PG.ROADMAP_SORT.indexOf(v.sort) >= 0) rmUi.view.sort = v.sort; } } catch (e) {} }
+  rmView();
+  function rmSave() { store.set('kim.roadmapView', JSON.stringify({ groupBy: rmUi.view.groupBy, sort: rmUi.view.sort })); }
+  function rmChanged(patch) { Object.keys(patch).forEach(function (k) { rmUi.view[k] = patch[k]; }); rmSave(); rmDrawGroups(true); }
+  function rmRow(r) {
+    var a = el('a', 'kw-rmrow'); a.href = '#/roadmap/' + encodeURIComponent(r.id);
+    a.appendChild(el('span', 'kw-rmrow__rank', r.rank === null ? '-' : String(r.rank)));
+    var main = el('span', 'kw-rmrow__main');
+    main.appendChild(el('span', 'kw-rmrow__title', r.title));
+    var meta = el('span', 'kw-rmrow__meta', r.id + (r.tags.length > 0 ? '  #' + r.tags.join(' #') : ''));
+    main.appendChild(meta);
+    main.appendChild(el('span', 'kw-rmrow__now', r.current ? T('Now') + ': ' + r.current : T('No open milestone')));
+    a.appendChild(main);
+    var side = el('span', 'kw-rmrow__side');
+    side.appendChild(UI.badge(r.status, RM_STATUS[r.status] || 'muted'));
+    side.appendChild(el('span', 'kw-rmrow__num', r.total === 0 ? T('no milestones') : r.done + '/' + r.total));
+    if (r.openTasks > 0) side.appendChild(el('span', 'kw-rmrow__num', T('{n} open', { n: r.openTasks })));
+    a.appendChild(side);
+    return a;
+  }
+  function rmDrawGroups(force) {
+    var box = $('rm-groups'); if (!box) return;
+    var v = rmUi.view;
+    var a = PG.arrangeList(rmUi.list, v);
+    var sig = JSON.stringify([v, a.groups.map(function (g) { return [g.name, g.rows.map(function (r) { return [r.id, r.title, r.status, r.rank, r.done, r.total, r.current, r.openTasks, r.tags, r.group]; })]; }), a.hidden]);
+    if (!force && sig === rmUi.groupsSig) return;
+    if (!force && box.contains(document.activeElement)) return;
+    rmUi.groupsSig = sig;
+    box.textContent = '';
+    $('rm-count').textContent = T('{n} projects', { n: a.shown }) + (a.hidden > 0 ? ', ' + T('{n} ended hidden', { n: a.hidden }) : '');
+    var cli = $('rm-cli'); if (cli) { cli.textContent = ''; cli.appendChild(UI.cliLine(T('Same in the CLI:'), [PG.roadmapCli(v)])); }
+    if (a.shown === 0) { box.appendChild(UI.emptyState(rmUi.list.length === 0 ? T('No project') : T('No project matches'), a.hidden > 0 ? T('Ended projects are hidden.') : '')); return; }
+    a.groups.forEach(function (g) {
+      var d = el('details', 'kw-rmgroup'); d.open = !rmUi.collapsed[g.name];
+      d.addEventListener('toggle', function () { rmUi.collapsed[g.name] = !d.open; });
+      var s = el('summary', '', ''); s.appendChild(el('span', 'kw-rmgroup__name', g.name === '' ? T('All projects') : g.name === '-' ? T('No group') : g.name)); s.appendChild(el('span', 'kw-rmgroup__n', String(g.rows.length)));
+      d.appendChild(s);
+      g.rows.forEach(function (r) { d.appendChild(rmRow(r)); });
+      box.appendChild(d);
+    });
+  }
+  function rmBuild(box) {
+    var v = rmUi.view;
+    var head = el('div', 'kw-pagehead'); head.appendChild(el('h2', '', PAGE_TITLE.roadmap));
+    var upd = el('span', 'meta', ''); upd.id = 'page-updated'; head.appendChild(upd); box.appendChild(head);
+    var cli = el('div', 'kw-cliwrap'); cli.id = 'rm-cli'; box.appendChild(cli);
+    var search = UI.searchBox({ label: T('Search projects'), placeholder: T('Name, group, tag or milestone'), clearLabel: T('Clear search'), value: v.q, onInput: function (q) { rmChanged({ q: q }); } });
+    var group = UI.segmented({ label: T('Group by'), value: v.groupBy, options: [{ value: 'group', label: T('Group') }, { value: 'tag', label: T('Tag') }, { value: 'status', label: T('Status') }, { value: 'none', label: T('None') }], onChange: function (x) { rmChanged({ groupBy: x }); } });
+    var sort = UI.select({ label: T('Sort by'), value: v.sort, options: [{ value: 'rank', label: T('Rank') }, { value: 'title', label: T('Title') }, { value: 'progress', label: T('Progress') }, { value: 'tasks', label: T('Open tasks') }], onChange: function (x) { rmChanged({ sort: x }); } });
+    var groupSel = UI.select({ label: T('Group'), value: v.group, options: [{ value: '', label: T('All groups') }], onChange: function (x) { rmChanged({ group: x }); } });
+    var tagSel = UI.select({ label: T('Tag'), value: v.tag, options: [{ value: '', label: T('All tags') }], onChange: function (x) { rmChanged({ tag: x }); } });
+    var status = UI.chipGroup({ label: T('Status'), values: v.status, options: PG.ROADMAP_STATUS.map(function (k) { return { value: k, label: T(k), tone: RM_STATUS[k] || 'muted' }; }), onChange: function (x) { rmChanged({ status: x }); } });
+    var count = el('p', 'kw-count', ''); count.id = 'rm-count'; count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
+    var tools = el('div', 'kw-toolbar'); tools.setAttribute('role', 'search'); tools.setAttribute('aria-label', T('Roadmap controls'));
+    var top = el('div', 'kw-toolbar__top'); top.appendChild(search.el); top.appendChild(group.el);
+    var more = el('div', 'kw-toolbar__more kw-rmmore'); [sort.el, groupSel.el, tagSel.el, status.el].forEach(function (x) { more.appendChild(x); });
+    tools.appendChild(top); tools.appendChild(more); tools.appendChild(count);
+    box.appendChild(tools);
+    var groups = el('div', 'kw-rmgroups'); groups.id = 'rm-groups'; box.appendChild(groups);
+    rmUi.built = { groupSel: groupSel, tagSel: tagSel, groupVals: '', tagVals: '' };
+  }
+  function rmOptions() {
+    var b = rmUi.built; var v = rmUi.view;
+    var gs = {}, ts = {};
+    rmUi.list.forEach(function (r) { gs[r.group] = true; r.tags.forEach(function (t) { ts[t] = true; }); });
+    var gk = Object.keys(gs).sort().join('|'), tk = Object.keys(ts).sort().join('|');
+    if (gk !== b.groupVals) { b.groupVals = gk; b.groupSel.setOptions([{ value: '', label: T('All groups') }].concat(Object.keys(gs).sort().map(function (x) { return { value: x, label: x === '-' ? T('No group') : x }; })), v.group); }
+    if (tk !== b.tagVals) { b.tagVals = tk; b.tagSel.setOptions([{ value: '', label: T('All tags') }].concat(Object.keys(ts).sort().map(function (x) { return { value: x, label: x }; })), v.tag); }
+  }
+  /** The list page keeps its controls between refreshes (focus and an open list stay); only the groups are redrawn, and only when the rows changed. */
+  function renderRoadmapList(data) {
+    var box = $('page');
+    if (pageShown.key !== 'roadmap' || pageShown.arg !== '' || !rmUi.built || !$('rm-groups')) { box.textContent = ''; rmBuild(box); rmUi.groupsSig = ''; pageShown = { key: 'roadmap', arg: '', sig: 'list' }; }
+    rmUi.list = data.list;
+    rmOptions();
+    rmDrawGroups(false);
+    var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: new Date().toLocaleTimeString() });
+  }
+
   function drawRoadmap(box, d) {
+    var back = el('a', 'kw-back', '< ' + T('Roadmap')); back.href = '#/roadmap'; box.appendChild(back);
     if (d.projects.length === 0) box.appendChild(UI.emptyState(T('No project'), ''));
     d.projects.forEach(function (p) {
       var panel_ = panel('');
-      var h = el('h3', ''); var a = el('a', '', p.id + ' ' + p.title); a.href = '#/roadmap/' + encodeURIComponent(p.id); h.appendChild(a); h.appendChild(document.createTextNode(' ')); h.appendChild(UI.badge(p.status, p.status === 'active' ? 'ok' : 'muted'));
+      var h = el('h3', '', p.id + ' ' + p.title); h.appendChild(document.createTextNode(' ')); h.appendChild(UI.badge(p.status, RM_STATUS[p.status] || 'muted'));
       panel_.appendChild(h);
+      panel_.appendChild(el('p', 'meta', T('Group') + ': ' + (p.group === '-' ? T('No group') : p.group) + '; ' + T('Tags') + ': ' + (p.tags.length > 0 ? p.tags.join(', ') : '-') + '; ' + T('Rank') + ': ' + (p.rank === null ? '-' : p.rank)));
       panel_.appendChild(el('p', 'meta', T('{n} milestones', { n: p.milestones.length }) + ', ' + taskText(p.tasks)));
       if (p.truncated) panel_.appendChild(el('p', 'meta', T('The project has {n} or more tasks; the counts cover the {n} most recently changed.', { n: PG.FIND_LIMIT })));
       if (p.goal) { var g = el('pre', 'kw-goal', p.goal); panel_.appendChild(g); }
@@ -125,6 +209,7 @@ export const PAGES_VIEW_SCRIPT = `
   /** data is what KimPages.load gave, or { pageError } when the page's query failed (the page then shows the reason under its own title, never the previous page). */
   function renderPage(key, data, arg) {
     var box = $('page');
+    if (key === 'roadmap' && !arg && !data.pageError) { renderRoadmapList(data); return; }
     var sig = key + ':' + (arg || '') + JSON.stringify(data);
     var same = pageShown.key === key && pageShown.sig === sig;
     // nothing changed: only the time is refreshed; the user's focus, selection and scroll stay. While the focus is inside the page a changed page waits for the next refresh without it.
@@ -137,7 +222,7 @@ export const PAGES_VIEW_SCRIPT = `
     var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated';
     head.appendChild(upd);
     box.appendChild(head);
-    box.appendChild(UI.cliLine(T('Same in the CLI:'), arg ? [page.cli[0] + ' ' + arg] : page.cli));
+    box.appendChild(UI.cliLine(T('Same in the CLI:'), key === 'roadmap' ? [arg ? 'kim roadmap show ' + arg : 'kim roadmap'] : page.cli));
     if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); pageShown = { key: key, arg: arg || '', sig: sig }; return; }
     DRAW[key](box, data);
     pageShown = { key: key, arg: arg || '', sig: sig }; // set only after the page was drawn: a draw that throws is tried again at the next refresh

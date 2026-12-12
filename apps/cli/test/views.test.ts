@@ -66,10 +66,10 @@ describe('kim machines', () => {
   });
 });
 
-describe('kim roadmap show', () => {
-  it('says so on a new home, refuses an unknown project, and shows the imported projects and milestones', async () => {
+describe('kim roadmap and kim roadmap show', () => {
+  it('lists in two levels: the list with groups and ranks, the detail of one project, and project set changes the grouping', async () => {
     const home = fresh();
-    expect((await kim(home, ['roadmap', 'show'])).stdout).toContain('no project');
+    expect((await kim(home, ['roadmap'])).stdout).toContain('no project');
     const none = await kim(home, ['roadmap', 'show', 'nope']);
     expect(none.code).toBe(1);
     expect(none.stderr).toContain('no project nope');
@@ -81,7 +81,11 @@ describe('kim roadmap show', () => {
         file,
         JSON.stringify({
           format: 'song-roadmap-export/1',
-          projects: [{ legacyId: 'alpha', order: 0, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha' }, settings: {} }],
+          projects: [
+            { legacyId: 'alpha', order: 5, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha', track: 'personal' }, settings: {} },
+            { legacyId: 'beta', order: 2, title: 'Beta', status: 'planned', legacyStatus: 'planned', goal: { text: 'Beta', track: 'elpis' }, settings: {} },
+            { legacyId: 'gone', order: 1, title: 'Gone', status: 'retired', legacyStatus: 'retired', goal: { text: 'Gone' }, settings: {} },
+          ],
           milestones: [
             { legacyId: 'alpha/M2', projectLegacyId: 'alpha', order: 2, status: 'pending', goal: { title: 'Second' }, dependsOn: ['alpha/M1'] },
             { legacyId: 'alpha/M1', projectLegacyId: 'alpha', order: 1, status: 'done', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] },
@@ -99,9 +103,36 @@ describe('kim roadmap show', () => {
     expect(text.stdout).toContain('alpha [active] Alpha (2 milestone(s); no tasks)');
     expect(text.stdout.indexOf('1. [done] First')).toBeLessThan(text.stdout.indexOf('2. [pending] Second'));
     expect(text.stdout).toContain('success: s');
-    const json = JSON.parse((await kim(home, ['roadmap', 'show', '--json'])).stdout);
-    expect(json).toHaveLength(1);
-    expect(json[0].milestones.map((m: { id: string }) => m.id)).toEqual(['alpha/M1', 'alpha/M2']);
-    expect(json[0].milestones[0]).toMatchObject({ title: 'First', goal: 'g', deliverable: 'd', success: 's', tasks: { total: 0 } });
+    const json = JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout);
+    expect(json.milestones.map((m: { id: string }) => m.id)).toEqual(['alpha/M1', 'alpha/M2']);
+    expect(json.milestones[0]).toMatchObject({ title: 'First', goal: 'g', deliverable: 'd', success: 's', tasks: { total: 0 } });
+    expect((await kim(home, ['roadmap', 'show'])).code).not.toBe(0);
+
+    // the list: groups by the imported track, ordered by rank; the ended project is hidden until --all
+    const list = await kim(home, ['roadmap']);
+    expect(list.code, list.stderr).toBe(0);
+    expect(list.stdout).toContain('elpis (1)');
+    expect(list.stdout).toContain('personal (1)');
+    expect(list.stdout.indexOf('elpis (1)')).toBeLessThan(list.stdout.indexOf('personal (1)'));
+    expect(list.stdout).toMatch(/alpha {2}\[active\] {2}Alpha {2}1\/2 {2}now: Second/);
+    expect(list.stdout).toContain('1 ended hidden');
+    expect((await kim(home, ['roadmap', '--all'])).stdout).toContain('gone');
+
+    const set = await kim(home, ['project', 'set', 'alpha', '--group', 'Products', '--tag', 'web', '--tag', 'ai', '--rank', '1']);
+    expect(set.code, set.stderr).toBe(0);
+    const grouped = JSON.parse((await kim(home, ['roadmap', '--json'])).stdout);
+    expect(grouped.groups.map((g: { name: string }) => g.name)).toEqual(['Products', 'elpis']);
+    expect(grouped.groups[0].rows[0]).toMatchObject({ id: 'alpha', group: 'Products', tags: ['web', 'ai'], rank: 1 });
+    expect((await kim(home, ['roadmap', '--group-by', 'tag'])).stdout).toContain('ai (1)');
+    expect((await kim(home, ['roadmap', '--tag', 'web', '--group-by', 'none'])).stdout).toMatch(/^ ?1 {2}alpha/);
+    const shown = await kim(home, ['roadmap', 'show', 'alpha']);
+    expect(shown.stdout).toContain('Build alpha');
+    const bad = await kim(home, ['project', 'set', 'alpha', '--rank', 'x']);
+    expect(bad.code).toBe(2);
+    expect((await kim(home, ['project', 'set', 'nope', '--group', 'g'])).code).toBe(2);
+    expect((await kim(home, ['project', 'set', 'alpha'])).code).toBe(2);
+    await kim(home, ['project', 'set', 'alpha', '--group', 'none', '--untag', 'web', '--untag', 'ai', '--rank', 'none']);
+    const cleared = JSON.parse((await kim(home, ['roadmap', '--json'])).stdout);
+    expect(cleared.groups.flatMap((g: { rows: unknown[] }) => g.rows).find((r: { id: string }) => r.id === 'alpha')).toMatchObject({ group: 'personal', tags: [], rank: null });
   });
 });

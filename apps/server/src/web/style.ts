@@ -111,6 +111,22 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-cli code { font-family: var(--mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 1px 6px; color: var(--fg); overflow-wrap: anywhere; }
 .kw-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: var(--sp-3); margin-bottom: var(--sp-3); box-shadow: var(--shadow); min-width: 0; }
 .kw-panel h3 { margin: 0 0 var(--sp-2); color: var(--fg); font-size: .95rem; }
+.kw-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: var(--sp-2); }
+.kw-rmgroups { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
+.kw-rmgroup { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); min-width: 0; }
+.kw-rmgroup > summary { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; padding: 0 var(--sp-3); cursor: pointer; font-weight: 700; }
+.kw-rmgroup__name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.kw-rmgroup__n { color: var(--muted); font-weight: 400; }
+.kw-rmrow { display: flex; align-items: flex-start; gap: var(--sp-3); min-height: 44px; padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--line); color: var(--fg); text-decoration: none; }
+.kw-rmrow:hover { background: var(--surface-2); }
+.kw-rmrow__rank { flex: 0 0 2.2em; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.kw-rmrow__main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.kw-rmrow__title { font-weight: 600; overflow-wrap: anywhere; }
+.kw-rmrow__meta, .kw-rmrow__now { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.kw-rmrow__side { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); max-width: 40%; }
+.kw-rmrow__num { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+.kw-toolbar .kw-rmmore { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2); }
+@media (max-width: 600px) { .kw-rmrow { flex-wrap: wrap; } .kw-rmrow__side { max-width: none; justify-content: flex-start; flex-basis: 100%; padding-left: 2.2em; } }
 .kw-goal { margin: 0 0 var(--sp-2); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
 .kw-panel h4 { margin: var(--sp-3) 0 var(--sp-1); font-size: .85rem; color: var(--muted); }
 .kw-tablewrap { overflow-x: auto; }

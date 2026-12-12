@@ -13,7 +13,7 @@ const P = ctx.KimPages;
 describe('module pages: what each reads', () => {
   it('lists the pages with the CLI commands that show the same content', () => {
     expect(P.PAGES.map((p: any) => [p.key, p.cli])).toEqual([
-      ['roadmap', ['kim roadmap show']],
+      ['roadmap', ['kim roadmap']],
       ['resources', ['kim machines', 'kim grant directives', 'kim grant list']],
       ['sessions', ['kim sessions']],
       ['dispatcher', ['kim status']],
@@ -56,12 +56,17 @@ describe('module pages: what each reads', () => {
 });
 
 describe('module pages: roadmap', () => {
-  const PROJECTS = [{ id: 'P-1', title: 'One', status: 'active', goal: { text: 'goal: x' }, settings: {} }, { id: 'P-2', title: 'Two', status: 'done', goal: {}, settings: {} }];
+  const PROJECTS = [
+    { id: 'P-1', title: 'One', status: 'active', goal: { text: 'goal: x', group: 'Work', tags: ['a'], order: 2 }, settings: {} },
+    { id: 'P-2', title: 'Two', status: 'done', goal: { track: 'elpis' }, settings: {} },
+    { id: 'P-3', title: 'Three', status: 'planned', goal: { track: 'personal', order: 1 }, settings: {} },
+  ];
   const MS: Record<string, any[]> = {
     'P-1': [{ id: 'P-1/M2', order: 2, status: 'pending', goal: { title: 'Second' }, dependsOn: ['P-1/M1'] }, { id: 'P-1/M1', order: 1, status: 'done', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] }],
     'P-2': [],
+    'P-3': [{ id: 'P-3/M1', order: 1, status: 'active', goal: {}, dependsOn: [] }],
   };
-  const TS: Record<string, any[]> = { 'P-1': [{ state: 'done', milestone: 'P-1/M1' }, { state: 'ready', milestone: 'P-1/M1' }, { state: 'held', milestone: null }], 'P-2': [] };
+  const TS: Record<string, any[]> = { 'P-1': [{ state: 'done', milestone: 'P-1/M1' }, { state: 'ready', milestone: 'P-1/M1' }, { state: 'held', milestone: null }], 'P-2': [], 'P-3': [{ state: 'running', milestone: 'P-3/M1' }] };
   const fake = (seen: string[]) => async (m: string, op: string, req: any) => {
     seen.push(`${m}.${op}:${JSON.stringify(req)}`);
     if (op === 'projects') return req.id ? PROJECTS.filter((p) => p.id === req.id) : PROJECTS;
@@ -69,39 +74,65 @@ describe('module pages: roadmap', () => {
     return TS[req.project];
   };
 
-  it('reads ledger.projects, ledger.milestones and ledger.find (every state) per project, the same three queries as kim roadmap show', async () => {
+  it('the list reads ledger.projects, ledger.milestones and ledger.find (open states) per project, the queries of kim roadmap; the detail reads every state, as kim roadmap show', async () => {
     P.resetRoadmapCache();
     const seen: string[] = [];
-    const one = await P.load('roadmap', fake(seen), 'P-2');
-    expect(one.project).toBe('P-2');
-    expect(one.projects.map((p: any) => p.id)).toEqual(['P-2']);
-    expect(seen[0]).toBe('ledger.projects:{"id":"P-2"}');
-    seen.length = 0;
-    await expect(P.load('roadmap', fake(seen), 'P-9')).rejects.toThrow('no project P-9');
-    seen.length = 0;
-    const all = await P.load('roadmap', fake(seen), '');
-    expect(all.projects).toHaveLength(2);
+    const list = await P.load('roadmap', fake(seen), '');
+    expect(list.list).toHaveLength(3);
     expect(seen.sort()).toEqual([
-      'ledger.find:{"states":["backlog","ready","running","waiting","held","done"],"project":"P-1","order":"updated_desc","limit":1000}',
-      'ledger.find:{"states":["backlog","ready","running","waiting","held","done"],"project":"P-2","order":"updated_desc","limit":1000}',
+      'ledger.find:{"states":["backlog","ready","running","waiting"],"project":"P-1","limit":1000}',
+      'ledger.find:{"states":["backlog","ready","running","waiting"],"project":"P-2","limit":1000}',
+      'ledger.find:{"states":["backlog","ready","running","waiting"],"project":"P-3","limit":1000}',
       'ledger.milestones:{"projectId":"P-1"}',
       'ledger.milestones:{"projectId":"P-2"}',
+      'ledger.milestones:{"projectId":"P-3"}',
       'ledger.projects:{}',
+    ]);
+    seen.length = 0;
+    const one = await P.load('roadmap', fake(seen), 'P-2');
+    expect(one.project).toBe('P-2');
+    expect(seen[0]).toBe('ledger.projects:{"id":"P-2"}');
+    expect(seen.find((x) => x.startsWith('ledger.find'))).toContain('"states":["backlog","ready","running","waiting","held","done"]');
+    seen.length = 0;
+    await expect(P.load('roadmap', fake(seen), 'P-9')).rejects.toThrow('no project P-9');
+  });
+
+  it('the list rows read group, tags and rank like the CLI: group, else track, else -; the rank is goal.order', async () => {
+    P.resetRoadmapCache();
+    const { list } = await P.load('roadmap', fake([]), '');
+    expect(list.map((r: any) => [r.id, r.group, r.tags, r.rank, `${r.done}/${r.total}`, r.current, r.openTasks])).toEqual([
+      ['P-1', 'Work', ['a'], 2, '1/2', 'Second', 1],
+      ['P-2', 'elpis', [], null, '0/0', null, 0],
+      ['P-3', 'personal', [], 1, '0/1', 'P-3/M1', 1],
     ]);
   });
 
-  it('shapes rows like the CLI: milestones by order, goal keys, task counts by state, tasks without a milestone', async () => {
+  it('arranges like the CLI: ended hidden, groups by their best rank, - last, tags repeat a project, filters and the command line', async () => {
     P.resetRoadmapCache();
-    const [p1, p2] = (await P.load('roadmap', fake([]), '')).projects;
-    expect(p1.milestones.map((m: any) => m.id)).toEqual(['P-1/M1', 'P-1/M2']);
-    expect(p1.milestones[0]).toMatchObject({ title: 'First', goal: 'g', deliverable: 'd', success: 's', tasks: { total: 2, open: 1, done: 1, byState: { done: 1, ready: 1 } } });
-    expect(p1.goal).toBe('goal: x');
-    expect(p1.unassigned.total).toBe(1);
-    expect(P.statesText(p1.milestones[0].tasks)).toBe('1 ready, 1 done');
-    expect(p1.truncated).toBe(false);
+    const { list } = await P.load('roadmap', fake([]), '');
+    const def = P.ROADMAP_DEFAULTS;
+    const a = P.arrangeList(list, def);
+    expect(a.groups.map((g: any) => g.name)).toEqual(['personal', 'Work']);
+    expect(a.hidden).toBe(1);
+    expect(P.arrangeList(list, { ...def, status: ['active', 'planned', 'parked', 'retired', 'done'] }).groups.map((g: any) => g.name)).toEqual(['personal', 'Work', 'elpis']);
+    expect(P.arrangeList(list, { ...def, groupBy: 'tag' }).groups.map((g: any) => g.name)).toEqual(['a', '-']);
+    expect(P.arrangeList(list, { ...def, group: 'Work' }).shown).toBe(1);
+    expect(P.arrangeList(list, { ...def, q: 'second' }).shown).toBe(1);
+    expect(P.arrangeList(list, { ...def, groupBy: 'none', sort: 'title' }).groups[0].rows.map((r: any) => r.id)).toEqual(['P-1', 'P-3']);
+    expect(P.roadmapCli(def)).toBe('kim roadmap');
+    expect(P.roadmapCli({ ...def, groupBy: 'tag', sort: 'tasks', status: ['retired', 'done'], group: 'Work', tag: 'a', q: "it's" })).toBe("kim roadmap --group-by tag --sort tasks --status retired,done --group Work --tag a --search 'it'\\''s'");
   });
 
-  it('reuses an answer for 15 seconds for the same project and asks again for another one or after a reset', async () => {
+  it('shapes the detail like the CLI: milestones by order, goal keys, task counts by state, tasks without a milestone, group tags rank', async () => {
+    P.resetRoadmapCache();
+    const [p1] = (await P.load('roadmap', fake([]), 'P-1')).projects;
+    expect(p1.milestones.map((m: any) => m.id)).toEqual(['P-1/M1', 'P-1/M2']);
+    expect(p1.milestones[0]).toMatchObject({ title: 'First', goal: 'g', deliverable: 'd', success: 's', tasks: { total: 2, open: 1, done: 1, byState: { done: 1, ready: 1 } } });
+    expect(p1).toMatchObject({ goal: 'goal: x', group: 'Work', tags: ['a'], rank: 2, unassigned: { total: 1 }, truncated: false });
+    expect(P.statesText(p1.milestones[0].tasks)).toBe('1 ready, 1 done');
+  });
+
+  it('reuses an answer for 15 seconds for the same page and asks again for another one or after a reset', async () => {
     P.resetRoadmapCache();
     const seen: string[] = [];
     await P.load('roadmap', fake(seen), '');

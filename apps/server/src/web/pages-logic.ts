@@ -5,7 +5,7 @@
 //   dispatcher  kim status                        dispatcher.status, server.info, ledger.find (per state)
 //   health      kim health                        health.report
 //   tokens      kim tokens status                 tokens.status
-//   roadmap     kim roadmap show [project]        ledger.projects, ledger.milestones, ledger.find (per project, every state)
+//   roadmap     kim roadmap, kim roadmap show <id>  ledger.projects, ledger.milestones, ledger.find (per project): the list (#/roadmap) and one project (#/roadmap/<id>)
 //   resources   kim machines (= the Machines part of kim report away), kim grant directives
 //               resources.machines, resources.directives
 //
@@ -18,7 +18,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var STATES = ['backlog', 'ready', 'running', 'waiting', 'held'];
   var TASK_STATES = ['backlog', 'ready', 'running', 'waiting', 'held', 'done'];
   var PAGES = [
-    { key: 'roadmap', title: 'Roadmap', cli: ['kim roadmap show'] },
+    { key: 'roadmap', title: 'Roadmap', cli: ['kim roadmap'] },
     { key: 'resources', title: 'Resources', cli: ['kim machines', 'kim grant directives', 'kim grant list'] },
     { key: 'sessions', title: 'Sessions', cli: ['kim sessions'] },
     { key: 'dispatcher', title: 'Dispatcher', cli: ['kim status'] },
@@ -29,6 +29,71 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
 
 
   function text(v) { return typeof v === 'string' ? v : ''; }
+  function strs(v) { return Array.isArray(v) ? v.filter(function (x) { return typeof x === 'string' && x.trim() !== ''; }) : []; }
+  /** The effective group, tags and rank of a project: the same reading as attrsOf of the CLI (roadmap-view.md 1). */
+  function attrsOf(p) {
+    var g = p.goal && typeof p.goal === 'object' ? p.goal : {};
+    return { group: text(g.group).trim() || text(g.track).trim() || '-', tags: strs(g.tags), rank: typeof g.order === 'number' && isFinite(g.order) && Math.floor(g.order) === g.order ? g.order : null };
+  }
+  var OPEN_TASK_STATES = ['backlog', 'ready', 'running', 'waiting'];
+  var ENDED = ['retired', 'done'];
+  function byId(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; }
+  /** One row per project (buildList of the CLI): group, tags, rank, milestones done/total (dropped left out), the current milestone, open tasks. */
+  function buildList(projects, milestones, tasks) {
+    return projects.map(function (p) {
+      var ms = (milestones[p.id] || []).slice().sort(function (a, b) { return a.order - b.order || byId(a, b); });
+      var live = ms.filter(function (m) { return m.status !== 'dropped'; });
+      var cur = ms.filter(function (m) { return m.status === 'pending' || m.status === 'active'; })[0];
+      var cg = cur && cur.goal && typeof cur.goal === 'object' ? cur.goal : {};
+      var a = attrsOf(p);
+      return { id: p.id, title: p.title, status: p.status, group: a.group, tags: a.tags, rank: a.rank,
+        done: live.filter(function (m) { return m.status === 'done'; }).length, total: live.length, current: cur ? (text(cg.title) || cur.id) : null,
+        openTasks: (tasks[p.id] || []).filter(function (t) { return OPEN_TASK_STATES.indexOf(t.state) >= 0; }).length };
+    });
+  }
+  function byRank(a, b) { return (a.rank === null ? (b.rank === null ? 0 : 1) : b.rank === null ? -1 : a.rank - b.rank) || byId(a, b); }
+  function progressOf(r) { return r.total === 0 ? -1 : r.done / r.total; }
+  var ROADMAP_DEFAULTS = { groupBy: 'group', sort: 'rank', status: [], q: '', group: '', tag: '' };
+  var ROADMAP_GROUP_BY = ['group', 'tag', 'status', 'none'];
+  var ROADMAP_SORT = ['rank', 'title', 'progress', 'tasks'];
+  var ROADMAP_STATUS = ['planned', 'active', 'parked', 'retired', 'done'];
+  /** Filters, sorts and groups (arrangeList of the CLI). o = { groupBy, sort, status, q, group, tag }; no status chosen hides the ended ones. */
+  function arrangeList(rows, o) {
+    var words = (o.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    var hidden = 0;
+    var kept = rows.filter(function (r) {
+      if (o.status.length > 0 ? o.status.indexOf(r.status) < 0 : ENDED.indexOf(r.status) >= 0) { if (o.status.length === 0) hidden++; return false; }
+      if (o.group && r.group !== o.group) return false;
+      if (o.tag && r.tags.indexOf(o.tag) < 0) return false;
+      var hay = (r.id + ' ' + r.title + ' ' + r.group + ' ' + r.tags.join(' ') + ' ' + (r.current || '')).toLowerCase();
+      return words.every(function (w) { return hay.indexOf(w) >= 0; });
+    });
+    var cmp = function (a, b) {
+      var c = o.sort === 'title' ? a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }) : o.sort === 'progress' ? progressOf(b) - progressOf(a) : o.sort === 'tasks' ? b.openTasks - a.openTasks : 0;
+      return c !== 0 ? c : byRank(a, b);
+    };
+    var sorted = kept.slice().sort(cmp);
+    var map = Object.create(null); var order = [];
+    sorted.forEach(function (r) {
+      var keys = o.groupBy === 'group' ? [r.group] : o.groupBy === 'status' ? [r.status] : o.groupBy === 'tag' ? (r.tags.length > 0 ? r.tags : ['-']) : [''];
+      keys.forEach(function (k) { if (!map[k]) { map[k] = []; order.push(k); } map[k].push(r); });
+    });
+    function best(rs) { return Math.min.apply(null, rs.map(function (r) { return r.rank === null ? 9007199254740991 : r.rank; })); }
+    var groups = order.map(function (k) { return { name: k, rows: map[k] }; }).sort(function (a, b) { return a.name === '-' ? 1 : b.name === '-' ? -1 : (best(a.rows) - best(b.rows)) || a.name.localeCompare(b.name); });
+    return { groups: groups, shown: kept.length, hidden: hidden };
+  }
+  function shq(v) { return /^[A-Za-z0-9_.:@\/-]+$/.test(v) ? v : "'" + v.replace(/'/g, "'\\''") + "'"; }
+  /** The command that lists the same projects as the view (the options differing from the defaults). */
+  function roadmapCli(o) {
+    var parts = ['kim roadmap'];
+    if (o.groupBy !== 'group') parts.push('--group-by ' + o.groupBy);
+    if (o.sort !== 'rank') parts.push('--sort ' + o.sort);
+    if (o.status.length > 0) parts.push('--status ' + o.status.join(','));
+    if (o.group) parts.push('--group ' + shq(o.group));
+    if (o.tag) parts.push('--tag ' + shq(o.tag));
+    if ((o.q || '').trim() !== '') parts.push('--search ' + shq(o.q.trim()));
+    return parts.join(' ');
+  }
   function countOf(tasks) {
     var byState = {}; tasks.forEach(function (t) { byState[t.state] = (byState[t.state] || 0) + 1; });
     var done = byState.done || 0;
@@ -44,7 +109,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       });
       var owned = {}; rows.forEach(function (r) { owned[r.id] = true; });
       var pg = p.goal && typeof p.goal === 'object' ? p.goal : {};
-      return { id: p.id, title: p.title, status: p.status, goal: text(pg.text), milestones: rows, unassigned: countOf(mine.filter(function (t) { return t.milestone === null || t.milestone === undefined || !owned[t.milestone]; })), tasks: countOf(mine), truncated: mine.length >= FIND_LIMIT };
+      return { id: p.id, title: p.title, status: p.status, goal: text(pg.text), group: attrsOf(p).group, tags: attrsOf(p).tags, rank: attrsOf(p).rank, milestones: rows, unassigned: countOf(mine.filter(function (t) { return t.milestone === null || t.milestone === undefined || !owned[t.milestone]; })), tasks: countOf(mine), truncated: mine.length >= FIND_LIMIT };
     });
   }
   /** The states part of a count line, as the CLI prints it: "1 ready, 2 done". */
@@ -68,8 +133,18 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (key === 'roadmap') {
       // the same three queries as kim roadmap show; the roadmap changes rarely, so an answer is reused for 15 seconds (one refresh costs a query pair per project)
       var ck = key + ':' + (arg || '');
-      if (roadmapCache.key === ck && Date.now() - roadmapCache.at < 15000) return { project: arg || null, projects: roadmapCache.rows };
+      var wantList = !arg;
+      if (roadmapCache.key === ck && Date.now() - roadmapCache.at < 15000) return wantList ? { project: null, list: roadmapCache.rows } : { project: arg, projects: roadmapCache.rows };
       var projects = await call('ledger', 'projects', arg ? { id: arg } : {});
+      if (wantList) {
+        var lm = {}, lt = {};
+        await Promise.all(projects.map(function (p) {
+          return Promise.all([call('ledger', 'milestones', { projectId: p.id }), call('ledger', 'find', { states: OPEN_TASK_STATES, project: p.id, limit: FIND_LIMIT })]).then(function (r) { lm[p.id] = r[0]; lt[p.id] = r[1]; });
+        }));
+        var list = buildList(projects, lm, lt);
+        roadmapCache = { key: ck, at: Date.now(), rows: list };
+        return { project: null, list: list };
+      }
       if (arg && projects.length === 0) throw new Error('no project ' + arg);
       var ms = {}, ts = {};
       await Promise.all(projects.map(function (p) {
@@ -95,6 +170,6 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     throw new Error('no such page: ' + key);
   }
 
-  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load };
+  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
