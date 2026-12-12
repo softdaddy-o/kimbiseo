@@ -125,7 +125,7 @@ describe('submit', () => {
     expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'done' });
     expect((await h.s.byTask({ taskId: id }))[0]).toMatchObject({ status: 'ended', outcome: 'result' });
     expect((await h.l.artifactsList({ taskId: id } as never)).length).toBe(1);
-    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'no-claim' });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: true, reason: 'already-ended' });
     const p = await h.mk();
     await h.claim(COORD, p, { workerKind: 'person', workerId: 'person:Mina' });
     expect(await h.submit(S1, p)).toMatchObject({ ok: false, reason: 'not-claimer' });
@@ -170,11 +170,9 @@ describe('review of an external result', () => {
     expect(await h.submit(S1, id, { verdict: 'approve' })).toMatchObject({ ok: false, reason: 'verdict-not-allowed' });
     expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'ready' });
     expect((await h.l.get({ id }))!.nextStep).toMatchObject({ kind: 'review' });
-    await h.claim(S1, id);
-    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'verdict-required' });
-    expect(await h.submit(S1, id, { verdict: 'approve' })).toMatchObject({ ok: false, reason: 'self-review' });
-    await h.handback(S1, id);
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'self-review' });
     await h.claim(S2, id);
+    expect(await h.submit(S2, id)).toMatchObject({ ok: false, reason: 'verdict-required' });
     expect(await h.submit(S2, id, { verdict: 'approve', text: 'looks right' })).toMatchObject({ ok: true, state: 'done' });
   });
 });
@@ -201,5 +199,46 @@ describe('handback', () => {
     expect(await h.handback(COORD, id)).toMatchObject({ ok: false, reason: 'not-claimer' });
     expect(await h.handback(COORD, id, { force: true })).toMatchObject({ ok: true, state: 'ready' });
     expect((await h.s.byTask({ taskId: id }))[0]).toMatchObject({ status: 'cancelled' });
+  });
+});
+
+describe('review fixes', () => {
+  it('a worker or runner principal cannot claim as a session', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    expect(await h.claim(as('worker', 'run1'), id)).toMatchObject({ ok: false, reason: 'claimer-must-be-a-session' });
+  });
+
+  it('a repeated submit is told the run ended and the apply is finished; a submit after the task moved is not reported as applied', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'done' });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: true, reason: 'already-ended', state: 'done' });
+    const id2 = await h.mk();
+    await h.claim(S1, id2);
+    await h.l.transition({ commandId: 'hold2', taskId: id2, event: 'hold', rev: (await h.l.get({ id: id2 }))!.rev, actor: 'user', evidence: { reason: 'later' } });
+    const r = await h.submit(S1, id2);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/^task-moved:|^claim-/);
+  });
+
+  it('the author cannot even claim the review', async () => {
+    const h = await boot();
+    await h.l.putProject({ commandId: h.cid(), id: 'rev', title: 'rev', status: 'active', goal: {}, settings: { executor: 'external', requireReview: true } } as never);
+    const id = await h.mk('rev');
+    await h.claim(S1, id);
+    await h.submit(S1, id);
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'self-review' });
+    expect(await h.claim(S2, id)).toMatchObject({ ok: true });
+  });
+
+  it('handback --to kim keeps the note on the executor change and a retry is answered ok', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id, { to: 'kim', force: true, note: 'kim can do this' })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.executor).toBe('kim');
+    expect(await h.handback(COORD, id, { to: 'kim', force: true, note: 'kim can do this' })).toMatchObject({ ok: true });
   });
 });

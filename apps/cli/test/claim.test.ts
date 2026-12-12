@@ -48,3 +48,21 @@ describe('kim claim / submit / handback', () => {
     expect(r.code).toBe(2);
   });
 });
+
+describe('a session that declares itself', () => {
+  it('claims for itself, is the only one who can submit, and shows as the worker', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await externalReady(h, 'session work');
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    h.env.KIM_SESSION_ID = guid;
+    const c = await kim(h, ['claim', id]);
+    expect(c.code).toBe(0);
+    const ls = JSON.parse((await kim(h, ['ls', '--by', `declared:${guid}`, '--json'])).stdout) as { tasks: Array<{ id: string }> };
+    expect(ls.tasks.map((t) => t.id)).toEqual([id]);
+    h.env.KIM_SESSION_ID = '1f8fad5b-d9cb-469f-a165-70867728950e';
+    expect((await kim(h, ['submit', id, '--next', 'x'])).code).toBe(2);
+    h.env.KIM_SESSION_ID = guid;
+    expect((await kim(h, ['submit', id, '--next', 'later'])).code).toBe(0);
+  });
+});

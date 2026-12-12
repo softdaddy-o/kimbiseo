@@ -459,6 +459,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     const now = Date.now();
     if (now - (lastTouch.get(who) ?? 0) < 30_000) return;
     lastTouch.set(who, now);
+    if (lastTouch.size > 1000) for (const [k, t] of lastTouch) if (now - t >= 30_000) lastTouch.delete(k);
     void host.transport.call('sessions', 'touch', { claimedBy: who }, SYSTEM_CONTEXT).catch(() => {});
   };
 

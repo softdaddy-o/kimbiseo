@@ -716,8 +716,10 @@ ${history.text}` : basePrompt;
     const nowMs = clock.now().getTime();
     const pairs = new Map<string, { task: TaskView; run: RunView | null }>();
     for (const run of await sessions.active({})) {
-      if (!run.taskId || run.kind === 'external') continue;
+      if (!run.taskId) continue;
       const task = await ledger.get({ id: run.taskId });
+      // A run outside the dispatcher is judged only when the task does not run it (a claim that stopped before V4, or a task that moved): then the S3 row closes it.
+      if (run.kind === 'external' && task && task.state === 'running' && task.runId === run.id) continue;
       if (task) pairs.set(`${task.id}:${run.id}`, { task, run });
     }
     for (const task of await ledger.find({ states: ['running'], limit: 200 })) {
@@ -1059,6 +1061,18 @@ ${history.text}` : basePrompt;
     return { reason: 'not-claimer' };
   }
 
+  /** True when the review a task waits for would be done by the worker who did the work under review. */
+  async function isOwnReview(task: TaskView, actor: string, personId: string | null): Promise<boolean> {
+    const author = (task.nextStep as { authorRunId?: string } | null)?.authorRunId;
+    const authorRun = author ? await sessions.get({ runId: author }) : null;
+    if (!authorRun || authorRun.kind !== 'external') return false;
+    return authorRun.claimedBy === actor || (personId !== null && workerOf(authorRun).id === personId);
+  }
+  /** Whether the end of `runId` was applied to the task (V5/V6/V7/V8..: a run-end transition naming it). */
+  async function wasApplied(taskId: string, runId: string): Promise<boolean> {
+    return (await ledger.transitions({ taskId })).some((r) => r.event !== 'run-start' && r.evidence.runId === runId);
+  }
+
   const handlers: Handlers<typeof dispatcherContract> = {
     async tick() {
       const r = await tick();
@@ -1143,7 +1157,7 @@ ${history.text}` : basePrompt;
       // Who may claim for whom. A session claims for itself; a person is recorded by the owner or a coordinator; the owner only by the user.
       if (req.workerKind === 'session') {
         if (who === 'unknown') return refusedClaim('identity-required');
-        if (who === 'user' || who === 'coordinator') return refusedClaim('claimer-must-be-a-session');
+        if (who !== 'session' && who !== 'declared') return refusedClaim('claimer-must-be-a-session');
         if (req.workerId !== null) return refusedClaim('session-has-no-worker-id');
       } else if (req.workerKind === 'person') {
         if (who !== 'user' && who !== 'coordinator') return refusedClaim('not-owner');
@@ -1158,12 +1172,13 @@ ${history.text}` : basePrompt;
       const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && (req.workerKind !== 'person' || live.workerId === req.workerId);
       if (live && !mine) return refusedClaim('task-has-live-run');
       if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
+      if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, req.workerKind === 'person' ? req.workerId : null))) return refusedClaim('self-review');
       const ttl = req.workerKind === 'session' ? (req.ttlSec ?? 3600) : null;
       const due = req.workerKind === 'session' ? req.due : (req.due ?? iso(new Date(clock.now().getTime() + 7 * 86_400_000)));
       const known = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external' && r.taskRev === task.rev).length;
       const runKey = mine ? live!.runKey : `${task.id}:${task.rev}:external:${known + 1}`;
       const opened = await sessions.openExternal({
-        commandId: `claim:${req.commandId}`,
+        commandId: `claim:${actor}:${req.commandId}`,
         runKey,
         taskId: task.id,
         taskRev: mine ? live!.taskRev : task.rev,
@@ -1190,7 +1205,10 @@ ${history.text}` : basePrompt;
         }
         return { ok: true, reason: null, run, state: v4.state, rev: v4.rev };
       }
-      return { ok: fresh.state === 'running' && fresh.runId === run.id, reason: fresh.state === 'running' && fresh.runId === run.id ? null : `not-ready:${fresh.state}`, run, state: fresh.state, rev: fresh.rev };
+      if (fresh.state === 'running' && fresh.runId === run.id) return { ok: true, reason: null, run, state: fresh.state, rev: fresh.rev };
+      // The task moved between the two steps: a run that never started is closed now, so it cannot block later claims or the dispatcher.
+      if (!mine) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `not-ready:${fresh.state}` });
+      return { ok: false, reason: `not-ready:${fresh.state}`, run, state: fresh.state, rev: fresh.rev };
     },
 
     async submit(req, ctx) {
@@ -1198,7 +1216,16 @@ ${history.text}` : basePrompt;
       if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
       const actor = actorOf(req.actor, ctx);
       const found = await heldRun(task.id, actor);
-      if ('reason' in found) return { ok: false, reason: found.reason, state: task.state, rev: task.rev };
+      if ('reason' in found) {
+        // A retry of a submit that went through: the run ended, so the answer is the same; an apply that stopped half-way is finished first.
+        const last = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external' && r.claimedBy === actor).pop();
+        if (found.reason === 'no-claim' && last && last.status === 'ended') {
+          await applyRun(last);
+          const again = (await ledger.get({ id: task.id })) as TaskView;
+          return { ok: await wasApplied(task.id, last.id), reason: 'already-ended', state: again.state, rev: again.rev };
+        }
+        return { ok: false, reason: found.reason, state: task.state, rev: task.rev };
+      }
       const run = found.run;
       const reviewing = task.nextStep?.kind === 'review';
       if (req.outcome === 'result') {
@@ -1206,9 +1233,7 @@ ${history.text}` : basePrompt;
         if (!reviewing && req.verdict !== null) return { ok: false, reason: 'verdict-not-allowed', state: task.state, rev: task.rev };
       } else if (req.verdict !== null) return { ok: false, reason: 'verdict-not-allowed', state: task.state, rev: task.rev };
       if (reviewing && req.outcome === 'result') {
-        const author = (task.nextStep as { authorRunId?: string }).authorRunId;
-        const authorRun = author ? await sessions.get({ runId: author }) : null;
-        if (authorRun && authorRun.kind === 'external' && (authorRun.claimedBy === run.claimedBy || workerOf(authorRun).id === workerOf(run).id)) return { ok: false, reason: 'self-review', state: task.state, rev: task.rev };
+        if (await isOwnReview(task, run.claimedBy ?? actor, run.workerKind === 'person' ? run.workerId : null)) return { ok: false, reason: 'self-review', state: task.state, rev: task.rev };
         // The review artifact is registered here, with the verdict, before the result is applied; the apply registers the same command id and gets this one back.
         const reviewed = (task.nextStep as { resultArtifact: string }).resultArtifact;
         const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'review', path: `run:${run.id}`, meta: { verdict: req.verdict, of: reviewed, notes: req.text, summary: req.summary || req.text.slice(0, 200) } });
@@ -1225,9 +1250,10 @@ ${history.text}` : basePrompt;
       const ended = await sessions.endExternal({ commandId: `submit:${run.id}`, runId: run.id, outcome: req.outcome, result: result as never, usage: req.usage });
       if (!ended.run) return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       if (!ended.ended && ended.run.status !== 'ended') return { ok: false, reason: ended.run.status === 'lost' ? 'claim-lapsed' : ended.run.status === 'cancelled' ? 'claim-cancelled' : `status-${ended.run.status}`, state: task.state, rev: task.rev };
-      await applyRun(ended.run);
+      const didApply = await applyRun(ended.run);
       const after = (await ledger.get({ id: task.id })) as TaskView;
-      return { ok: after.runId !== run.id, reason: after.runId === run.id ? 'apply-pending' : null, state: after.state, rev: after.rev };
+      const applied = didApply || (await wasApplied(task.id, run.id));
+      return { ok: applied, reason: applied ? null : after.runId === run.id ? 'apply-pending' : `task-moved:${after.state}`, state: after.state, rev: after.rev };
     },
 
     async handback(req, ctx) {
@@ -1237,26 +1263,37 @@ ${history.text}` : basePrompt;
       const who = callerClass(actor);
       const owner = who === 'user' || who === 'coordinator';
       if (req.to === 'kim' && !owner) return { ok: false, reason: 'not-owner', state: task.state, rev: task.rev };
-      const live = (await sessions.byTask({ taskId: task.id })).find((r) => r.kind === 'external' && r.status === 'running');
-      if (!live) return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
+      const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
+      let live = externals.find((r) => r.status === 'running');
+      // A retry after the run was ended but before the executor step: the same call resumes there.
+      const resumed = !live;
+      if (!live) {
+        const last = externals[externals.length - 1];
+        if (req.to === 'kim' && last && (last.claimedBy === actor || owner) && (last.status === 'ended' || last.status === 'cancelled') && (await wasApplied(task.id, last.id))) live = last;
+        else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
+      }
       const note = req.note.trim() || `released by ${actor}`;
       const holds = live.claimedBy === actor || (who === 'user' && live.workerKind !== 'session');
-      if (!holds) {
+      if (resumed) {
+        // nothing to end again
+      } else if (!holds) {
         if (!(req.force && owner)) return { ok: false, reason: 'not-claimer', state: task.state, rev: task.rev };
         // X8: the owner takes a run away from someone else: the run is cancelled and V10 puts the task back to `ready`.
-        const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}` });
+        const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
         if (cancelled.run) await applyRun(cancelled.run);
       } else {
         const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: 'next', result: { summary: note, text: note, artifact: null, ack: 'auto' } as never, usage: null });
         if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
       }
       let after = (await ledger.get({ id: task.id })) as TaskView;
-      if (req.to === 'kim' && after.state === 'ready') {
-        const ex = await ledger.setExecutor({ commandId: `handback:${live.id}:exec`, taskId: task.id, actor, executor: 'kim', reason: 'handed back to kim' });
+      if (after.runId === live.id) return { ok: false, reason: 'apply-pending', state: after.state, rev: after.rev };
+      if (req.to === 'kim') {
+        // The executor is set whatever state the task landed in (it only decides who may start the task next); the note says why.
+        const ex = await ledger.setExecutor({ commandId: `handback:${live.id}:exec`, taskId: task.id, actor, executor: 'kim', reason: `handed back to kim${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
         if (!ex.ok) return { ok: false, reason: `executor-not-set:${ex.reason}`, state: after.state, rev: after.rev };
         after = (await ledger.get({ id: task.id })) as TaskView;
       }
-      return { ok: after.runId !== live.id, reason: after.runId === live.id ? 'apply-pending' : null, state: after.state, rev: after.rev };
+      return { ok: true, reason: null, state: after.state, rev: after.rev };
     },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;

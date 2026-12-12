@@ -364,7 +364,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit, ...(o.search !== undefined ? { search: o.search } : {}), ...(minPriority !== undefined ? { minPriority } : {}), ...(o.sort !== undefined ? { sort: o.sort as (typeof LIST_SORTS)[number] } : {}), ...(o.asc ? { asc: true } : {}), ...(o.asked ? { asked: true } : {}), ...(o.unasked ? { unasked: true } : {}), ...(o.withoutProject ? { withoutProject: true } : {}), ...(recent !== undefined ? { recent } : {}) });
+          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : o.by !== undefined ? { state: 'running' } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit: o.by !== undefined ? 1000 : limit, ...(o.search !== undefined ? { search: o.search } : {}), ...(minPriority !== undefined ? { minPriority } : {}), ...(o.sort !== undefined ? { sort: o.sort as (typeof LIST_SORTS)[number] } : {}), ...(o.asc ? { asc: true } : {}), ...(o.asked ? { asked: true } : {}), ...(o.unasked ? { unasked: true } : {}), ...(o.withoutProject ? { withoutProject: true } : {}), ...(recent !== undefined ? { recent } : {}) });
           if ('error' in r) {
             io.err(`error: ${r.error}`);
             process.exitCode = 2;
@@ -377,7 +377,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             const filter = o.by === undefined ? {} : o.by === 'kim' ? { workerKind: 'kimbiseo' as const } : o.by === 'elsewhere' ? { kinds: ['external' as const] } : { workerId: o.by };
             const runs = await b.sessions.active(filter);
             workers = new Map(runs.filter((x) => x.taskId !== null).map((x) => [x.taskId as string, workerOf(x)]));
-            if (o.by !== undefined) rows = rows.filter((t) => workers.has(t.id));
+            if (o.by !== undefined) rows = rows.filter((t) => workers.has(t.id)).slice(0, limit);
           }
           if (r.capped.length > 0) io.err(`note: ${r.capped.join(', ')} hold${r.capped.length === 1 ? 's' : ''} more than 1000 tasks; only the 1000 most recently changed were searched`);
           emit(io, o.json, { ok: true, tasks: rows.map((t) => ({ ...t, worker: workers.get(t.id) ?? null })) }, () => {
@@ -679,6 +679,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
   // ---- workers outside the dispatcher (dual-execution.md section 13): claim, submit, handback -------------------------------------------
+  // The name the call carries: a session that declares itself (KIM_SESSION_ID) is a session, anyone else is the owner. A server replaces it with the bound principal.
+  const callerName = (): string => (process.env.KIM_SESSION_ID ? `declared:${process.env.KIM_SESSION_ID}` : 'user');
   program
     .command('claim')
     .argument('<taskId>', 'task number (123 or #123)')
@@ -726,7 +728,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const id = await resolveTaskId(b, taskId);
-          const r = await b.dispatcher.claim({ commandId: newCommandId('claim'), taskId: id, actor: 'user', workerKind, workerId, ttlSec, due, provider: o.provider, model: o.model, account: null, host: process.env.COMPUTERNAME ?? '', cwd: process.cwd() });
+          const r = await b.dispatcher.claim({ commandId: newCommandId('claim'), taskId: id, actor: callerName(), workerKind, workerId, ttlSec, due, provider: o.provider, model: o.model, account: null, host: process.env.COMPUTERNAME ?? '', cwd: process.cwd() });
           emit(io, o.json, r, () => {
             if (!r.ok) return io.err(`refused: ${r.reason}`);
             io.out(`claimed ${formatTaskId(id)} as ${workerKind === 'session' ? 'a session' : (workerId ?? 'owner')}: run ${r.run?.id ?? '-'}`);
@@ -743,19 +745,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--next <text>', 'give the task back with this next step (the run ends, the task is ready again)')
     .option('--fail <text>', 'the work failed; the text says why (no automatic retry)')
     .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
-    .option('--ack <who>', 'user: the owner must accept the result; auto (default): the task is done', 'auto')
     .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
     .option('--json', 'print one JSON document')
     .description('end your claim with a result, a next step or a failure; the result is applied to the task at once')
-    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; ack: string; verdict?: string; json?: boolean }) => {
+    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; verdict?: string; json?: boolean }) => {
       const given = [o.result, o.next, o.fail].filter((x) => x !== undefined).length;
       if (given !== 1) {
         io.err('error: give exactly one of --result, --next and --fail');
-        process.exitCode = 2;
-        return;
-      }
-      if (o.ack !== 'user' && o.ack !== 'auto') {
-        io.err('error: --ack must be user or auto');
         process.exitCode = 2;
         return;
       }
@@ -778,7 +774,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const id = await resolveTaskId(b, taskId);
-          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: 'user', outcome, text, summary: o.summary ?? '', ack: o.ack as 'user' | 'auto', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: null });
+          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: null });
           emit(io, o.json, r, () => (r.ok ? io.out(`submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
         },
@@ -795,7 +791,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       io,
       async (b) => {
         const id = await resolveTaskId(b, taskId);
-        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: 'user', note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false });
+        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false });
         emit(io, o.json, r, () => (r.ok ? io.out(`handed back ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
         if (!r.ok) process.exitCode = 2;
       },
@@ -2068,7 +2064,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             await sleep(1000);
           }
         },
-        { quiet: true, json: o.json ?? false, serverOnly: true },
+        { quiet: true, json: o.json ?? false },
       );
       if (!reached) io.err('hint: start the server first (kim server start), then wait again; without a server use kim grant status <key> to look once');
     });
