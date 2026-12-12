@@ -342,7 +342,7 @@ ${PAGES_VIEW_SCRIPT}
     var h = location.hash || '#/board';
     var m = /^#\\/item\\/(.+)$/.exec(h);
     if (m) { try { return { name: 'item', id: decodeURIComponent(m[1]) }; } catch (e) { return { name: 'board' }; } }
-    var rm = /^#\\/roadmap(?:\\/(.+))?$/.exec(h);
+    var rm = /^#\\/roadmap(?:\\/(.*))?$/.exec(h);
     if (rm) { try { return { name: 'page', key: 'roadmap', arg: rm[1] ? decodeURIComponent(rm[1]) : '' }; } catch (e) { return { name: 'board' }; } }
     var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);
     if (pg) return { name: 'page', key: pg[1], arg: '' };

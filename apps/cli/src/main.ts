@@ -20,7 +20,7 @@ import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
 import { buildAway, buildProgress, machineLinesOf, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
 import type { ReportSource } from './report.js';
-import { buildRoadmap, roadmapLines, TASK_STATES } from './roadmap.js';
+import { buildRoadmap, FIND_LIMIT, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
@@ -519,7 +519,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const tasks = new Map<string, Awaited<ReturnType<typeof b.ledger.find>>>();
           await Promise.all(
             projects.map(async (p) => {
-              const [ms, ts] = await Promise.all([b.ledger.milestones({ projectId: p.id }), b.ledger.find({ states: [...TASK_STATES], project: p.id, order: 'updated_desc', limit: 1000 })]);
+              const [ms, ts] = await Promise.all([b.ledger.milestones({ projectId: p.id }), b.ledger.find({ states: [...TASK_STATES], project: p.id, order: 'updated_desc', limit: FIND_LIMIT })]);
               milestones.set(p.id, ms);
               tasks.set(p.id, ts);
             }),

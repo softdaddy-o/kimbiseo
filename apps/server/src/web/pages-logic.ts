@@ -44,14 +44,13 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       });
       var owned = {}; rows.forEach(function (r) { owned[r.id] = true; });
       var pg = p.goal && typeof p.goal === 'object' ? p.goal : {};
-      return { id: p.id, title: p.title, status: p.status, goal: text(pg.text), milestones: rows, unassigned: countOf(mine.filter(function (t) { return t.milestone === null || t.milestone === undefined || !owned[t.milestone]; })), tasks: countOf(mine) };
+      return { id: p.id, title: p.title, status: p.status, goal: text(pg.text), milestones: rows, unassigned: countOf(mine.filter(function (t) { return t.milestone === null || t.milestone === undefined || !owned[t.milestone]; })), tasks: countOf(mine), truncated: mine.length >= FIND_LIMIT };
     });
   }
-  /** The count line of a row: "3 task(s): 1 ready, 2 done" or "no tasks". */
-  function countText(c) {
-    if (c.total === 0) return 'no tasks';
-    return c.total + ' task(s): ' + TASK_STATES.filter(function (s) { return (c.byState[s] || 0) > 0; }).map(function (s) { return c.byState[s] + ' ' + s; }).join(', ');
-  }
+  /** The states part of a count line, as the CLI prints it: "1 ready, 2 done". */
+  function statesText(c) { return TASK_STATES.filter(function (s) { return (c.byState[s] || 0) > 0; }).map(function (s) { return c.byState[s] + ' ' + s; }).join(', '); }
+  function resetRoadmapCache() { roadmapCache = { key: '', at: 0, rows: null }; }
+  var FIND_LIMIT = 1000;
   var roadmapCache = { key: '', at: 0, rows: null };
 
   /** True when a lease is past its expiry at the given time (ms). */
@@ -74,7 +73,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       if (arg && projects.length === 0) throw new Error('no project ' + arg);
       var ms = {}, ts = {};
       await Promise.all(projects.map(function (p) {
-        return Promise.all([call('ledger', 'milestones', { projectId: p.id }), call('ledger', 'find', { states: TASK_STATES, project: p.id, order: 'updated_desc', limit: 1000 })]).then(function (r) { ms[p.id] = r[0]; ts[p.id] = r[1]; });
+        return Promise.all([call('ledger', 'milestones', { projectId: p.id }), call('ledger', 'find', { states: TASK_STATES, project: p.id, order: 'updated_desc', limit: FIND_LIMIT })]).then(function (r) { ms[p.id] = r[0]; ts[p.id] = r[1]; });
       }));
       var rows = buildRoadmap(projects, ms, ts);
       roadmapCache = { key: ck, at: Date.now(), rows: rows };
@@ -96,6 +95,6 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     throw new Error('no such page: ' + key);
   }
 
-  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, countText: countText, levelTone: levelTone, pct: pct, load: load };
+  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

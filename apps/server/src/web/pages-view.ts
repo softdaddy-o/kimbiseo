@@ -16,13 +16,13 @@ export const PAGES_VIEW_SCRIPT = `
   function panel(title) { var p = el('section', 'kw-panel'); if (title) p.appendChild(el('h3', '', title)); return p; }
 
 
+  function taskText(c) { return c.total === 0 ? T('no tasks') : T('{n} tasks', { n: c.total }) + ': ' + PG.statesText(c); }
   function milestoneTable(p) {
     return UI.table([{ label: '#' }, { label: T('State') }, { label: T('Milestone') }, { label: T('Goal') }, { label: T('Deliverable') }, { label: T('Success') }, { label: T('Tasks') }],
       p.milestones.map(function (m) {
         var title = el('span', '', m.title); title.title = m.id;
         if (m.dependsOn.length > 0) title.appendChild(el('div', 'meta', T('depends on') + ' ' + m.dependsOn.join(', ')));
-        var tasks = m.tasks.total === 0 ? '-' : T('{n} tasks', { n: m.tasks.total }) + ': ' + PG.TASK_STATES.filter(function (s) { return (m.tasks.byState[s] || 0) > 0; }).map(function (s) { return m.tasks.byState[s] + ' ' + s; }).join(', ');
-        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), title, m.goal || '-', m.deliverable || '-', m.success || '-', tasks];
+        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), title, m.goal || '-', m.deliverable || '-', m.success || '-', taskText(m.tasks)];
       }), T('No milestones'));
   }
 
@@ -32,10 +32,11 @@ export const PAGES_VIEW_SCRIPT = `
       var panel_ = panel('');
       var h = el('h3', ''); var a = el('a', '', p.id + ' ' + p.title); a.href = '#/roadmap/' + encodeURIComponent(p.id); h.appendChild(a); h.appendChild(document.createTextNode(' ')); h.appendChild(UI.badge(p.status, p.status === 'active' ? 'ok' : 'muted'));
       panel_.appendChild(h);
-      panel_.appendChild(el('p', 'meta', T('{n} milestones', { n: p.milestones.length }) + ', ' + (p.tasks.total === 0 ? T('no tasks') : T('{n} tasks', { n: p.tasks.total }) + ': ' + PG.TASK_STATES.filter(function (s) { return (p.tasks.byState[s] || 0) > 0; }).map(function (s) { return p.tasks.byState[s] + ' ' + s; }).join(', '))));
+      panel_.appendChild(el('p', 'meta', T('{n} milestones', { n: p.milestones.length }) + ', ' + taskText(p.tasks)));
+      if (p.truncated) panel_.appendChild(el('p', 'meta', T('The project has {n} or more tasks; the counts cover the {n} most recently changed.', { n: PG.FIND_LIMIT })));
       if (p.goal) { var g = el('pre', 'kw-goal', p.goal); panel_.appendChild(g); }
       panel_.appendChild(milestoneTable(p));
-      if (p.milestones.length > 0 && p.unassigned.total > 0) panel_.appendChild(el('p', 'meta', T('Without a milestone') + ': ' + T('{n} tasks', { n: p.unassigned.total })));
+      if (p.milestones.length > 0 && p.unassigned.total > 0) panel_.appendChild(el('p', 'meta', T('Without a milestone') + ': ' + taskText(p.unassigned)));
       box.appendChild(panel_);
     });
   }
@@ -120,7 +121,7 @@ export const PAGES_VIEW_SCRIPT = `
   }
 
   var DRAW = { roadmap: drawRoadmap, resources: drawResources, sessions: drawSessions, dispatcher: drawDispatcher, health: drawHealth, tokens: drawTokens };
-  var pageShown = { key: null, sig: '' };
+  var pageShown = { key: null, arg: '', sig: '' };
   /** data is what KimPages.load gave, or { pageError } when the page's query failed (the page then shows the reason under its own title, never the previous page). */
   function renderPage(key, data, arg) {
     var box = $('page');
@@ -128,7 +129,7 @@ export const PAGES_VIEW_SCRIPT = `
     var same = pageShown.key === key && pageShown.sig === sig;
     // nothing changed: only the time is refreshed; the user's focus, selection and scroll stay. While the focus is inside the page a changed page waits for the next refresh without it.
     if (same) { var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: new Date().toLocaleTimeString() }); return; }
-    if (pageShown.key === key && box.contains(document.activeElement)) return;
+    if (pageShown.key === key && pageShown.arg === (arg || '') && box.contains(document.activeElement)) return;
     box.textContent = '';
     var page = PG.pageOf(key);
     var head = el('div', 'kw-pagehead');
@@ -137,8 +138,8 @@ export const PAGES_VIEW_SCRIPT = `
     head.appendChild(upd);
     box.appendChild(head);
     box.appendChild(UI.cliLine(T('Same in the CLI:'), arg ? [page.cli[0] + ' ' + arg] : page.cli));
-    if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); pageShown = { key: key, sig: sig }; return; }
+    if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); pageShown = { key: key, arg: arg || '', sig: sig }; return; }
     DRAW[key](box, data);
-    pageShown = { key: key, sig: sig }; // set only after the page was drawn: a draw that throws is tried again at the next refresh
+    pageShown = { key: key, arg: arg || '', sig: sig }; // set only after the page was drawn: a draw that throws is tried again at the next refresh
   }
 `;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildRoadmap, roadmapLines } from '../src/roadmap.js';
+import { buildRoadmap, FIND_LIMIT, roadmapLines } from '../src/roadmap.js';
 
 const project = (id: string, goalText = ''): never => ({ id, title: `T ${id}`, status: 'active', goal: goalText ? { text: goalText } : {}, settings: {} }) as never;
 const ms = (id: string, projectId: string, order: number, goal: Record<string, unknown>, status = 'pending', dependsOn: string[] = []): never => ({ id, projectId, order, status, goal, dependsOn, spec: null, specRev: 0, specState: 'none', pin: null, importedBy: null }) as never;
@@ -35,5 +35,14 @@ describe('buildRoadmap', () => {
     expect(text).toContain('depends on: P-1/M0');
     expect(text).not.toContain('deliverable');
     expect(roadmapLines([])).toEqual(['no project']);
+  });
+
+  it('indents a multi-line goal under its label and notes a project that hit the query limit', () => {
+    const many = Array.from({ length: FIND_LIMIT }, () => ({ state: 'done', milestone: null }));
+    const rows = buildRoadmap([project('P-3')], new Map([['P-3', [ms('P-3/M1', 'P-3', 1, { goal: 'a\nb' })]]]), new Map([['P-3', many as never]]));
+    expect(rows[0]!.truncated).toBe(true);
+    const text = roadmapLines(rows).join('\n');
+    expect(text).toContain('goal: a\n         b');
+    expect(text).toContain('note: the project has 1000 or more tasks');
   });
 });

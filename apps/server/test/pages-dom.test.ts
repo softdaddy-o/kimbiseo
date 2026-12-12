@@ -54,7 +54,7 @@ const text = (d: Document) => d.getElementById('page')!.textContent!;
 
 describe('module pages in a DOM', () => {
   it('roadmap: a panel per project with its milestones in order, goal, deliverable, success and linked tasks; the same three queries as the CLI; a project link; the CLI line names the project', async () => {
-    const { d, calls } = await open('#/roadmap', { ...ANSWERS, 'ledger.find': ROADMAP_FIND });
+    const { dom, d, calls } = await open('#/roadmap', { ...ANSWERS, 'ledger.find': ROADMAP_FIND });
     expect(d.querySelector('#page h2')!.textContent).toBe('Roadmap');
     expect(d.querySelector('#page .kw-cli')!.textContent).toContain('Same in the CLI: kim roadmap show');
     expect(d.getElementById('nav-roadmap')!.className).toBe('navlink on');
@@ -70,9 +70,23 @@ describe('module pages in a DOM', () => {
     expect(rows[1]).toContain('depends on P-1/M1');
     const link = d.querySelector('#page h3 a') as HTMLAnchorElement;
     expect(link.getAttribute('href')).toBe('#/roadmap/P-1');
+    // a click on the project link while it has the focus must open that project at once (the focus guard must not keep the old view)
+    link.focus();
+    link.click();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('kim roadmap show P-1');
     const one = await open('#/roadmap/P-1', { ...ANSWERS, 'ledger.find': ROADMAP_FIND });
     expect(one.d.querySelector('#page .kw-cli')!.textContent).toContain('Same in the CLI: kim roadmap show P-1');
     expect(one.d.getElementById('nav-roadmap')!.className).toBe('navlink on');
+  });
+
+  it('roadmap: a trailing slash means all projects, and a project with 1000 tasks says the counts are cut', async () => {
+    const find = Array.from({ length: 1000 }, (_, i) => ({ id: String(i + 1), state: 'done', milestone: null }));
+    const { d } = await open('#/roadmap/', { ...ANSWERS, 'ledger.find': find });
+    expect(d.querySelector('#page h2')!.textContent).toBe('Roadmap');
+    expect(text(d)).toContain('1000 or more tasks');
+    expect(text(d)).toContain('Without a milestone: 1000 tasks: 1000 done');
   });
 
   it('roadmap: an unknown project shows the reason under the page title', async () => {

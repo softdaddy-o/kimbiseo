@@ -70,6 +70,7 @@ describe('module pages: roadmap', () => {
   };
 
   it('reads ledger.projects, ledger.milestones and ledger.find (every state) per project, the same three queries as kim roadmap show', async () => {
+    P.resetRoadmapCache();
     const seen: string[] = [];
     const one = await P.load('roadmap', fake(seen), 'P-2');
     expect(one.project).toBe('P-2');
@@ -90,13 +91,36 @@ describe('module pages: roadmap', () => {
   });
 
   it('shapes rows like the CLI: milestones by order, goal keys, task counts by state, tasks without a milestone', async () => {
+    P.resetRoadmapCache();
     const [p1, p2] = (await P.load('roadmap', fake([]), '')).projects;
     expect(p1.milestones.map((m: any) => m.id)).toEqual(['P-1/M1', 'P-1/M2']);
     expect(p1.milestones[0]).toMatchObject({ title: 'First', goal: 'g', deliverable: 'd', success: 's', tasks: { total: 2, open: 1, done: 1, byState: { done: 1, ready: 1 } } });
     expect(p1.goal).toBe('goal: x');
     expect(p1.unassigned.total).toBe(1);
-    expect(P.countText(p1.milestones[0].tasks)).toBe('2 task(s): 1 ready, 1 done');
-    expect(P.countText(p2.tasks)).toBe('no tasks');
+    expect(P.statesText(p1.milestones[0].tasks)).toBe('1 ready, 1 done');
+    expect(p1.truncated).toBe(false);
+  });
+
+  it('reuses an answer for 15 seconds for the same project and asks again for another one or after a reset', async () => {
+    P.resetRoadmapCache();
+    const seen: string[] = [];
+    await P.load('roadmap', fake(seen), '');
+    const n = seen.length;
+    await P.load('roadmap', fake(seen), '');
+    expect(seen.length).toBe(n);
+    await P.load('roadmap', fake(seen), 'P-2');
+    expect(seen.length).toBeGreaterThan(n);
+    const m = seen.length;
+    P.resetRoadmapCache();
+    await P.load('roadmap', fake(seen), 'P-2');
+    expect(seen.length).toBeGreaterThan(m);
+  });
+
+  it('marks a project whose task query hit the limit, so the counts are not taken for all of its tasks', () => {
+    const many = Array.from({ length: P.FIND_LIMIT }, () => ({ state: 'done', milestone: null }));
+    const [p] = P.buildRoadmap([PROJECTS[0]], { 'P-1': [] }, { 'P-1': many });
+    expect(p.truncated).toBe(true);
+    expect(P.buildRoadmap([PROJECTS[0]], { 'P-1': [] }, { 'P-1': many.slice(1) })[0].truncated).toBe(false);
   });
 });
 
