@@ -22,7 +22,7 @@ afterEach(() => {
 });
 const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 
-async function open(hash: string, answers = ANSWERS) {
+async function open(hash: string, answers: Record<string, unknown> = ANSWERS, failing: string[] = []) {
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(String(e.message)));
   const calls: string[] = [];
@@ -35,6 +35,7 @@ async function open(hash: string, answers = ANSWERS) {
         const [, , mod, , op] = path.split('/');
         calls.push(`${mod}.${op}`);
         const key = `${mod}.${op}`;
+        if (failing.includes(key)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom ' + key } }) };
         if (key in answers) return { ok: true, status: 200, json: async () => ({ ok: true, res: answers[key] }) };
         return { ok: true, status: 200, json: async () => ({ ok: true, res: mod === 'ledger' && op === 'find' ? [] : [] }) };
       };
@@ -103,5 +104,34 @@ describe('module pages in a DOM', () => {
     expect(b.d.getElementById('nav-board')!.className).toBe('navlink on');
     const i = await open('#/item/7');
     expect(i.d.getElementById('view-item')!.hidden).toBe(false);
+  });
+
+  it('a failed page query shows its reason under the page title, never the page before; a page that did not change keeps the focus', async () => {
+    const { dom, d } = await open('#/resources', ANSWERS, ['health.report']);
+    expect(d.querySelector('#page h2')!.textContent).toBe('Resources');
+    dom.window.location.hash = '#/health';
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.querySelector('#page h2')!.textContent).toBe('Health');
+    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('kim health');
+    expect(text(d)).toContain('boom health.report');
+    expect(text(d)).not.toContain('pc.editor');
+    // a page that is the same on the next refresh is not redrawn: the focused link stays
+    dom.window.location.hash = '#/sessions';
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    const link = d.querySelector('#page a') as HTMLAnchorElement;
+    link.focus();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.activeElement).toBe(link);
+    expect(d.querySelector('#page a')).toBe(link);
+  });
+
+  it('tables carry table roles and the full run id is shown', async () => {
+    const { d } = await open('#/sessions');
+    expect(d.querySelector('#page table')!.getAttribute('role')).toBe('table');
+    expect(d.querySelector('#page td')!.getAttribute('role')).toBe('cell');
+    expect(text(d)).toContain('run-0001abcd');
   });
 });

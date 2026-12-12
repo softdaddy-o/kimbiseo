@@ -372,7 +372,7 @@ ${PAGES_VIEW_SCRIPT}
       $('comment-note').textContent = '';
     }
     var pending = core.load();
-    var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod) : null;
+    var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod).then(function (d) { return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { pageError: e.message }; }) : null;
     var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
     return Promise.all([pending, itemP, pageP]).then(function (res) {
       if (ticket !== seq) return;
@@ -399,6 +399,11 @@ ${PAGES_VIEW_SCRIPT}
       $('status').textContent = e.message;
       $('status').className = 'bad';
       if (/Unauthorized|bearer token/.test(e.message)) signOut(T('The token was not accepted.'));
+    }).catch(function (e) {
+      // a page that failed to draw: say so instead of keeping "Connected"
+      if (ticket !== seq) return;
+      $('status').textContent = e.message;
+      $('status').className = 'bad';
     });
   }
 
@@ -520,7 +525,6 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
 
-/** What the server gives the http transport: the page at `/`. `strings` is read for each request (the translation file of the config folder), so an edit shows at the next load. */
 /** The contract majors of the modules the module pages read. */
 function pageMajors(major: (m: string) => number | undefined): Record<string, number> {
   const out: Record<string, number> = {};
@@ -531,6 +535,7 @@ function pageMajors(major: (m: string) => number | undefined): Record<string, nu
   return out;
 }
 
+/** What the server gives the http transport: the page at `/`. `strings` is read for each request (the translation file of the config folder), so an edit shows at the next load. */
 export function chatPagesFor(strings: () => Record<string, string>): Record<string, HttpPage> {
   return { '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0, strings(), pageMajors(ctx.contractMajor)) } };
 }

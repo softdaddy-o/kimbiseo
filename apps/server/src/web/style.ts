@@ -61,7 +61,7 @@ form { display: grid; gap: var(--sp-2); }
 .note.bad, .bad { color: var(--bad); }
 .ok { color: var(--ok); }
 [hidden] { display: none !important; }
-nav { display: flex; gap: var(--sp-1); align-items: center; overflow-x: auto; white-space: nowrap; }
+nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .navlink { padding: var(--sp-2) var(--sp-3); border-radius: 8px; color: var(--fg); text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; gap: 6px; transition: background-color var(--t-fast); }
 .navlink:hover { background: var(--surface-2); }
 .navlink.on { background: var(--accent); color: var(--accent-fg); }

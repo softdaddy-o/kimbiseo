@@ -158,9 +158,9 @@ export const WIDGETS_SCRIPT = String.raw`
   /** A table of rows. cols: [{ label }]; rows: arrays of cells (text or node). On a narrow screen each row is a card and each cell shows its column label. */
   function table(cols, rows, emptyText) {
     if (rows.length === 0) return h('p', { cls: 'meta', text: emptyText || '' });
-    var head = h('tr', {}, cols.map(function (c) { return h('th', { text: c.label, attrs: { scope: 'col' } }); }));
-    var body = rows.map(function (r) { return h('tr', {}, r.map(function (cell, i) { return h('td', { attrs: { 'data-label': cols[i].label } }, [typeof cell === 'string' || typeof cell === 'number' ? String(cell) : cell]); })); });
-    return h('div', { cls: 'kw-tablewrap' }, [h('table', { cls: 'kw-table' }, [h('thead', {}, head), h('tbody', {}, body)])]);
+    var head = h('tr', { attrs: { role: 'row' } }, cols.map(function (c) { return h('th', { text: c.label, attrs: { scope: 'col', role: 'columnheader' } }); }));
+    var body = rows.map(function (r) { return h('tr', { attrs: { role: 'row' } }, r.map(function (cell, i) { return h('td', { attrs: { 'data-label': cols[i].label, role: 'cell' } }, [typeof cell === 'string' || typeof cell === 'number' ? String(cell) : cell]); })); });
+    return h('div', { cls: 'kw-tablewrap' }, [h('table', { cls: 'kw-table', attrs: { role: 'table' } }, [h('thead', {}, head), h('tbody', {}, body)])]);
   }
 
   /** Name and value pairs: pairs [[name, value]], value text or node. */

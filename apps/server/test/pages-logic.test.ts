@@ -26,10 +26,12 @@ describe('module pages: what each reads', () => {
 
   it('reads each page with contract queries only (module, op), the ones the CLI uses', async () => {
     const seen: string[] = [];
+    const leaseReqs: string[] = [];
     const call = async (m: string, op: string, req: any) => {
       seen.push(`${m}.${op}`);
       if (m === 'ledger') return [{}, {}];
       if (m === 'dispatcher') return { activeRuns: 1, ready: 2, running: 3, inconsistencies: [] };
+      if (op === 'leases') leaseReqs.push(JSON.stringify(req));
       return [];
     };
     await P.load('sessions', call);
@@ -38,8 +40,9 @@ describe('module pages: what each reads', () => {
     const d = await P.load('dispatcher', call);
     await P.load('resources', call);
     expect(seen.sort()).toEqual([
-      'dispatcher.status', 'health.report', 'ledger.find', 'ledger.find', 'ledger.find', 'ledger.find', 'ledger.find', 'resources.directives', 'resources.leases', 'resources.resources', 'server.info', 'sessions.active', 'tokens.status',
+      'dispatcher.status', 'health.report', 'ledger.find', 'ledger.find', 'ledger.find', 'ledger.find', 'ledger.find', 'resources.directives', 'resources.leases', 'resources.leases', 'resources.resources', 'server.info', 'sessions.active', 'tokens.status',
     ]);
+    expect(leaseReqs.sort()).toEqual(['{"state":"granted"}', '{"state":"requested"}']); // live leases only
     expect(d.tasks).toEqual({ backlog: 2, ready: 2, running: 2, waiting: 2, held: 2 });
     await expect(P.load('x', call)).rejects.toThrow('no such page');
   });
@@ -73,6 +76,10 @@ describe('module pages: machines', () => {
     expect(pc.held.map((l: any) => l.id)).toEqual(['l1', 'l2']);
     expect(pc.queued.map((l: any) => l.id)).toEqual(['q2']);
     expect(m[2].queued.map((l: any) => l.id)).toEqual(['q1']);
+  });
+
+  it('uses an empty machine name as a name, and only a missing one falls back to the id prefix (as the CLI report does)', () => {
+    expect(P.machines([res('pc.a', { machine: '' }), res('pc.b')], []).map((g: any) => g.id)).toEqual(['', 'pc']);
   });
 
   it('puts a lease of an unknown resource under the id prefix, and survives odd names', () => {

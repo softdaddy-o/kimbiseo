@@ -34,7 +34,7 @@ export const PAGES_VIEW_SCRIPT = `
     });
     var dp = panel(T('Release directives'));
     if (!d.directivesRead) dp.appendChild(el('p', 'bad', T('Not read.')));
-    else dp.appendChild(UI.table([{ label: T('State') }, { label: T('Resource') }, { label: T('Since') }, { label: T('Reason') }], d.directives.map(function (x) { return [x.state, x.resourceId, timeCell(x.requestedAt), x.reason]; }), T('none')));
+    else dp.appendChild(UI.table([{ label: T('State') }, { label: T('Resource') }, { label: T('Since') }, { label: T('Lease') }, { label: T('Question') }, { label: T('Reason') }], d.directives.map(function (x) { return [x.state, x.resourceId, timeCell(x.requestedAt), x.leaseId || '-', x.questionId || '-', x.reason]; }), T('none')));
     box.appendChild(dp);
   }
 
@@ -46,7 +46,7 @@ export const PAGES_VIEW_SCRIPT = `
         var status = el('span', '', r.status);
         if (r.pendingCancel) status.appendChild(UI.badge(T('cancel pending'), 'warn'));
         if (r.linkState === 'unreachable') status.appendChild(UI.badge(T('machine unreachable'), 'bad'));
-        return [String(r.id).slice(-8), taskLink(r.taskId), status, r.provider + '/' + r.model + (r.account ? ' (' + r.account + ')' : ''), where, timeCell(r.startedAt || r.reservedAt), timeCell(r.heartbeatAt)];
+        return [r.id, taskLink(r.taskId), status, r.provider + '/' + r.model + (r.account ? ' (' + r.account + ')' : ''), where, timeCell(r.startedAt || r.reservedAt), timeCell(r.heartbeatAt)];
       }), T('No run is active')));
     box.appendChild(p);
   }
@@ -88,22 +88,32 @@ export const PAGES_VIEW_SCRIPT = `
     d.accounts.forEach(function (a) {
       var p = panel(a.account);
       p.appendChild(el('p', 'meta', a.provider + ', ' + a.status + ', ' + T('ceiling') + ' ' + a.ceilingPct + '%'));
-      p.appendChild(UI.table([{ label: T('Window') }, { label: T('State') }, { label: T('Used') }, { label: T('Held') }, { label: T('Headroom') }, { label: T('Resets') }, { label: T('Source') }],
-        a.windows.map(function (w) { return [w.kind, w.state, PG.pct(w.usedPct), PG.pct(w.heldPct), PG.pct(w.headroomPct), timeCell(w.resetAt), w.source || '-']; }), T('none')));
+      p.appendChild(UI.table([{ label: T('Window') }, { label: T('State') }, { label: T('Used') }, { label: T('Held') }, { label: T('Headroom') }, { label: T('Resets') }, { label: T('Source') }, { label: T('Measured') }],
+        a.windows.map(function (w) { return [w.kind, w.state, PG.pct(w.usedPct), PG.pct(w.heldPct), PG.pct(w.headroomPct), timeCell(w.resetAt), w.source || '-', timeCell(w.observedAt)]; }), T('none')));
       box.appendChild(p);
     });
   }
 
   var DRAW = { resources: drawResources, sessions: drawSessions, dispatcher: drawDispatcher, health: drawHealth, tokens: drawTokens };
+  var pageShown = { key: null, sig: '' };
+  /** data is what KimPages.load gave, or { pageError } when the page's query failed (the page then shows the reason under its own title, never the previous page). */
   function renderPage(key, data) {
     var box = $('page');
+    var sig = key + JSON.stringify(data);
+    var same = pageShown.key === key && pageShown.sig === sig;
+    // nothing changed: only the time is refreshed; the user's focus, selection and scroll stay. While the focus is inside the page a changed page waits for the next refresh without it.
+    if (same) { var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: new Date().toLocaleTimeString() }); return; }
+    if (pageShown.key === key && box.contains(document.activeElement)) return;
+    pageShown = { key: key, sig: sig };
     box.textContent = '';
     var page = PG.pageOf(key);
     var head = el('div', 'kw-pagehead');
     head.appendChild(el('h2', '', PAGE_TITLE[key] || key));
-    head.appendChild(el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })));
+    var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated';
+    head.appendChild(upd);
     box.appendChild(head);
     box.appendChild(UI.cliLine(T('Same in the CLI:'), page.cli));
+    if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); return; }
     DRAW[key](box, data);
   }
 `;

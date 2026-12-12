@@ -30,7 +30,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
    */
   function machines(resources, leases) {
     var machineOf = Object.create(null);
-    resources.forEach(function (r) { machineOf[r.id] = r.machine || String(r.id).split('.')[0]; });
+    resources.forEach(function (r) { machineOf[r.id] = r.machine !== null && r.machine !== undefined ? r.machine : String(r.id).split('.')[0]; });
     var groups = Object.create(null);
     function group(id) { return groups[id] || (groups[id] = { id: id, resources: [], held: [], queued: [] }); }
     resources.forEach(function (r) { group(machineOf[r.id]).resources.push(r); });
@@ -69,8 +69,9 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       return { dispatcher: parts[0], server: parts[1], tasks: counts };
     }
     if (key === 'resources') {
-      var all = await Promise.all([call('resources', 'resources', {}), call('resources', 'leases', {}), soft(call('resources', 'directives', {}))]);
-      return { machines: machines(all[0], all[1]), directives: all[2] || [], directivesRead: all[2] !== null };
+      // the live leases only (granted, requested), as the machines part of kim report away reads them
+      var all = await Promise.all([call('resources', 'resources', {}), call('resources', 'leases', { state: 'granted' }), call('resources', 'leases', { state: 'requested' }), soft(call('resources', 'directives', {}))]);
+      return { machines: machines(all[0], all[1].concat(all[2])), directives: all[3] || [], directivesRead: all[3] !== null };
     }
     throw new Error('no such page: ' + key);
   }

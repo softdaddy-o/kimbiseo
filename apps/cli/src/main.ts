@@ -1500,7 +1500,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             for (const d of list) io.out(`${d.resourceId}: ${d.state} since ${d.requestedAt}  ${d.leaseId ? `lease ${d.leaseId}  ` : ''}${d.questionId ? `question ${d.questionId}  ` : ''}${d.reason}`);
           });
         },
-        { quiet: true, json: o.json ?? false },
+        { quiet: true, json: o.json ?? false, readOnly: true },
       );
     });
   grantCmd
