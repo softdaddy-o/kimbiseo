@@ -71,6 +71,21 @@ describe('kim task tier', () => {
   });
 });
 
+describe('kim change register', () => {
+  it('registers a shelved change list of a task; a prototype cannot be ready to hand in; a bad number exits 2', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'with a change list');
+    const ok = await kim(h, ['change', 'register', '4242', '--task', id, '--state', 'shelved', '--description', 'a change']);
+    expect(ok.code).toBe(0);
+    expect(ok.stdout.trim()).toBe(`change list 4242 registered for #${id}: shelved`);
+    const refused = await kim(h, ['change', 'register', '4242', '--task', id, '--state', 'submit_ready', '--shelved', '--built', '--tested', '--reviewed-by', 'someone']);
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toMatch(/refused: change-prototype-not-ready/);
+    expect((await kim(h, ['change', 'register', 'abc', '--task', id, '--state', 'shelved'])).code).toBe(2);
+  });
+});
+
 describe('kim task release-imported', () => {
   it('a dry run counts and changes nothing; a task nobody held is not a target', async () => {
     const h = makeHome();

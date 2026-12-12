@@ -555,7 +555,7 @@ export function buildProgress(data: ProgressData, opts: ProgressOpts): ProgressD
     at: opts.at,
     partial: data.failures.length > 0,
     warnings: warnings(data),
-    ...buildOverview(data, { ...(data.tasks ? { tasks: data.tasks } : {}), ...(data.waits ? { waits: data.waits } : {}), asks: buildOwner(data, opts.limit ?? 8, null) }, opts.limit ?? 8),
+    ...buildOverview({ ...data, at: opts.at }, { ...(data.tasks ? { tasks: data.tasks } : {}), ...(data.waits ? { waits: data.waits } : {}), asks: buildOwner(data, opts.limit ?? 8, null) }, opts.limit ?? 8),
     ...(projects ? { projects } : {}),
     ...(machines ? { machines } : {}),
   };

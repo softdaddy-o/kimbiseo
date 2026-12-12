@@ -29,6 +29,8 @@ export interface P4Options {
    * A submit is never allowed either way.
    */
   allowOpenedInOwnChange?: boolean;
+  /** Only a workspace entry with `listPending: true` is asked for its change lists by the report (`dispatcher.pendingChanges`); the plugin itself ignores it. */
+  listPending?: boolean;
   /** Only for `pending`: list the pending change lists whose description starts with this text (default: all of the user's). */
   descriptionPrefix?: string;
   /** Only for `pending`: where the owner submits a change list; `{change}` is replaced by its number. */

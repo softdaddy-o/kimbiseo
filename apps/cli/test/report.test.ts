@@ -254,8 +254,8 @@ describe('owner turn', () => {
     expect(doc.owner.decide?.rows).toHaveLength(1);
     const text = renderProgress(doc).join('\n');
     expect(text).toContain('and 3 more');
-    expect(text).toContain('decisions to approve');
-    expect(text).toContain('results to review');
+    expect(text).toContain('questions waiting for the owner');
+    expect(text).toContain('results waiting for the owner');
   });
 });
 
@@ -689,7 +689,7 @@ describe('text and --json', () => {
     const text = renderProgress(doc).join('\n');
     expect(text).toContain('PARTIAL');
     expect(text).toContain('warning: ledger.asks: asks is down');
-    expect(text).toContain('decisions to approve: not read');
+    expect(text).toContain('questions waiting for the owner: not read');
     const a = renderAway(await away({}, h(24))).join('\n');
     expect(a).toContain('Window starts');
     expect(a).toContain('not available without a server');
@@ -801,14 +801,16 @@ describe('progress: the five questions', () => {
       { dispatcher: { pendingChanges: async () => ({ available: true, error: null, rows: [{ workspace: 'p4-read', change: '9', description: 'mine', files: 2, ready: true, notReady: [], link: 'http://x/9' }, { workspace: 'p4-read', change: '8', description: 'old', files: 0, ready: false, notReady: ['no-files'], link: null }] }) } },
       { asks: [ask('r1', { taskId: 't1', kind: 'result_review' }), ask('d1', { taskId: 't1', kind: 'decision' })] },
     );
-    expect(d.owner.submit?.rows).toEqual([{ change: '9', description: 'mine', files: 2, link: 'http://x/9', registered: false, taskId: null, workspace: 'p4-read' }]);
+
+    expect(d.owner.outside?.rows).toEqual([{ change: '9', description: 'mine', files: 2, link: 'http://x/9', registered: false, taskId: null, workspace: 'p4-read' }]);
+    expect(d.owner.submit?.rows).toEqual([]);
     expect(d.owner.notReady?.rows[0]).toMatchObject({ change: '8', notReady: ['no-files'] });
     expect(d.owner.review?.rows.map((r) => r.askId)).toEqual(['r1']);
     expect(d.owner.decide?.rows.map((r) => r.askId)).toEqual(['d1']);
     const text = renderProgress(d).join('\n');
     expect(text).toContain('made outside KimBiseo, not registered');
-    expect(text).toContain('results to review');
-    expect(text).toContain('decisions to approve');
+    expect(text).toContain('results waiting for the owner');
+    expect(text).toContain('questions waiting for the owner');
   });
 
   it('5. held: counts by who held; the import bulk hold is one group and is not listed', async () => {

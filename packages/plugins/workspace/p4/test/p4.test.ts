@@ -73,4 +73,27 @@ describe('workspace-p4', () => {
     expect((await ws.finalize(ref, 'done')).kept).toBe(true);
     expect((await ws.classify()).map((c) => c.state)).toEqual(['orphan']);
   });
+
+  it('lists pending change lists read-only: prefix filter, opened files, shelved and unresolved reasons, newest first', async () => {
+    patch((s) => {
+      s.pending = [
+        { change: '201', desc: '[me] ready one\nsecond line' },
+        { change: '202', desc: '[me] shelved one' },
+        { change: '203', desc: 'someone else prefix' },
+        { change: '204', desc: '[me] empty one' },
+        { change: '205', desc: '[me] unresolved one' },
+      ];
+      s.openedIn = { 201: [{ depotFile: '//depot/a' }, { depotFile: '//depot/b' }], 202: [{ depotFile: '//depot/c' }], 205: [{ depotFile: '//depot/d' }] };
+      s.shelvedIn = ['202'];
+      s.unresolvedIn = ['205'];
+    });
+    const ws = open({ listPending: true, descriptionPrefix: '[me] ', submitLink: 'http://host/{change}' });
+    const rows = await ws.pending!();
+    expect(rows.map((r) => r.change)).toEqual(['205', '204', '202', '201']);
+    const by = Object.fromEntries(rows.map((r) => [r.change, r]));
+    expect(by['201']).toMatchObject({ ready: true, files: 2, notReady: [], description: '[me] ready one', link: 'http://host/201' });
+    expect(by['202']!.notReady).toEqual(['shelved']);
+    expect(by['204']!.notReady).toEqual(['no-files']);
+    expect(by['205']!.notReady).toEqual(['unresolved']);
+  });
 });

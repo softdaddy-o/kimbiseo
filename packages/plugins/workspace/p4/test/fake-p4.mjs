@@ -15,6 +15,12 @@ else if (a[0] === 'change' && a[1] === '-i') {
   if (/\/\/depot/.test(text)) { console.error('files must not be in the new change'); process.exit(1); }
   st.next += 1; st.changes[st.next] = 'pending'; st.descriptions = { ...(st.descriptions ?? {}), [st.next]: text }; save();
   process.stdout.write(`Change ${st.next} created.\n`);
+} else if (a[0] === 'changes' && a.includes('pending')) process.stdout.write((st.pending ?? []).length ? tag(st.pending.map((c) => ({ change: c.change, user: 'u1', client: 'c1', status: 'pending', desc: c.desc }))) : '');
+else if (a[0] === 'opened' && a[1] === '-c') process.stdout.write(tag((st.openedIn ?? {})[a[2]] ?? []));
+else if (a[0] === 'fstat') {
+  const ch = a[a.indexOf('-e') + 1];
+  const hit = a.includes('-Rs') ? (st.shelvedIn ?? []).includes(ch) : (st.unresolvedIn ?? []).includes(ch);
+  process.stdout.write(hit ? tag([{ depotFile: '//depot/a.cpp' }]) : '');
 } else if (a[0] === 'changes') process.stdout.write(st.submitted.length ? tag([{ change: st.submitted.at(-1) }]) : '');
 else if (a[0] === 'opened') process.stdout.write(st.opened.length ? tag(st.opened) : '');
 else { console.error('unsupported ' + a.join(' ')); process.exit(1); }

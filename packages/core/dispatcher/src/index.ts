@@ -508,6 +508,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { executor?: 'kim' | 'external' } }]));
   }
 
+  let changesInFlight: Promise<{ available: boolean; error: string | null; rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> }> | null = null;
   let changesCache: { at: number; value: { available: boolean; error: string | null; rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> } } | null = null;
 
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
@@ -520,6 +521,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       else due.push(t);
     }
     roundCandidates = due.length;
+    // A reason is kept only while the task is still waiting here: one that left `ready` (claimed, held, done) loses it.
+    {
+      const waiting = new Set(ready.map((t) => t.id));
+      for (const id of [...passedOver.keys()]) if (!waiting.has(id)) passedOver.delete(id);
+    }
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
     due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
     let stalled: string | null = null;
@@ -1132,26 +1138,39 @@ ${history.text}` : basePrompt;
     async pendingChanges() {
       if (!opts.workspaces || !opts.placement) return { available: false, error: null, rows: [] };
       const now = clock.now().getTime();
-      if (changesCache && now - changesCache.at < 60_000) return changesCache.value;
-      const machine = opts.placement.machines.machines[opts.placement.machineId];
+      if (changesCache && now - changesCache.at < (changesCache.value.error === null ? 60_000 : 15_000)) return changesCache.value;
+      if (changesInFlight) return changesInFlight;
+      const placement = opts.placement;
+      const workspaces = opts.workspaces;
+      const run = (async () => {
+      const machine = placement.machines.machines[placement.machineId];
       const rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> = [];
       let available = false;
       let error: string | null = null;
+      const seen = new Set<string>();
+      // Only an entry that asks for it (`listPending: true`) is listed: the workspace of a project run is on the same client and would list the same change lists again.
       for (const [key, entry] of Object.entries(machine?.workspaces ?? {})) {
-        if (entry.plugin !== 'workspace-p4') continue;
+        if (entry.options?.listPending !== true) continue;
         try {
-          const inst = await opts.workspaces.open(entry.plugin, entry.options ?? {});
+          const inst = await workspaces.open(entry.plugin, entry.options ?? {});
           if (!inst?.pending) continue;
           available = true;
-          for (const c of await inst.pending()) rows.push({ workspace: key, change: c.change, description: c.description, files: c.files, ready: c.ready, notReady: c.notReady, link: c.link });
+          for (const c of await inst.pending()) if (!seen.has(c.change) && seen.add(c.change)) rows.push({ workspace: key, change: c.change, description: c.description, files: c.files, ready: c.ready, notReady: c.notReady, link: c.link });
         } catch (e) {
           error = 'the change list read failed';
           logger.warn('pending changes read failed', { event: 'dispatcher.pending_changes_failed', workspace: key, error: (e as Error).message });
         }
       }
       const value = { available, error, rows };
-      if (error === null) changesCache = { at: now, value };
+      changesCache = { at: now, value };
       return value;
+      })();
+      changesInFlight = run;
+      try {
+        return await run;
+      } finally {
+        changesInFlight = null;
+      }
     },
     async status() {
       const [ready, running, active] = await Promise.all([

@@ -400,6 +400,49 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
 
+  // A pending change list registered as a `change` artifact of a task, so it shows in `kim report progress` and, once ready, in the owner's list (ledger rules: docs/architecture/core-schema.md, `registerArtifact`).
+  const changeCmd = program.command('change').description('change lists of tasks');
+  changeCmd
+    .command('register')
+    .argument('<change>', 'the change list number')
+    .requiredOption('--task <taskId>', 'the task the change list belongs to')
+    .requiredOption('--state <state>', 'opened, shelved, submit_ready, submitted or withdrawn')
+    .option('--description <text>', 'the description of the change list (shown in the report)')
+    .option('--deliverable', 'the change list is meant to be handed in (a prototype is the default); needs --basis, and a registered prototype becomes a deliverable only by the owner or a coordinator')
+    .option('--basis <text>', 'the record that says it is a deliverable (a task or a decision)')
+    .option('--built', 'the change was built (for submit_ready)')
+    .option('--tested', 'the change was tested (for submit_ready)')
+    .option('--shelved', 'the change list is shelved (for submit_ready)')
+    .option('--reviewed-by <name>', 'who reviewed it: not the one who registered it (for submit_ready)')
+    .option('--json', 'print one JSON document')
+    .description('register a change list as a change of a task; the ledger refuses a submit_ready one that is not a deliverable, not shelved, not built and tested, or reviewed by its own author')
+    .action(async (change: string, o: { task: string; state: string; description?: string; deliverable?: boolean; basis?: string; built?: boolean; tested?: boolean; shelved?: boolean; reviewedBy?: string; json?: boolean }) => {
+      if (!/^[1-9][0-9]*$/.test(change)) {
+        io.err('error: the change list must be a number');
+        process.exitCode = 2;
+        return;
+      }
+      if (!['opened', 'shelved', 'submit_ready', 'submitted', 'withdrawn'].includes(o.state)) {
+        io.err('error: the state must be opened, shelved, submit_ready, submitted or withdrawn');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const taskId = await resolveTaskId(b, o.task);
+          const checks = o.state === 'submit_ready' ? { shelved: o.shelved === true, built: o.built === true, tested: o.tested === true, reviewedBy: o.reviewedBy ?? '' } : undefined;
+          const meta = { vcs: 'p4', ref: change, state: o.state, ...(o.description !== undefined ? { description: o.description } : {}), ...(o.deliverable ? { intent: 'deliverable' } : {}), ...(o.basis !== undefined ? { basis: o.basis } : {}), ...(checks ? { checks } : {}) };
+          const r = await b.ledger.registerArtifact({ commandId: newCommandId('chg'), taskId, kind: 'change', path: `change:${change}`, by: callerName(), meta });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`change list ${change} registered for ${formatTaskId(taskId)}: ${o.state}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   const taskCmd = program.command('task').description('tasks of the ledger');
   defineList(taskCmd.command('list'));
 
