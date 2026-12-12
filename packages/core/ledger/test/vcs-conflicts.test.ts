@@ -371,3 +371,19 @@ describe('review fixes for V30/V31/I13', () => {
     await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s1', { via: 'new', unitKey: '7777777777777777', ref: '977' })));
   });
 });
+
+describe('unitKey carry is not a guess', () => {
+  const reg = (h: H, taskId: string, meta: Record<string, unknown>) => h.c.registerArtifact({ commandId: h.cid(), taskId, kind: 'change', path: 'c', meta });
+  it('the same branch name in two repositories is two units; a p4 ref keeps its one key', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const b = await mk(h);
+    const c = await mk(h);
+    await reg(h, a.id, { vcs: 'git', ref: 'main', state: 'opened', unitKey: 'aaaaaaaaaaaaaaaa' });
+    await reg(h, b.id, { vcs: 'git', ref: 'main', state: 'opened', unitKey: 'bbbbbbbbbbbbbbbb' });
+    expect(await reg(h, c.id, { vcs: 'git', ref: 'main', state: 'opened' })).toMatchObject({ ok: true });
+    expect(((await h.c.artifactsList({ taskId: c.id, kind: 'change' })) as Array<{ meta: Record<string, unknown> }>)[0]!.meta.unitKey).toBeUndefined();
+    await ok(tr(h, a.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    expect(await reg(h, b.id, { vcs: 'p4', ref: '73620', state: 'opened', unitKey: 'cccccccccccccccc' })).toMatchObject({ ok: false, reason: 'unit-key-mismatch' });
+  });
+});
