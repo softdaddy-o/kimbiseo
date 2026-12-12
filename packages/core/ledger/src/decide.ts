@@ -361,7 +361,6 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const text = task.wakeNote ?? 'Woken on schedule';
       // A closed task comes back with a plain work step (a review step of its old result is not wanted); a task that is not closed keeps the step it has.
       const fresh = (): Rec => ({ kind: 'work', text, by: 'dispatcher', at: iso(now) });
-      const step = (): Rec => (task.nextStep ? (task.nextStep as unknown as Rec) : fresh());
       const entry = (extra = ''): { by: string; kind: 'system'; text: string } => ({ by: 'dispatcher', kind: 'system', text: `woken: ${text}${extra}` });
       let p: Plan | Reject;
       switch (task.state) {

@@ -1051,7 +1051,7 @@ V27 by state (one transaction, one thread `system` entry `woken: <note>`):
 | State | Change |
 |---|---|
 | `done` | to `ready` like V18 (reopen), `nextStep` = `{kind: work, text: <note or "Woken on schedule">}` (always a work step, whatever step the closed task had) |
-| `held` | as V16 (resume), then the same `nextStep` when the result is `ready` |
+| `held` | as V16 (resume), then, when the result is `ready` and the task has no next step, the same work `nextStep` (an existing step is kept) |
 | `backlog` | to `ready` through the specification gate of V2 (the gate's own patch and events apply); a refusal leaves `backlog`, writes the refusal in the entry, and the wake is still consumed (a repeating one moves to its next time) |
 | `ready` | `nextStep` is set when it is empty, otherwise only the entry is written |
 | `waiting` | only the entry is written; the wait and its question go on |
