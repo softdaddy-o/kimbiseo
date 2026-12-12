@@ -182,7 +182,7 @@ function matchesSearch(t: { id: string; title: string; project: string | null },
 }
 
 /** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
-export async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number; search?: string; minPriority?: number; sort?: (typeof LIST_SORTS)[number]; asc?: boolean; asked?: boolean; unasked?: boolean; withoutProject?: boolean }) {
+export async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number; search?: string; minPriority?: number; sort?: (typeof LIST_SORTS)[number]; asc?: boolean; asked?: boolean; unasked?: boolean; withoutProject?: boolean; recent?: number }) {
   const wanted = o.state === undefined ? [...OPEN_STATES] : o.state === 'all' ? [...LIST_STATES] : o.state.split(',').map((x) => x.trim()).filter(Boolean);
   const bad = wanted.filter((x) => !(LIST_STATES as readonly string[]).includes(x));
   if (bad.length > 0) return { error: `unknown state: ${bad.join(', ')} (use ${LIST_STATES.join(', ')}, or all)` };
@@ -191,12 +191,12 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
   // A filter or an order that the ledger does not apply needs every task of the state (the ledger cuts by last change), so it reads the full page then.
   const wide = o.search !== undefined || o.minPriority !== undefined || o.asked === true || o.unasked === true || o.withoutProject === true || (o.sort !== undefined && o.sort !== 'updated');
   const [found, asks] = await Promise.all([
-    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: wide ? 1000 : Math.min(1000, o.limit), ...(o.project !== undefined ? { project: o.project } : {}) }))),
+    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined ? { project: o.project } : {}) }))),
     b.ledger.asks({ status: 'open', limit: 1000 }),
   ]);
   const tasks = found.flat();
   // a state that returned a full page may hold more tasks than were read: the caller says so
-  const capped = wide ? wanted.filter((_, i) => found[i]!.length >= 1000) : [];
+  const capped = wide && o.recent === undefined ? wanted.filter((_, i) => found[i]!.length >= 1000) : [];
   const open = new Map<string, { count: number; review: boolean }>();
   for (const a of asks) {
     if (a.taskId === null) continue;
@@ -323,11 +323,18 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--unasked', 'only tasks that do not wait for your word (no open question, no result to check)')
     .option('--sort <key>', `order by ${LIST_SORTS.join(', ')} (default updated; highest or newest first, --asc turns it round)`)
     .option('--asc', 'with --sort: the other way round')
+    .option('--recent <n>', 'read only the n most recently changed tasks of each state, then filter and sort them (the web board reads 20 done tasks this way)')
     .option('--limit <n>', 'at most this many tasks', '100')
     .option('--json', 'print one JSON document')
-    .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; unasked?: boolean; withoutProject?: boolean; sort?: string; asc?: boolean }) => {
+    .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; unasked?: boolean; withoutProject?: boolean; recent?: string; sort?: string; asc?: boolean }) => {
       if ((o.asked && o.unasked) || (o.project !== undefined && o.withoutProject)) {
         io.err('error: --asked and --unasked, or --project and --without-project, exclude each other');
+        process.exitCode = 2;
+        return;
+      }
+      const recent = o.recent === undefined ? undefined : Number(o.recent);
+      if (recent !== undefined && (!Number.isInteger(recent) || recent < 1 || recent > 1000)) {
+        io.err('error: --recent needs a whole number from 1 to 1000');
         process.exitCode = 2;
         return;
       }
@@ -351,7 +358,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit, ...(o.search !== undefined ? { search: o.search } : {}), ...(minPriority !== undefined ? { minPriority } : {}), ...(o.sort !== undefined ? { sort: o.sort as (typeof LIST_SORTS)[number] } : {}), ...(o.asc ? { asc: true } : {}), ...(o.asked ? { asked: true } : {}), ...(o.unasked ? { unasked: true } : {}), ...(o.withoutProject ? { withoutProject: true } : {}) });
+          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit, ...(o.search !== undefined ? { search: o.search } : {}), ...(minPriority !== undefined ? { minPriority } : {}), ...(o.sort !== undefined ? { sort: o.sort as (typeof LIST_SORTS)[number] } : {}), ...(o.asc ? { asc: true } : {}), ...(o.asked ? { asked: true } : {}), ...(o.unasked ? { unasked: true } : {}), ...(o.withoutProject ? { withoutProject: true } : {}), ...(recent !== undefined ? { recent } : {}) });
           if ('error' in r) {
             io.err(`error: ${r.error}`);
             process.exitCode = 2;

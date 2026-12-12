@@ -169,12 +169,12 @@ describe('the page parts', () => {
 describe('board logic: the command line of a view', () => {
   const cli = (v: object) => (B as any).cliCommands({ ...B.defaults(), ...v });
   it('names kim ls with the same filters and order; grouping and layout are not in it', () => {
-    const ALL = ['kim ls --state backlog,ready,running,waiting,held --limit 1000', 'kim ls --state done --limit 20'];
+    const ALL = ['kim ls --state backlog,ready,running,waiting,held --limit 1000', 'kim ls --state done --recent 20'];
     expect(cli({})).toEqual(ALL);
     expect(cli({ groupBy: 'project', layout: 'list' })).toEqual(ALL);
     expect(cli({ q: 'login page', project: 'web', minPriority: 5, sortBy: 'priority', dir: 'asc', states: ['running', 'ready'] })).toEqual(["kim ls --state running,ready --unasked --limit 1000 --project web --search 'login page' --min-priority 5 --sort priority --asc"]);
     expect(cli({ states: ['mine'] })).toEqual(['kim ls --state backlog,ready,running,waiting,held --asked --limit 1000']);
-    expect(cli({ states: ['mine', 'done'] })).toEqual(['kim ls --state done --unasked --limit 20', 'kim ls --state backlog,ready,running,waiting,held --asked --limit 1000']);
+    expect(cli({ states: ['mine', 'done'] })).toEqual(['kim ls --state done --unasked --recent 20', 'kim ls --state backlog,ready,running,waiting,held --asked --limit 1000']);
     expect(cli({ project: '' })).toEqual(ALL.map((l) => l + ' --without-project'));
   });
 

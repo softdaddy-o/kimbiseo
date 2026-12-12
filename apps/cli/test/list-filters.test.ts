@@ -31,6 +31,13 @@ describe('kim ls filters of the board line', () => {
     expect(await ids({ state: 'all', project: 'web' })).toEqual(['1', '2', '4']);
   });
 
+  it('--recent reads only the newest n tasks of each state before it filters', async () => {
+    const done = Array.from({ length: 25 }, (_, i) => T(String(i + 10), 'done', 'web', { title: i === 0 ? 'deploy old' : 'other' }));
+    expect(await ids({ state: 'done', search: 'deploy' }, done as never)).toEqual(['10']);
+    expect(await ids({ state: 'done', search: 'deploy', recent: 20 }, done as never)).toEqual([]);
+    expect(await ids({ state: 'done', recent: 20 }, done as never)).toHaveLength(20);
+  });
+
   it('says which states hold 1000 tasks when a filter reads whole pages, and nothing otherwise', async () => {
     const many = Array.from({ length: 1000 }, (_, i) => T(String(i + 10), 'done', 'web'));
     const wide = await listTasks(backend(many as never), { state: 'done', limit: 5, search: 'task' });

@@ -154,10 +154,10 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
     if (plain.length > 0) {
       var open = plain.filter(function (s) { return s !== 'done'; });
       if (open.length > 0) base.push(line(['--state ' + open.join(','), '--unasked', '--limit 1000']));
-      if (plain.indexOf('done') >= 0) base.push(line(['--state done', '--unasked', '--limit ' + DONE_LOADED]));
+      if (plain.indexOf('done') >= 0) base.push(line(['--state done', '--unasked', '--recent ' + DONE_LOADED]));
     }
     if (mine) base.push(line(['--state ' + OPEN, '--asked', '--limit 1000']));
-    if (base.length === 0) { base.push(line(['--state ' + OPEN, '--limit 1000'])); base.push(line(['--state done', '--limit ' + DONE_LOADED])); }
+    if (base.length === 0) { base.push(line(['--state ' + OPEN, '--limit 1000'])); base.push(line(['--state done', '--recent ' + DONE_LOADED])); }
     return base;
   }
 
