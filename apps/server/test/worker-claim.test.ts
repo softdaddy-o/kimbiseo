@@ -67,8 +67,9 @@ async function boot() {
   };
   const claim = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).claim({ commandId: cid(), taskId, actor: 'user', ...over } as never);
   const submit = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).submit({ commandId: cid(), taskId, actor: 'user', outcome: 'result', text: 'done it', ...over } as never);
+  const handover = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handover({ commandId: cid(), taskId, actor: 'user', ...over } as never);
   const handback = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handback({ commandId: cid(), taskId, actor: 'user', ...over } as never);
-  return { l, s, d, clock, mk, claim, submit, handback, cid };
+  return { l, s, d, clock, mk, claim, submit, handback, handover, cid };
 }
 
 describe('claim', () => {
@@ -304,3 +305,29 @@ describe('review fixes', () => {
   });
 });
 
+describe('handover (X12)', () => {
+  it('the claimer hands its task to a person; the new run is a person run, the old one ended; a repeat does not undo it', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    const r = await h.handover(S1, id, { commandId: 'ho1', to: 'person:Mina', note: 'needs the editor' });
+    expect(r).toMatchObject({ ok: true, state: 'running', run: { workerKind: 'person', workerId: 'person:Mina', claimedBy: SN1 } });
+    const runs = await h.s.byTask({ taskId: id });
+    expect(runs.map((x) => [x.status, x.workerKind])).toEqual([['ended', 'session'], ['running', 'person']]);
+    expect(await h.handover(S1, id, { commandId: 'ho1', to: 'person:Mina' })).toMatchObject({ ok: true, run: { id: r.run!.id } });
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')).toHaveLength(1);
+  });
+
+  it('a session cannot hand over somebody else\'s task or a task it does not hold; the owner can take a run from anyone', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handover(S2, id, { to: 'person:Mina' })).toMatchObject({ ok: false });
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')[0]).toMatchObject({ workerKind: 'session' });
+    const idle = await h.mk();
+    expect(await h.handover(S2, idle, { to: 'person:Mina' })).toMatchObject({ ok: false, reason: 'no-claim' });
+    expect(await h.handover(S1, id, { to: 'Mina' })).toMatchObject({ ok: false, reason: 'person-id-invalid' });
+    expect(await h.handover(USER, id, { to: 'person:Mina' })).toMatchObject({ ok: true, run: { workerKind: 'person', claimedBy: 'user' } });
+    expect(await h.handover(USER, id, { to: 'owner' })).toMatchObject({ ok: true, run: { workerKind: 'owner' } });
+  });
+});

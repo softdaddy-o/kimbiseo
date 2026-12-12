@@ -15,7 +15,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.6.0',
+  version: '1.7.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -58,6 +58,19 @@ export const dispatcherContract = defineContract({
         account: z.string().nullable().default(null),
         host: z.string().default(''),
         cwd: z.string().default(''),
+      }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView.nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+    },
+    /** X12: the claimer (or the owner or a coordinator, who may take a run from anyone) gives the running task to a person or to the owner: the old run ends, a new external run starts for the new worker. */
+    handover: {
+      req: z.object({
+        commandId: z.string(),
+        taskId: z.string(),
+        actor: z.string(),
+        /** `person:<name>` or `owner`. */
+        to: z.string().min(1),
+        note: z.string().default(''),
+        due: z.string().nullable().default(null),
       }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView.nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
     },

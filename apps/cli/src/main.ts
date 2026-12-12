@@ -878,6 +878,35 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .description('give a claimed task back: it is ready again with your note as its next step')
     .action(handbackAction);
   program
+    .command('handover')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .requiredOption('--to <worker>', 'person:<name> or owner: who works the task from now on')
+    .option('--note <text>', 'why, for the thread and for the new worker')
+    .option('--due <time>', 'when the new worker is expected to be done (default 7 days)')
+    .option('--json', 'print one JSON document')
+    .description('give a task you work on (or, as the owner, any claimed task) to a person or to the owner: the old claim ends and the new worker takes it')
+    .action(async (taskId: string, o: { to: string; note?: string; due?: string; json?: boolean }) => {
+      let due: string | null = null;
+      if (o.due !== undefined) {
+        due = parseWhen(o.due, new Date());
+        if (due === null) {
+          io.err(`error: cannot read "${o.due}" as a time`);
+          process.exitCode = 2;
+          return;
+        }
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const r = await b.dispatcher.handover({ commandId: newCommandId('handover'), taskId: id, actor: callerName(), to: o.to, note: o.note ?? '', due });
+          emit(io, o.json, r, () => (r.ok ? io.out(`handed over ${formatTaskId(id)} to ${o.to}: the task is ${r.state}`) : io.err(`refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  program
     .command('unclaim')
     .argument('<taskId>', 'task number (123 or #123)')
     .option('--note <text>', 'the next step for whoever takes the task next')

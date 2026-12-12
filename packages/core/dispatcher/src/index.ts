@@ -1088,7 +1088,8 @@ ${history.text}` : basePrompt;
   const actorOf = (given: string, ctx: { principal: Parameters<typeof principalString>[0] } | undefined): string => (ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : given);
   const callerClass = (actor: string): 'user' | 'coordinator' | 'session' | 'declared' | 'unknown' | 'other' =>
     actor === 'user' ? 'user' : actor.startsWith('coordinator:') ? 'coordinator' : actor.startsWith('session:') ? 'session' : actor.startsWith('declared:') ? 'declared' : actor === 'unknown' ? 'unknown' : 'other';
-  const refusedClaim = (reason: string) => ({ ok: false, reason, run: null, state: null, rev: null });
+  type ClaimAnswer = { ok: boolean; reason: string | null; run: RunView | null; state: string | null; rev: number | null };
+  const refusedClaim = (reason: string): ClaimAnswer => ({ ok: false, reason, run: null, state: null, rev: null });
   /** Whether `actor` may act for the run: the claimer, or the user for a person or owner run. */
   const mayAct = (actor: string, r: RunView): boolean => r.claimedBy === actor || (callerClass(actor) === 'user' && r.workerKind !== 'session');
   /** The live external run of a task and whether `actor` may act for it (the claimer, or the user for a person or owner run); else the reason it may not. */
@@ -1115,6 +1116,53 @@ ${history.text}` : basePrompt;
   /** Whether the end of `runId` was applied to the task (V5/V6/V7/V8..: a run-end transition naming it). */
   async function wasApplied(taskId: string, runId: string): Promise<boolean> {
     return (await ledger.transitions({ taskId })).some((r) => r.event !== 'run-start' && r.evidence.runId === runId);
+  }
+
+  /** The steps of a claim once the caller is allowed to make it (shared by `claim` and `handover`). */
+  async function claimCore(task: TaskView, actor: string, req: { commandId: string; workerKind: 'session' | 'person' | 'owner'; workerId: string | null; ttlSec: number | null; due: string | null; provider: string; model: string; account: string | null; host: string; cwd: string }): Promise<ClaimAnswer> {
+    const projects = await projectsById([task]);
+    if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
+    const live = (await sessions.byTask({ taskId: task.id })).find((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+    const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && (req.workerKind !== 'person' || live.workerId === req.workerId);
+    if (live && !mine) return refusedClaim('task-has-live-run');
+    if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
+    if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, req.workerKind === 'person' ? req.workerId : null))) return refusedClaim('self-review');
+    const ttl = req.workerKind === 'session' ? (req.ttlSec ?? 3600) : null;
+    const due = req.workerKind === 'session' ? req.due : (req.due ?? iso(new Date(clock.now().getTime() + 7 * 86_400_000)));
+    const known = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external' && r.taskRev === task.rev).length;
+    const runKey = mine ? live!.runKey : `${task.id}:${task.rev}:external:${known + 1}`;
+    const opened = await sessions.openExternal({
+      commandId: `claim:${actor}:${req.commandId}`,
+      runKey,
+      taskId: task.id,
+      taskRev: mine ? live!.taskRev : task.rev,
+      claimedBy: actor,
+      workerKind: req.workerKind,
+      workerId: req.workerKind === 'session' ? null : req.workerKind === 'owner' ? 'owner' : req.workerId,
+      provider: req.provider,
+      model: req.model,
+      account: req.account,
+      leaseTtlSec: ttl,
+      due,
+      host: req.host,
+      cwd: req.cwd,
+    });
+    if (opened.refused) return refusedClaim(opened.refused);
+    const run = opened.run;
+    // V4 (also again for a repeat while the task is still `ready`, which repairs a claim that stopped between the two steps). The evidence names the claimer.
+    const fresh = (await ledger.get({ id: task.id })) as TaskView;
+    if (fresh.state === 'ready' && fresh.rev === run.taskRev) {
+      const v4 = await ledger.transition({ commandId: `v4:${run.runKey}`, taskId: task.id, event: 'run-start', rev: fresh.rev, actor: ACTOR, evidence: { runId: run.id, claimedBy: actor } });
+      if (!v4.ok) {
+        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
+        return refusedClaim(v4.reason);
+      }
+      return { ok: true, reason: null, run, state: v4.state, rev: v4.rev };
+    }
+    if (fresh.state === 'running' && fresh.runId === run.id) return { ok: true, reason: null, run, state: fresh.state, rev: fresh.rev };
+    // The task moved between the two steps: a run that never started is closed now, so it cannot block later claims or the dispatcher.
+    if (!mine) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `not-ready:${fresh.state}` });
+    return { ok: false, reason: `not-ready:${fresh.state}`, run, state: fresh.state, rev: fresh.rev };
   }
 
   const handlers: Handlers<typeof dispatcherContract> = {
@@ -1278,49 +1326,34 @@ ${history.text}` : basePrompt;
         if (who !== 'user') return refusedClaim('not-owner');
         if (req.workerId !== null && req.workerId !== 'owner') return refusedClaim('owner-id-invalid');
       }
-      const projects = await projectsById([task]);
-      if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
-      const live = (await sessions.byTask({ taskId: task.id })).find((r) => ACTIVE_RUN_STATUSES.includes(r.status));
-      const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && (req.workerKind !== 'person' || live.workerId === req.workerId);
-      if (live && !mine) return refusedClaim('task-has-live-run');
-      if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
-      if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, req.workerKind === 'person' ? req.workerId : null))) return refusedClaim('self-review');
-      const ttl = req.workerKind === 'session' ? (req.ttlSec ?? 3600) : null;
-      const due = req.workerKind === 'session' ? req.due : (req.due ?? iso(new Date(clock.now().getTime() + 7 * 86_400_000)));
-      const known = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external' && r.taskRev === task.rev).length;
-      const runKey = mine ? live!.runKey : `${task.id}:${task.rev}:external:${known + 1}`;
-      const opened = await sessions.openExternal({
-        commandId: `claim:${actor}:${req.commandId}`,
-        runKey,
-        taskId: task.id,
-        taskRev: mine ? live!.taskRev : task.rev,
-        claimedBy: actor,
-        workerKind: req.workerKind,
-        workerId: req.workerKind === 'session' ? null : req.workerKind === 'owner' ? 'owner' : req.workerId,
-        provider: req.provider,
-        model: req.model,
-        account: req.account,
-        leaseTtlSec: ttl,
-        due,
-        host: req.host,
-        cwd: req.cwd,
-      });
-      if (opened.refused) return refusedClaim(opened.refused);
-      const run = opened.run;
-      // V4 (also again for a repeat while the task is still `ready`, which repairs a claim that stopped between the two steps). The evidence names the claimer.
-      const fresh = (await ledger.get({ id: task.id })) as TaskView;
-      if (fresh.state === 'ready' && fresh.rev === run.taskRev) {
-        const v4 = await ledger.transition({ commandId: `v4:${run.runKey}`, taskId: task.id, event: 'run-start', rev: fresh.rev, actor: ACTOR, evidence: { runId: run.id, claimedBy: actor } });
-        if (!v4.ok) {
-          await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
-          return refusedClaim(v4.reason);
-        }
-        return { ok: true, reason: null, run, state: v4.state, rev: v4.rev };
+      return claimCore(task, actor, req);
+    },
+
+    async handover(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return refusedClaim('unknown-task');
+      const actor = actorOf(req.actor, ctx);
+      const who = callerClass(actor);
+      const owner = who === 'user' || who === 'coordinator';
+      const toOwner = req.to === 'owner';
+      if (!toOwner && !/^person:\S{1,64}$/.test(req.to)) return refusedClaim('person-id-invalid');
+      // The owner as the new worker is recorded by the user only (as X2d); a person by the owner or a coordinator, or by the claimer who hands over its own task.
+      if (toOwner && who !== 'user') {
+        const live = (await sessions.byTask({ taskId: task.id })).find((r) => r.kind === 'external' && r.status === 'running');
+        if (!(live && live.claimedBy === actor)) return refusedClaim('not-owner');
       }
-      if (fresh.state === 'running' && fresh.runId === run.id) return { ok: true, reason: null, run, state: fresh.state, rev: fresh.rev };
-      // The task moved between the two steps: a run that never started is closed now, so it cannot block later claims or the dispatcher.
-      if (!mine) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `not-ready:${fresh.state}` });
-      return { ok: false, reason: `not-ready:${fresh.state}`, run, state: fresh.state, rev: fresh.rev };
+      const note = `handed over to ${req.to}${req.note.trim() ? `: ${req.note.trim()}` : ''}`;
+      const wantKind = toOwner ? 'owner' : 'person';
+      const wantId = toOwner ? 'owner' : req.to;
+      const liveNow = (await sessions.byTask({ taskId: task.id })).find((r) => r.kind === 'external' && r.status === 'running');
+      // A repeat after both steps: the new run is already there, and ending it again would undo the handover.
+      if (liveNow && liveNow.workerKind === wantKind && liveNow.workerId === wantId && liveNow.claimedBy === actor) return claimCore(task, actor, { commandId: `handover:${req.commandId}`, workerKind: wantKind, workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
+      // Step 1: end the old run (X5 for the claimer, X8 for the owner) with its own command id; a repeat resumes at step 2.
+      const ended = await handlers.handback({ commandId: `handover:${req.commandId}`, taskId: task.id, actor: req.actor, note, to: null, force: owner, waitFor: null }, ctx);
+      const mid = (await ledger.get({ id: task.id })) as TaskView;
+      if (!ended.ok && !(mid.state === 'ready' && ended.reason === 'no-claim' && owner)) return { ...refusedClaim(ended.reason ?? 'handback-refused'), state: mid.state, rev: mid.rev };
+      // Step 2: the new run. The dispatcher skips the task (executor external); a failure leaves it ready.
+      return claimCore(mid, actor, { commandId: `handover:${req.commandId}`, workerKind: toOwner ? 'owner' : 'person', workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
     },
 
     async submit(req, ctx) {
