@@ -163,7 +163,7 @@ export interface WorkspaceInstance {
   "conflict": { "paths": ["//depot/Game/Source/LoadingController.cpp"], "units": [], "note": "p4 said the file is open in change 72471" } }
 ```
 
-- `paths` at most 200, `units` at most 20, `note` at most 500 characters, at least one path or unit.
+- `paths` at most 200, `units` at most 20, `note` at most 500 characters, at least one path or unit. The claim is the whole final answer (or one fenced JSON block that is the whole answer); an answer that only quotes it is a result. An object with `outcome: "conflict"` that does not fit ends `invalid` (retryable), never as a result. A task schema with its own top-level `outcome: "conflict"` field cannot be used.
 - The workspace's context lines tell the run: when the VCS refuses a file or a unit, do not work around it (no `reopen` out of another change, no lock break, no forced checkout, no lock-file removal); end with `outcome=conflict`.
 - Dependency: core 4.3 lists `next`, `wait` and `ask`, but `sessions` parses only a result or a failure today (`RunResultSchema`, `RunFailSchema` in `packages/contracts/src/provider.ts`; the dispatcher maps `result`, `fail`, `policy`, `invalid`, `lost`). P1 adds the `conflict` outcome to what the provider parses. It does not depend on the other missing outcomes.
 

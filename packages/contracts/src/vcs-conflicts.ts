@@ -61,16 +61,6 @@ export const RunConflictClaimSchema = z
   .refine((c) => c.paths.length + c.units.length > 0, { message: 'a conflict claim names at least one path or unit' });
 export type RunConflictClaim = z.infer<typeof RunConflictClaimSchema>;
 
-/**
- * The claim in a run's final answer: `{ "outcome": "conflict", "conflict": { paths, units, note } }`, as a JSON object (the answer itself, or a JSON object found in it).
- * Anything else, including a conflict object that does not fit, is not a claim: the run is then judged by its other outcome.
- */
-export function parseConflictClaim(value: unknown): RunConflictClaim | null {
-  if (typeof value !== 'object' || value === null || (value as { outcome?: unknown }).outcome !== 'conflict') return null;
-  const r = RunConflictClaimSchema.safeParse((value as { conflict?: unknown }).conflict);
-  return r.success ? r.data : null;
-}
-
 export type ClaimRead = { kind: 'none' } | { kind: 'claim'; claim: RunConflictClaim } | { kind: 'malformed'; problem: string };
 
 /**
