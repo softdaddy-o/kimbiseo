@@ -34,6 +34,7 @@
     "apps/server/test/backup.test.ts",
     "apps/server/test/channels.test.ts",
     "apps/server/test/events.test.ts",
+    "apps/server/test/fatal-log.test.ts",
     "apps/server/test/health.test.ts",
     "apps/server/test/http.test.ts",
     "apps/server/test/notifier-telegram.test.ts",

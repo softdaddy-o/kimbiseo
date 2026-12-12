@@ -429,7 +429,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
                 sleep,
                 now: Date.now,
               });
-              if (!w.ok) io.err('the server did not answer after the start: ' + (w.reason ?? ''));
+              if (!w.ok) io.err('the server did not answer after the start: ' + (w.reason ?? '') + ' (what the server process said when it ended: ' + join(home, 'logs', 'server-exit.log') + ')');
             },
           },
           o.expect,
