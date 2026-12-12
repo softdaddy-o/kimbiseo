@@ -141,7 +141,8 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     var pr = doc && doc.projects; if (!pr) return null;
     function task(t) { return row(t.id, t.title, { state: t.state, lines: [m('priority {p}', { p: t.priority })] }); }
     function blocked(b) {
-      var why = b.why === 'owner' ? m('waits on the owner ({k})', { k: b.askKind }) : b.why === 'wait' ? m('waits for {what} until {t}', { what: oneLine(b.label, 50), t: at(b.until) }) : b.holdUntil ? m('held until {t}', { t: at(b.holdUntil) }) : m('held');
+      // the CLI prints the one wording of the state (stateLabel): its text, and for the page its locale key and values
+      var why = b.why === 'owner' ? m('waits on the owner ({k})', { k: b.askKind }) : b.status ? m(b.status.key, b.status.vals) : m('{r}', { r: oneLine(b.text, 120) });
       return row(b.id, b.title, { state: b.state, lines: [m('priority {p}', { p: b.priority }), why] });
     }
     function recent(e) { return row(e.taskId, oneLine(e.text, 80), { lines: [m('{kind} by {by}', { kind: e.kind, by: e.by })], side: at(e.at) }); }

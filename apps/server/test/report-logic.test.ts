@@ -205,7 +205,7 @@ describe('the page against the CLI text: Projects and All projects', () => {
   const full = doc2({
     projects: L([
       { id: 'P-1', title: 'One', milestones: { done: 1, total: 3 }, current: ms('P-1/M1', 'First'), next: ms('P-1/M2', 'Second'), running: L([t('7', 'running')]), candidates: L([t('3', 'ready'), t('4', 'backlog')], 4),
-        blocked: L([{ ...t('8', 'waiting'), why: 'owner', askId: 'a', askKind: 'decision' }, { ...t('9', 'held'), why: 'held', heldFrom: 'ready', holdUntil: null }]) },
+        blocked: L([{ ...t('8', 'waiting'), why: 'owner', askId: 'a', askKind: 'decision' }, { ...t('9', 'held'), why: 'held', heldFrom: 'ready', holdUntil: null, decider: 'owner', reason: 'later', text: 'held — decider: owner — later', status: { key: 'held — decider: owner — {r}', vals: { r: 'later' } } }]) },
       { id: 'P-2', title: 'Two', running: L([]), candidates: L([]), blocked: L([]), recent: L([{ taskId: '11', title: 'Task 11', at: '2026-12-12T09:00:00.000Z', by: 'kim', kind: 'note', text: 'did a thing' }]) },
     ], 5),
     projectProgress: L([
@@ -219,6 +219,9 @@ describe('the page against the CLI text: Projects and All projects', () => {
     const pm = plain(R.projectsOf(full));
     expect(lines).toContain(`Projects (${pm.rows.length} of ${pm.total})`);
     expect(lines).toContain(`  and ${pm.total - pm.rows.length} more projects`);
+    // a blocked task prints the one wording of its state: the CLI its text, the page its locale key with the same values
+    expect(lines.find((l) => l.startsWith('      #9 '))).toContain('held — decider: owner — later');
+    expect(pm.rows[0].parts[2].list.rows[1].lines[1]).toEqual({ en: 'held — decider: owner — {r}', vals: { r: 'later' } });
     pm.rows.forEach((p: any) => {
       const i = lines.findIndex((l) => l.startsWith(`  ${p.id} ${p.title}`));
       expect(i, p.id).toBeGreaterThan(0);
