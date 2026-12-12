@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
-// `kim task executor <id> kim|session|inherit` (ledger V25 through dispatcher.setExecutor): prints the value, a refusal prints its name and exits 2.
+// `kim task executor <id> kim|external|inherit` (ledger V25 through dispatcher.setExecutor): prints the value, a refusal prints its name and exits 2.
 
 const homes: TestHome[] = [];
 afterEach(async () => {

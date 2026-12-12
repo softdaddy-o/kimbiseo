@@ -477,9 +477,16 @@ describe('dispatcher: a run that broke its guards', () => {
 describe('executor: a task meant for a local session is never started (dual-execution.md, X1)', () => {
   const skipped = async (d: Awaited<ReturnType<typeof build>>) => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 })).filter((e) => e.name === 'dispatcher.candidate.skipped');
 
-  it('skips a task whose own executor is session, and starts one whose executor is kim whatever its project says', async () => {
-    const w = world({ tasks: [task({ id: 's1', executor: 'session' } as Partial<TaskView>), task({ id: 'k1', executor: 'kim', project: 'p1' } as Partial<TaskView>)], runs: [] });
-    w.projects = [{ id: 'p1', settings: { executor: 'session' } }];
+  it('an executor value it does not know is skipped, never started', async () => {
+    const w = world({ tasks: [task({ id: 'x1', executor: 'robot' } as unknown as Partial<TaskView>), task({ id: 'k1', executor: 'kim' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['k1:1:0']);
+  });
+
+  it('skips a task whose own executor is external, and starts one whose executor is kim whatever its project says', async () => {
+    const w = world({ tasks: [task({ id: 's1', executor: 'external' } as Partial<TaskView>), task({ id: 'k1', executor: 'kim', project: 'p1' } as Partial<TaskView>)], runs: [] });
+    w.projects = [{ id: 'p1', settings: { executor: 'external' } }];
     const d = await build(w);
     await d.tick();
     expect(w.reserveRunKeys).toEqual(['k1:1:0']);
@@ -487,7 +494,7 @@ describe('executor: a task meant for a local session is never started (dual-exec
 
   it('a task without its own executor follows its project: session is skipped, no setting or no project is started', async () => {
     const w = world({ tasks: [task({ id: 'a', project: 'ps' } as Partial<TaskView>)], runs: [] });
-    w.projects = [{ id: 'ps', settings: { executor: 'session' } }];
+    w.projects = [{ id: 'ps', settings: { executor: 'external' } }];
     await (await build(w)).tick();
     expect(w.reserveRunKeys).toEqual([]);
 
@@ -501,7 +508,7 @@ describe('executor: a task meant for a local session is never started (dual-exec
   });
 
   it('a skipped task is not a stall and is not read as pending by drain', async () => {
-    const w = world({ tasks: [task({ executor: 'session' } as Partial<TaskView>)], runs: [] });
+    const w = world({ tasks: [task({ executor: 'external' } as Partial<TaskView>)], runs: [] });
     const d = await build(w);
     const r = await d.tick();
     expect(r).toMatchObject({ started: 0, stalled: null });
@@ -511,26 +518,26 @@ describe('executor: a task meant for a local session is never started (dual-exec
   it('setExecutor refuses while a run of the task is live, writes as the caller principal and undoes a write that raced a claim', async () => {
     const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
     const d = await build(w);
-    expect(await d.handlers.setExecutor({ commandId: 'c1', taskId: 't1', actor: 'user', executor: 'session', reason: '' }, { principal: { kind: 'session', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: null } } as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect(await d.handlers.setExecutor({ commandId: 'c1', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, { principal: { kind: 'session', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: null } } as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
     expect(w.executorWrites ?? []).toEqual([]);
 
     const w2 = world({ tasks: [task()], runs: [] });
     const d2 = await build(w2);
-    const ok = await d2.handlers.setExecutor({ commandId: 'c2', taskId: 't1', actor: 'user', executor: 'session', reason: 'mine' }, { principal: { kind: 'coordinator', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c' } } as never);
+    const ok = await d2.handlers.setExecutor({ commandId: 'c2', taskId: 't1', actor: 'user', executor: 'external', reason: 'mine' }, { principal: { kind: 'coordinator', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c' } } as never);
     expect(ok).toMatchObject({ ok: true });
-    expect(w2.executorWrites![0]).toMatchObject({ actor: 'coordinator:0f8fad5b-d9cb-469f-a165-70867728950e', executor: 'session', reason: 'mine' });
+    expect(w2.executorWrites![0]).toMatchObject({ actor: 'coordinator:0f8fad5b-d9cb-469f-a165-70867728950e', executor: 'external', reason: 'mine' });
     // a claim that starts right after the write: the value goes back and the caller is told
     const w3 = world({ tasks: [task()], runs: [] });
     w3.raceAfterWrite = { holds: false };
     const d3 = await build(w3);
-    expect(await d3.handlers.setExecutor({ commandId: 'c4', taskId: 't1', actor: 'user', executor: 'session', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
-    expect(w3.executorWrites!.map((x) => [x.commandId, x.executor])).toEqual([['c4', 'session'], ['c4:undo', null]]);
+    expect(await d3.handlers.setExecutor({ commandId: 'c4', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect(w3.executorWrites!.map((x) => [x.commandId, x.executor])).toEqual([['c4', 'external'], ['c4:undo', null]]);
     expect((w3.tasks.get('t1') as TaskView & { executor: unknown }).executor).toBeNull();
     // the run already holds the task, so the ledger refuses the undo and the answer says the value stayed
     const w4 = world({ tasks: [task()], runs: [] });
     w4.raceAfterWrite = { holds: true };
     const d4 = await build(w4);
-    expect(await d4.handlers.setExecutor({ commandId: 'c5', taskId: 't1', actor: 'user', executor: 'session', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'run-started-value-kept' });
+    expect(await d4.handlers.setExecutor({ commandId: 'c5', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'run-started-value-kept' });
     expect(await d2.handlers.setExecutor({ commandId: 'c3', taskId: 'nope', actor: 'user', executor: 'kim', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'unknown-task' });
   });
 });

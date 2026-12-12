@@ -490,7 +490,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   }
 
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
-    // A task meant for a local session (its own executor, else its project's) is never started here (docs/architecture/dual-execution.md).
+    // A task meant for an external worker (a local session, a person, the owner) (its own executor, else its project's) is never started here (docs/architecture/dual-execution.md).
     const ready = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
     const projects = await projectsById(ready);
     const due = [];
@@ -1050,18 +1050,20 @@ ${history.text}` : basePrompt;
       };
     },
     async setExecutor(req, ctx) {
+      // The transport has already read the old name `session` as `external`; a direct caller may not have been through it.
+      const wanted = (req.executor as string | null) === 'session' ? 'external' : req.executor;
       const task = await ledger.get({ id: req.taskId });
       if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
       // `system` is the host itself and keeps the name it gives; any other caller acts as its principal.
       const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
       const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
       if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
-      const res = await ledger.setExecutor({ commandId: req.commandId, taskId: req.taskId, actor, executor: req.executor, reason: req.reason });
+      const res = await ledger.setExecutor({ commandId: req.commandId, taskId: req.taskId, actor, executor: wanted, reason: req.reason });
       if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
       // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
       // The answer is ok only when the value is in place and no run is live.
       const now = await ledger.get({ id: req.taskId });
-      if (now && (now.executor ?? null) === req.executor && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
+      if (now && (now.executor ?? null) === wanted && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
       if (now && (now.executor ?? null) !== (task.executor ?? null) && (await live())) {
         const undone = await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: 'undo: a run started at the same time' });
         // The ledger refuses the undo when the run already holds the task (V25): the value stays and the caller is told so.
