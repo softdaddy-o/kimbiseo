@@ -161,6 +161,24 @@ describe('submit', () => {
   });
 });
 
+describe('review of an external result', () => {
+  it('a review step needs a verdict, is refused for the author, and ends the task when another worker approves', async () => {
+    const h = await boot();
+    await h.l.putProject({ commandId: h.cid(), id: 'rev', title: 'rev', status: 'active', goal: {}, settings: { executor: 'external', requireReview: true } } as never);
+    const id = await h.mk('rev');
+    await h.claim(S1, id);
+    expect(await h.submit(S1, id, { verdict: 'approve' })).toMatchObject({ ok: false, reason: 'verdict-not-allowed' });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.nextStep).toMatchObject({ kind: 'review' });
+    await h.claim(S1, id);
+    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'verdict-required' });
+    expect(await h.submit(S1, id, { verdict: 'approve' })).toMatchObject({ ok: false, reason: 'self-review' });
+    await h.handback(S1, id);
+    await h.claim(S2, id);
+    expect(await h.submit(S2, id, { verdict: 'approve', text: 'looks right' })).toMatchObject({ ok: true, state: 'done' });
+  });
+});
+
 describe('handback', () => {
   it('the claimer gives the task back with a note; with to kim the owner also sets the executor, which a session may not', async () => {
     const h = await boot();

@@ -1,6 +1,7 @@
 {
   "files": [
     "apps/cli/test/chat.test.ts",
+    "apps/cli/test/claim.test.ts",
     "apps/cli/test/close.test.ts",
     "apps/cli/test/config-backup.test.ts",
     "apps/cli/test/data-location.test.ts",

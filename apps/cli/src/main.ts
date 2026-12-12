@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { WAKE_MAX_SEC, WAKE_MIN_SEC, describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep } from '@kimbiseo/contracts';
 import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
@@ -329,9 +329,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--sort <key>', `order by ${LIST_SORTS.join(', ')} (default updated; highest or newest first, --asc turns it round)`)
     .option('--asc', 'with --sort: the other way round')
     .option('--recent <n>', 'read only the n most recently changed tasks of each state, then filter and sort them (the web board reads 20 done tasks this way)')
+    .option('--by <worker>', 'only running tasks of this worker: kim (the dispatcher), elsewhere (a session, a person or the owner), or a worker id (person:<name> or a session principal)')
     .option('--limit <n>', 'at most this many tasks', '100')
     .option('--json', 'print one JSON document')
-    .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; unasked?: boolean; withoutProject?: boolean; recent?: string; sort?: string; asc?: boolean }) => {
+    .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; unasked?: boolean; withoutProject?: boolean; recent?: string; sort?: string; asc?: boolean; by?: string }) => {
       if ((o.asked && o.unasked) || (o.project !== undefined && o.withoutProject)) {
         io.err('error: --asked and --unasked, or --project and --without-project, exclude each other');
         process.exitCode = 2;
@@ -369,13 +370,22 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
+          // Running tasks show who works them (read from the live runs, nothing is stored on the task). With --by the run query decides the set.
+          let workers = new Map<string, { kind: string; id: string }>();
+          let rows = r.rows;
+          if (o.by !== undefined || rows.some((t) => t.shown === 'running')) {
+            const filter = o.by === undefined ? {} : o.by === 'kim' ? { workerKind: 'kimbiseo' as const } : o.by === 'elsewhere' ? { kinds: ['external' as const] } : { workerId: o.by };
+            const runs = await b.sessions.active(filter);
+            workers = new Map(runs.filter((x) => x.taskId !== null).map((x) => [x.taskId as string, workerOf(x)]));
+            if (o.by !== undefined) rows = rows.filter((t) => workers.has(t.id));
+          }
           if (r.capped.length > 0) io.err(`note: ${r.capped.join(', ')} hold${r.capped.length === 1 ? 's' : ''} more than 1000 tasks; only the 1000 most recently changed were searched`);
-          emit(io, o.json, { ok: true, tasks: r.rows }, () => {
-            if (r.rows.length === 0) io.out('no tasks');
+          emit(io, o.json, { ok: true, tasks: rows.map((t) => ({ ...t, worker: workers.get(t.id) ?? null })) }, () => {
+            if (rows.length === 0) io.out('no tasks');
             // The wake column is there only when a listed task has a wake, so a list without wakes reads as before.
-            const wakes = r.rows.some((t) => t.wakeAt !== null);
-            for (const t of r.rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${wakes ? `${t.wakeAt !== null ? `wake ${formatLocal(t.wakeAt)}${t.wakeEverySec !== null ? ` /${formatEvery(t.wakeEverySec)}` : ''}` : ''}`.padEnd(26) + '  ' : ''}${oneLine(t.title, 80)}`);
-            if (r.rows.length > 0) io.out('(kim show <n> shows one task; the number is the one printed here)');
+            const wakes = rows.some((t) => t.wakeAt !== null);
+            for (const t of rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${wakes ? `${t.wakeAt !== null ? `wake ${formatLocal(t.wakeAt)}${t.wakeEverySec !== null ? ` /${formatEvery(t.wakeEverySec)}` : ''}` : ''}`.padEnd(26) + '  ' : ''}${oneLine(t.title, 80)}${workers.has(t.id) ? `  [by ${workers.get(t.id)!.kind === 'kimbiseo' ? 'kimbiseo' : workers.get(t.id)!.id}]` : ''}`);
+            if (rows.length > 0) io.out('(kim show <n> shows one task; the number is the one printed here)');
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },
@@ -668,6 +678,147 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  // ---- workers outside the dispatcher (dual-execution.md section 13): claim, submit, handback -------------------------------------------
+  program
+    .command('claim')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .option('--for <worker>', 'record the claim for a person (person:<name>) or for the owner (owner); without it the caller claims for itself, as a session')
+    .option('--ttl <duration>', 'lease of a session claim, renewed by every call of the session (30m, 2h; default 60m)')
+    .option('--due <time>', 'when a person or owner claim is expected to be done (default 7 days after the claim); only reports read it')
+    .option('--provider <name>', 'the provider of the session (claude, codex, other)', 'other')
+    .option('--model <name>', 'the model of the session', 'unknown')
+    .option('--json', 'print one JSON document')
+    .description('take a ready task that is meant for an external worker (executor external) and work on it yourself: the task shows as running with you as the worker')
+    .action(async (taskId: string, o: { for?: string; ttl?: string; due?: string; provider: string; model: string; json?: boolean }) => {
+      let workerKind: 'session' | 'person' | 'owner' = 'session';
+      let workerId: string | null = null;
+      if (o.for !== undefined) {
+        if (o.for === 'owner') workerKind = 'owner';
+        else if (/^person:\S{1,64}$/.test(o.for)) {
+          workerKind = 'person';
+          workerId = o.for;
+        } else {
+          io.err('error: --for must be person:<name> (no spaces) or owner');
+          process.exitCode = 2;
+          return;
+        }
+      }
+      let ttlSec: number | null = null;
+      if (o.ttl !== undefined) {
+        ttlSec = parseDuration(o.ttl);
+        if (ttlSec === null || ttlSec < 300 || ttlSec > 86_400) {
+          io.err('error: --ttl must be from 5m to 24h');
+          process.exitCode = 2;
+          return;
+        }
+      }
+      let due: string | null = null;
+      if (o.due !== undefined) {
+        const at = parseWhen(o.due, new Date());
+        if (at === null) {
+          io.err(`error: cannot read "${o.due}" as a time`);
+          process.exitCode = 2;
+          return;
+        }
+        due = at;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const r = await b.dispatcher.claim({ commandId: newCommandId('claim'), taskId: id, actor: 'user', workerKind, workerId, ttlSec, due, provider: o.provider, model: o.model, account: null, host: process.env.COMPUTERNAME ?? '', cwd: process.cwd() });
+          emit(io, o.json, r, () => {
+            if (!r.ok) return io.err(`refused: ${r.reason}`);
+            io.out(`claimed ${formatTaskId(id)} as ${workerKind === 'session' ? 'a session' : (workerId ?? 'owner')}: run ${r.run?.id ?? '-'}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  program
+    .command('submit')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .option('--result <file>', 'the result text (a file, or - for standard input)')
+    .option('--next <text>', 'give the task back with this next step (the run ends, the task is ready again)')
+    .option('--fail <text>', 'the work failed; the text says why (no automatic retry)')
+    .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
+    .option('--ack <who>', 'user: the owner must accept the result; auto (default): the task is done', 'auto')
+    .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
+    .option('--json', 'print one JSON document')
+    .description('end your claim with a result, a next step or a failure; the result is applied to the task at once')
+    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; ack: string; verdict?: string; json?: boolean }) => {
+      const given = [o.result, o.next, o.fail].filter((x) => x !== undefined).length;
+      if (given !== 1) {
+        io.err('error: give exactly one of --result, --next and --fail');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.ack !== 'user' && o.ack !== 'auto') {
+        io.err('error: --ack must be user or auto');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.verdict !== undefined && o.verdict !== 'approve' && o.verdict !== 'changes') {
+        io.err('error: --verdict must be approve or changes');
+        process.exitCode = 2;
+        return;
+      }
+      let outcome: 'result' | 'next' | 'fail' = 'result';
+      let text = '';
+      if (o.result !== undefined) text = o.result === '-' ? readFileSync(0, 'utf8') : readFileSync(o.result, 'utf8');
+      else if (o.next !== undefined) {
+        outcome = 'next';
+        text = o.next;
+      } else {
+        outcome = 'fail';
+        text = o.fail ?? '';
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: 'user', outcome, text, summary: o.summary ?? '', ack: o.ack as 'user' | 'auto', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: null });
+          emit(io, o.json, r, () => (r.ok ? io.out(`submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  const handbackAction = async (taskId: string, o: { note?: string; to?: string; force?: boolean; json?: boolean }): Promise<void> => {
+    if (o.to !== undefined && o.to !== 'kim') {
+      io.err('error: --to must be kim');
+      process.exitCode = 2;
+      return;
+    }
+    await withBackend(
+      io,
+      async (b) => {
+        const id = await resolveTaskId(b, taskId);
+        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: 'user', note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false });
+        emit(io, o.json, r, () => (r.ok ? io.out(`handed back ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
+        if (!r.ok) process.exitCode = 2;
+      },
+      { quiet: true, json: o.json ?? false },
+    );
+  };
+  program
+    .command('handback')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .option('--note <text>', 'the next step for whoever takes the task next (default: released by <you>)')
+    .option('--to <worker>', 'kim: also set the executor to kim so that the dispatcher takes the task (owner or coordinator)')
+    .option('--force', 'release a claim someone else holds (owner or coordinator)')
+    .option('--json', 'print one JSON document')
+    .description('give a claimed task back: it is ready again with your note as its next step')
+    .action(handbackAction);
+  program
+    .command('unclaim')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .option('--note <text>', 'the next step for whoever takes the task next')
+    .option('--force', 'release a claim someone else holds (owner or coordinator)')
+    .option('--json', 'print one JSON document')
+    .description('give a claimed task back (the same as handback without --to)')
+    .action(handbackAction);
   defineList(program.command('ls'));
   defineList(program.command('list', { hidden: true }));
 
@@ -843,14 +994,16 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   program
     .command('sessions')
-    .description('the runs that are active now (read-only): which task, which provider and account, where it runs, when it started and its last sign of life')
+    .description('the runs that are active now (read-only): which task, who works it, which provider and account, where it runs, when it started and its last sign of life')
+    .option('--by <worker>', 'only this worker: kim (the dispatcher), elsewhere (a session, a person or the owner), or a worker id')
     .option('--json', 'print one JSON document')
-    .action(async (o: { json?: boolean }) => {
+    .action(async (o: { json?: boolean; by?: string }) => {
       await withBackend(
         io,
         async (b) => {
-          const runs = await b.sessions.active({});
-          emit(io, o.json, runs, () => {
+          const filter = o.by === undefined ? {} : o.by === 'kim' ? { workerKind: 'kimbiseo' as const } : o.by === 'elsewhere' ? { kinds: ['external' as const] } : { workerId: o.by };
+          const runs = await b.sessions.active(filter);
+          emit(io, o.json, runs.map((x) => ({ ...x, worker: workerOf(x) })), () => {
             if (runs.length === 0) io.out('no run is active');
             for (const r of runs) io.out(`${r.id}  ${r.taskId ? formatTaskId(r.taskId).padEnd(6) : '-'.padEnd(6)}  ${r.status.padEnd(10)}  ${r.provider}/${r.model}${r.account ? ` (${r.account})` : ''}  ${r.machine ? `on ${r.machine}${r.step ? ` [${r.step}]` : ''}` : 'local'}  started ${r.startedAt ?? r.reservedAt}  heartbeat ${r.heartbeatAt ?? '-'}${r.pendingCancel ? '  cancel pending' : ''}${r.linkState === 'unreachable' ? '  machine unreachable' : ''}`);
           });

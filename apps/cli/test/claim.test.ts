@@ -1,0 +1,50 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { kim, makeHome, seedTask } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+// `kim claim`, `kim submit`, `kim handback` and the worker views (`kim ls --by`, `kim sessions --by`) for work done outside the dispatcher.
+
+const homes: TestHome[] = [];
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
+});
+
+async function externalReady(h: TestHome, text: string): Promise<string> {
+  const id = await seedTask(h, text, { state: 'ready' });
+  expect((await kim(h, ['task', 'executor', id, 'external'])).code).toBe(0);
+  return id;
+}
+
+describe('kim claim / submit / handback', () => {
+  it('a person claim shows the task as running with its worker, then submit finishes it', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await externalReady(h, 'outside work');
+    const c = await kim(h, ['claim', id, '--for', 'person:min', '--json']);
+    expect(c.code).toBe(0);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('running');
+    const ls = JSON.parse((await kim(h, ['ls', '--state', 'running', '--by', 'person:min', '--json'])).stdout) as { tasks: Array<{ id: string; worker: { kind: string; id: string } }> };
+    expect(ls.tasks.map((t) => t.id)).toEqual([id]);
+    expect(ls.tasks[0]!.worker).toEqual({ kind: 'person', id: 'person:min' });
+    const none = JSON.parse((await kim(h, ['ls', '--state', 'running', '--by', 'kim', '--json'])).stdout) as { tasks: unknown[] };
+    expect(none.tasks).toEqual([]);
+    const sess = JSON.parse((await kim(h, ['sessions', '--by', 'elsewhere', '--json'])).stdout) as unknown[];
+    expect(sess).toHaveLength(1);
+    expect((await kim(h, ['claim', id, '--for', 'person:other'])).code).toBe(2);
+    const s = await kim(h, ['submit', id, '--next', 'continue later']);
+    expect(s.code).toBe(0);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).not.toBe('running');
+  });
+
+  it('handback ends the claim; claiming a task the dispatcher owns is refused', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await externalReady(h, 'outside work');
+    expect((await kim(h, ['claim', id, '--for', 'owner'])).code).toBe(0);
+    expect((await kim(h, ['handback', id, '--note', 'cannot do it'])).code).toBe(0);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('ready');
+    const kimTask = await seedTask(h, 'dispatcher work', { state: 'backlog' });
+    const r = await kim(h, ['claim', kimTask, '--for', 'person:min']);
+    expect(r.code).toBe(2);
+  });
+});

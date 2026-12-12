@@ -1,5 +1,5 @@
 import { chatPagesFor } from './chat-page.js';
-import { ContractError, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import { ContractError, SYSTEM_CONTEXT, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { ContractDef, CredentialLookup, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
 import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
@@ -448,10 +448,25 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     signal: ({ id }) => health.signal(id),
   });
 
+  // A local session's claim lives as long as the session calls the server (dual-execution.md, NOD 4): any call by its principal renews the lease, at most once
+  // per 30 seconds per principal. The renewal never fails the call (fail open).
+  const lastTouch = new Map<string, number>();
+  const renewClaims = (ctx: { principal: Parameters<typeof principalString>[0] } | undefined): void => {
+    if (!ctx) return;
+    const kind = ctx.principal.kind;
+    if (kind !== 'session' && kind !== 'declared') return;
+    const who = principalString(ctx.principal);
+    const now = Date.now();
+    if (now - (lastTouch.get(who) ?? 0) < 30_000) return;
+    lastTouch.set(who, now);
+    void host.transport.call('sessions', 'touch', { claimedBy: who }, SYSTEM_CONTEXT).catch(() => {});
+  };
+
   /** What the socket serves: the server's own module, and every module of the host, waking a round after a write. */
   const served: Transport = {
     async call(module, op, req, ctx) {
       if (module === 'server' || module === 'health') return own.call(module, op, req, ctx);
+      renewClaims(ctx);
       const res = await host.transport.call(module, op, req, ctx);
       if ((module === 'ledger' && WRITE_OPS.has(op)) || (module === 'tracker' && TRACKER_WAKE_OPS.has(op))) wake();
       return res;

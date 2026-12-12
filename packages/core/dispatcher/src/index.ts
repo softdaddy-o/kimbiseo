@@ -1155,7 +1155,7 @@ ${history.text}` : basePrompt;
       const projects = await projectsById([task]);
       if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
       const live = (await sessions.byTask({ taskId: task.id })).find((r) => ACTIVE_RUN_STATUSES.includes(r.status));
-      const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind;
+      const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && (req.workerKind !== 'person' || live.workerId === req.workerId);
       if (live && !mine) return refusedClaim('task-has-live-run');
       if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
       const ttl = req.workerKind === 'session' ? (req.ttlSec ?? 3600) : null;
