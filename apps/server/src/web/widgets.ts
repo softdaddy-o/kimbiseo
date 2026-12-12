@@ -154,6 +154,29 @@ export const WIDGETS_SCRIPT = String.raw`
   /** What stands in place of an empty list. */
   function emptyState(title, hint) { return h('div', { cls: 'kw-empty' }, [h('p', { cls: 'kw-empty__title', text: title }), hint ? h('p', { cls: 'kw-empty__hint', text: hint }) : null]); }
 
-  root.KimUI = { h: h, icon: icon, button: button, badge: badge, field: field, select: select, segmented: segmented, chipGroup: chipGroup, searchBox: searchBox, emptyState: emptyState };
+
+  /** A table of rows. cols: [{ label }]; rows: arrays of cells (text or node). On a narrow screen each row is a card and each cell shows its column label. */
+  function table(cols, rows, emptyText) {
+    if (rows.length === 0) return h('p', { cls: 'meta', text: emptyText || '' });
+    var head = h('tr', {}, cols.map(function (c) { return h('th', { text: c.label, attrs: { scope: 'col' } }); }));
+    var body = rows.map(function (r) { return h('tr', {}, r.map(function (cell, i) { return h('td', { attrs: { 'data-label': cols[i].label } }, [typeof cell === 'string' || typeof cell === 'number' ? String(cell) : cell]); })); });
+    return h('div', { cls: 'kw-tablewrap' }, [h('table', { cls: 'kw-table' }, [h('thead', {}, head), h('tbody', {}, body)])]);
+  }
+
+  /** Name and value pairs: pairs [[name, value]], value text or node. */
+  function kv(pairs) {
+    var dl = h('dl', { cls: 'kw-kv' });
+    pairs.forEach(function (p) { dl.appendChild(h('dt', { text: p[0] })); dl.appendChild(h('dd', {}, [typeof p[1] === 'string' || typeof p[1] === 'number' ? String(p[1]) : p[1]])); });
+    return dl;
+  }
+
+  /** The line that names the command line way to see the same thing: "Same in the CLI: kim x, kim y". */
+  function cliLine(label, cmds) {
+    var line = h('p', { cls: 'kw-cli' }, [h('span', { text: label + ' ' })]);
+    cmds.forEach(function (c, i) { if (i > 0) line.appendChild(document.createTextNode(', ')); line.appendChild(h('code', { text: c })); });
+    return line;
+  }
+
+  root.KimUI = { table: table, kv: kv, cliLine: cliLine, h: h, icon: icon, button: button, badge: badge, field: field, select: select, segmented: segmented, chipGroup: chipGroup, searchBox: searchBox, emptyState: emptyState };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

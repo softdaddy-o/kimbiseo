@@ -1,6 +1,8 @@
 import type { HttpPage } from '@kimbiseo/contracts';
 import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
+import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
+import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
 import { PAGE_STYLE } from './web/style.js';
 import { WIDGETS_SCRIPT } from './web/widgets.js';
 
@@ -41,6 +43,12 @@ export const CHAT_SCRIPT = `
       throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
     }
     function call(op, req) { return callMod('ledger', env.major, op, req); }
+    /** One query of any module the page reads (the module pages): the contract major of the module is given by the server. */
+    function mod(name, op, req) {
+      var major = name === 'ledger' ? env.major : name === 'sessions' ? env.sessionsMajor : (env.majors || {})[name];
+      if (!major) return Promise.reject(new Error('this server does not offer the ' + name + ' module'));
+      return callMod(name, major, op, req);
+    }
     /** The runs of a task (the result summary lives there). The page works without it when the sessions major is not given. */
     async function runsOf(taskId) {
       if (!env.sessionsMajor) return [];
@@ -152,7 +160,7 @@ export const CHAT_SCRIPT = `
       return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5] };
     }
 
-    return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { call: call, mod: mod, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -295,6 +303,7 @@ export const CHAT_SCRIPT = `
   }
 
 ${BOARD_VIEW_SCRIPT}
+${PAGES_VIEW_SCRIPT}
   function renderItem(box, d, asks) {
     box.textContent = '';
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
@@ -332,13 +341,16 @@ ${BOARD_VIEW_SCRIPT}
     var h = location.hash || '#/board';
     var m = /^#\\/item\\/(.+)$/.exec(h);
     if (m) { try { return { name: 'item', id: decodeURIComponent(m[1]) }; } catch (e) { return { name: 'board' }; } }
+    var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);
+    if (pg) return { name: 'page', key: pg[1] };
     return { name: h === '#/chat' ? 'chat' : 'board' };
   }
 
+  var NAVS = ['board', 'chat', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
   function showView(r) {
-    ['board', 'item', 'chat'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
-    $('nav-board').className = r.name === 'chat' ? 'navlink' : 'navlink on';
-    $('nav-chat').className = r.name === 'chat' ? 'navlink on' : 'navlink';
+    ['board', 'item', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
+    var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board';
+    NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
   }
 
   function typingIn(id) {
@@ -360,8 +372,9 @@ ${BOARD_VIEW_SCRIPT}
       $('comment-note').textContent = '';
     }
     var pending = core.load();
+    var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod) : null;
     var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
-    return Promise.all([pending, itemP]).then(function (res) {
+    return Promise.all([pending, itemP, pageP]).then(function (res) {
       if (ticket !== seq) return;
       var state = res[0];
       var mine = state.questions.length;
@@ -372,6 +385,8 @@ ${BOARD_VIEW_SCRIPT}
         renderHandIn(state.handIn || []);
         if (!typingIn('questions')) renderQuestions(state.questions, $('questions'));
         renderBoard(state.taskList);
+      } else if (r.name === 'page') {
+        renderPage(r.key, res[2]);
       } else if (r.name === 'item') {
         if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
       } else {
@@ -394,7 +409,7 @@ ${BOARD_VIEW_SCRIPT}
   }
 
   function signIn(token) {
-    core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, now: Date.now, random: Math.random });
+    core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, majors: root.KIM_MAJORS, now: Date.now, random: Math.random });
     $('login').hidden = true;
     $('app').hidden = false;
     refresh().then(loop, loop);
@@ -444,7 +459,7 @@ ${BOARD_VIEW_SCRIPT}
 `;
 
 const BODY = `
-<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
     <h2>Sign in</h2>
@@ -477,6 +492,7 @@ const BODY = `
         <p id="comment-note" class="note" role="status"></p>
       </form>
     </section>
+    <section id="view-page" hidden><div id="page"></div></section>
     <section id="view-chat" hidden>
       <h2>Chat</h2>
       <ul id="log"></ul>
@@ -491,21 +507,32 @@ const BODY = `
 </main>`;
 
 /** The page, with the contract major of the ledger put in and the nonce of this response on its inline style and script. */
-export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor = 0, strings: Record<string, string> = {}): string {
+export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor = 0, strings: Record<string, string> = {}, majors: Record<string, number> = {}): string {
   // The strings go in as JSON inside a script: no angle bracket and no line separator may end it early.
   const json = JSON.stringify(strings).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>KimBiseo</title>
 <style nonce="${nonce}">${PAGE_STYLE}</style></head><body>${BODY}
-<script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};window.KIM_STRINGS = ${json};</script>
+<script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};window.KIM_MAJORS = ${JSON.stringify(Object.fromEntries(Object.entries(majors).filter((e) => Number.isInteger(e[1]))))};window.KIM_STRINGS = ${json};</script>
 <script nonce="${nonce}">${WIDGETS_SCRIPT}</script>
 <script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
 
 /** What the server gives the http transport: the page at `/`. `strings` is read for each request (the translation file of the config folder), so an edit shows at the next load. */
+/** The contract majors of the modules the module pages read. */
+function pageMajors(major: (m: string) => number | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const m of ['dispatcher', 'tokens', 'resources', 'server', 'health']) {
+    const v = major(m);
+    if (v !== undefined) out[m] = v;
+  }
+  return out;
+}
+
 export function chatPagesFor(strings: () => Record<string, string>): Record<string, HttpPage> {
-  return { '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0, strings()) } };
+  return { '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0, strings(), pageMajors(ctx.contractMajor)) } };
 }
 
 export const chatPages: Record<string, HttpPage> = {
