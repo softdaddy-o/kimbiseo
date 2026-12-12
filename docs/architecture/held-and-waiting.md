@@ -7,7 +7,7 @@ Design for task #1977. Status: proposal, no code yet. It changes the meaning of 
 - **Goal.** `held` and `waiting` must mean what the chair reads on the board. Today task 189 (a 03:00 build wake) and task 1851 (after task 1966 frees the editor) both show as held, because the ledger gives a person no way to say "wait for X": a person can only hold (V15), and a wake is a set of task fields that sits inside any state. Chair: "Most of these are waiting."
 - **Rule.** `held` = a person deliberately stopped the task, with a reason and a **resume decider** (who decides to start it again). Everything that waits on a condition is `waiting`, with exactly one open wait (I1, I4) that says what it waits for: a time, other tasks, a resource lease, a file, an external signal, a judgment or a VCS conflict.
 - **Scope.** (1) V15 needs a reason and takes a decider; code never holds a task (the dispatcher's start-failure hold becomes V11, as `model.ts` already plans). (2) A wake is a `time` wait; the task fields `wakeAt`, `wakeEverySec`, `wakeNote` and `holdUntil` go away and V27 is retired. (3) V34 `set-wait` (kinds `time` and `task`) and V35 `clear-wait` for the owner or a coordinator. (4) `kim task after <id> <other...>` sets `blockedBy` (V21) and the `task` wait in one transaction. (5) One shared exit rule: a task that leaves a wait or a hold with an unfinished predecessor waits for it instead of becoming `ready`. (6) One derived label function for the board, the CLI and the reports. (7) A migration of the four held tasks. (8) An optional later stage that reverses NOD 6 so "waits for an answer" is `waiting` too (open question 1).
-- **Impact.** 189 shows "대기 — 03:00까지", 1851 "대기 — #1966 끝나면", 23 and 1843 "보류 — 담당: 의장님 — <이유>". A coordinator says "1851 after 1966" with one command, and the task starts by itself when 1966 is done.
+- **Impact.** 189 shows "waiting — until 03:00", 1851 "waiting — until #1966 is done", 23 and 1843 "held — decider: owner — <reason>" (on the Korean board, the chair's own wording from task 1977, through the locale; section 5). A coordinator says "1851 after 1966" with one command, and the task starts by itself when 1966 is done.
 - **Risk.** (a) Removing four task fields touches at least 10 source files (section 9) and a storage migration. (b) A wake on a running or waiting task, accepted today, is refused (none exists now). (c) Export (`export-since.ts`, the portable task file) carries no wait, `blockedBy` or decider: an exported waiting task is written as `ready` with a `system` entry, as today; the entry will now name what it waited for. (d) The optional stage W3 reverses NOD 6 and changes I4 to I6.
 
 ## Non-Obvious Decisions
@@ -89,25 +89,25 @@ Changed rows replace the existing ones; new rows are added. "owner" is `user`; "
 
 ## 5. Board, CLI and report wording
 
-One pure function in `contracts`, `stateLabel(task, openWait, openAsk, hold)`, with `hold` from `ledger.holds`, returns `{state, text}`. The web board, `kim ls`, `kim show`, `kim report away` and `kim report progress` print it and keep no wording of their own (NOD 25). Times are local (KST) `HH:MM` within the next 24 hours, else `MM-DD HH:MM`.
+The Korean texts the chair asked for on task 1977 (for example the board's words for "waiting — until 03:00", "waiting — until #1966 is done" and "held — decider: owner — reason") are the translations of these English keys in the private locale, like every other board text (`T()` in `apps/server/src/web`); the public tree carries no Hangul (public gate). One pure function in `contracts`, `stateLabel(task, openWait, openAsk, hold)`, with `hold` from `ledger.holds`, returns `{state, text}`. The web board, `kim ls`, `kim show`, `kim report away` and `kim report progress` print it and keep no wording of their own (NOD 25). Times are local (KST) `HH:MM` within the next 24 hours, else `MM-DD HH:MM`.
 
-| Case | Korean (board, reports) | English (CLI) |
-|---|---|---|
-| `time` | 대기 — 03:00까지 | waiting — until 03:00 |
-| `task`, one | 대기 — #1966 끝나면 | waiting — until #1966 is done |
-| `task`, all | 대기 — #1966, #1851 모두 끝나면 | waiting — until #1966 and #1851 are done |
-| `task`, any | 대기 — #1966 또는 #1851 끝나면 | waiting — until #1966 or #1851 is done |
-| `lease` | 대기 — <자원 이름> 비면 | waiting — until <resource> is free |
-| `vcs` | 대기 — <파일> 풀리면 (#<보유 일감>) | waiting — until <path> is released (#<task>) |
-| `judgment` | 대기 — 김비서 판단 | waiting — for a judgment |
-| `external` | 대기 — <source> 신호 | waiting — for a <source> signal |
-| `file` | 대기 — 파일 <이름> | waiting — for file <name> |
-| `composite` | the parts joined with "그리고" or "또는" | "and" or "or" |
-| held | 보류 — 담당: 의장님 — <이유> | held — decider: owner — <reason> |
-| held, person | 보류 — 담당: <이름> — <이유> | held — decider: <name> — <reason> |
-| held, session | 보류 — 담당: 세션 <principal 앞 8자> — <이유> | held — decider: session <id8> — <reason> |
-| held, no reason (old holds) | 보류 — 담당: 의장님 — (이유 없음) | held — decider: owner — (no reason) |
-| question (only after W3) | 대기 — 의장님 답 | waiting — for your answer |
+| Case | Text (English key) |
+|---|---|
+| `time` | waiting — until 03:00 |
+| `task`, one | waiting — until #1966 is done |
+| `task`, all | waiting — until #1966 and #1851 are done |
+| `task`, any | waiting — until #1966 or #1851 is done |
+| `lease` | waiting — until <resource> is free |
+| `vcs` | waiting — until <path> is released (#<task>) |
+| `judgment` | waiting — for a judgment |
+| `external` | waiting — for a <source> signal |
+| `file` | waiting — for file <name> |
+| `composite` | "and" or "or" |
+| held | held — decider: owner — <reason> |
+| held, person | held — decider: <name> — <reason> |
+| held, session | held — decider: session <id8> — <reason> |
+| held, no reason (old holds) | held — decider: owner — (no reason) |
+| question (only after W3) | waiting — for your answer |
 
 Reasons longer than 80 characters are cut on the board with "…"; `kim show` prints them whole. The exporter's `system` entry for a `waiting` task (`export-since.ts:130`) uses the same text.
 
@@ -123,17 +123,17 @@ Rows are ordinary transitions with actor `coordinator:<guid>` and evidence `{via
 
 | Task | Now | Condition at run time | Transitions | After | Board |
 |---|---|---|---|---|---|
-| 189 엔진 빌드 버전별 발행 | `held` (from `ready`, 2026-11-19), wake 2026-12-12T18:00Z with a note | the wake is still in the future | V26 from `held` (the hold ends): `time` wait `{at, note: <wakeNote>}` | `waiting` (`time`) | 대기 — 03:00까지 |
+| 189 (engine build publishing) | `held` (from `ready`, 2026-11-19), wake 2026-12-12T18:00Z with a note | the wake is still in the future | V26 from `held` (the hold ends): `time` wait `{at, note: <wakeNote>}` | `waiting` (`time`) | waiting — until 03:00 |
 | 189 | | the wake is past and not fired | none by the migration: one dispatcher round runs first (V27 and `fireWakes` still exist at this deploy step) and fires it | whatever V27 left | — |
 | 189 | | the wake already fired (expected: today's V27 resumes it at 18:00Z, long before W2 ships) | none | whatever V27 left | — |
-| 1851 나이아가라 프리컴파일 | `held` (from `running`, 2026-12-12), "resume after 1966 ends" (thread 2026-12-12 10:03) | still `held`, 1966 not `done` | `ledger.waitFor(1851, [1966])`: V21 `blockedBy=[1966]`, V34 `task` wait from `held` (the hold ends) | `waiting` (`task`) | 대기 — #1966 끝나면 |
+| 1851 (Niagara precompile) | `held` (from `running`, 2026-12-12), "resume after 1966 ends" (thread 2026-12-12 10:03) | still `held`, 1966 not `done` | `ledger.waitFor(1851, [1966])`: V21 `blockedBy=[1966]`, V34 `task` wait from `held` (the hold ends) | `waiting` (`task`) | waiting — until #1966 is done |
 | 1851 | | still `held`, 1966 `done` | V21 `blockedBy=[1966]`, V16 resume | `ready` | — |
-| 23 던전 퀘스트 치트 분리 | `held` (from `running`, 2026-12-11) | still `held` | none: a hold without `decider` derives `owner`; one `note` entry records it | `held`, decider `owner` | 보류 — 담당: 의장님 — <V15 이유> |
-| 1843 EasyRain 재질별 실패 | `held` (from `ready`, 2026-12-11) | still `held` | as 23 | `held`, decider `owner` | 보류 — 담당: 의장님 — <V15 이유> |
+| 23 (dungeon quest cheat split) | `held` (from `running`, 2026-12-11) | still `held` | none: a hold without `decider` derives `owner`; one `note` entry records it | `held`, decider `owner` | held — decider: owner — <V15 reason> |
+| 1843 (EasyRain material failures) | `held` (from `ready`, 2026-12-11) | still `held` | as 23 | `held`, decider `owner` | held — decider: owner — <V15 reason> |
 
 - **What the migration means for 189 now.** Its wake fires at 03:00 KST tonight under today's V27, which resumes it from `held`. So the 189 row is the planned path for the same case later; today's board fix for 189 comes from the wake firing.
 - The schema step then drops `tasks.wakeAt`, `wakeEverySec`, `wakeNote` and `holdUntil`. It refuses to run while any task has a non-null `wakeAt` or `holdUntil` (future or past), so no wake is lost between the code deploy and the migration.
-- Observation: 1843's thread says it waits for the chair to submit CL 73301 and 73305 and for material from a colleague. That is waiting on people; after W3 it could be a `user_action` question ("대기 — 의장님 답"). It stays held as instructed.
+- Observation: 1843's thread says it waits for the chair to submit CL 73301 and 73305 and for material from a colleague. That is waiting on people; after W3 it could be a `user_action` question ("waiting — for your answer"). It stays held as instructed.
 
 ## 8. Test plan
 
