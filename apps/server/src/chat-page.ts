@@ -167,7 +167,10 @@ export const CHAT_SCRIPT = `
         call('find', { states: ['done'], summary: true, order: 'updated_desc', limit: 20 }),
         call('submitRequests', { limit: 50 }).catch(function () { return []; }), // a server without the query shows none
         activeRuns().catch(function () { return []; }), // who works each running task (the page works without it)
+        call('stateLabels', {}).catch(function () { return []; }), // what each waiting or held task waits for (a server without the query shows none)
       ]);
+      var labels = {};
+      (Array.isArray(results[7]) ? results[7] : []).forEach(function (l) { if (l && l.taskId) labels[l.taskId] = { key: l.key, vals: l.vals || {} }; });
       var workers = {};
       (Array.isArray(results[6]) ? results[6] : []).forEach(function (r) { if (r.taskId) workers[r.taskId] = workerLabel(r); });
       var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
@@ -179,7 +182,7 @@ export const CHAT_SCRIPT = `
       var list = [];
       results[3].concat(results[4]).forEach(function (t) {
         var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
-        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote, worker: t.state === 'running' ? workers[t.id] || null : null };
+        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote, worker: t.state === 'running' ? workers[t.id] || null : null, status: labels[t.id] || null };
         (groups[g] || (groups[g] = [])).push(row);
         list.push(row);
       });
@@ -321,6 +324,22 @@ export const CHAT_SCRIPT = `
   }
 
   // The wake of a task, in the words of kim wake / kim ls: local time YYYY-MM-DD HH:MM, then  every 1d and the note. Empty when the task has no wake.
+  /** The one wording of a waiting or held task (the ledger's stateLabels): the English key through the locale; a time value is shown as local HH:MM, or MM-DD HH:MM past the next 24 hours. */
+  function statusText(st) {
+    if (!st || !st.key) return '';
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    var vals = {};
+    Object.keys(st.vals || {}).forEach(function (k) {
+      var v = st.vals[k];
+      if (v && typeof v === 'object' && v.at) {
+        var d = new Date(v.at); var ms = d.getTime(); var now = Date.now();
+        var hm = p(d.getHours()) + ':' + p(d.getMinutes());
+        vals[k] = !isFinite(ms) ? String(v.at) : ms >= now && ms - now < 86400000 ? hm : p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + hm;
+      } else vals[k] = v === null || v === undefined ? '' : String(v);
+    });
+    return T(st.key, vals);
+  }
+
   function wakeText(t, withNote) {
     if (!t || !t.wakeAt) return '';
     var d = new Date(t.wakeAt);

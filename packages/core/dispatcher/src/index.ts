@@ -321,32 +321,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       evidence = { ...evidenceBase, detail: run.status === 'cancelled' ? 'cancelled' : 'lost' };
     }
 
+    // The host runs the ledger with `exhaustion: judgment`, so the last failure is V11 (a judgment wait). Code never holds a task (held-and-waiting.md).
     let res = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event, rev: task.rev, actor: ACTOR, evidence });
     if (!res.ok && event === 'run-end:wait') {
       // The ledger refused the wait (a task wait whose blockers finished meanwhile, a cycle): the task goes back to ready with the note instead of staying with a dead run.
       const text = run.result && 'text' in run.result ? run.result.text : 'handed back';
       res = await ledger.transition({ commandId: `apply-wait-fallback:${run.id}`, taskId: task.id, event: 'run-end:next', rev: task.rev, actor: ACTOR, evidence: { ...evidenceBase, next: { text: `wait refused (${res.reason}): ${text}` } } });
-    }
-    let heldReason: string | null = null;
-    if (!res.ok && res.reason === 'retry-exhausted') {
-      heldReason = 'failed';
-      res = await ledger.transition({
-        commandId: `hold:${run.id}`,
-        taskId: task.id,
-        event: 'hold',
-        rev: task.rev,
-        actor: ACTOR,
-        evidence: { ...evidence, reason: 'failed' },
-      });
-      await trace({
-        kind: 'action',
-        name: 'dispatcher.task.held',
-        taskId: task.id,
-        runId: run.id,
-        reason: 'retry-exhausted',
-        inputs: { attempt, lastEvent: event },
-        outcome: res.ok ? 'held' : `rejected:${res.reason}`,
-      });
     }
 
     await trace({
@@ -355,7 +335,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       taskId: task.id,
       runId: run.id,
       commandId: `apply:${run.id}`,
-      reason: heldReason ?? event,
+      reason: event,
       inputs: { attempt },
       outcome: res.ok ? res.state : `rejected:${res.reason}`,
     });
@@ -738,9 +718,10 @@ ${history.text}` : basePrompt;
         if (n >= maxStartFailures) {
           const cur = await ledger.get({ id: task.id });
           if (cur && cur.state === 'ready') {
-            await ledger.transition({ commandId: `hold-start:${task.id}:${cur.rev}`, taskId: task.id, event: 'hold', rev: cur.rev, actor: ACTOR, evidence: { reason: 'start-failed', detail: started.reason } });
-            await trace({ kind: 'action', name: 'dispatcher.task.held', taskId: task.id, runId: run.id, reason: 'start-failed', inputs: { failures: n }, outcome: 'held' });
-            say(`task ${task.id} held after ${n} failed starts: ${started.reason ?? ''}`);
+            // V11 from `ready`: the task waits for a judgment instead of being held (code never holds a task, held-and-waiting.md).
+            const r = await ledger.transition({ commandId: `start-failed:${task.id}:${cur.rev}`, taskId: task.id, event: 'start-failed', rev: cur.rev, actor: ACTOR, evidence: { failures: n, lastReason: started.reason ?? '' } });
+            await trace({ kind: 'action', name: 'dispatcher.task.start_failed_wait', taskId: task.id, runId: run.id, reason: 'start-failed', inputs: { failures: n }, outcome: r.ok ? r.state : `rejected:${r.reason}` });
+            say(`task ${task.id} waits for a judgment after ${n} failed starts: ${started.reason ?? ''}`);
           }
         }
         stalled = `start failed: ${started.reason ?? 'unknown'}`;

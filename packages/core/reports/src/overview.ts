@@ -26,7 +26,7 @@ export interface QueueView {
 }
 export interface HoldView {
   total: number;
-  rows: Array<{ taskId: string; title: string; project: string | null; priority: number; heldBy: 'import' | 'owner' | 'coordinator' | 'session' | 'system'; by: string; reason: string; heldAt: string | null; untouched: boolean }>;
+  rows: Array<{ taskId: string; title: string; project: string | null; priority: number; heldBy: 'import' | 'owner' | 'coordinator' | 'session' | 'system'; by: string; reason: string; decider?: string; heldAt: string | null; untouched: boolean }>;
 }
 export interface PendingView {
   available: boolean;

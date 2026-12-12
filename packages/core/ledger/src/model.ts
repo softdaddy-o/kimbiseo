@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
 import { StoredConflictSchema, UnitType } from '@kimbiseo/contracts';
-import { ExecutorInput, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
+import { ExecutorInput, HoldDecider, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
 
@@ -33,6 +33,7 @@ export const DEFAULT_WAIT_POLICY: WaitPolicy = { spanMinMs: 15 * 60_000, escalat
  * `reject` is the first slice's behavior (the caller holds the task, V15). `judgment` is the final one (V11).
  * The first slice still runs with `reject`; the switch to `judgment` belongs to the milestone that adds judgment runs (M6).
  */
+/** What a run end does when no retry is left: `judgment` is V11. `reject` refuses the run end (`retry-exhausted`) for a ledger used without a dispatcher; the dispatcher needs `judgment`, since code never holds a task. */
 export type Exhaustion = 'reject' | 'judgment';
 
 export interface LedgerConfig {
@@ -40,7 +41,8 @@ export interface LedgerConfig {
   waits: WaitPolicy;
   exhaustion: Exhaustion;
 }
-export const DEFAULT_CONFIG: LedgerConfig = { retry: DEFAULT_RETRY, waits: DEFAULT_WAIT_POLICY, exhaustion: 'reject' };
+// `judgment` by default: a dispatcher has no other way out once the retries are used (code never holds a task, held-and-waiting.md).
+export const DEFAULT_CONFIG: LedgerConfig = { retry: DEFAULT_RETRY, waits: DEFAULT_WAIT_POLICY, exhaustion: 'judgment' };
 
 // ---------------------------------------------------------------------------------------------
 // Collection schemas (09 5.1)
@@ -307,7 +309,8 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V9', rule: 'V9', event: 'run-end:ask', from: ['running'], to: ['running', 'ready'], summary: 'the run asks the user (a stored answer makes it ready)' },
   { id: 'V10', rule: 'V10', event: 'run-end:fail', from: ['running'], to: ['ready'], summary: 'retry with back-off' },
   { id: 'V11', rule: 'V11', event: 'run-end:policy', from: ['running'], to: ['waiting'], summary: 'no retry left, not retryable or forbidden: a judgment wait' },
-  { id: 'V12', rule: 'V12', event: 'wait-met', from: ['waiting'], to: ['ready'], summary: 'the open wait is met' },
+  { id: 'V11s', rule: 'V11', event: 'start-failed', from: ['ready'], to: ['waiting'], summary: 'the dispatcher could not start a run maxStartFailures times in a row: a judgment wait (code never holds a task)' },
+  { id: 'V12', rule: 'V12', event: 'wait-met', from: ['waiting'], to: ['ready', 'waiting'], summary: 'the open wait is met; rule X: an unfinished blockedBy makes a task wait instead of ready' },
   { id: 'V29t', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['ready'], summary: 'a run ended on a version-control conflict that is retried (a lock seen for the first time): back-off as V10; at the attempt cap it is V11 (a judgment wait) as for any other failure' },
   { id: 'V29w', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['waiting'], summary: 'the holder is another task or run: a vcs wait that the plugin rechecks' },
   { id: 'V29a', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['running'], summary: 'the conflict needs a person: one vcs-conflict question with the standard options' },
@@ -320,7 +323,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V13r', rule: 'V13r', event: 'wait-expired', from: ['waiting'], to: ['waiting'], summary: 'recheck: until moves by one span, at most escalateAfter' },
   { id: 'V13e', rule: 'V13e', event: 'wait-expired', from: ['waiting'], to: ['running'], summary: 'escalate: the wait closes and the user is asked' },
   { id: 'V13f', rule: 'V13f', event: 'wait-expired', from: ['waiting'], to: ['ready'], summary: 'fail: the wait closes and the next run sees the failure' },
-  { id: 'V12j', rule: 'V12', event: 'resolve-judgment', from: ['waiting'], to: ['ready'], summary: 'judgment verdict met' },
+  { id: 'V12j', rule: 'V12', event: 'resolve-judgment', from: ['waiting'], to: ['ready', 'waiting'], summary: 'judgment verdict met; rule X as V12' },
   { id: 'V13j', rule: 'V13r', event: 'resolve-judgment', from: ['waiting'], to: ['waiting'], summary: 'judgment verdict extend' },
   { id: 'V13je', rule: 'V13e', event: 'resolve-judgment', from: ['waiting'], to: ['running'], summary: 'judgment verdict escalate' },
   { id: 'V14', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'answer to an open question' },
@@ -329,9 +332,8 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V14:proceed', rule: 'V14', event: 'answer', from: ['running'], to: ['ready'], summary: 'escalated question answered proceed, or keep-waiting could not be rebuilt' },
   { id: 'V14:hold', rule: 'V14', event: 'answer', from: ['running'], to: ['held'], summary: 'escalated question answered hold' },
   { id: 'V14:close', rule: 'V14', event: 'answer', from: ['running'], to: ['done'], summary: 'escalated question answered close' },
-  { id: 'V15', rule: 'V15', event: 'hold', from: ['backlog', 'ready', 'running', 'waiting'], to: ['held'], summary: 'hold; open waits and questions stay' },
-  { id: 'V16', rule: 'V16', event: 'resume', from: ['held'], to: ['ready', 'waiting', 'running'], summary: 'resume; the state follows the open wait or question' },
-  { id: 'V16x', rule: 'V16', event: 'hold-expired', from: ['held'], to: ['ready', 'waiting', 'running'], summary: 'the hold period ended' },
+  { id: 'V15', rule: 'V15', event: 'hold', from: ['backlog', 'ready', 'running', 'waiting'], to: ['held'], summary: 'a person stops the task with a reason and a resume decider (default owner); no end time; open waits and questions stay' },
+  { id: 'V16', rule: 'V16', event: 'resume', from: ['held'], to: ['ready', 'waiting', 'running'], summary: 'resume by the owner, a coordinator or the decider session; the state follows the open wait or question, else rule X' },
   { id: 'V17', rule: 'V17', event: 'close', from: OPEN, to: ['done'], summary: 'close with evidence; open waits and questions are cancelled' },
   { id: 'V18', rule: 'V18', event: 'reopen', from: ['done'], to: ['ready'], summary: 'reopen by a user post or an external reopen' },
   { id: 'V21', rule: 'V21', event: 'set-blocked-by', from: ['backlog', 'ready', 'waiting', 'held', 'running'], to: 'same', summary: 'replace blockedBy; rev unchanged' },
@@ -359,14 +361,17 @@ const isImportHoldRow = (r: HistoryRow): boolean => r.rule === 'import' || (r.ru
  * Who put a held task on hold, read from its history (the rows of one task, oldest first): the last row that entered `held`.
  * `untouched`: every row is an import row or the bulk hold that the Song import made, so nobody has handled the task since it came over (V33).
  */
-export function holdOrigin(rows: readonly HistoryRow[]): { heldBy: HeldBy; by: string; reason: string; at: string | null; untouched: boolean } {
+export function holdOrigin(rows: readonly HistoryRow[]): { heldBy: HeldBy; by: string; reason: string; decider: string; at: string | null; untouched: boolean } {
   let entered: HistoryRow | null = null;
   for (const r of rows) if (r.to === 'held' && r.from !== 'held') entered = r;
   const untouched = rows.length > 0 && rows.every(isImportHoldRow);
-  if (!entered) return { heldBy: 'system', by: '', reason: '', at: null, untouched };
-  const reason = String((entered.evidence as { reason?: unknown } | null)?.reason ?? '');
+  if (!entered) return { heldBy: 'system', by: '', reason: '', decider: 'owner', at: null, untouched };
+  const ev = entered.evidence as { reason?: unknown; decider?: unknown } | null;
+  const reason = String(ev?.reason ?? '');
+  // The decider lives only in the hold's evidence (NOD 28: never on the task); a hold written before it existed, or without one, is the owner's.
+  const decider = typeof ev?.decider === 'string' && HoldDecider.safeParse(ev.decider).success ? ev.decider : 'owner';
   const heldBy: HeldBy = isImportHoldRow(entered) ? 'import' : entered.actor === 'user' ? 'owner' : entered.actor.startsWith('coordinator:') ? 'coordinator' : entered.actor.startsWith('session:') || entered.actor.startsWith('declared:') ? 'session' : 'system';
-  return { heldBy, by: entered.actor, reason, at: entered.at, untouched };
+  return { heldBy, by: entered.actor, reason, decider, at: entered.at, untouched };
 }
 
 /** Which actor classes may send each event (the "who" column of 09 5.3). */
@@ -393,10 +398,13 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'resolve-judgment': ['judgment', 'dispatcher'],
   // A judgment run relays a user's answer as actor `user` (`via` names the post), so it never sends `answer` as itself.
   answer: ['user'],
-  // `dispatcher` holding a failed task is the first slice's exception (`docs/architecture/roadmap.md`, section "0. First slice"). It goes away when V11 replaces it.
-  hold: ['user', 'judgment', 'tracker', 'dispatcher'],
+  // Code never holds a task (held-and-waiting.md): the dispatcher's start failures go to V11 (`start-failed`), and its first-slice hold is gone.
+  hold: ['user', 'judgment', 'tracker'],
+  // The classes that map to `user` pass here; `decide` then applies the V16 caller rule (owner, coordinator or the decider session).
   resume: ['user'],
-  'hold-expired': ['dispatcher'],
+  // A hold has no end time any more (held-and-waiting.md V15); the event stays a name only so stored rows keep reading.
+  'hold-expired': [],
+  'start-failed': ['dispatcher'],
   close: ['user', 'judgment', 'tracker'],
   reopen: ['user', 'tracker'],
   'set-blocked-by': ['user', 'judgment'],
@@ -512,7 +520,8 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   'wait-expired': z.object({ waitId: z.string().min(1) }).passthrough(),
   'resolve-judgment': z.object({ waitId: z.string().min(1), verdict: z.enum(['met', 'extend', 'escalate']), until: iso.nullable().optional() }).passthrough(),
   answer: z.object({ askId: z.string().min(1), answer: z.record(z.string(), z.unknown()), via: z.string().optional() }).passthrough(),
-  hold: z.object({ reason: z.string().min(1), until: iso.nullable().optional() }).passthrough(),
+  hold: z.object({ reason: z.string().trim().min(1).max(500), decider: HoldDecider.optional() }).passthrough(),
+  'start-failed': z.object({ failures: z.number().int().min(1), lastReason: z.string().default('') }).passthrough(),
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
   'set-executor': z.object({ executor: ExecutorInput.nullable(), reason: z.string().trim().max(500).default('') }),
@@ -537,7 +546,8 @@ export const JudgmentOps = {
   promote: z.object({ op: z.literal('promote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
   demote: z.object({ op: z.literal('demote'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().default('') }),
   answer: z.object({ op: z.literal('answer'), taskId: z.string().min(1), rev: z.number().int(), askId: z.string().min(1), answer: z.record(z.string(), z.unknown()), via: z.string().min(1) }),
-  hold: z.object({ op: z.literal('hold'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().min(1), until: iso.nullable().default(null) }),
+  // `until` is only read to refuse it (`hold-until-removed`): a hold has no end time any more.
+  hold: z.object({ op: z.literal('hold'), taskId: z.string().min(1), rev: z.number().int(), reason: z.string().min(1), until: z.unknown().optional() }),
   close: z.object({ op: z.literal('close'), taskId: z.string().min(1), rev: z.number().int(), evidence: z.string().min(1) }),
   'resolve-judgment': z.object({ op: z.literal('resolve-judgment'), waitId: z.string().min(1), verdict: z.enum(['met', 'extend', 'escalate']), until: iso.nullable().default(null) }),
   note: z.object({ op: z.literal('note'), taskId: z.string().min(1), text: z.string().min(1) }),

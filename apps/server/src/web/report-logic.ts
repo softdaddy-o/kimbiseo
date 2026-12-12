@@ -67,8 +67,9 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     bl.items.forEach(function (x) {
       var b = x.row; var proj = m('{p}', { p: x.project.title });
       if (b.why === 'owner') { blockedIds[b.id] = true; blocked.push(taskRow(b, { lines: [m('Waits for the owner: {k}', { k: { kind: b.askKind } }), proj], side: null, who: assigneeOf(b, { kind: 'owner', name: 'Owner' }) })); }
-      else if (b.why === 'wait') waiting.push(taskRow(b, { state: 'waiting', lines: [m('Waits for {what}', { what: b.label }), proj], side: at(b.until), who: assigneeOf(b, null) }));
-      else waiting.push(taskRow(b, { state: 'held', lines: [b.holdUntil ? m('Held until {t}', { t: at(b.holdUntil) }) : m('Held, no end time'), proj], side: null, who: assigneeOf(b, b.heldBy ? { kind: b.heldBy.kind || 'person', name: b.heldBy.name || b.heldBy } : null) }));
+      // the state line is the report's one wording (stateLabel: a locale key and its values); an older document without it keeps the old lines
+      else if (b.why === 'wait') waiting.push(taskRow(b, { state: 'waiting', lines: [b.status ? m(b.status.key, b.status.vals) : m('Waits for {what}', { what: b.label }), proj], side: at(b.until), who: assigneeOf(b, null) }));
+      else waiting.push(taskRow(b, { state: 'held', lines: [b.status ? m(b.status.key, b.status.vals) : b.holdUntil ? m('Held until {t}', { t: at(b.holdUntil) }) : m('Held, no end time'), proj], side: null, who: assigneeOf(b, b.heldBy ? { kind: b.heldBy.kind || 'person', name: b.heldBy.name || b.heldBy } : null) }));
     });
     var blRead = read && rowsOf(pr).every(function (p) { return !!p.blocked; });
     var blCut = projCut || bl.total > bl.items.length;

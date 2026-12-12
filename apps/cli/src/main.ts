@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { WAKE_MAX_SEC, WAKE_MIN_SEC, describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -119,14 +119,17 @@ const THREAD_SHOWN = 1000;
 async function taskSnapshot(b: Backend, id: string) {
   const task = await b.ledger.get({ id });
   if (!task) return null;
-  const [runs, usage, asks, thread, artifacts] = await Promise.all([
+  const [runs, usage, asks, thread, artifacts, waits, holds] = await Promise.all([
     b.sessions.byTask({ taskId: id }),
     b.tokens.usage({ taskId: id }),
     b.ledger.asks({ taskId: id, status: 'open' }),
     b.ledger.thread({ taskId: id, limit: THREAD_SHOWN }),
     b.ledger.artifactsList({ taskId: id }),
+    b.ledger.waits({ taskId: id, open: true }),
+    task.state === 'held' ? b.ledger.holds({ limit: 1, taskId: id }) : Promise.resolve({ total: 0, rows: [] }),
   ]);
-  return { task, runs, usage, openAsks: asks, thread, artifacts };
+  const status = stateLabel({ task, openWait: waits[0] ?? null, hold: holds.rows[0] ?? null });
+  return { task, runs, usage, openAsks: asks, thread, artifacts, status };
 }
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof taskSnapshot>>>;
@@ -136,6 +139,7 @@ function renderTask(s: Snapshot, io: Io): void {
   io.out(`task ${formatTaskId(task.id)}`);
   io.out(`  title:  ${task.title}`);
   io.out(`  state:  ${task.state} (rev ${task.rev}, lane ${task.lane})`);
+  if (s.status.text !== task.state) io.out(`  status: ${s.status.text}`);
   if (task.nextRunAt) io.out(`  next run at: ${task.nextRunAt}`);
   const wake = describeWake(task);
   if (wake) io.out(`  wake:   ${wake}`);
@@ -390,11 +394,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             if (o.by !== undefined) rows = rows.filter((t) => workers.has(t.id)).slice(0, limit);
           }
           if (r.capped.length > 0) io.err(`note: ${r.capped.join(', ')} hold${r.capped.length === 1 ? 's' : ''} more than 1000 tasks; only the 1000 most recently changed were searched`);
-          emit(io, o.json, { ok: true, tasks: rows.map((t) => ({ ...t, worker: workers.get(t.id) ?? null })) }, () => {
+          // A waiting or held task says what it waits for or who decides (the ledger's one wording, held-and-waiting.md 5).
+          const pausedIds = rows.filter((t) => t.state === 'waiting' || t.state === 'held').map((t) => t.id);
+          const status = new Map(pausedIds.length === 0 ? [] : (await b.ledger.stateLabels({ taskIds: pausedIds })).map((l) => [l.taskId, l.text] as const));
+          emit(io, o.json, { ok: true, tasks: rows.map((t) => ({ ...t, worker: workers.get(t.id) ?? null, ...(status.has(t.id) ? { status: status.get(t.id) } : {}) })) }, () => {
             if (rows.length === 0) io.out('no tasks');
             // The wake column is there only when a listed task has a wake, so a list without wakes reads as before.
             const wakes = rows.some((t) => t.wakeAt !== null);
-            for (const t of rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${wakes ? `${t.wakeAt !== null ? `wake ${formatLocal(t.wakeAt)}${t.wakeEverySec !== null ? ` /${formatEvery(t.wakeEverySec)}` : ''}` : ''}`.padEnd(26) + '  ' : ''}${oneLine(t.title, 80)}${workers.has(t.id) ? `  [by ${workers.get(t.id)!.kind === 'kimbiseo' ? 'kimbiseo' : workers.get(t.id)!.id}]` : ''}`);
+            for (const t of rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${wakes ? `${t.wakeAt !== null ? `wake ${formatLocal(t.wakeAt)}${t.wakeEverySec !== null ? ` /${formatEvery(t.wakeEverySec)}` : ''}` : ''}`.padEnd(26) + '  ' : ''}${oneLine(t.title, 80)}${workers.has(t.id) ? `  [by ${workers.get(t.id)!.kind === 'kimbiseo' ? 'kimbiseo' : workers.get(t.id)!.id}]` : ''}${status.has(t.id) ? `  [${oneLine(status.get(t.id)!, 100)}]` : ''}`);
             if (rows.length > 0) io.out('(kim show <n> shows one task; the number is the one printed here)');
           });
         },
@@ -1956,8 +1963,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   // hold, resume and close are the commands that can wait in the retry queue while the server is down.
   const queued: Array<[string, TransitionEvent, string]> = [
-    ['hold', 'hold', 'stop a task for now (a running run is cancelled)'],
-    ['resume', 'resume', 'let a held task continue'],
+    ['hold', 'hold', 'stop a task on purpose until its decider resumes it (a running run is cancelled); to stop until a time or another task, make it wait instead'],
+    ['resume', 'resume', 'let a held task continue (the owner, a coordinator or the decider session)'],
     ['close', 'close', 'end a task without finishing it'],
   ];
   for (const [name, event, description] of queued) {
@@ -1968,8 +1975,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       .option('--json', 'print one JSON document');
     // hold and close require a reason in their evidence (ledger EVIDENCE); resume takes none.
     if (event === 'close') cmd.option('--reason <text>', 'why the task ends unfinished', 'closed by the owner');
-    cmd.action(async (given: string, o: { json?: boolean; reason?: string }) => {
-        const evidence = event === 'hold' ? { reason: 'user' } : event === 'close' ? { reason: o.reason || 'closed by the owner' } : {};
+    if (event === 'hold') {
+      cmd.option('--reason <text>', 'why the task is stopped (shown on the board)', 'held by the owner');
+      cmd.option('--decider <who>', 'who decides to resume it: owner, person:<name> or session:<principal>', 'owner');
+    }
+    cmd.action(async (given: string, o: { json?: boolean; reason?: string; decider?: string }) => {
+        const evidence = event === 'hold' ? { reason: o.reason || 'held by the owner', decider: o.decider || 'owner' } : event === 'close' ? { reason: o.reason || 'closed by the owner' } : {};
         const commandId = newCommandId(name);
         const id = await resolveTaskId(null, given);
         const opened = await openBackend({}).catch((e: unknown) => {

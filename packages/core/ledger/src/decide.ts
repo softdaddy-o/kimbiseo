@@ -199,6 +199,32 @@ function nextStepAfter(task: TaskView, text: string, by: string, now: number): R
 
 const isRunning = (t: TaskView): boolean => t.state === 'running' && t.runId !== null;
 
+/**
+ * Rule X (held-and-waiting.md 3.1): a transition that would end in `ready` with no open wait and no open question, while `blockedBy`
+ * holds a task that is not `done`, ends in `waiting` with a new `task` wait (`mode=all`, one minimum span) instead. The callers make
+ * sure no wait or question stays open. A wait that cannot be built (a `blockedBy` cycle) leaves the task `ready`, as before.
+ */
+async function readyOrBlocked(env: Env, task: TaskView, rule: string, branch: string, patch: Rec, extra: Partial<Plan> = {}): Promise<Plan> {
+  let pending = false;
+  for (const id of task.blockedBy) if ((await env.tx.get('tasks', id))?.state !== 'done') pending = true;
+  if (pending) {
+    const built = await buildWait(env, task, { kind: 'task', on: { mode: 'all' }, until: iso(env.now + env.cfg.waits.spanMinMs), label: '', onExpire: 'recheck_extend' }, task.rev + 1);
+    if (built.ok) return plan(rule, `${branch}:blocked`, 'waiting', patch, { ...extra, newWait: built.row, extra: { waitId: built.row.id as string } });
+  }
+  return plan(rule, branch, 'ready', patch, extra);
+}
+
+type HistoryRows = Parameters<typeof holdOrigin>[0];
+const historyOf = async (tx: Tx, taskId: string): Promise<HistoryRows> => (await tx.find('transitions', { where: { taskId }, orderBy: [{ field: 'seq' }] })) as unknown as HistoryRows;
+
+/** V16 caller rule (held-and-waiting.md 1): the owner, a coordinator, or the hold's decider when it is a session principal. */
+async function mayResume(tx: Tx, task: TaskView, actor: string): Promise<boolean> {
+  if (isOwnerActor(actor)) return true;
+  // Only a proven session principal (`session:<guid>`) matches; a declared or unknown caller never resumes as the decider.
+  if (!actor.startsWith('session:')) return false;
+  return holdOrigin(await historyOf(tx, task.id)).decider === actor;
+}
+
 /** V16: what a held task becomes when it is released (a resume, an expired hold, or a wake). */
 async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
   const { tx, now } = env;
@@ -215,7 +241,7 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
     });
   }
   if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
-  return plan('V16', 'V16:ready', 'ready', base);
+  return readyOrBlocked(env, task, 'V16', 'V16:ready', base);
 }
 
 /** Decides one transition. Returns the plan or the reason it is refused. */
@@ -328,21 +354,29 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       return answer(env, task, actor, ev);
 
     case 'hold': {
-      // V15
+      // V15: a person stops the task with a reason and a resume decider (stored only in this evidence). A hold has no end time: that is a `time` wait.
+      if (ev.until !== undefined && ev.until !== null) return reject('hold-until-removed');
       if (task.state === 'done' || task.state === 'held') return reject('not-holdable');
-      const until = (ev.until as string | null | undefined) ?? null;
-      const p = plan('V15', 'V15', 'held', { heldFrom: task.state, heldAt: at, holdUntil: until, runId: null, nextRunAt: null });
+      const p = plan('V15', 'V15', 'held', { heldFrom: task.state, heldAt: at, holdUntil: null, runId: null, nextRunAt: null });
+      p.events.push({ type: 'task.held', payload: { reason: ev.reason as string, decider: (ev.decider as string | undefined) ?? 'owner' } });
       // A run that was active has to be stopped by its owner; the dispatcher hears it from this event (a late result then fails on rev).
       if (isRunning(task)) p.events.push({ type: 'task.run-cancel-requested', payload: { runId: task.runId } });
       return p;
     }
 
-    case 'resume':
-    case 'hold-expired': {
-      // V16
+    case 'resume': {
+      // V16: the owner, a coordinator or the hold's decider session; `hold-expired` is gone with the hold's end time.
       if (task.state !== 'held') return reject('not-held');
-      if (event === 'hold-expired' && (task.holdUntil === null || Date.parse(task.holdUntil) > now)) return reject('not-due');
+      if (!(await mayResume(tx, task, actor))) return reject('not-decider');
       return resumeHeld(env, task);
+    }
+
+    case 'start-failed': {
+      // V11 from `ready`: the dispatcher could not start a run `maxStartFailures` times in a row. The task waits for a judgment; code never holds it.
+      if (task.state !== 'ready') return reject('not-ready');
+      if (task.runId !== null) return reject('task-has-run');
+      const row = await judgmentWait(env, task, task.rev + 1, `start failed ${String(ev.failures)} times${ev.lastReason ? `: ${String(ev.lastReason)}` : ''}`);
+      return plan('V11', 'V11:start-failed', 'waiting', { nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, logEvidence: { reason: 'start-failed' } });
     }
 
     case 'set-wake': {
@@ -353,6 +387,8 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const note = ((ev.note as string | undefined) ?? '') || null;
       if (clear && (at !== null || every !== null)) return reject('evidence-invalid:clear');
       if (!clear && at === null && every === null) return reject('evidence-invalid:at');
+      // A wake on a held task ends the hold when it fires (V27), so setting one is a resume and needs the V16 caller rule (held-and-waiting.md V26).
+      if (!clear && task.state === 'held' && !(await mayResume(tx, task, actor))) return reject('not-decider');
       const fields: Rec = clear ? { wakeAt: null, wakeEverySec: null, wakeNote: null } : { wakeAt: null, wakeEverySec: every, wakeNote: note };
       if (!clear) {
         if (at === null) at = iso(now + (every as number) * 1000);
@@ -906,7 +942,12 @@ async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject
   if ((await isMet(tx, task, wait, now)) === false) return reject('wait-not-met');
   const close = { id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } };
   if (task.state === 'held') return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
-  return plan('V12', 'V12', 'ready', { nextRunAt: null }, { waitUpdates: [close] });
+  // A wait on the predecessors (`task`, or a `composite` with a `task` part) already decided them, `any` included: rule X is for the other kinds.
+  // An `any` composite can be released by a part that is not about the predecessors, so only `all` counts.
+  const comp = wait.on as { mode?: string; parts?: Array<{ kind: string }> };
+  const onTasks = wait.kind === 'task' || (wait.kind === 'composite' && comp.mode !== 'any' && (comp.parts ?? []).some((x) => x.kind === 'task'));
+  if (onTasks) return plan('V12', 'V12', 'ready', { nextRunAt: null }, { waitUpdates: [close] });
+  return readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null }, { waitUpdates: [close] });
 }
 
 function escalate(env: Env, task: TaskView, wait: WaitView, branch: string): Plan {
@@ -946,7 +987,7 @@ async function resolveJudgment(env: Env, task: TaskView, ev: Rec): Promise<Plan 
   if (wait.kind !== 'judgment') return reject('not-a-judgment-wait');
   const verdict = ev.verdict as 'met' | 'extend' | 'escalate';
   if (verdict === 'met') {
-    return plan('V12', 'V12:judgment', 'ready', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } }] });
+    return readyOrBlocked(env, task, 'V12', 'V12:judgment', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } }] });
   }
   const escalateAt = Date.parse(wait.escalateAfter);
   if (verdict === 'escalate' || Date.parse(wait.until) >= escalateAt) return escalate(env, task, wait, 'V13e:judgment');
@@ -987,7 +1028,8 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   if (choice === 'adopt') return adoptUnits(env, task, actor, ask as AskView, ans, answered);
   switch (choice) {
     case 'hold':
-      return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null }, vcsAsk ? { logEvidence: { reason: `vcs-handover:${ask.subject.split(':')[1] ?? ''}` } } : {});
+      // A person's answer holds the task: the evidence names the reason and the decider like V15 does.
+      return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null }, { logEvidence: { reason: vcsAsk ? `vcs-handover:${ask.subject.split(':')[1] ?? ''}` : `answer to ${ask.subject}`, decider: 'owner' } });
     case 'close':
       return done('done', 'V14:close', { nextStep: null, nextRunAt: null });
     case 'proceed':

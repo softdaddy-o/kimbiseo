@@ -95,6 +95,7 @@ export const BOARD_VIEW_SCRIPT = `
     var w = when(t.updatedAt); if (w) bits.push(w);
     if (t.worker) bits.push(T('by {who}', { who: t.worker }));
     var wk = wakeText(t, false); if (wk) bits.push(T('wake') + ' ' + wk);
+    var st = statusText(t.status); if (st) bits.push(st);
     a.appendChild(el('span', 'meta', bits.join(' · ')));
     var tags = el('span', 'kw-task__tags');
     if (withState) tags.appendChild(UI.badge(stateName(t), stateTone(t)));

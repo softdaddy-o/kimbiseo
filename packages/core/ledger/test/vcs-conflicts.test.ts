@@ -63,11 +63,15 @@ describe('run-end:conflict', () => {
     expect((await h.c.asks({ taskId: t.id, status: 'open' })).length).toBe(1);
   });
 
-  it('the retry cap ends in the same refusal as any other failure', async () => {
-    const h = await boot();
+  it('the retry cap ends like any other failure: V11 (a judgment wait) by default, the refusal under exhaustion reject', async () => {
     const lock = vcsConflict('lock', { kind: 'unit-busy', holder: { unit: { type: 'lock-file', ref: 'index.lock' }, sameIdentity: true } });
-    const { id, runId } = await running(h);
-    expect(await tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [lock], { attempt: 3 }))).toMatchObject({ ok: false, reason: 'retry-exhausted' });
+    const h = await boot();
+    const a = await running(h);
+    expect(await tr(h, a.id, 'run-end:conflict', 'dispatcher', conflictEvidence(a.runId, [lock], { attempt: 3 }))).toMatchObject({ ok: true, state: 'waiting' });
+    expect((await h.c.waits({ taskId: a.id, open: true }))[0]).toMatchObject({ kind: 'judgment' });
+    const r = await boot({ exhaustion: 'reject' });
+    const b = await running(r);
+    expect(await tr(r, b.id, 'run-end:conflict', 'dispatcher', conflictEvidence(b.runId, [lock], { attempt: 3 }))).toMatchObject({ ok: false, reason: 'retry-exhausted' });
   });
 
   it('the same set waits at most 3 times, then asks with a new question number', async () => {

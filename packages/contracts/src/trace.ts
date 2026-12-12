@@ -16,6 +16,7 @@ export const TRACE_NAMES = [
   'dispatcher.run.start_failed',
   'dispatcher.run.applied',
   'dispatcher.task.held',
+  'dispatcher.task.start_failed_wait',
   'dispatcher.recovery.adopted',
   'dispatcher.run.resumed',
   'dispatcher.reconcile.acted',

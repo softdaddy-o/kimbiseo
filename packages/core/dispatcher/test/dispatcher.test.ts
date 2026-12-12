@@ -249,13 +249,14 @@ describe('dispatcher saga recovery', () => {
     const d = await build(w, 3);
     await d.tick();
     expect(w.reserveRunKeys).toEqual(['t1:1:1']);
-    // Second failure: still not held. Third failure (counted from stored runs): held.
-    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(false);
+    // Second failure: nothing yet. Third failure (counted from stored runs): V11 from ready (a judgment wait); code never holds a task.
+    expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
     w.runs = [lost(0), lost(1)];
     w.calls.length = 0;
     await d.tick();
     expect(w.reserveRunKeys.at(-1)).toBe('t1:1:2');
-    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(true);
+    expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(true);
+    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(false);
   });
 });
 

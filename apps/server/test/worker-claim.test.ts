@@ -134,7 +134,7 @@ describe('submit', () => {
     expect(await h.submit(USER, p)).toMatchObject({ ok: true, state: 'done' });
   });
 
-  it('a result that wants the owner is waiting for the owner, a next step puts the task back to ready, a failure is not retried (judgment wait, or held without a judgment host)', async () => {
+  it('a result that wants the owner is waiting for the owner, a next step puts the task back to ready, a failure is not retried (a judgment wait)', async () => {
     const h = await boot();
     const a = await h.mk();
     await h.claim(S1, a);
@@ -147,7 +147,7 @@ describe('submit', () => {
     const c = await h.mk();
     await h.claim(S1, c);
     expect(await h.submit(S1, c, { outcome: 'fail', text: 'the editor crashed' })).toMatchObject({ ok: true });
-    expect(['waiting', 'held']).toContain((await h.l.get({ id: c }))!.state);
+    expect((await h.l.get({ id: c }))!.state).toBe('waiting');
   });
 
   it('a lease that ran out returns the task to ready in the next round; the late submit is told the claim lapsed', async () => {

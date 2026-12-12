@@ -1,6 +1,6 @@
 # Held and Waiting
 
-Design for task #1977. Status: proposal, no code yet. It changes the meaning of `held` (V15, V16), turns a wake into a `time` wait (V26, V27, V12), lets a person put a task into a wait (V34, V35) with a precedence command over V21, ends the dispatcher's start-failure hold through V11, and states the board and report wording. Rule numbers continue the core numbering (V29 to V31 are vcs-conflicts.md; V32 and V33 are set-tier and release-import-hold).
+Design for task #1977. Status: W1 implemented (section 9.1); W2 and W3 are proposals. It changes the meaning of `held` (V15, V16), turns a wake into a `time` wait (V26, V27, V12), lets a person put a task into a wait (V34, V35) with a precedence command over V21, ends the dispatcher's start-failure hold through V11, and states the board and report wording. Rule numbers continue the core numbering (V29 to V31 are vcs-conflicts.md; V32 and V33 are set-tier and release-import-hold).
 
 ## Executive Summary
 
@@ -100,7 +100,7 @@ The Korean texts the chair asked for on task 1977 (for example the board's words
 | `lease` | waiting — until <resource> is free |
 | `vcs` | waiting — until <path> is released (#<task>) |
 | `judgment` | waiting — for a judgment |
-| `external` | waiting — for a <source> signal |
+| `external` | waiting — for a signal from <source> |
 | `file` | waiting — for file <name> |
 | `composite` | "and" or "or" |
 | held | held — decider: owner — <reason> |
@@ -157,6 +157,15 @@ Rows are ordinary transitions with actor `coordinator:<guid>` and evidence `{via
 | W1 hold meaning | V15 decider and no `until`, V16 caller rule, rule X in V12 and V16, V11 from `ready` (the dispatcher's hold removed), V14 hold reason, `ledger.holds` derives `decider`, `stateLabel`, board and report wording, `kim hold --decider`, `kim resume` | kim-dual stage 2 landed (same ledger and dispatcher files) |
 | W2 waits by people and wakes | V34, V35, `ledger.waitFor`, `kim task after`, `kim task wait`, V26 to `time` waits, V12 note, then (deploy order) the migration rows, removal of `fireWakes` and V27, and the schema drop | W1 |
 | W3 (optional) | section 6 | W2 and open question 1 |
+
+### 9.1 W1 as built
+
+- **Events and rows.** A new event `start-failed` (actor `dispatcher`, evidence `{failures, lastReason}`) is row `V11s` of the table (rule V11, `ready` to `waiting` with a `judgment` wait; the transition evidence also records `reason: start-failed`). The dispatcher's two holds are gone: the start-failure hold becomes `start-failed`, and the hold after `retry-exhausted` is removed because the ledger's default `exhaustion` is now `judgment` (the host already used it; `reject` stays for a ledger used without a dispatcher). `hold-expired` keeps its name for stored rows but no actor may send it, and row V16x is removed: no hold has an end time any more.
+- **Rule X and `any`.** Rule X is not applied when the wait that V12 releases is itself on the predecessors (a `task` wait, or a `composite` of mode `all` with a `task` part): that wait already decided them, and for a `task` wait of `mode=any` one finished predecessor is enough. A `composite` of mode `any` can be released by another part, so rule X applies to it. Rule X applies to every other V12 release, to the judgment verdict `met` (V12j) and to V16.
+- **Resume caller.** The decider matches only a proven session principal (`session:<guid>` equal to the caller); a `declared:` or unknown caller never resumes as the decider.
+- **Wakes until W2.** Setting a wake on a held task (V26) already passes the V16 caller rule (`not-decider` otherwise, a judgment run included), because V27 resumes the task when the wake fires. A wake set before the hold still resumes it when it fires; W2 removes this (the wake becomes a `time` wait, which V12h closes while the task stays held).
+- **The judgment run's `hold`.** The thread site's `hold` op stays a hold by actor `judgment` with decider `owner` (an `until` in the op is refused `hold-until-removed`); relaying it as `user` with `via`, as `answer` does, is left for later.
+- **Wording.** `stateLabel` returns the English `key` with `{name}` slots, its `vals` (a string, or `{at}` for a time the reader formats) and the filled `text`, so the web page translates the key through the locale and formats the time locally. A new ledger query `stateLabels({taskIds?})` gives it for every waiting and held task (the board reads it once per refresh); `holds` takes an optional `taskId`. `kim show` prints a `status:` line, `kim ls` a `[<status>]` suffix, and the progress report's blocked rows carry `text` and `status` (the web report shows `status` when present).
 
 Readers of the removed fields that W2 changes: `packages/contracts/src/modules/ledger.ts` (TaskView fields, the `wakeDue` find filter), `packages/core/ledger/src/{decide,index,model}.ts` and the storage migration (with `old-database.test.ts`), `packages/core/dispatcher/src/index.ts` (`fireWakes`), `packages/core/reports/src/index.ts` (`holdUntil` in blocked rows and text), `apps/cli/src/{main,wake}.ts`, `apps/server/src/chat-page.ts`, `apps/server/src/web/{board-logic,pages-view}.ts`. A grep for `wakeAt|wakeEverySec|wakeNote|holdUntil|wakeDue` must be empty outside the migration afterwards.
 

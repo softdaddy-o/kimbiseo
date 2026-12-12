@@ -1,9 +1,9 @@
-import { compareTaskIds, formatTaskId, workerOf } from '@kimbiseo/contracts';
+import { compareTaskIds, formatTaskId, localTime, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, PendingView, QueueView } from './overview.js';
 export type * from './overview.js';
-import type { AskView, ContractClient, HealthReport, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
+import type { AskView, ContractClient, HealthReport, LabelVal, StateLabel, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 
 /**
  * `kim report progress` and `kim report away` (docs/architecture/reports.md): two read-only reports for the owner.
@@ -62,7 +62,13 @@ export interface MilestoneRef {
   status: string;
 }
 export type BlockedRow = TaskRow &
-  ({ why: 'owner'; askId: string; askKind: string } | { why: 'wait'; label: string; until: string } | { why: 'held'; heldFrom: string | null; holdUntil: string | null });
+  ({ why: 'owner'; askId: string; askKind: string } | ({ why: 'wait'; label: string; until: string } & Status) | ({ why: 'held'; heldFrom: string | null; holdUntil: string | null; decider: string; reason: string } & Status));
+/** The one wording of the state (`stateLabel`): `text` in English, `status` the locale key and its values for the web page. */
+interface Status {
+  text: string;
+  status: { key: string; vals: Record<string, LabelVal> };
+}
+const statusOf = (l: StateLabel): Status => ({ text: l.text, status: { key: l.key, vals: l.vals } });
 export interface ProjectProgress {
   id: string;
   title: string;
@@ -524,6 +530,8 @@ function buildProjects(data: ProgressData, at: string, shown: number, limit: num
   for (const a of data.asks ?? []) if (a.status === 'open' && a.taskId && !openAsks.has(a.taskId)) openAsks.set(a.taskId, a);
   const openWait = new Map<string, WaitView>();
   for (const w of [...(data.waits ?? [])].sort((a, b) => a.until.localeCompare(b.until))) if (w.resolvedAt === null && !openWait.has(w.taskId)) openWait.set(w.taskId, w);
+  const holdOf = new Map((data.holds?.rows ?? []).map((h) => [h.taskId, h]));
+  const time = localTime(atMs);
 
   const ranked = projects
     .filter((p) => p.status === 'active')
@@ -547,8 +555,12 @@ function buildProjects(data: ProgressData, at: string, shown: number, limit: num
       const wait = openWait.get(t.id);
       if (t.state === 'done') continue;
       if (ask) blocked.push({ ...base, why: 'owner', askId: ask.id, askKind: ask.kind });
-      else if (t.state === 'waiting' && wait) blocked.push({ ...base, why: 'wait', label: wait.label, until: wait.until });
-      else if (t.state === 'held') blocked.push({ ...base, why: 'held', heldFrom: t.heldFrom, holdUntil: t.holdUntil });
+      else if (t.state === 'waiting' && wait) blocked.push({ ...base, why: 'wait', label: wait.label, until: wait.until, ...statusOf(stateLabel({ task: t, openWait: wait, hold: null, time })) });
+      else if (t.state === 'held') {
+        const h = holdOf.get(t.id);
+        const hold = { decider: h?.decider ?? 'owner', reason: h?.reason ?? '' };
+        blocked.push({ ...base, why: 'held', heldFrom: t.heldFrom, holdUntil: t.holdUntil, ...hold, ...statusOf(stateLabel({ task: t, openWait: null, hold, time, reasonMax: 80 })) });
+      }
     }
     const ownIds = new Set(own.map((t) => t.id));
     const recent = (data.thread ?? [])
@@ -867,7 +879,7 @@ export function renderProgress(doc: ProgressDoc): string[] {
         ...listLines(
           'blocked',
           p.blocked,
-          (b) => `${taskLine(b)} - ${b.why === 'owner' ? `waits on the owner (${b.askKind})` : b.why === 'wait' ? `waits for ${oneLine(b.label, 50)} until ${b.until}` : `held${b.holdUntil ? ` until ${b.holdUntil}` : ''}`}`,
+          (b) => `${taskLine(b)} - ${b.why === 'owner' ? `waits on the owner (${b.askKind})` : oneLine(b.text, 120)}`,
           '    ',
         ),
       );

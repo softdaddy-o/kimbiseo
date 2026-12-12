@@ -92,13 +92,41 @@ describe('a task through the whole path', () => {
     expect(state.trace.filter((e) => e.name === 'dispatcher.task.held')).toHaveLength(0);
   });
 
-  it('holds a task whose provider executable cannot be started', async () => {
+  it('puts a task whose provider executable cannot be started in a judgment wait (V11 from ready; code never holds a task)', async () => {
     const home = fresh({ executable: 'definitely-not-a-real-program-xyz', prefixArgs: [] });
     const r = await runToEnd(home, 'hi');
     expect(r.code).toBe(1);
     const state = await inspect(home, r.taskId);
-    expect(state.task?.state).toBe('held');
+    expect(state.task?.state).toBe('waiting');
+    expect(state.transitions.at(-1)).toMatchObject({ rule: 'V11', event: 'start-failed' });
     expect(state.trace.some((e) => e.name === 'dispatcher.run.start_failed')).toBe(true);
+    expect(state.trace.some((e) => e.name === 'dispatcher.task.start_failed_wait')).toBe(true);
+
+    // A judgment answers `met`: the task is ready again, the starts fail again, and a second V11 opens a new judgment wait (no silent loop).
+    const host = await createHost({ home: home.home, env: home.env });
+    let first: string;
+    try {
+      const open = await host.ledger.waits({ taskId: r.taskId, open: true });
+      expect(open).toHaveLength(1);
+      first = open[0]!.id;
+      const t = (await host.ledger.get({ id: r.taskId }))!;
+      expect(await host.ledger.transition({ commandId: 'judge-met-1', taskId: r.taskId, event: 'resolve-judgment', rev: t.rev, actor: 'judgment', evidence: { waitId: first, verdict: 'met' } })).toMatchObject({ ok: true, state: 'ready' });
+    } finally {
+      await host.close();
+    }
+    await kim(home, ['run']);
+    const again = await inspect(home, r.taskId);
+    expect(again.task?.state).toBe('waiting');
+    expect(again.transitions.filter((t) => t.event === 'start-failed').map((t) => t.rule)).toEqual(['V11', 'V11']);
+    expect(again.transitions.some((t) => t.event === 'hold')).toBe(false);
+    const host2 = await createHost({ home: home.home, env: home.env });
+    try {
+      const waits = await host2.ledger.waits({ taskId: r.taskId });
+      expect(waits.map((w) => [w.kind, w.resolution])).toEqual([['judgment', 'met'], ['judgment', null]]);
+      expect(waits[1]!.id).not.toBe(first);
+    } finally {
+      await host2.close();
+    }
   });
 });
 

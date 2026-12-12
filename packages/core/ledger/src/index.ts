@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
+import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { createElicitation } from './elicit.js';
@@ -584,7 +584,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return remember1(subId, { index, op, ok: true });
       }
       case 'hold':
-        return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, until: a.until }, a.taskId as string);
+        return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, ...(a.until !== undefined && a.until !== null ? { until: a.until } : {}) }, a.taskId as string);
       case 'close':
         return viaTransition('close', a.rev as number, 'judgment', { reason: a.evidence }, a.taskId as string);
       case 'resolve-judgment': {
@@ -779,13 +779,41 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     releaseImportHold: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'release-import-hold', rev: 0, actor: req.actor, evidence: { reason: req.reason } }) as never,
 
-    async holds({ limit }) {
-      const tasks = await storage.transaction((tx) => tx.find('tasks', { where: { state: 'held' }, orderBy: [{ field: 'id' }], limit }));
+    async stateLabels({ taskIds }) {
+      // One transaction: the waiting and held tasks, their open waits, and for each held task only the rows that entered `held` (the board polls this).
+      const { tasks, waits, holdRows } = await storage.transaction(async (tx) => {
+        const tasks = taskIds === undefined ? [...(await tx.find('tasks', { where: { state: 'waiting' }, limit: 100000 })), ...(await tx.find('tasks', { where: { state: 'held' }, limit: 100000 }))] : ((await Promise.all(taskIds.map((id) => tx.get('tasks', id)))).filter(Boolean) as Rec[]);
+        const ids = new Set(tasks.map((t) => t.id as string));
+        const waits = (await tx.find('waits', { where: { resolvedAt: { isNull: true } }, orderBy: [{ field: 'createdAt' }], limit: 100000 })).filter((w) => ids.has(w.taskId as string));
+        const holdRows = new Map<string, { decider: string; reason: string }>();
+        for (const t of tasks) {
+          if (t.state !== 'held') continue;
+          const rows = (await tx.find('transitions', { where: { taskId: t.id as string, to: 'held' }, orderBy: [{ field: 'seq' }] })).filter(readable) as unknown as Parameters<typeof holdOrigin>[0];
+          const o = holdOrigin(rows);
+          holdRows.set(t.id as string, { decider: o.decider, reason: o.reason });
+        }
+        return { tasks, waits, holdRows };
+      });
+      const openWait = new Map<string, Rec>();
+      for (const w of waits) if (!openWait.has(w.taskId as string)) openWait.set(w.taskId as string, w);
+      const time = localTime(clock.now().getTime());
+      return tasks.map((t) => {
+        const l = stateLabel({ task: { state: t.state as string, blockedBy: (t.blockedBy as string[] | undefined) ?? [] }, openWait: (openWait.get(t.id as string) as never) ?? null, hold: holdRows.get(t.id as string) ?? null, time, reasonMax: 80 });
+        return { taskId: t.id as string, state: l.state, key: l.key, vals: l.vals, text: l.text };
+      }) as never;
+    },
+
+    async holds({ limit, taskId }) {
+      const tasks = await storage.transaction(async (tx) => {
+        if (taskId === undefined) return tx.find('tasks', { where: { state: 'held' }, orderBy: [{ field: 'id' }], limit });
+        const one = await tx.get('tasks', taskId);
+        return one && one.state === 'held' ? [one] : [];
+      });
       const out = [] as Array<Rec>;
       for (const t of tasks) {
         const rows = (await storage.transaction((tx) => tx.find('transitions', { where: { taskId: t.id as string }, orderBy: [{ field: 'seq' }] }))).filter(readable) as unknown as Array<{ from: string | null; to: string; rule: string; actor: string; evidence: unknown; at: string }>;
         const o = holdOrigin(rows);
-        out.push({ taskId: t.id as string, title: t.title as string, project: (t.project as string | null | undefined) ?? null, priority: t.priority as number, heldBy: o.heldBy, by: o.by, reason: o.reason, heldAt: o.at, untouched: o.untouched });
+        out.push({ taskId: t.id as string, title: t.title as string, project: (t.project as string | null | undefined) ?? null, priority: t.priority as number, heldBy: o.heldBy, by: o.by, reason: o.reason, decider: o.decider, heldAt: o.at, untouched: o.untouched });
       }
       return { total: tasks.length, rows: out } as never;
     },

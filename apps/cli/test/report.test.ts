@@ -192,8 +192,9 @@ describe('progress: projects', () => {
     );
     expect(doc.projects?.rows[0]?.blocked?.rows).toEqual([
       { id: 't-own', title: 'Task t-own', state: 'waiting', priority: 400, why: 'owner', askId: 'a1', askKind: 'user_action' },
-      { id: 't-wait', title: 'Task t-wait', state: 'waiting', priority: 300, why: 'wait', label: 'nightly build', until: h(-2) },
-      { id: 't-held', title: 'Task t-held', state: 'held', priority: 200, why: 'held', heldFrom: 'ready', holdUntil: h(-3) },
+      { id: 't-wait', title: 'Task t-wait', state: 'waiting', priority: 300, why: 'wait', label: 'nightly build', until: h(-2), text: 'waiting \u2014 for a signal from external', status: { key: 'waiting \u2014 for a signal from {source}', vals: { source: 'external' } } },
+      // no hold read: the hold is the owner's, with no reason (held-and-waiting.md 5)
+      { id: 't-held', title: 'Task t-held', state: 'held', priority: 200, why: 'held', heldFrom: 'ready', holdUntil: h(-3), decider: 'owner', reason: '', text: 'held \u2014 decider: owner \u2014 (no reason)', status: { key: 'held \u2014 decider: owner \u2014 (no reason)', vals: {} } },
     ]);
   });
 

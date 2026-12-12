@@ -313,6 +313,7 @@ export const TransitionEvent = z.enum([
   'hold',
   'resume',
   'hold-expired',
+  'start-failed',
   'close',
   'reopen',
   'wake',
@@ -471,7 +472,13 @@ export const SetExecutorReq = z.object({
 /** V33: the owner or a coordinator moves a task that the import held and nobody handled since to backlog. */
 export const ReleaseImportHoldReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), reason: z.string().default('') });
 export const HeldBy = z.enum(['import', 'owner', 'coordinator', 'session', 'system']);
-export const HoldRow = z.object({ taskId: z.string(), title: z.string(), project: z.string().nullable(), priority: z.number().int(), heldBy: HeldBy, by: z.string(), reason: z.string(), heldAt: ts.nullable(), untouched: z.boolean() });
+/**
+ * Who decides to start a held task again (held-and-waiting.md 1): a worker id in the NOD 28 format. `owner`, `person:<name>` (1 to 64
+ * characters, no spaces) or `session:<principal>`. Stored only in the V15 evidence; a hold without one derives `owner`.
+ */
+export const HoldDecider = z.string().regex(/^(owner|person:\S{1,64}|session:\S+)$/, 'owner, person:<name> or session:<principal>');
+export const HoldRow = z.object({ taskId: z.string(), title: z.string(), project: z.string().nullable(), priority: z.number().int(), heldBy: HeldBy, by: z.string(), reason: z.string(), decider: HoldDecider, heldAt: ts.nullable(), untouched: z.boolean() });
+export type HoldRow = z.infer<typeof HoldRow>;
 
 /** V32: the owner sets the tier of a task (`small` or `large`: the profile and model class its runs get). */
 export const SetTierReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), tier: z.enum(['small', 'large']), reason: z.string().default('') });
@@ -678,7 +685,12 @@ export const ledgerContract = defineContract({
     /** How many tasks there are per project and state (a row for each pair that has tasks; `project` null for tasks without one). The count is made inside the module, so no task rows travel. */
     counts: { req: z.object({ /** Only tasks in these states (the database filters, so tasks of other states are not read). */ states: z.array(TaskState).optional() }).default({}), res: z.object({ rows: z.array(z.object({ project: z.string().nullable(), state: TaskState, n: z.number().int().min(1) })) }) },
     /** Who held each held task, read from its history (computed, never stored); `untouched` means V33 may release it. */
-    holds: { req: z.object({ limit: z.number().int().min(1).max(100000).default(5000) }).default({ limit: 5000 }), res: z.object({ total: z.number().int(), rows: z.array(HoldRow) }) },
+    holds: { req: z.object({ limit: z.number().int().min(1).max(100000).default(5000), /** Only this task (no row when it is not held). */ taskId: z.string().optional() }).default({ limit: 5000 }), res: z.object({ total: z.number().int(), rows: z.array(HoldRow) }) },
+    /** The one wording of each waiting or held task (`stateLabel`, held-and-waiting.md 5), derived from its open wait and its hold; nothing is stored. */
+    stateLabels: {
+      req: z.object({ /** Only these tasks; default every waiting and held task. */ taskIds: z.array(z.string()).max(5000).optional() }).default({}),
+      res: z.array(z.object({ taskId: z.string(), state: z.string(), key: z.string(), vals: z.record(z.string(), z.union([z.string(), z.object({ at: z.string() })])), text: z.string() })),
+    },
     transitions: { req: z.object({ taskId: z.string() }), res: z.array(TransitionRow) },
     events: { req: z.object({ afterSeq: z.number().int(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(LedgerEventRow) },
     waits: {

@@ -1,6 +1,7 @@
 // One scenario per row of the transition table (09 5.3). The table itself is data (src/model.ts);
 // this file walks it, runs each row's scenario, and then checks the stored transition against the row.
 import { describe, expect, it } from 'vitest';
+import { formatTaskId } from '@kimbiseo/contracts';
 import { TRANSITION_TABLE } from '@kimbiseo/ledger';
 import { HOUR, MIN, artifact, boot, conflictEvidence, unitClaim, vcsConflict, extWait, get, lastTransition, mk, ok, start, toAsking, toWaiting, tr } from './helpers.js';
 import type { H } from './helpers.js';
@@ -126,6 +127,14 @@ const scenarios: Record<string, Scenario> = {
     const waits = await h.c.waits({ taskId: id, open: true });
     expect(waits[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment', span: 3600 });
     return id;
+  },
+  V11s: async (h) => {
+    const t = await mk(h);
+    const r = await ok(tr(h, t.id, 'start-failed', 'dispatcher', { failures: 3, lastReason: 'no such program' }));
+    expect(r.state).toBe('waiting');
+    const waits = await h.c.waits({ taskId: t.id, open: true });
+    expect(waits[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment', label: 'start failed 3 times: no such program' });
+    return t.id;
   },
   V12: async (h) => {
     const w = await toWaiting(h);
@@ -313,8 +322,9 @@ const scenarios: Record<string, Scenario> = {
   },
   V15: async (h) => {
     const t = await mk(h);
-    await ok(tr(h, t.id, 'hold', 'user', { reason: 'not now', until: h.iso(HOUR) }));
-    expect(await get(h, t.id)).toMatchObject({ state: 'held', heldFrom: 'ready', heldAt: h.iso(), holdUntil: h.iso(HOUR) });
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'not now', decider: 'person:mina' }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'held', heldFrom: 'ready', heldAt: h.iso(), holdUntil: null });
+    expect((await h.c.holds({ limit: 10, taskId: t.id })).rows[0]).toMatchObject({ reason: 'not now', decider: 'person:mina', heldBy: 'owner' });
     return t.id;
   },
   V16: async (h) => {
@@ -329,14 +339,6 @@ const scenarios: Record<string, Scenario> = {
     expect(Date.parse(after.escalateAfter) - Date.parse(before.escalateAfter)).toBe(3 * HOUR);
     expect(Date.parse(after.until)).toBeGreaterThanOrEqual(h.now() + before.span * 1000);
     return w.id;
-  },
-  V16x: async (h) => {
-    const t = await mk(h);
-    await ok(tr(h, t.id, 'hold', 'user', { reason: 'pause', until: h.iso(HOUR) }));
-    h.clock.advance(HOUR);
-    await ok(tr(h, t.id, 'hold-expired', 'dispatcher'));
-    expect(await get(h, t.id)).toMatchObject({ state: 'ready', heldAt: null, holdUntil: null });
-    return t.id;
   },
   V17: async (h) => {
     const w = await toWaiting(h);
@@ -569,7 +571,7 @@ describe('each row refuses what its conditions forbid', () => {
   });
 
   it('V10 backs off, caps, and the exhausted case follows the exhaustion setting', async () => {
-    const h = await boot({ retry: { baseMs: 5 * MIN, capMs: 8 * MIN, maxAttempts: 3 } });
+    const h = await boot({ retry: { baseMs: 5 * MIN, capMs: 8 * MIN, maxAttempts: 3 }, exhaustion: 'reject' });
     const t = await mk(h);
     const r1 = await start(h, t.id);
     await ok(tr(h, t.id, 'run-end:lost', 'dispatcher', { runId: r1, attempt: 1 }));
@@ -578,7 +580,7 @@ describe('each row refuses what its conditions forbid', () => {
     await ok(tr(h, t.id, 'run-end:invalid', 'dispatcher', { runId: r2, attempt: 2 }));
     expect((await get(h, t.id)).nextRunAt).toBe(h.iso(8 * MIN));
     const r3 = await start(h, t.id);
-    // first-slice behavior: the caller must hold the task
+    // `reject` (a ledger used without a dispatcher): the run end is refused
     expect(await tr(h, t.id, 'run-end:fail', 'dispatcher', { runId: r3, attempt: 3, retryable: true })).toMatchObject({ ok: false, reason: 'retry-exhausted' });
     expect(await tr(h, t.id, 'run-end:fail', 'dispatcher', { runId: r3, attempt: 1, retryable: false })).toMatchObject({ ok: false, reason: 'retry-exhausted' });
   });
@@ -739,7 +741,7 @@ describe('each row refuses what its conditions forbid', () => {
     expect(await get(h, a.id)).toMatchObject({ state: 'running', runId: null });
     const t = await mk(h);
     await ok(tr(h, t.id, 'hold', 'user', { reason: 'r' }));
-    expect(await tr(h, t.id, 'hold-expired', 'dispatcher')).toMatchObject({ ok: false, reason: 'not-due' });
+    expect(await tr(h, t.id, 'hold-expired', 'dispatcher')).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
     expect(await tr(h, t.id, 'resume', 'dispatcher')).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
     expect(await tr(h, (await mk(h)).id, 'resume', 'user')).toMatchObject({ ok: false, reason: 'not-held' });
   });
@@ -834,3 +836,151 @@ describe('each row refuses what its conditions forbid', () => {
   });
 });
 
+describe('held and waiting, stage W1 (held-and-waiting.md)', () => {
+  const lastEvidence = async (h: H, id: string) => (await h.c.transitions({ taskId: id })).at(-1)!.evidence as Record<string, unknown>;
+
+  it('V15 takes a reason and a decider, refuses an end time and a bad decider, and code may not hold', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    expect(await tr(h, t.id, 'hold', 'user', { reason: 'r', until: h.iso(HOUR) })).toMatchObject({ ok: false, reason: 'hold-until-removed' });
+    expect(await tr(h, t.id, 'hold', 'user', { reason: 'r', decider: 'person:two words' })).toMatchObject({ ok: false, reason: 'evidence-invalid:decider' });
+    expect(await tr(h, t.id, 'hold', 'user', { reason: 'x'.repeat(501) })).toMatchObject({ ok: false, reason: 'evidence-invalid:reason' });
+    expect(await tr(h, t.id, 'hold', 'dispatcher', { reason: 'start-failed' })).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'r', until: null }));
+    expect((await h.c.holds({ limit: 10, taskId: t.id })).rows[0]).toMatchObject({ decider: 'owner', reason: 'r' });
+    const events = await h.c.events({ afterSeq: 0, limit: 100 });
+    expect(events.find((e) => e.type === 'task.held')?.payload).toMatchObject({ reason: 'r', decider: 'owner' });
+    for (const decider of ['owner', 'person:mina', 'session:0b1c2d3e-aaaa']) {
+      const u = await mk(h);
+      await ok(tr(h, u.id, 'hold', 'coordinator:c1', { reason: 'r', decider }));
+      expect((await h.c.holds({ limit: 10, taskId: u.id })).rows[0]).toMatchObject({ decider, heldBy: 'coordinator' });
+    }
+  });
+
+  it('V16: the owner, a coordinator or the decider session resumes; another session or a judgment run is refused', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'r', decider: 'session:s-1' }));
+    expect(await tr(h, t.id, 'resume', 'session:s-2')).toMatchObject({ ok: false, reason: 'not-decider' });
+    expect(await tr(h, t.id, 'resume', 'declared:s-1')).toMatchObject({ ok: false, reason: 'not-decider' });
+    expect(await tr(h, t.id, 'resume', 'judgment')).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    await ok(tr(h, t.id, 'resume', 'session:s-1'));
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready' });
+    const p = await mk(h);
+    await ok(tr(h, p.id, 'hold', 'user', { reason: 'r', decider: 'person:mina' }));
+    expect(await tr(h, p.id, 'resume', 'session:s-1')).toMatchObject({ ok: false, reason: 'not-decider' });
+    await ok(tr(h, p.id, 'resume', 'coordinator:c1'));
+    const o = await mk(h);
+    await ok(tr(h, o.id, 'hold', 'user', { reason: 'r' }));
+    expect(await tr(h, o.id, 'resume', 'session:s-1')).toMatchObject({ ok: false, reason: 'not-decider' });
+    await ok(tr(h, o.id, 'resume', 'user'));
+    expect(await tr(h, o.id, 'hold-expired', 'dispatcher')).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+  });
+
+  it('rule X: a resume or a met wait with an unfinished predecessor waits for it instead of going to ready', async () => {
+    const h = await boot();
+    const before = await mk(h);
+    const t = await mk(h, { blockedBy: [before.id] });
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'r' }));
+    const r = await ok(tr(h, t.id, 'resume', 'user'));
+    expect(r.state).toBe('waiting');
+    expect((await h.c.transitions({ taskId: t.id })).at(-1)).toMatchObject({ rule: 'V16', to: 'waiting' });
+    expect((await h.c.waits({ taskId: t.id, open: true }))[0]).toMatchObject({ kind: 'task', on: { mode: 'all' }, onExpire: 'recheck_extend' });
+    // the predecessor finishes: V12 releases the task wait to ready
+    await ok(tr(h, before.id, 'close', 'user', { reason: 'done' }));
+    const w = (await h.c.waits({ taskId: t.id, open: true }))[0]!;
+    await ok(tr(h, t.id, 'wait-met', 'dispatcher', { waitId: w.id }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready' });
+    // a time wait met while a predecessor is still open goes to a task wait
+    const other = await mk(h);
+    const u = await mk(h, { blockedBy: [other.id] });
+    const runId = await start(h, u.id);
+    await ok(tr(h, u.id, 'run-end:wait', 'dispatcher', { runId, wait: { kind: 'time', on: { at: h.iso(MIN) }, label: 'later' } }));
+    h.clock.advance(MIN);
+    const tw = (await h.c.waits({ taskId: u.id, open: true }))[0]!;
+    const m = await ok(tr(h, u.id, 'wait-met', 'dispatcher', { waitId: tw.id }));
+    expect(m.state).toBe('waiting');
+    expect((await h.c.waits({ taskId: u.id, open: true }))[0]).toMatchObject({ kind: 'task' });
+  });
+
+  it('rule X leaves a met `any` task wait alone: one finished predecessor is enough', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const b = await mk(h);
+    const t = await mk(h, { blockedBy: [a.id, b.id] });
+    const runId = await start(h, t.id);
+    await ok(tr(h, t.id, 'run-end:wait', 'dispatcher', { runId, wait: { kind: 'task', on: { mode: 'any' }, until: h.iso(HOUR), label: 'either' } }));
+    await ok(tr(h, a.id, 'close', 'user', { reason: 'done' }));
+    const w = (await h.c.waits({ taskId: t.id, open: true }))[0]!;
+    expect(await ok(tr(h, t.id, 'wait-met', 'dispatcher', { waitId: w.id }))).toMatchObject({ state: 'ready' });
+  });
+
+  it('V14 hold writes the reason and the decider; V11 from ready on start failures needs a ready task', async () => {
+    const h = await boot();
+    const e = await (async () => {
+      const w = await toWaiting(h, {}, { onExpire: 'escalate_user' });
+      h.clock.advance(31 * MIN);
+      const r = await ok(tr(h, w.id, 'wait-expired', 'dispatcher', { waitId: w.waitId }));
+      return { id: w.id, askId: r.askId as string };
+    })();
+    const ask = (await h.c.asks({ taskId: e.id, status: 'open' }))[0]!;
+    await ok(tr(h, e.id, 'answer', 'user', { askId: e.askId, answer: { choice: 'hold' } }));
+    expect(await lastEvidence(h, e.id)).toMatchObject({ reason: `answer to ${ask.subject}`, decider: 'owner' });
+    expect((await h.c.holds({ limit: 10, taskId: e.id })).rows[0]).toMatchObject({ reason: `answer to ${ask.subject}`, decider: 'owner' });
+    expect(await tr(h, e.id, 'start-failed', 'dispatcher', { failures: 3 })).toMatchObject({ ok: false, reason: 'not-ready' });
+    const t = await mk(h);
+    expect(await tr(h, t.id, 'start-failed', 'user', { failures: 3 })).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    // a second V11 after a judgment met sends it back opens a new judgment wait
+    await ok(tr(h, t.id, 'start-failed', 'dispatcher', { failures: 3 }));
+    const j = (await h.c.waits({ taskId: t.id, open: true }))[0]!;
+    await ok(tr(h, t.id, 'resolve-judgment', 'judgment', { waitId: j.id, verdict: 'met' }));
+    await ok(tr(h, t.id, 'start-failed', 'dispatcher', { failures: 3 }));
+    const again = await h.c.waits({ taskId: t.id, open: true });
+    expect(again).toHaveLength(1);
+    expect(again[0]!.id).not.toBe(j.id);
+  });
+
+  it('stateLabels gives the one wording of every waiting and held task', async () => {
+    const h = await boot();
+    const before = await mk(h);
+    const t = await mk(h, { blockedBy: [before.id] });
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'r' }));
+    await ok(tr(h, t.id, 'resume', 'user'));
+    const held = await mk(h);
+    await ok(tr(h, held.id, 'hold', 'user', { reason: 'waits for the editor', decider: 'person:mina' }));
+    const rows = await h.c.stateLabels({});
+    expect(rows.find((r) => r.taskId === t.id)).toMatchObject({ state: 'waiting', key: 'waiting \u2014 until {task} is done', vals: { task: formatTaskId(before.id) } });
+    expect(rows.find((r) => r.taskId === held.id)).toMatchObject({ state: 'held', text: 'held \u2014 decider: mina \u2014 waits for the editor' });
+    expect(await h.c.stateLabels({ taskIds: [held.id] })).toHaveLength(1);
+  });
+
+  it('review fixes: a wake on a held task needs the resume rule; a judgment run cannot set a hold end; an `any` composite wait does not skip rule X', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'r', decider: 'person:mina' }));
+    expect(await h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'session:s-9', at: h.iso(HOUR) } as never)).toMatchObject({ ok: false, reason: 'not-decider' });
+    expect(await h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'judgment', at: h.iso(HOUR) } as never)).toMatchObject({ ok: false, reason: 'not-decider' });
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'coordinator:c1', at: h.iso(HOUR) } as never));
+    const u = await mk(h);
+    const res = await h.c.applyJudgment({ commandId: h.cid(), site: 'thread', actions: [{ op: 'hold', taskId: u.id, rev: u.rev, reason: 'r', until: h.iso(HOUR) }] } as never);
+    expect(res.results[0]).toMatchObject({ ok: false, reason: 'hold-until-removed' });
+    const other = await mk(h);
+    const v = await mk(h, { blockedBy: [other.id] });
+    const runId = await start(h, v.id);
+    const wait = { kind: 'composite', on: { mode: 'any', parts: [{ kind: 'time', on: { at: h.iso(MIN) } }, { kind: 'task', on: { mode: 'all' } }] }, until: h.iso(HOUR), label: 'either' };
+    await ok(tr(h, v.id, 'run-end:wait', 'dispatcher', { runId, wait }));
+    h.clock.advance(MIN);
+    const w = (await h.c.waits({ taskId: v.id, open: true }))[0]!;
+    expect(await ok(tr(h, v.id, 'wait-met', 'dispatcher', { waitId: w.id }))).toMatchObject({ state: 'waiting' });
+  });
+
+  it('rule X on a judgment verdict met (V12j) with an unfinished predecessor', async () => {
+    const h = await boot();
+    const other = await mk(h);
+    const t = await mk(h, { blockedBy: [other.id] });
+    await ok(tr(h, t.id, 'start-failed', 'dispatcher', { failures: 3 }));
+    const j = (await h.c.waits({ taskId: t.id, open: true }))[0]!;
+    expect(await ok(tr(h, t.id, 'resolve-judgment', 'judgment', { waitId: j.id, verdict: 'met' }))).toMatchObject({ state: 'waiting' });
+    expect((await h.c.waits({ taskId: t.id, open: true }))[0]).toMatchObject({ kind: 'task' });
+  });
+});
