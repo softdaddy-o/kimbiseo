@@ -111,13 +111,13 @@ export function readCodexUsage(text: string | Iterable<string>, sinceMs: number)
 
 /** `claude:<file>` or `codex:<file>`: the usage since `sinceMs`, or null with the reason. */
 export function readTranscript(spec: string, sinceMs: number): { usage: SessionUsage | null; warning: string | null } {
-  const m = /^(claude|codex):(.+)$/.exec(spec);
+  const m = /^(?:(claude)|codex):(.+)$/.exec(spec);
   if (!m) return { usage: null, warning: '--transcript is claude:<file> or codex:<file>' };
   const path = m[2]!;
   let usage: SessionUsage | null;
   try {
     const lines = fileLines(path);
-    usage = m[1] === 'claude' ? readClaudeUsage(lines, sinceMs) : readCodexUsage(lines, sinceMs);
+    usage = m[1] !== undefined ? readClaudeUsage(lines, sinceMs) : readCodexUsage(lines, sinceMs);
   } catch {
     return { usage: null, warning: `cannot read the transcript ${path}; the usage stays unmeasured` };
   }
