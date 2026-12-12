@@ -64,7 +64,7 @@ Status: design (simplified on 2026-12-12 by the owner, task #1960). It replaces 
 
 Run output and files arrive as blobs (`sha256`, size) and as output chunks by byte offset; the server writes them into the run's local mirror, so the existing outcome code (`recoverFromOutput`, `classify`) is unchanged. A run's truth stays its sessions row; command rows are deleted 30 days after the run ends.
 
-Credentials: the existing `credentials` table gets kind `runner`, `subject` = machine id. Principal `runner:<machineId>`; it may call only `/runner/v1` and only for its own machine id.
+Credentials: the existing `credentials` table gets kind `runner`, `subject` = machine id. Principal `runner:<machineId>`; it may call only the `runner` module and only for its own machine id. The in-process transport, which every entrance (socket, http, stdio) ends in, refuses a `runner` principal for any other module (built in step 1); the per-machine check is in the runner module (step 2). `credentials.json` is written as version 2 while a `runner` credential exists, so an older program refuses the file by its version.
 
 ## 4. Protocol and states
 

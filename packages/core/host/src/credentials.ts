@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import { CredentialKind, newId } from '@kimbiseo/contracts';
+import { CredentialKind, MachineId, newId } from '@kimbiseo/contracts';
 import type { Principal } from '@kimbiseo/contracts';
 
 // The credential store of caller identity (docs/architecture/caller-identity.md). One file in the home, written only by
@@ -22,14 +22,13 @@ export const CredentialRow = z.object({
 });
 export type CredentialRow = z.infer<typeof CredentialRow>;
 
-const FileSchema = z.object({ schemaVersion: z.literal(1), credentials: z.array(CredentialRow) });
+// Version 2 is written only while a `runner` credential exists, so a program that does not know the kind refuses the file by its version instead of failing on every lookup.
+const FileSchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2)]), credentials: z.array(CredentialRow) });
 
 export const credentialsPath = (home: string): string => join(home, 'state', 'credentials.json');
 
 const hashOf = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex');
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The machine id of a `runner` credential: the key of its entry in machines.json. */
-const MACHINE_ID = /^[a-z0-9-]{1,40}$/;
 
 export type IssueRefusal = 'not-allowed' | 'bad-subject';
 
@@ -100,7 +99,7 @@ export function openCredentialStore(home: string, now: () => Date = () => new Da
   const write = (rows: CredentialRow[]): void => {
     mkdirSync(dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.partial`;
-    writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, credentials: rows }, null, 2) + '\n', { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify({ schemaVersion: rows.some((r) => r.kind === 'runner') ? 2 : 1, credentials: rows }, null, 2) + '\n', { mode: 0o600 });
     renameSync(tmp, file);
   };
   const live = (r: CredentialRow, at: Date): boolean => r.revokedAt === null && (r.expiresAt === null || Date.parse(r.expiresAt) > at.getTime());
@@ -119,7 +118,7 @@ export function openCredentialStore(home: string, now: () => Date = () => new Da
     issue(issuer, issuedBy, o) {
       if (!mayIssue(issuer, o.kind)) return { refusal: 'not-allowed' };
       const subject = o.kind === 'user' ? 'owner' : (o.subject ?? '');
-      if (subject === '' || ((o.kind === 'coordinator' || o.kind === 'session') && !GUID.test(subject)) || (o.kind === 'runner' && !MACHINE_ID.test(subject))) return { refusal: 'bad-subject' };
+      if (subject === '' || ((o.kind === 'coordinator' || o.kind === 'session') && !GUID.test(subject)) || (o.kind === 'runner' && !MachineId.safeParse(subject).success)) return { refusal: 'bad-subject' };
       const at = now();
       const token = randomBytes(32).toString('hex');
       const row: CredentialRow = {

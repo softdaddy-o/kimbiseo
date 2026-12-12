@@ -32,6 +32,9 @@ export function createInprocTransport(opts: InprocOptions = {}): MountableTransp
     },
     mounted: () => [...mounted.values()].map((m) => m.contract),
     async call(module, op, req, ctx) {
+      // Every entrance (socket, http, stdio) ends in this call. A machine's runner credential is for the runner module only (resident-runner.md, section 3);
+      // every other module would otherwise treat it as a proven caller it has no rule for.
+      if (ctx?.principal.kind === 'runner' && module !== 'runner') throw new ContractError(`a runner credential may call only the runner module, not ${module}`);
       const m = mounted.get(module);
       if (!m) throw new ContractError(`module ${module} is not mounted`);
       const spec = m.contract.commands[op] ?? m.contract.queries[op];

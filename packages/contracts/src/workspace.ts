@@ -132,7 +132,13 @@ export const MachinesFileSchema = z
     schemaVersion: z.literal(FORMAT_VERSIONS.machines),
     machines: z.record(z.string().min(1), MachineEntrySchema).default({}),
   })
-  .strict();
+  .strict()
+  .superRefine((f, ctx) => {
+    // A runner credential is issued for a machine id of this form (credentials.ts); an entry under another key could never get one.
+    for (const [id, m] of Object.entries(f.machines)) {
+      if (m.runner && !/^[a-z0-9-]{1,40}$/.test(id)) ctx.addIssue({ code: 'custom', path: ['machines', id, 'runner'], message: 'a machine with a runner needs an id of 1 to 40 characters from a-z, 0-9 and -' });
+    }
+  });
 export type MachinesFile = z.infer<typeof MachinesFileSchema>;
 
 export type WorkspaceResolution =

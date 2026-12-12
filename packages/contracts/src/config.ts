@@ -58,7 +58,8 @@ export function upgradeMachinesDoc(file: string, raw: unknown): { doc: unknown; 
   }
   if (check.status === 'current') return { doc: raw, migrated: false };
   const doc = raw as Record<string, unknown>;
-  if (found === FORMAT_VERSIONS.machines - 1) return { doc: { ...doc, schemaVersion: FORMAT_VERSIONS.machines }, migrated: true };
+  // Version 2 differs from 3 by the number only. An explicit test, so that a later format cannot send a version 2 file down the version 1 step below.
+  if (found === 2) return { doc: { ...doc, schemaVersion: FORMAT_VERSIONS.machines }, migrated: true };
   const machines = doc.machines;
   if (machines !== undefined && (typeof machines !== 'object' || machines === null || Array.isArray(machines))) return { doc: raw, migrated: false };
   const upgraded: Record<string, unknown> = {};

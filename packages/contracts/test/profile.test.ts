@@ -171,6 +171,12 @@ describe('machines.json version 3 (resident runner)', () => {
     expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { mac: { runner: { host: 'x' }, workspaces: {} } } }).success).toBe(false);
   });
 
+  it('refuses a runner entry under a machine id that a runner credential cannot be issued for', () => {
+    const r = MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { build_pc: { runner: {}, workspaces: {} } } });
+    expect(r.success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { build_pc: { workspaces: {} } } }).success).toBe(true);
+  });
+
   it('upgrades a version 2 file by the number only, and a version 1 file through the workspace step', () => {
     const v2 = { schemaVersion: 2, machines: { b2: { link: { plugin: 'link-ssh' }, workspaces: {} } } };
     expect(upgradeMachinesDoc('f', v2)).toEqual({ doc: { schemaVersion: 3, machines: v2.machines }, migrated: true });

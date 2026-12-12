@@ -57,6 +57,18 @@ describe('caller identity: credential store', () => {
     expect(isProven(p)).toBe(true);
   });
 
+  it('writes credentials.json as version 2 only while a runner credential exists, so an older program refuses the file by its version', () => {
+    const h = home();
+    const store = openCredentialStore(h, () => new Date('2026-12-12T00:00:00Z'));
+    const s = store.issue(USER, 'user', { kind: 'session', subject: GUID });
+    if ('refusal' in s) throw new Error(s.refusal);
+    expect(JSON.parse(readFileSync(credentialsPath(h), 'utf8')).schemaVersion).toBe(1);
+    const r = store.issue(USER, 'user', { kind: 'runner', subject: 'mac' });
+    if ('refusal' in r) throw new Error(r.refusal);
+    expect(JSON.parse(readFileSync(credentialsPath(h), 'utf8')).schemaVersion).toBe(2);
+    expect(openCredentialStore(h, () => new Date('2026-12-12T00:00:00Z')).list()).toHaveLength(2);
+  });
+
   it('issues a token once, keeps only its hash, looks it up, and stops it at revoke and at expiry', async () => {
     const h = home();
     let now = new Date('2026-12-11T00:00:00Z');
