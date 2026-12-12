@@ -242,3 +242,14 @@ describe('project progress from projectProgress', () => {
     expect(pm.groups[0]).toMatchObject({ name: 'Work', projects: [{ id: 'P-h', status: 'planned', open: 13, top: { total: 13, rows: [{ id: '8', state: 'waiting', label: 'In review' }, { id: '9', state: 'held', label: 'Held' }] } }] });
   });
 });
+
+describe('project progress: the final projectProgress shape', () => {
+  it('reads top as a list with its full total, orders by groupRank, and keeps the no-project row last', () => {
+    const row = (id: string | null, group: string, groupRank: number, rank: number | null) => ({ id, title: id ?? '', status: 'active', group, groupRank, rank, milestones: { done: 0, total: 0 }, current: null,
+      counts: { backlog: 4, ready: 0, running: 0, waiting: 0, held: 1, done: 0 }, top: { total: 5, rows: [{ taskId: '1', title: 'a', priority: 1, state: 'held', stateLabel: 'Held' }] } });
+    const pm = plain(R.projectsOf({ projectProgress: L([row('P-w', 'Work', 0, 1), row('P-h', 'Home', 1, 2), row(null, '-', 2, null)]) }));
+    expect(pm.groups.map((g: any) => g.name)).toEqual(['Work', 'Home', '-']);
+    expect(pm.groups[0].projects[0].top).toEqual({ total: 5, rows: [{ id: '1', title: 'a', state: 'held', label: 'Held' }] });
+    expect(pm.groups[2].projects[0]).toMatchObject({ id: null, title: '' });
+  });
+});
