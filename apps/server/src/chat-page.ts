@@ -31,15 +31,27 @@ export const CHAT_SCRIPT = `
   var STATES = ['running', 'waiting', 'ready', 'backlog', 'held', 'done'];
 
   function makeCore(env) {
+    // The last answer of each query with its tag: the server answers 304 when nothing changed, so an unchanged page costs no body.
+    var held = {};
+    var changed = false; // an answer since the last takeChanged() differed from the one before
     async function callMod(mod, major, op, req) {
-      var res = await env.fetch('/api/' + mod + '/v' + major + '/' + op, {
-        method: 'POST',
-        headers: { authorization: 'Bearer ' + env.token, 'content-type': 'application/json' },
-        body: JSON.stringify(req || {}),
-      });
-      var msg = null;
-      try { msg = await res.json(); } catch (e) { msg = null; }
-      if (res.ok && msg && msg.ok) return msg.res;
+      var path = '/api/' + mod + '/v' + major + '/' + op;
+      var body = JSON.stringify(req || {});
+      var key = path + ' ' + body;
+      var had = held[key];
+      var headers = { authorization: 'Bearer ' + env.token, 'content-type': 'application/json' };
+      if (had) headers['if-none-match'] = had.etag;
+      var res = await env.fetch(path, { method: 'POST', headers: headers, body: body });
+      // the held text is parsed again for each use, so a caller that changes its answer never changes the next one
+      if (res.status === 304 && had) return JSON.parse(had.text).res;
+      var msg = null; var text = '';
+      try { if (res.text) { text = await res.text(); msg = JSON.parse(text); } else { msg = await res.json(); text = JSON.stringify(msg); } } catch (e) { msg = null; }
+      if (res.ok && msg && msg.ok) {
+        var etag = res.headers && res.headers.get ? res.headers.get('etag') : null;
+        if (etag) held[key] = { etag: etag, text: text };
+        changed = true;
+        return msg.res;
+      }
       throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
     }
     function call(op, req) { return callMod('ledger', env.major, op, req); }
@@ -160,7 +172,8 @@ export const CHAT_SCRIPT = `
       return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5] };
     }
 
-    return { call: call, mod: mod, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    function takeChanged() { var c = changed; changed = false; return c; }
+    return { takeChanged: takeChanged, call: call, mod: mod, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -428,8 +441,14 @@ ${PAGES_VIEW_SCRIPT}
   function loop() {
     clearTimeout(timer);
     if (!core) return;
-    timer = setTimeout(function () { (document.hidden ? Promise.resolve() : refresh()).then(loop, loop); }, 3000);
+    // Every 3 seconds while answers change; slower while nothing does (every query answered 304), back to 3 seconds at the first touch or key.
+    var wait = idleRounds < 5 ? 3000 : idleRounds < 15 ? 6000 : 12000;
+    timer = setTimeout(function () {
+      (document.hidden ? Promise.resolve() : refresh()).then(function () { idleRounds = core && !core.takeChanged() ? idleRounds + 1 : 0; loop(); }, loop);
+    }, wait);
   }
+  var idleRounds = 0;
+  ['pointerdown', 'keydown', 'hashchange'].forEach(function (n) { window.addEventListener(n, function () { idleRounds = 0; }); });
 
   function signIn(token) {
     core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, majors: root.KIM_MAJORS, now: Date.now, random: Math.random });

@@ -121,6 +121,22 @@ describe('http transport: the contract bundle', () => {
     });
   });
 
+  it('answers 304 without a body when if-none-match names the tag of the same answer, and a new answer with a new tag', async () => {
+    await withServer(async (endpoint) => {
+      const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+      const first = await fetch(url(endpoint, '/api/echo/v1/get'), { method: 'POST', headers, body: '{}' });
+      const tag = first.headers.get('etag');
+      expect(tag).toMatch(/^"[A-Za-z0-9_-]+"$/);
+      const again = await fetch(url(endpoint, '/api/echo/v1/get'), { method: 'POST', headers: { ...headers, 'if-none-match': tag! }, body: '{}' });
+      expect(again.status).toBe(304);
+      expect(await again.text()).toBe('');
+      await fetch(url(endpoint, '/api/echo/v1/add'), { method: 'POST', headers, body: JSON.stringify({ commandId: 'etag-1', n: 5 }) });
+      const changed = await fetch(url(endpoint, '/api/echo/v1/get'), { method: 'POST', headers: { ...headers, 'if-none-match': tag! }, body: '{}' });
+      expect(changed.status).toBe(200);
+      expect(changed.headers.get('etag')).not.toBe(tag);
+    });
+  });
+
   it('serves only /api/<module>/v<major>/<op> with POST, and only the majors it was given', async () => {
     await withServer(async (endpoint) => {
       const headers = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };

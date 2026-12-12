@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
@@ -182,8 +182,16 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     }
     try {
       const out = (await transport.call(module, op, body, { principal })) ?? null;
-      const packed = await encodeBody(req, JSON.stringify({ ok: true, res: out }));
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...packed.headers });
+      const answer = JSON.stringify({ ok: true, res: out });
+      // The same answer as the caller already holds (its `if-none-match` names the hash of the body): say so and send nothing. The query still ran, so the answer is never older than the request.
+      const etag = `"${createHash('sha1').update(answer).digest('base64url')}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { etag, 'cache-control': 'no-store', vary: 'accept-encoding' });
+        res.end();
+        return;
+      }
+      const packed = await encodeBody(req, answer);
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', etag, ...packed.headers });
       res.end(packed.body);
     } catch (e) {
       const err = e as Error;

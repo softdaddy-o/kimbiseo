@@ -123,6 +123,29 @@ describe('the chat page', () => {
     expect(state.questions[0].summary).toBeNull();
   });
 
+  it('sends the tag of the last answer and takes a 304 as that answer; a changed answer is told by takeChanged', async () => {
+    const ctx: Record<string, unknown> = {};
+    runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
+    const seen: Array<string | undefined> = [];
+    let version = 1;
+    const fetch = async (_p: string, init: { headers: Record<string, string> }) => {
+      const sent = init.headers['if-none-match'];
+      seen.push(sent);
+      const text = JSON.stringify({ ok: true, res: [{ v: version }] });
+      if (sent === `"v${version}"`) return { ok: false, status: 304 };
+      return { ok: true, status: 200, headers: { get: (n: string) => (n === 'etag' ? `"v${version}"` : null) }, text: async () => text };
+    };
+    const core = (ctx.KimChat as { makeCore(env: unknown): { call(op: string, r: unknown): Promise<any>; takeChanged(): boolean } }).makeCore({ fetch, token: 't', major: 2, now: Date.now, random: Math.random });
+    expect(await core.call('find', { a: 1 })).toEqual([{ v: 1 }]);
+    expect(core.takeChanged()).toBe(true);
+    expect(await core.call('find', { a: 1 })).toEqual([{ v: 1 }]);
+    expect(core.takeChanged()).toBe(false);
+    version = 2;
+    expect(await core.call('find', { a: 1 })).toEqual([{ v: 2 }]);
+    expect(core.takeChanged()).toBe(true);
+    expect(seen).toEqual([undefined, '"v1"', '"v1"']);
+  });
+
   it('every element the script looks up exists in the page, and no hash can stop the page', () => {
     const body = html.slice(html.indexOf('<body>'), html.indexOf('<script'));
     const made = new Set([...CHAT_SCRIPT.matchAll(/\.id = '([\w-]+)'/g)].map((m) => m[1]));
