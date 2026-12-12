@@ -174,6 +174,7 @@ kimbiseo/
   - Tools: secrets use `gitleaks` (existing tools first). Personal information uses custom `gitleaks` rules plus a private deny-list of strings (names, company, addresses, path prefixes, ticket-number patterns). The deny-list file is not in the public repository and is injected as a CI secret.
   - Scan targets: the working tree, the entire git history, **commit messages**, changeset records, pull-request titles and bodies, and package READMEs. A `commit-msg` hook and CI reject by the same list, so ticket numbers do not leak through commit messages.
   - The commit author email is fixed to a GitHub noreply address (local git settings in the repository, plus a CI check of author emails).
+  - History baseline: the CI history scan starts after the commit named in `tools/public-gate-baseline.txt`. The history before the baseline has known deny-list hits; it must be cleaned up separately before the repository is made public. This is a recorded debt, not a loosening of the rules.
 
 ## 2. Monorepo versus one repository per package
 

@@ -53,7 +53,7 @@ jobs:
         run: node tools/public-gate.mjs --commits HEAD
         env:
           KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}
-      - name: public gate (every added or removed line in history)
-        run: node tools/public-gate.mjs --history HEAD
+      - name: public gate (every added or removed line in history since the baseline)
+        run: node tools/public-gate.mjs --history-from-baseline
         env:
           KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}

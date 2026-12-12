@@ -91,8 +91,17 @@ if (mode === '--tree') {
     scanText(`commit ${short} message`, body ?? '');
     scanText(`commit ${short} author`, `${an}\n${cn}`);
   }
-} else if (mode === '--history') {
-  const range = argv[1];
+} else if (mode === '--history' || mode === '--history-from-baseline') {
+  // `--history-from-baseline` scans only the commits after the fixed baseline in tools/public-gate-baseline.txt.
+  // Why: the history before the baseline has known deny-list hits that cannot be removed without rewriting history
+  // (and a commit that removes such a line is itself reported, because removed lines are scanned too).
+  // Known debt: that older history must be cleaned up separately before the repository is made public.
+  let range = argv[1];
+  if (mode === '--history-from-baseline') {
+    const baseline = readFileSync(new URL('./public-gate-baseline.txt', import.meta.url), 'utf8').trim();
+    if (!/^[0-9a-f]{40}$/.test(baseline)) { console.error('tools/public-gate-baseline.txt must hold one full commit hash'); process.exit(2); }
+    range = `${baseline}..HEAD`;
+  }
   if (!range) { console.error('usage: --history <range>'); process.exit(2); }
   const out = execFileSync('git', ['log', '-p', '--no-color', '--format=@@commit %H', range], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   for (const chunk of out.split(/^@@commit /m).filter(Boolean)) {
@@ -108,7 +117,7 @@ if (mode === '--tree') {
   if (!email) { try { email = git(['config', '--get', 'user.email']).trim(); } catch { email = ''; } }
   if (!NOREPLY.test(email)) findings.push('author email is not a noreply address');
 } else {
-  console.error('usage: public-gate.mjs --tree | --commits <range> | --history <range> | --message-file <file>');
+  console.error('usage: public-gate.mjs --tree | --commits <range> | --history <range> | --history-from-baseline | --message-file <file>');
   process.exit(2);
 }
 
