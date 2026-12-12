@@ -65,13 +65,14 @@ Changed rows replace the existing ones; new rows are added. "owner" is `user`; "
 | V12 (extended) | `waiting` | `wait-met` | as today | `ready` through rule X; for a `time` wait with `note`, `nextStep = {kind: work, text: note, by: dispatcher, at}` and one `system` entry `woken: <note>` with a `task.woken` event (what V27 wrote) | dispatcher | as today |
 | V34 (new) | `backlog`, `ready`, `held` | `set-wait` | `ledger.setWait`. Actor owner or coordinator, else `not-owner`. Evidence `{kind, on, reason}`: `kind` is `time` (`on = {at, note?}`, `at` later than now) or `task` (`on = {mode}`, `blockedBy` not empty and not all done, else `nothing-to-wait-for`). From `backlog`: the V2 gate. From `held`: the V16 caller rule, and the hold ends. `running` is refused `running-task` (a session ends its run with V8, decision 9) | `waiting` + 1 wait (`span`, `until`, `escalateAfter` as 5.2) | owner, coordinator | one `note` entry `waits for <label>: <reason>`, a `task.wait.set` event; `rev` raised |
 | V35 (new) | `waiting` | `clear-wait` | `ledger.clearWait`. Actor owner or coordinator. Evidence `{reason}` | the open wait `resolution=cancelled`; `ready` through rule X (a cleared `task` wait whose `blockedBy` is still unfinished is refused `still-blocked`; clear `blockedBy` first) | owner, coordinator | one `note` entry, a `task.wait.cleared` event; `rev` raised |
+| V35u (new) | `waiting` with an open `task` wait | `clear-wait` with `clearBlockedBy: true` | `ledger.clearWait` from `waitFor --clear`. Actor owner or coordinator. Evidence `{reason, clearBlockedBy: true}` | in one plan: the open wait `resolution=cancelled`, `blockedBy=[]`, `ready` (rule X has nothing to do) | owner, coordinator | one `note` entry, `task.wait.cleared` and `task.blockedBy.changed` events; `rev` raised |
 
 - **`kim task after`** calls `ledger.waitFor({taskId, after: [ids], mode, reason})`, one transaction:
   - `backlog`, `ready`, `held`: V21 (adds the ids to `blockedBy`), then V34 with `kind=task`.
   - `waiting` with an open `task` wait: V21 only (the wait is re-decided with the new `blockedBy`, as today).
   - any other `waiting`: `already-waiting`.
   - `running`: refused `running-task` (V21 refuses a running task today, `decide.ts:433`).
-  - `--clear`: when the open wait is a `task` wait, V35 first (with rule X not applied, since `blockedBy` is being emptied), then V21 with an empty list; otherwise V21 only. V21's own refusal of an empty list under an open `task` wait (`decide.ts:441`) is therefore never hit.
+  - `--clear`: when the open wait is a `task` wait, only V35u (below), which cancels the wait, empties `blockedBy` and goes to `ready` in one plan; otherwise V21 with an empty list. Neither V35's `still-blocked` nor V21's `task-wait-needs-blockedBy` (`decide.ts:441`) can be hit.
   - A refusal of any step leaves nothing written.
 - 5.3a rows: V11 from `ready` is V11's row (W=1, Q=0). V15 and V16 keep their W and Q columns. V26 and V34 are V8's row. V35, V26c and V12 are V12's row, or V8's when rule X applies. No invariant decision changes: every new wait comes with `waiting`, and the sources `backlog`, `ready`, `done` have W=Q=0 before it.
 
@@ -123,7 +124,7 @@ Rows are ordinary transitions with actor `coordinator:<guid>` and evidence `{via
 | Task | Now | Condition at run time | Transitions | After | Board |
 |---|---|---|---|---|---|
 | 189 엔진 빌드 버전별 발행 | `held` (from `ready`, 2026-11-19), wake 2026-12-12T18:00Z with a note | the wake is still in the future | V26 from `held` (the hold ends): `time` wait `{at, note: <wakeNote>}` | `waiting` (`time`) | 대기 — 03:00까지 |
-| 189 | | the wake is past and not fired | V12-equivalent: `ready` with `nextStep = note` (what V27 does today) | `ready` | — |
+| 189 | | the wake is past and not fired | none by the migration: one dispatcher round runs first (V27 and `fireWakes` still exist at this deploy step) and fires it | whatever V27 left | — |
 | 189 | | the wake already fired (expected: today's V27 resumes it at 18:00Z, long before W2 ships) | none | whatever V27 left | — |
 | 1851 나이아가라 프리컴파일 | `held` (from `running`, 2026-12-12), "resume after 1966 ends" (thread 2026-12-12 10:03) | still `held`, 1966 not `done` | `ledger.waitFor(1851, [1966])`: V21 `blockedBy=[1966]`, V34 `task` wait from `held` (the hold ends) | `waiting` (`task`) | 대기 — #1966 끝나면 |
 | 1851 | | still `held`, 1966 `done` | V21 `blockedBy=[1966]`, V16 resume | `ready` | — |
@@ -144,10 +145,10 @@ Rows are ordinary transitions with actor `coordinator:<guid>` and evidence `{via
   - V34 `time` and `task`; `task` with all predecessors done refused; any other kind refused; `running` refused.
   - V35 with rule X; `still-blocked`.
   - V11 from `ready` on start failures; V14 `hold` writes reason and decider.
-- `waitFor`: one transaction (a refused V34 leaves `blockedBy` unchanged); `--any`; `--clear` on a `task` wait (V35 then V21, no `task-wait-needs-blockedBy`); `running` refused.
+- `waitFor`: one transaction (a refused V34 leaves `blockedBy` unchanged); `--any`; `--clear` on a `task` wait whose predecessor is not done succeeds through V35u (`ready`, `blockedBy=[]`); `running` refused.
 - Wait engine: a `time` wait with a note sets `nextStep` and writes `woken:`; no wake fires twice across a restart.
 - Migration: a dry run prints section 7 from live data; a second run changes nothing; the schema step refuses while any `wakeAt` or `holdUntil` is non-null.
-- Dispatcher: start failures at the cap give V11 (`waiting`, `judgment`), never `held`.
+- Dispatcher: start failures at the cap give V11 (`waiting`, `judgment`), never `held`; after a judgment `met` sends the task back to `ready` and the starts fail again, the second V11 opens a new judgment wait (the escalation clock of 5.2 then reaches the owner) and never cycles silently.
 
 ## 9. Rollout
 
