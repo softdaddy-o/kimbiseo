@@ -29,14 +29,16 @@ const ConflictShape = z
     vcs: VcsName,
     kind: ConflictKind,
     /** What is held. `path`: a depot path or a repository-relative path, never a local absolute path. `unit`: a change, branch, worktree or working copy. */
-    resource: z.object({ type: z.enum(['path', 'unit']), id: z.string().min(1).max(1000) }),
-    holder: z.object({
-      unit: z.object({ type: UnitType, ref: z.string().min(1).max(200) }).optional(),
+    resource: z.object({ type: z.enum(['path', 'unit']), id: z.string().min(1).max(1000) }).strict(),
+    holder: z
+      .object({
+      unit: z.object({ type: UnitType, ref: z.string().min(1).max(200) }).strict().optional(),
       /** The holder unit's stable key, when the plugin can compute it. Holder attribution reads this, never `ref`. */
       unitKey: Hex16.optional(),
       /** The holder is the same VCS identity as this workspace (p4: same user and client; git, svn, hg: same repository on the same machine; LFS and svn locks: same user). */
       sameIdentity: z.boolean(),
-    }),
+      })
+      .strict(),
     phase: z.enum(['prepare', 'run', 'verify', 'recheck']),
     at: z.string(),
     /** The plugin's raw facts for people (redacted, at most 500 characters per value). Kept only in a run's result; `storedConflict` strips it. */
@@ -55,7 +57,22 @@ export type VcsConflict = z.infer<typeof VcsConflictSchema>;
 export const HolderKindSchema = z.enum(['task', 'run', 'unclaimed', 'other-identity', 'lock', 'unknown']);
 
 /** What the ledger keeps of a conflict (`waits.on`, `asks.fromWait`, transition evidence): no `detail`, and the holder kind the core derived. */
-export const StoredConflictSchema = ConflictShape.omit({ detail: true }).extend({ holderKind: HolderKindSchema }).superRefine(keyMatches);
+export const StoredConflictSchema = ConflictShape.omit({ detail: true })
+  .extend({ holderKind: HolderKindSchema })
+  .superRefine(keyMatches)
+  .superRefine((c, ctx) => {
+    // The kind the core derived must fit the facts it was derived from (3.4): a wrong attribution is refused, not stored.
+    const bad = (m: string): void => ctx.addIssue({ code: 'custom', path: ['holderKind'], message: m });
+    const { unit, unitKey, sameIdentity } = c.holder;
+    if ((c.holderKind === 'lock') !== (unit?.type === 'lock-file')) bad('lock exactly when the holder is a lock file');
+    if (c.kind === 'content-diverged' && c.holderKind !== 'unknown') bad('a divergence has no holder');
+    if (c.kind !== 'content-diverged' && unit?.type !== 'lock-file') {
+      if (c.holderKind === 'unclaimed' && !(sameIdentity && unitKey !== undefined)) bad('unclaimed needs the same identity and a unit key');
+      if (c.holderKind === 'other-identity' && sameIdentity) bad('other-identity needs another identity');
+      if (c.holderKind === 'task' && unitKey === undefined) bad('task needs a unit key');
+      if (c.holderKind === 'run' && unit === undefined) bad('run needs a holder unit');
+    }
+  });
 export type StoredConflict = z.infer<typeof StoredConflictSchema>;
 
 export const OwnedUnitSchema = z.object({ unitKey: Hex16, vcs: VcsName, type: UnitType, ref: z.string().min(1).max(200) }).strict();
@@ -218,7 +235,7 @@ const OPTION_LABELS: Record<string, string> = {
 };
 
 /** One line of at most 200 characters: a newline in a path or a ref must not forge a line of the question. */
-const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').slice(0, 200);
+export const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').slice(0, 200);
 
 /** Built by code from typed fields only: never a `detail` value, a worker name or a principal. */
 export function buildConflictQuestion(conflicts: ReadonlyArray<ConflictWithHolder>, caps: { supportsRecheck: boolean; adopt: boolean }): ConflictQuestion {

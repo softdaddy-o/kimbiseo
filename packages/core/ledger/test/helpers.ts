@@ -136,7 +136,7 @@ export function vcsConflict(holderKind: HolderKind, over: Partial<Omit<StoredCon
     vcs: 'p4' as const,
     kind: 'opened-in-other-unit' as const,
     resource: { type: 'path' as const, id: '//depot/a.cpp' },
-    holder: { unit: { type: 'change' as const, ref: '72471' }, sameIdentity: holderKind !== 'other-identity' },
+    holder: { unit: { type: 'change' as const, ref: '72471' }, ...(holderKind === 'task' || holderKind === 'unclaimed' ? { unitKey: '1111111111111111' } : {}), sameIdentity: holderKind !== 'other-identity' },
     phase: 'run' as const,
     at: '2030-01-01T00:00:00.000Z',
     ...over,

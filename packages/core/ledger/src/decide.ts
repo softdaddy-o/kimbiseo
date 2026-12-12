@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts } from '@kimbiseo/contracts';
+import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts, oneLine } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
@@ -651,9 +651,9 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
 // ---------------------------------------------------------------------------------------------
 // V11: no retry left, not retryable, or forbidden
 
-async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string): Promise<Plan | Reject> {
+async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string, logEvidence?: Rec): Promise<Plan | Reject> {
   const row = await judgmentWait(env, task, task.rev + 1, `run ${String(ev.runId)} ended: ${why}`);
-  return plan('V11', 'V11', 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string } });
+  return plan('V11', 'V11', 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, ...(logEvidence ? { logEvidence } : {}) });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -661,7 +661,8 @@ async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string): P
 
 const VCS_ASK_PREFIX = 'vcs-conflict:';
 
-const conflictLine = (c: StoredConflict): string => `${c.kind} ${c.resource.id} (holder ${c.holderKind})`;
+const conflictLine = (c: StoredConflict): string => `${c.kind} ${oneLine(c.resource.id)} (holder ${c.holderKind})`;
+const RUN_END_EVENTS = ['run-end:result', 'run-end:next', 'run-end:wait', 'run-end:ask', 'run-end:fail', 'run-end:invalid', 'run-end:lost', 'run-end:policy', 'run-end:conflict'];
 
 async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
   const { tx, now, cfg } = env;
@@ -675,9 +676,11 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
   }
   const conflicts = ev.conflicts as StoredConflict[];
   const setKey = conflictSetKey(conflicts);
-  const rows = (await tx.find('transitions', { where: { taskId: task.id }, orderBy: [{ field: 'seq' }] })) as unknown as Array<{ rule: string; event: string; evidence: Rec | null }>;
-  const mine = rows.filter((r) => r.rule === 'V29' && r.event === 'run-end:conflict' && r.evidence?.setKey === setKey);
-  const lastRunEnd = [...rows].reverse().find((r) => r.event.startsWith('run-end:'));
+  // Bounded reads: the caps are 2 and 3, so the newest V29 rows are enough, and only the last run end tells the previous keys.
+  type Row = { rule: string; event: string; evidence: Rec | null };
+  const rows = (await tx.find('transitions', { where: { taskId: task.id, rule: 'V29', event: 'run-end:conflict' }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 200 })) as unknown as Row[];
+  const mine = rows.filter((r) => r.evidence?.setKey === setKey);
+  const lastRunEnd = ((await tx.find('transitions', { where: { taskId: task.id, event: { in: RUN_END_EVENTS } }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 })) as unknown as Row[])[0];
   const previousRunKeys = lastRunEnd?.event === 'run-end:conflict' ? ((lastRunEnd.evidence?.conflictKeys as string[] | undefined) ?? []) : [];
   const supportsRecheck = ev.supportsRecheck === true;
   const disposition = disposeConflicts(conflicts, {
@@ -688,6 +691,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
   });
   const logEvidence: Rec = { setKey, disposition, conflictKeys: conflicts.map((c) => c.key), holderKinds: [...new Set(conflicts.map((c) => c.holderKind))].sort() };
   const lines = conflicts.slice(0, 5).map(conflictLine);
+  const own = typeof ev.summary === 'string' ? oneLine(ev.summary) : '';
   const summary = `${lines.join('; ')}${conflicts.length > 5 ? `; and ${conflicts.length - 5} more` : ''}`;
   const system = (text: string) => ({ by: 'dispatcher', kind: 'system' as const, text, runId: phase === 'run' ? task.runId : null });
   const spanMs = cfg.waits.spanMinMs;
@@ -698,7 +702,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
       const attempt = ev.attempt as number;
       if (attempt >= cfg.retry.maxAttempts) {
         if (cfg.exhaustion === 'reject') return reject('retry-exhausted');
-        return runEndEscalate(env, task, ev, 'retries-exhausted');
+        return runEndEscalate(env, task, ev, 'retries-exhausted', logEvidence);
       }
       const delay = Math.min(cfg.retry.capMs, cfg.retry.baseMs * 2 ** (attempt - 1));
       const p = plan('V29', 'V29t', 'ready', { runId: null, nextRunAt: iso(now + delay) }, { logEvidence });
@@ -714,15 +718,17 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
       return p;
     }
     case 'replan': {
-      const paths = [...new Set(conflicts.map((c) => c.resource.id))].slice(0, 5).join(', ');
+      const paths = [...new Set(conflicts.map((c) => oneLine(c.resource.id)))].slice(0, 5).join(', ');
       const p = plan('V29', 'V29r', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, `re-plan: the base changed the same paths: ${paths}`, 'dispatcher', now) }, { logEvidence });
       p.thread.push(system(`The base changed the same paths; the next step is a re-plan: ${summary}`));
       return p;
     }
     default: {
       // ask: one question per set and wait cycle; a set that comes back after its wait cap gets a new one (`<n>` counts the earlier ones).
-      const earlier = (await tx.find('asks', { where: { taskId: task.id }, limit: 500 })).filter((a) => typeof a.subject === 'string' && a.subject.startsWith(`${VCS_ASK_PREFIX}${setKey}:`)).length;
-      const q = buildConflictQuestion(conflicts, { supportsRecheck, adopt: ev.adopt === true });
+      const prefix = `${VCS_ASK_PREFIX}${setKey}:`;
+      const earlier = (await tx.find('asks', { where: { taskId: task.id, subject: { gte: prefix, lt: `${prefix}\uffff` } }, limit: 500 })).length;
+      // `adopt` is offered only when V30 can apply it (a later landing); until then the question is built without it.
+      const q = buildConflictQuestion(conflicts, { supportsRecheck, adopt: false });
       const askId = env.ids();
       const on = { machine: ev.machine ?? null, project: ev.project ?? null, plugin: ev.plugin, conflicts };
       const p = plan('V29', 'V29a', 'running', { runId: null, nextRunAt: null }, {
@@ -746,6 +752,8 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
         extra: { askId },
       });
       p.thread.push(system(`A version-control conflict needs a decision: ${summary}`));
+      // The run's own words about what it needed (doc 4.2: V29a records the summary as a note).
+      if (own) p.thread.push({ by: 'dispatcher', kind: 'note', text: own, runId: phase === 'run' ? task.runId : null });
       return p;
     }
   }
@@ -848,6 +856,9 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
 
   const choice = ans.choice;
   if (typeof choice !== 'string' || !(ESCALATION_OPTIONS as readonly string[]).includes(choice)) return reject('invalid-choice');
+  // A question that listed its options accepts only those (a conflict question without `keep-waiting` has nothing that could recheck).
+  const offered = ask.options as unknown;
+  if (Array.isArray(offered) && offered.length > 0 && !offered.includes(choice)) return reject('invalid-choice');
   switch (choice) {
     case 'hold':
       return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null });
@@ -859,7 +870,7 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
       // keep-waiting: the same wait again, with a fresh clock. If it cannot be built any more, proceed (09 5.2).
       const w = env.cfg.waits;
       const spanMs = from.span * 1000;
-      const spec: WaitSpec = { kind: from.kind, on: from.on, until: iso(now + spanMs), label: '' };
+      const spec: WaitSpec = { kind: from.kind, on: from.on, until: iso(now + spanMs), label: from.kind === 'vcs' ? 'waiting for the version-control holder' : '' };
       const built = await buildWait(env, task, spec, task.rev + 1);
       if (!built.ok) {
         return done('ready', 'V14:proceed', { nextRunAt: null }, { thread: [{ by: 'ledger', kind: 'system', text: `keep-waiting could not rebuild the wait (${built.reason}); the task proceeds.` }] });
