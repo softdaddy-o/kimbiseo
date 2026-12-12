@@ -1,7 +1,7 @@
 import { compareTaskIds, formatTaskId, localTime, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
-import type { HoldView, Overview, OverviewData, PendingView, QueueView } from './overview.js';
+import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
 export type * from './overview.js';
 import type { AskView, ContractClient, HealthReport, LabelVal, StateLabel, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 
@@ -25,7 +25,7 @@ export interface ReportSource {
   ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList' | 'counts'>;
   sessions: Pick<ContractClient<typeof sessionsContract>, 'active'>;
   resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
-  dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue' | 'pendingChanges'>;
+  dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue'>;
   /** Only with a server: the health report is measured by the running server. */
   health?: Pick<ContractClient<typeof healthContract>, 'report'>;
 }
@@ -323,21 +323,6 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   // Counts per project and state come from the ledger itself: a read of the tasks is cut at a page and would undercount a long list (done above all).
   const counts = await attempt(failures, 'ledger.counts', async () => (await src.ledger.counts({})).rows);
   const holds = (await attempt(failures, 'ledger.holds', () => src.ledger.holds({ limit: 100000 }))) as HoldView | undefined;
-  const pendingRaw = await attempt(failures, 'dispatcher.pendingChanges', () => src.dispatcher.pendingChanges({}));
-  const pending = pendingRaw as PendingView | undefined;
-  if (pending && pending.error) failures.push({ source: 'dispatcher.pendingChanges', message: pending.error });
-  if (pending && !pending.available && !pending.error) notes.push({ source: 'dispatcher.pendingChanges', message: 'no workspace of this machine can list change lists, so the change lists to submit are not shown' });
-  // Every change list that was ever registered, to tell the ones made outside KimBiseo.
-  const registered = await attempt(failures, 'ledger.changes', async () => {
-    const rows = await src.ledger.artifactsList({ kind: 'change', limit: 1000 });
-    if (rows.length >= 1000) throw new Error('1000 or more registered change lists; the query cannot page, so rows may be missing');
-    const m = new Map<string, string | null>();
-    for (const r of rows) {
-      const ref = (r.meta as { ref?: unknown } | null)?.ref;
-      if (typeof ref === 'string') m.set(ref, r.taskId ?? null);
-    }
-    return m;
-  });
   // The newest result line of each task that waits for a result review (the question names the task; the result is a thread entry).
   const resultLines = await attempt(failures, 'ledger.results', async () => {
     const m = new Map<string, string>();
@@ -351,7 +336,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   });
   const projectSettings = new Map<string, { settings: { executor?: 'kim' | 'external' } }>();
   for (const p of base.projects ?? []) projectSettings.set(p.id, { settings: (p as unknown as { settings?: { executor?: 'kim' | 'external' } }).settings ?? {} });
-  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(counts ? { counts } : {}), ...(pending ? { pending } : {}), ...(registered ? { registered } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
+  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(counts ? { counts } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
 }
 
 /** The newest input of the owner in the last 7 days: an inbox entry, a thread entry or an answered question, by `user` only. */

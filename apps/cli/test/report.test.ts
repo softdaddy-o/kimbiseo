@@ -251,7 +251,7 @@ describe('owner turn', () => {
     expect(doc.owner.review?.rows.map((r) => r.askId)).toEqual(['a5']);
     // the ledger's own change lists show even when no workspace could list change lists
     expect(doc.owner.submit?.rows.map((r) => r.change)).toEqual(['CL2', 'CL1']);
-    expect(doc.owner.submit?.rows[0]).toMatchObject({ registered: true, taskId: 't2', files: null });
+    expect(doc.owner.submit?.rows[0]).toEqual({ change: 'CL2', description: 'high', taskId: 't2' });
   });
 
   it('keeps the full size of a cut list and says "and N more" in the text', async () => {
@@ -852,21 +852,17 @@ describe('progress: the five questions', () => {
     expect(d.blocked?.rows.map((b) => [b.kind, b.taskId])).toEqual(expect.arrayContaining([['judgment-wait', 't1'], ['passed-over', 't1']]));
   });
 
-  it('3. owner: pending change lists that pass the check are listed with whether they are registered; results and questions are named by state', async () => {
-    const d = await doc(
-      { dispatcher: { pendingChanges: async () => ({ available: true, error: null, rows: [{ workspace: 'p4-read', change: '9', description: 'mine', files: 2, ready: true, notReady: [], link: 'http://x/9' }, { workspace: 'p4-read', change: '8', description: 'old', files: 0, ready: false, notReady: ['no-files'], link: null }] }) } },
-      { asks: [ask('r1', { taskId: 't1', kind: 'result_review' }), ask('d1', { taskId: 't1', kind: 'decision' })] },
-    );
+  it('3. owner: the change lists are the ledger\'s ready ones only (no listing of the version control system); results and questions are named by state', async () => {
+    const d = await doc({}, { asks: [ask('r1', { taskId: 't1', kind: 'result_review' }), ask('d1', { taskId: 't1', kind: 'decision' })] });
 
-    expect(d.owner.outside?.rows).toEqual([{ change: '9', description: 'mine', files: 2, link: 'http://x/9', registered: false, taskId: null, workspace: 'p4-read' }]);
     expect(d.owner.submit?.rows).toEqual([]);
-    expect(d.owner.notReady?.rows[0]).toMatchObject({ change: '8', notReady: ['no-files'] });
+    expect(d.owner).not.toHaveProperty('outside');
+    expect(d.owner).not.toHaveProperty('notReady');
     expect(d.owner.review?.rows.map((r) => r.askId)).toEqual(['r1']);
     expect(d.owner.review?.rows[0]?.state).toEqual(expect.any(String));
-    expect(d.owner.decide?.rows[0]?.state).toEqual(expect.any(String));
     expect(d.owner.decide?.rows.map((r) => r.askId)).toEqual(['d1']);
     const text = renderProgress(d).join('\n');
-    expect(text).toContain('not registered');
+    expect(text).not.toContain('P4 check');
     expect(text).toContain('results waiting for the owner');
     expect(text).toContain('questions waiting for the owner');
   });

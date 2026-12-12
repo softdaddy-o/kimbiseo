@@ -28,11 +28,6 @@ export interface HoldView {
   total: number;
   rows: Array<{ taskId: string; title: string; project: string | null; priority: number; heldBy: 'import' | 'owner' | 'coordinator' | 'session' | 'system'; by: string; reason: string; decider?: string; heldAt: string | null; untouched: boolean }>;
 }
-export interface PendingView {
-  available: boolean;
-  error: string | null;
-  rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }>;
-}
 export interface OverviewData {
   /** Task states by id, for the state of the task of a question. */
   taskStates?: Map<string, string>;
@@ -42,9 +37,6 @@ export interface OverviewData {
   runs?: RunView[];
   queue?: QueueView;
   holds?: HoldView;
-  pending?: PendingView;
-  /** Refs of the change lists that were ever registered in the ledger, with their task. */
-  registered?: Map<string, string | null>;
   /** The newest result line of the tasks that wait for a result review, by task id. */
   resultLines?: Map<string, string>;
   /** The projects' own settings, for the effective executor of a wake. */
@@ -112,13 +104,7 @@ export interface NextSection {
 export interface ChangeRow {
   change: string;
   description: string;
-  /** Opened files; null for a change list the ledger knows but this workspace could not list. */
-  files: number | null;
-  link: string | null;
-  /** In the ledger as a change of a task. False: made outside KimBiseo. */
-  registered: boolean;
   taskId: string | null;
-  workspace: string;
 }
 export interface ReviewRow {
   askId: string;
@@ -145,10 +131,6 @@ export interface DecisionRow {
 export interface OwnerSection {
   /** Change lists the ledger holds as ready to hand in. */
   submit?: List<ChangeRow>;
-  /** All pending change lists of the owner's workspace that pass the P4 check (the owner decides which to hand in); `registered` says whether the ledger knows the change list. Absent: no workspace could list them (a warning says why). */
-  outside?: List<ChangeRow>;
-  /** Pending change lists that cannot be submitted yet, each with what is missing. */
-  notReady?: List<ChangeRow & { notReady: string[] }>;
   /** Questions of kind `result_review`: a task whose result waits for the owner. The report names the state, not an action. */
   review?: List<ReviewRow>;
   /** Other questions that wait on the owner (direction, decision, specification gap). */
@@ -263,28 +245,9 @@ function buildOwnerSection(data: OverviewData & { submits?: Array<{ ref: string;
   const out: OwnerSection = {};
   const stateOf = (id: string | null): string | null => (id !== null ? (data.taskStates?.get(id) ?? null) : null);
   const decisionOf = (a: AskLine): DecisionRow => ({ askId: a.askId, state: stateOf(a.taskId), taskId: a.taskId, title: a.title, kind: a.kind, question: oneLine(a.question, 200), options: a.options, since: a.createdAt });
-  const listed = data.pending && data.pending.available ? data.pending.rows : [];
-  const byChange = new Map(listed.map((p) => [p.change, p]));
   if (data.submits) {
-    // To submit: what the ledger holds as ready to hand in (a deliverable that was shelved, built, tested and reviewed by someone else), with the files and the link of the workspace that lists it.
-    out.submit = list(
-      (data.submits ?? []).map((s): ChangeRow => {
-        const p = byChange.get(s.ref);
-        return { change: s.ref, description: s.description, files: p ? p.files : null, link: p ? p.link : null, registered: true, taskId: s.taskId, workspace: p ? p.workspace : '' };
-      }),
-      limit,
-    );
-  }
-  if (data.pending?.available && data.registered) {
-    // Made outside KimBiseo: pending, passes the P4 check (opened files, no shelved copy, nothing to resolve) and no `change` artifact exists. The check cannot tell a deliverable from a work in progress.
-    const known = data.registered ?? new Map<string, string | null>();
-    // All of them, never cut: the owner decides which ones to hand in.
-    const inSubmit = new Set((data.submits ?? []).map((x) => x.ref));
-    const mine = listed.filter((p) => p.ready && !inSubmit.has(p.change)).map((p): ChangeRow => ({ change: p.change, description: p.description, files: p.files, link: p.link, registered: known.has(p.change), taskId: known.get(p.change) ?? null, workspace: p.workspace }));
-    out.outside = list(mine, Math.max(limit, mine.length));
-    // A change list the ledger already holds as ready to hand in was shelved on purpose (a rule of that state): it is listed once, under `submit`.
-    const submitted = new Set((data.submits ?? []).map((x) => x.ref));
-    out.notReady = list(listed.filter((p) => !p.ready && !submitted.has(p.change)).map((p): ChangeRow & { notReady: string[] } => ({ change: p.change, description: p.description, files: p.files, link: p.link, registered: known.has(p.change), taskId: known.get(p.change) ?? null, workspace: p.workspace, notReady: p.notReady })), limit);
+    // To submit: what the ledger holds as ready to hand in (a deliverable that was shelved, built, tested and reviewed by someone else).
+    out.submit = list((data.submits ?? []).map((s): ChangeRow => ({ change: s.ref, description: s.description, taskId: s.taskId })), limit);
   }
   if (asks.review) {
     out.review = { total: asks.review.total, rows: asks.review.rows.map((a): ReviewRow => ({ askId: a.askId, state: stateOf(a.taskId), taskId: a.taskId, title: a.title, summary: a.taskId ? (data.resultLines?.get(a.taskId) ?? null) : null, since: a.createdAt, options: a.options })) };
@@ -393,10 +356,8 @@ export function overviewLines(o: Overview): string[] {
   out.push(...section('scheduled wakes', o.next.wakes, (w) => `${taskTag(w.taskId, w.title)} - ${w.wakeAt}${w.everySec ? ` (every ${w.everySec} s)` : ''}: ${WAKE_TEXT[w.effect]}${w.external ? ' No KimBiseo run starts: the task is for an external worker.' : ''}`, '  '));
   out.push(...section('waits', o.next.waits, (w) => `${taskTag(w.taskId, w.title)} - ${w.kind} wait until ${w.until}: ${oneLine(w.label, 80)}. ${w.onExpire === 'judgment' ? `A judgment run decides again at ${w.until}.` : w.onExpire === 'recheck_extend' ? `Rechecked at ${w.until}.` : w.onExpire === 'escalate_user' ? `The owner is asked at ${w.escalateAfter}.` : `The task fails at ${w.until}.`}`, '  '));
   out.push('', '3. Waiting on the owner');
-  const changeLine = (c: ChangeRow): string => `${c.change} ${oneLine(c.description, 80)}${c.files === null ? '' : ` (${c.files} file${c.files === 1 ? '' : 's'})`}${c.registered ? ' - registered' : ' - not registered'}${c.link ? `\n      ${c.link}` : ''}`;
+  const changeLine = (c: ChangeRow): string => `${c.change} ${oneLine(c.description, 80)}${c.taskId ? ` - ${formatTaskId(c.taskId)}` : ''}`;
   out.push(...section('change lists registered as ready', o.owner.submit, changeLine, '  '));
-  out.push(...section('my pending change lists that pass the P4 check', o.owner.outside, changeLine, '  '));
-  if (o.owner.notReady && o.owner.notReady.total > 0) out.push(...section('change lists not ready', o.owner.notReady, (c) => `${c.change} ${oneLine(c.description, 60)} - ${c.notReady.join(', ')}`, '  '));
   out.push(...section('results waiting for the owner', o.owner.review, (r) => `${taskTag(r.taskId, r.title)}${r.summary ? ` - ${oneLine(r.summary, 100)}` : ''} - waiting since ${r.since}`, '  '));
   out.push(...section('questions waiting for the owner', o.owner.decide, (d) => `${taskTag(d.taskId, d.title)} - ${oneLine(d.question, 100)}`, '  '));
   out.push(...section('things only the owner can do', o.owner.act, (d) => `${taskTag(d.taskId, d.title)} - ${oneLine(d.question, 100)}`, '  '));
