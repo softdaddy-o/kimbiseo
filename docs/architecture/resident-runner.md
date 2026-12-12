@@ -26,9 +26,9 @@ Status: design (simplified on 2026-12-12 by the owner, task #1960). It replaces 
 | `link-ssh` gave `ssh.exe` an environment without `ProgramData`; Windows OpenSSH then exits 255 with no text, every probe said `unreachable`. Fixed in 61237e9. | variables added one by one | the ssh path depends on hidden needs of a client on the server |
 | A linked run started the wrapper without `--run-dir`; it ends at once and the run is lost as `start-failed`. Not fixed. | wrapper started by hand in a copied run folder | the server composed a command line for another machine; the runner composes it on the machine |
 | `ssh mac echo hi` took 13 s: key exchange about 4.5 s, auth 1.5 s, session 2 s, command 3.8 s; DNS 0.1 to 0.4 s; no GSSAPI step. | `ssh -vvv` | time is spread over round trips |
-| `tailscale ping`: DERP relay "tok", 75 to 130 ms, no direct path; ping 71 to 418 ms. | `tailscale ping` | many round trips per action are slow on this path |
+| Relay ping over the private network: relay "tok", 75 to 130 ms, no direct path; ping 71 to 418 ms. | relay ping | many round trips per action are slow on this path |
 | Run `01M9M1CWJTH88AT0YHB0NVYPGS`: workspace prepared 02:31:26, spawn answered 02:33:21 (115 s). | `kim trace --run` | staging and launch of a tiny run took about two minutes |
-| `kim service upgrade` failed with "version (none)" while the server was healthy; the first boot took about 4 minutes. | upgrade output | open problem (section 9) |
+| `kim service upgrade` failed with "version (none)" while the server was healthy; the first boot took about 4 minutes (cause found and fixed in 0bee7ac: the server's first round, before its socket opened, started a Mac link-ssh run; the pre-socket round now starts no new runs). | upgrade output | fixed in 0bee7ac |
 
 ## 2. The runner program
 
@@ -144,15 +144,15 @@ After a restart the runner re-reads files and process identity and sends them in
 
 ## 6. Which network the machines use
 
-The harness rule binds the server only to the Tailscale address or 127.0.0.1. Some target machines are in the office network without Tailscale (example: the build machine, 192.168.1.254).
+The harness rule binds the server only to the private-network (VPN) address or 127.0.0.1. Some target machines are in the office network without the VPN (example: the build machine, 192.168.1.254).
 
 | Option | What it takes | For | Against |
 |---|---|---|---|
-| (a) Install Tailscale on that machine | one install and login per machine | no rule exception; all traffic encrypted by WireGuard, which decision 6 relies on; one network to reason about | needs the right to install it on a company machine |
+| (a) Join that machine to the private network (VPN client) | one install and login per machine | no rule exception; all traffic encrypted by WireGuard, which decision 6 relies on; one network to reason about | needs the right to install it on a company machine |
 | (b) Add a second bind of the runner endpoints (`/runner/v1`, bundle) on the server's office-network address | a setting and a firewall rule on the server PC | no software on the machine | exception to the bind rule; plain HTTP and the token cross the office network, which breaks the assumption of decision 6; the whole http entrance would be reachable from that network unless the second bind serves only `/runner/v1` |
-| (c) A gateway on the office network: a Tailscale node with IP forwarding and masquerade, and a static route for the tailnet address range on the office router or on the machine | one more machine and a router change | no software on the target | the office router or the target needs a route and the gateway needs forwarding rules (a site-to-site setup); one more machine to keep up; traffic is plain HTTP on the office network up to the gateway, as in (b) |
+| (c) A gateway on the office network: a private-network node with IP forwarding and masquerade, and a static route for the tailnet address range on the office router or on the machine | one more machine and a router change | no software on the target | the office router or the target needs a route and the gateway needs forwarding rules (a site-to-site setup); one more machine to keep up; traffic is plain HTTP on the office network up to the gateway, as in (b) |
 
-Recommendation: (a). It needs no exception, keeps decision 6 true, and a machine on Tailscale is the same as every other machine in this design. If (a) is not allowed on a machine, (b) with only `/runner/v1` on the second address is the fallback and needs the owner's decision. This is asked as one question (section 9).
+Recommendation: (a). It needs no exception, keeps decision 6 true, and a machine on the private network is the same as every other machine in this design. If (a) is not allowed on a machine, (b) with only `/runner/v1` on the second address is the fallback and needs the owner's decision. This is asked as one question (section 9).
 
 ## 7. What changes in the code
 
@@ -182,6 +182,6 @@ Each step ends with the receipt gate and an independent review.
 
 ## 9. Open problems and the one question
 
-- `kim service upgrade` reports "version (none)" as a failure when the first boot of the server takes minutes (228 s on 2026-12-12); the boot time itself is not understood.
+- `kim service upgrade` reports "version (none)" as a failure when the first boot of the server takes minutes (228 s on 2026-12-12). Cause (found by the server-boot work): before the socket opened, the first round started a Mac `link-ssh` run (228 s); fixed in 0bee7ac, the pre-socket round starts no new runs.
 - Unmeasured: a detached process started from a Windows logon task surviving the end of that task (step 4); the 25 s long poll surviving a DERP relay (step 6).
-- Question for the owner: may Tailscale be installed on the office-network machines that have none (for example the build machine 192.168.1.254)? If not, may the server serve `/runner/v1` only on a second bind in the office network (option b)?
+- Question for the owner: may the private-network client be installed on the office-network machines that have none (for example the build machine 192.168.1.254)? If not, may the server serve `/runner/v1` only on a second bind in the office network (option b)?
