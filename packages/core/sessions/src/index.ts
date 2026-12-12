@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -53,6 +53,9 @@ export const SESSIONS_MIGRATIONS: ReadonlyArray<DbMigration> = [
   // 2 -> 3: runs on linked machines (machine-transport.md, section 5). The status `unknown` and the columns `machine`, `step` and `pendingCancel` are added
   // by `define`; a row written before reads as a local run with no step. The bump makes an older reader refuse the database instead of misreading a row.
   { from: 2, to: 3, name: 'runs on linked machines: unknown status, machine, step, pendingCancel', run: async () => {} },
+  // 3 -> 4: runs of kind `external` (dual-execution.md section 13): the kind value and the columns `claimedBy`, `workerKind` and `workerId` are added by `define`;
+  // a row written before reads as a process run with no worker.
+  { from: 3, to: 4, name: 'external runs: kind, claimedBy, workerKind, workerId', run: async () => {} },
 ];
 
 export const sessionsSchema: CollectionSchema[] = [
@@ -62,7 +65,10 @@ export const sessionsSchema: CollectionSchema[] = [
       taskId: { type: 'intid', nullable: true },
       taskRev: { type: 'int' },
       runKey: { type: 'string' },
-      kind: { type: 'string', enum: ['work', 'judgment'] },
+      kind: { type: 'string', enum: ['work', 'judgment', 'external'] },
+      claimedBy: { type: 'string', nullable: true },
+      workerKind: { type: 'string', nullable: true, enum: ['session', 'person', 'owner'] },
+      workerId: { type: 'string', nullable: true },
       status: { type: 'string', enum: ['reserved', 'launching', 'running', 'unknown', 'ended', 'lost', 'cancelled'] },
       provider: { type: 'string' },
       model: { type: 'string' },
@@ -156,8 +162,9 @@ interface RunRow extends Rec {
 
 const baseToView = (r: Rec): RunView => {
   const { spec: _spec, ...rest } = r;
+  const ext = r.kind === 'external' ? ((r.spec ?? {}) as { leaseTtlSec?: number | null; due?: string | null }) : {};
   // A row written before the columns of linked machines reads as a local run with no step.
-  return { ...rest, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, linkState: null, lastSeenAt: null } as unknown as RunView;
+  return { ...rest, leaseTtlSec: ext.leaseTtlSec ?? null, due: ext.due ?? null, claimedBy: r.claimedBy ?? null, workerKind: r.workerKind ?? null, workerId: r.workerId ?? null, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, linkState: null, lastSeenAt: null } as unknown as RunView;
 };
 
 /** The latest status poll of one linked machine (kept in memory; machine-transport.md, 4.5). */
@@ -189,6 +196,13 @@ export function isToolCallMarkup(text: string): boolean {
 }
 
 /** True when the file exists and is a run file of a version this program cannot interpret (newer, or not a version at all). */
+/** The rule for the worker fields of an `external` run: a session has no stored id (it is `claimedBy`), a person is `person:<name>`, the owner is `owner`. */
+function externalWorkerProblem(kind: string, id: string | null): string | null {
+  if (kind === 'session') return id === null ? null : 'a session run stores no workerId';
+  if (kind === 'owner') return id === 'owner' ? null : 'an owner run has the workerId "owner"';
+  return id !== null && /^person:\S{1,64}$/.test(id) ? null : 'a person run has a workerId person:<name> (1 to 64 characters, no spaces)';
+}
+
 function isUnreadableVersion(path: string): boolean {
   try {
     const doc = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
@@ -410,6 +424,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
 
   /** A run is over, however it ended: its credential is revoked first, then the workspace is closed. */
   async function runEnded(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
+    // An external run has no credential, workspace or process to close.
+    if (row.kind === 'external') return;
     await revokeWorker(row.id as string);
     await closeWorkspace(row, outcome);
     if (row.machine) await cleanLinkedRun(row);
@@ -866,8 +882,17 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const verifiedAt = new Map<string, number>();
   const IDENTITY_RECHECK_MS = 30_000;
 
+  async function refreshExternal(row: RunRow): Promise<RunRow> {
+    const ttl = ((row.spec ?? {}) as { leaseTtlSec?: number | null }).leaseTtlSec ?? null;
+    if (row.status !== 'running' || ttl === null || row.heartbeatAt === null) return row;
+    if (clock.now().getTime() <= Date.parse(row.heartbeatAt as string) + ttl * 1000) return row;
+    return (await markLost(row, 'lease-expired')) ?? ((await getRow(row.id)) as RunRow);
+  }
+
   async function refreshRow(row: RunRow): Promise<RunRow> {
     if (!ACTIVE_RUN_STATUSES.includes(row.status)) return row;
+    // An external run has no files or processes: only a lease can end it, and only a lease that has run out (a person or owner run has none).
+    if (row.kind === 'external') return refreshExternal(row);
     const runDir = row.runDir as string;
 
     if (row.status === 'reserved') return row;
@@ -1580,6 +1605,96 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       });
     },
 
+    async openExternal(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await tx.get('commands', req.commandId);
+        if (prev) return prev.result as never;
+        const bad = externalWorkerProblem(req.workerKind, req.workerId);
+        if (bad) throw new Error(`openExternal: ${bad}`);
+        const at = iso(clock.now());
+        const existing = await tx.find('runs', { where: { runKey: req.runKey }, limit: 1 });
+        let row: Rec;
+        let created = false;
+        if (existing[0]) row = existing[0];
+        else {
+          const live = await tx.find('runs', { where: { taskId: req.taskId, status: { in: ACTIVE_RUN_STATUSES } }, orderBy: [{ field: 'reservedAt' }], limit: 1 });
+          if (live[0]) {
+            // A repeat of the claim by the same principal gets its own run back (and its lease renewed); anything else is refused, and not remembered.
+            if (live[0].kind === 'external' && live[0].claimedBy === req.claimedBy) {
+              const spec = (live[0].spec ?? {}) as { leaseTtlSec?: number | null };
+              if (spec.leaseTtlSec != null) await tx.update('runs', live[0].id as string, { heartbeatAt: at });
+              return { run: toView({ ...live[0], ...(spec.leaseTtlSec != null ? { heartbeatAt: at } : {}) }), created: false } as never;
+            }
+            return { run: toView(live[0]), created: false, refused: 'task-has-live-run' } as never;
+          }
+          const id = ids();
+          row = {
+            id,
+            taskId: req.taskId,
+            taskRev: req.taskRev,
+            runKey: req.runKey,
+            kind: 'external',
+            claimedBy: req.claimedBy,
+            workerKind: req.workerKind,
+            workerId: req.workerKind === 'session' ? null : req.workerId,
+            status: 'running',
+            provider: req.provider,
+            model: req.model,
+            profile: 'external',
+            account: req.account,
+            reservationId: null,
+            // Never created: an external run has no run folder.
+            runDir: join(runRoot, id),
+            spec: { leaseTtlSec: req.leaseTtlSec, due: req.due, host: req.host, cwd: req.cwd },
+            pid: null,
+            childPid: null,
+            bornAt: null,
+            childBornAt: null,
+            attempt: 1,
+            outcome: null,
+            result: null,
+            usage: null,
+            modelsUsed: [],
+            sessionId: null,
+            reservedAt: at,
+            startedAt: at,
+            heartbeatAt: at,
+            endedAt: null,
+            machine: null,
+            step: null,
+            pendingCancel: false,
+          };
+          await tx.insert('runs', row);
+          created = true;
+          await outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.run.opened', commandId: req.commandId, reason: 'external-claim', inputs: { runKey: req.runKey, claimedBy: req.claimedBy, workerKind: req.workerKind, workerId: workerOf(toView(row)).id, leaseTtlSec: req.leaseTtlSec, due: req.due }, outcome: 'opened' }));
+        }
+        const result = { run: toView(row), created };
+        await tx.insert('commands', { id: req.commandId, result, at });
+        return result as never;
+      });
+    },
+
+    async touch({ claimedBy }) {
+      return storage.transaction(async (tx) => {
+        const at = iso(clock.now());
+        const rows = await tx.find('runs', { where: { status: 'running', kind: 'external', claimedBy } });
+        let renewed = 0;
+        for (const r of rows) {
+          if (((r.spec ?? {}) as { leaseTtlSec?: number | null }).leaseTtlSec == null) continue;
+          await tx.update('runs', r.id as string, { heartbeatAt: at }, { status: 'running' });
+          renewed++;
+        }
+        return { renewed };
+      });
+    },
+
+    async endExternal({ runId, outcome, result, usage }) {
+      const row = await getRow(runId);
+      if (!row || row.kind !== 'external') return { run: row ? toView(row) : null, ended: false };
+      const cur = await advance(runId, ['running'], { status: 'ended', outcome, result, usage, endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.ended', reason: 'external-submit', inputs: { outcome }, outcome: 'ended' }));
+      return { run: toView((cur ?? (await getRow(runId)) ?? row) as Rec), ended: cur !== null };
+    },
+
     async start({ commandId, runId }) {
       const row = await getRow(runId);
       if (!row) throw new Error(`no such run: ${runId}`);
@@ -1711,6 +1826,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       const row = await getRow(runId);
       if (!row) return { run: null };
       if (!ACTIVE_RUN_STATUSES.includes(row.status)) return { run: toView(row) };
+      if (row.kind === 'external') {
+        const cur = await advance(runId, ACTIVE_RUN_STATUSES, { status: 'cancelled', endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason, outcome: 'cancelled' }));
+        return { run: toView((cur ?? (await getRow(runId)) ?? row) as Rec) };
+      }
       if (row.machine) return cancelLinked(row, reason);
       const runDir = row.runDir as string;
       // The marker makes a wrapper that is still starting (or whose pid we cannot verify) stop on its own.
@@ -1747,9 +1866,13 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       return row ? toView(row) : null;
     },
 
-    async active() {
+    async active(f) {
       const rows = await storage.transaction((tx) => tx.find('runs', { where: { status: { in: ACTIVE_RUN_STATUSES } }, orderBy: [{ field: 'reservedAt' }] }));
-      return rows.map(toView);
+      let views = rows.map(toView);
+      if (f?.kinds) views = views.filter((r) => f.kinds!.includes(r.kind));
+      if (f?.workerKind) views = views.filter((r) => workerOf(r).kind === f.workerKind);
+      if (f?.workerId) views = views.filter((r) => workerOf(r).id === f.workerId);
+      return views;
     },
 
     async byTask({ taskId }) {

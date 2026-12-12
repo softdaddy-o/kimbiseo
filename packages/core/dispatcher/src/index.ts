@@ -395,6 +395,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     for (const run of active) {
       // A judgment run belongs to the judgment batch, which follows it and applies its answer.
       if (run.kind === 'judgment') continue;
+      // An external run (a session, a person, the owner) has no process: its claim, lapse and end are the sagas of dual-execution.md section 13 (unit 3). Until they exist nothing opens one.
+      if (run.kind === 'external') continue;
       let { run: fresh } = await sessions.refresh({ runId: run.id });
       if (!fresh) continue;
 
@@ -455,7 +457,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   /** Live runs (judgment runs excluded) placed on a machine: `null` is this machine. Counted from the stored runs at the moment of the call. */
   async function liveOn(machine: string | null): Promise<number> {
-    return (await sessions.active({})).filter((r) => r.kind !== 'judgment' && (r.machine ?? null) === machine).length;
+    return (await sessions.active({})).filter((r) => r.kind === 'work' && (r.machine ?? null) === machine).length;
   }
 
   /**
@@ -705,7 +707,7 @@ ${history.text}` : basePrompt;
     const nowMs = clock.now().getTime();
     const pairs = new Map<string, { task: TaskView; run: RunView | null }>();
     for (const run of await sessions.active({})) {
-      if (!run.taskId) continue;
+      if (!run.taskId || run.kind === 'external') continue;
       const task = await ledger.get({ id: run.taskId });
       if (task) pairs.set(`${task.id}:${run.id}`, { task, run });
     }
@@ -935,7 +937,7 @@ ${history.text}` : basePrompt;
       });
       let stalled: string | null = null;
       await step('start', async () => {
-        const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
+        const active = (await sessions.active({})).filter((r) => r.kind === 'work');
         // One live run at a time, as before, unless the owner set up several places to run (a `maxRuns` or a linked machine in machines.json):
         // then a start is tried while others live, and `startOne` keeps each machine within its own cap.
         if ((active.length === 0 || severalPlaces()) && (opts.acceptNew?.() ?? true)) {
@@ -1007,7 +1009,7 @@ ${history.text}` : basePrompt;
       const projects = await projectsById(found);
       // A task meant for a session is not this dispatcher's to finish: leaving it in `pending` would report a stall for ever.
       const pending = found.filter((t) => effectiveExecutor(t, t.project ? projects.get(t.project) : null) === 'kim');
-      const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
+      const active = (await sessions.active({})).filter((r) => r.kind === 'work');
       if (pending.length === 0 && active.length === 0) {
         await batch?.idle();
         return { stalled: null };

@@ -33,6 +33,7 @@ export const TRACE_NAMES = [
   'dispatcher.round.slow',
   'dispatcher.round.discarded',
   'sessions.run.reserved',
+  'sessions.run.opened',
   'sessions.run.started',
   'sessions.run.ended',
   'sessions.run.lost',

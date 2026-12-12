@@ -477,6 +477,15 @@ describe('dispatcher: a run that broke its guards', () => {
 describe('executor: a task meant for a local session is never started (dual-execution.md, X1)', () => {
   const skipped = async (d: Awaited<ReturnType<typeof build>>) => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 })).filter((e) => e.name === 'dispatcher.candidate.skipped');
 
+  it('a live external run of another task does not take the one-run slot, and the dispatcher leaves it alone (no refresh, no cancel)', async () => {
+    const ext = run({ id: 'x1', taskId: 'e1', runKey: 'e1:1:external:1', kind: 'external', claimedBy: 'declared:0f8fad5b-d9cb-469f-a165-70867728950e', workerKind: 'session', status: 'running' });
+    const w = world({ tasks: [task({ id: 'e1', state: 'running', rev: 2, runId: 'x1', executor: 'external' } as Partial<TaskView>), task({ id: 'k1', executor: 'kim' } as Partial<TaskView>)], runs: [ext] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['k1:1:0']);
+    expect(w.runs.find((r) => r.id === 'x1')!.status).toBe('running');
+  });
+
   it('an executor value it does not know is skipped, never started', async () => {
     const w = world({ tasks: [task({ id: 'x1', executor: 'robot' } as unknown as Partial<TaskView>), task({ id: 'k1', executor: 'kim' } as Partial<TaskView>)], runs: [] });
     const d = await build(w);
