@@ -78,6 +78,23 @@ describe('resident server', () => {
     expect(readStarting(home.home)).toBeNull();
   });
 
+  it('the starting marker is there from the first moment of the start, before the first database open', async () => {
+    const home = makeHome();
+    homes.push(home);
+    let markerAtFirstAttempt: ReturnType<typeof readStarting> = null;
+    const server = await startServer({
+      home: home.home,
+      env: home.env,
+      idleTickMs: 60_000,
+      minRoundGapMs: 60_000,
+      beforeLockAttempt: async () => {
+        markerAtFirstAttempt ??= readStarting(home.home);
+      },
+    });
+    servers.push(server);
+    expect(markerAtFirstAttempt).not.toBeNull();
+  });
+
   it('is the only owner of the database: a second server on the same state folder is refused', async () => {
     const { home } = await up();
     await expect(startServer({ home: home.home, env: home.env, lockWaitMs: 0 })).rejects.toBeInstanceOf(StorageLockedError);

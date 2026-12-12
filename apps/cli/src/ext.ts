@@ -6,7 +6,7 @@ import type { Command } from 'commander';
 import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, healthContract, npmCommand, pidExists, serverContract, sleep, splitCommandLine } from '@kimbiseo/contracts';
 import { addPack, initValues, listPacks, removePack, rollbackPack, testPack, upgradePack } from '@kimbiseo/packs';
 import type { PackOps } from '@kimbiseo/packs';
-import { appVersion, backupHome, readSecrets, storeSecrets, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, readStarting, serviceStatus, startService, uninstallService, upgradeService, waitForServing } from '@kimbiseo/host';
+import { appVersion, backupHome, readSecrets, storeSecrets, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, readStarting, serviceStatus, loadingSignOf, serviceTaskRunning, startService, uninstallService, upgradeService, waitForServing } from '@kimbiseo/host';
 
 interface Io {
   out: (line: string) => void;
@@ -415,11 +415,17 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
               // A slow but healthy boot is not a failure: wait while a server process of this folder is starting or running.
               const w = await waitForServing({
                 version,
-                alive: () => {
-                  if (readStarting(home) !== null) return true;
-                  const f = readServerInfo(home);
-                  return f.status === 'ok' && pidExists(f.info.pid);
-                },
+                // Before the server writes anything, node is still loading the program (2 minutes after a build on a busy machine): the
+                // running service task counts then, for the load window only.
+                alive: loadingSignOf({
+                  taskRunning: () => serviceTaskRunning({ home }),
+                  seenOwnSign: () => {
+                    if (readStarting(home) !== null) return true;
+                    const f = readServerInfo(home);
+                    return f.status === 'ok' && pidExists(f.info.pid);
+                  },
+                  now: Date.now,
+                }),
                 sleep,
                 now: Date.now,
               });
