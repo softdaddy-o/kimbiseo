@@ -3,6 +3,7 @@
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
 import { canonicalJson } from '@kimbiseo/contracts';
+import { holdOrigin } from './model.js';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
 import { evaluateTaskGate, pinFor } from './specs.js';
@@ -216,11 +217,11 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'set-wake' && event !== 'wake' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-wake' && event !== 'wake' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
-  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier') && !isOwnerActor(actor)) return reject('not-owner');
+  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -477,6 +478,16 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (from === to) return plan('V25', 'V25:same', task.state, {}, { bump: false });
       const p = plan('V25', 'V25', task.state, { executor: to }, { bump: false, events: [{ type: 'task.executor.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
       p.thread.push({ by: actor, kind: 'note', text: `executor ${from ?? 'inherit'} -> ${to ?? 'inherit'}${ev.reason ? `: ${ev.reason as string}` : ''}` });
+      return p;
+    }
+
+    case 'release-import-hold': {
+      // V33: only a task that the import held and nobody handled since; the move out of `held` is the one that `resumeHeld` would make for a task that never ran: to backlog, where the dispatcher does not start it.
+      if (task.state !== 'held') return reject('not-held');
+      const rows = (await env.tx.find('transitions', { where: { taskId: task.id }, orderBy: [{ field: 'seq' }] })) as unknown as Array<{ from: string | null; to: string; rule: string; actor: string; evidence: unknown; at: string }>;
+      if (!holdOrigin(rows).untouched) return reject('touched-since-import');
+      const p = plan('V33', 'V33', 'backlog', { heldFrom: null, heldAt: null, holdUntil: null }, { events: [{ type: 'task.import-hold.released', payload: { reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: `held by the import -> backlog${ev.reason ? `: ${ev.reason as string}` : ''}` });
       return p;
     }
 

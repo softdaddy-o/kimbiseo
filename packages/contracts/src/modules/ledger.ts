@@ -464,6 +464,11 @@ export const SetExecutorReq = z.object({
   reason: z.string().default(''),
 });
 
+/** V33: the owner or a coordinator moves a task that the import held and nobody handled since to backlog. */
+export const ReleaseImportHoldReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), reason: z.string().default('') });
+export const HeldBy = z.enum(['import', 'owner', 'coordinator', 'session', 'system']);
+export const HoldRow = z.object({ taskId: z.string(), title: z.string(), project: z.string().nullable(), priority: z.number().int(), heldBy: HeldBy, by: z.string(), reason: z.string(), heldAt: ts.nullable(), untouched: z.boolean() });
+
 /** V32: the owner sets the tier of a task (`small` or `large`: the profile and model class its runs get). */
 export const SetTierReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), tier: z.enum(['small', 'large']), reason: z.string().default('') });
 
@@ -525,7 +530,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.8.0',
+  version: '2.9.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -543,6 +548,8 @@ export const ledgerContract = defineContract({
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
     /** V32: sets `tier` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. */
     setTier: { req: SetTierReq, res: TransitionRes },
+    /** V33: held -> backlog for a task whose whole history is the import (`touched-since-import` otherwise). `rev` is not compared (the event reads the history) but is raised. */
+    releaseImportHold: { req: ReleaseImportHoldReq, res: TransitionRes },
     /** V26: sets or clears the wake of a task; a thread note and an event record it. `rev` is neither compared nor raised. The dispatcher fires a due wake with the `wake` event (V27). */
     setWake: { req: SetWakeReq, res: TransitionRes },
     /** V28: moves a task to another project (or none) for the owner or a coordinator; refused while a run holds it or while it has a milestone. `rev` is neither compared nor raised. */
@@ -666,6 +673,8 @@ export const ledgerContract = defineContract({
     },
     /** How many tasks there are per project and state (a row for each pair that has tasks; `project` null for tasks without one). The count is made inside the module, so no task rows travel. */
     counts: { req: z.object({ /** Only tasks in these states (the database filters, so tasks of other states are not read). */ states: z.array(TaskState).optional() }).default({}), res: z.object({ rows: z.array(z.object({ project: z.string().nullable(), state: TaskState, n: z.number().int().min(1) })) }) },
+    /** Who held each held task, read from its history (computed, never stored); `untouched` means V33 may release it. */
+    holds: { req: z.object({ limit: z.number().int().min(1).max(100000).default(5000) }).default({ limit: 5000 }), res: z.object({ total: z.number().int(), rows: z.array(HoldRow) }) },
     transitions: { req: z.object({ taskId: z.string() }), res: z.array(TransitionRow) },
     events: { req: z.object({ afterSeq: z.number().int(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(LedgerEventRow) },
     waits: {

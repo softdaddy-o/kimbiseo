@@ -317,6 +317,12 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, t.id)).toMatchObject({ executor: 'external', rev: before.rev, state: before.state });
     return t.id;
   },
+  V33: async (h) => {
+    const r = (await h.c.importTask({ commandId: h.cid(), source: 'legacy', sourceId: 'L-33', title: 'held import', body: {}, state: 'held', createdAt: '2029-05-01T08:00:00.000Z', updatedAt: '2029-06-02T10:00:00.000Z', thread: [], artifacts: [] })) as { id: string };
+    await ok(h.c.releaseImportHold({ commandId: h.cid(), taskId: r.id, actor: 'user', reason: '' }));
+    expect(await get(h, r.id)).toMatchObject({ state: 'backlog' });
+    return r.id;
+  },
   V32: async (h) => {
     const t = await mk(h);
     const before = await get(h, t.id);

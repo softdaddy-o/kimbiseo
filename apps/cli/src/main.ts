@@ -542,6 +542,41 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  // V33: the tasks that the Song import held and nobody handled since go to backlog (they were never held by a person).
+  taskCmd
+    .command('release-imported')
+    .option('--dry-run', 'only count and list a sample; change nothing')
+    .option('--sample <n>', 'how many tasks the dry run lists', '10')
+    .option('--reason <text>', 'why (kept on each task thread)', 'held by the import, never handled: released to backlog')
+    .option('--json', 'print one JSON document')
+    .description('move every held task that only the import touched to backlog (owner or coordinator; reversible with `kim hold`)')
+    .action(async (o: { dryRun?: boolean; sample: string; reason: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const all = await b.ledger.holds({ limit: 100000 });
+          const target = all.rows.filter((r) => r.heldBy === 'import' && r.untouched);
+          const sample = target.slice(0, Math.max(0, Number.parseInt(o.sample, 10) || 10)).map((r) => ({ id: r.taskId, title: r.title, project: r.project }));
+          let released = 0;
+          const refused: Array<{ id: string; reason: string | null }> = [];
+          if (!o.dryRun) {
+            for (const r of target) {
+              const res = await b.ledger.releaseImportHold({ commandId: `release-imported:${r.taskId}`, actor: 'user', taskId: r.taskId, reason: o.reason.trim() });
+              if (res.ok) released += 1;
+              else refused.push({ id: r.taskId, reason: res.reason });
+            }
+          }
+          const doc = { dryRun: o.dryRun === true, heldBefore: all.total, target: target.length, released, refused, sample };
+          emit(io, o.json, doc, () => {
+            io.out(`held: ${all.total}; held by the import and never handled: ${target.length}`);
+            if (o.dryRun) for (const s of sample) io.out(`  ${formatTaskId(s.id)} ${s.title}${s.project ? ` (${s.project})` : ''}`);
+            else io.out(`released to backlog: ${released}${refused.length ? `; refused: ${refused.length} (${refused.slice(0, 3).map((x) => `${formatTaskId(x.id)} ${x.reason}`).join(', ')})` : ''}`);
+          });
+          if (refused.length > 0) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   // V32: the owner (or a coordinator) sets the tier of a task: which profile (model class and time limit) its runs get.
   taskCmd
     .command('tier')

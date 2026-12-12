@@ -70,3 +70,13 @@ describe('kim task tier', () => {
     expect(bad.stderr).toMatch(/small or large/);
   });
 });
+
+describe('kim task release-imported', () => {
+  it('a dry run counts and changes nothing; a task nobody held is not a target', async () => {
+    const h = makeHome();
+    homes.push(h);
+    await seedTask(h, 'plain');
+    const r = JSON.parse((await kim(h, ['task', 'release-imported', '--dry-run', '--json'])).stdout) as { dryRun: boolean; heldBefore: number; target: number; released: number };
+    expect(r).toMatchObject({ dryRun: true, heldBefore: 0, target: 0, released: 0 });
+  });
+});

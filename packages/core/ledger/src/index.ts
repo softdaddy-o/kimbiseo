@@ -7,7 +7,7 @@ import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
-import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
+import { DEFAULT_CONFIG, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
@@ -766,6 +766,19 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     setWake: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wake', rev: 0, actor: req.actor, evidence: { ...(req.at !== undefined ? { at: req.at } : {}), ...(req.everySec !== undefined ? { everySec: req.everySec } : {}), ...(req.note !== undefined ? { note: req.note } : {}), ...(req.clear !== undefined ? { clear: req.clear } : {}) } }) as never,
 
     setProject: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-project', rev: 0, actor: req.actor, evidence: { project: req.project, reason: req.reason } }) as never,
+
+    releaseImportHold: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'release-import-hold', rev: 0, actor: req.actor, evidence: { reason: req.reason } }) as never,
+
+    async holds({ limit }) {
+      const tasks = await storage.transaction((tx) => tx.find('tasks', { where: { state: 'held' }, orderBy: [{ field: 'id' }], limit }));
+      const out = [] as Array<Rec>;
+      for (const t of tasks) {
+        const rows = (await storage.transaction((tx) => tx.find('transitions', { where: { taskId: t.id as string }, orderBy: [{ field: 'seq' }] }))).filter(readable) as unknown as Array<{ from: string | null; to: string; rule: string; actor: string; evidence: unknown; at: string }>;
+        const o = holdOrigin(rows);
+        out.push({ taskId: t.id as string, title: t.title as string, project: (t.project as string | null | undefined) ?? null, priority: t.priority as number, heldBy: o.heldBy, by: o.by, reason: o.reason, heldAt: o.at, untouched: o.untouched });
+      }
+      return { total: tasks.length, rows: out } as never;
+    },
 
     setTier: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-tier', rev: 0, actor: req.actor, evidence: { tier: req.tier, reason: req.reason } }) as never,
 

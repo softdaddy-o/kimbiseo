@@ -275,7 +275,7 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier' | 'release-import-hold';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
@@ -332,8 +332,33 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V27', rule: 'V27', event: 'wake', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: ['ready', 'waiting', 'running', 'backlog'], summary: 'a due wake: done reopens, held resumes, backlog is promoted through the gate, active states only get a note; then the next wake or clear' },
   { id: 'V25', rule: 'V25', event: 'set-executor', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets who works the task (kim, external or inherit); not while a run holds it; rev unchanged' },
   { id: 'V32', rule: 'V32', event: 'set-tier', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets the tier (small or large); not while a run holds it; rev unchanged' },
+  { id: 'V33', rule: 'V33', event: 'release-import-hold', from: ['held'], to: ['backlog'], summary: 'the owner or a coordinator moves a task that the Song import held and nobody has handled since (its history is only import rows) from held to backlog; rev raised (a client that read the held task has a stale rev, and the import sync sees a handled task)' },
   { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
 ];
+
+export type HeldBy = 'import' | 'owner' | 'coordinator' | 'session' | 'system';
+interface HistoryRow {
+  from: string | null;
+  to: string;
+  rule: string;
+  actor: string;
+  evidence: unknown;
+  at: string;
+}
+const isImportHoldRow = (r: HistoryRow): boolean => r.rule === 'import' || (r.rule === 'V15' && (r.evidence as { reason?: unknown } | null)?.reason === 'import-hold');
+/**
+ * Who put a held task on hold, read from its history (the rows of one task, oldest first): the last row that entered `held`.
+ * `untouched`: every row is an import row or the bulk hold that the Song import made, so nobody has handled the task since it came over (V33).
+ */
+export function holdOrigin(rows: readonly HistoryRow[]): { heldBy: HeldBy; by: string; reason: string; at: string | null; untouched: boolean } {
+  let entered: HistoryRow | null = null;
+  for (const r of rows) if (r.to === 'held' && r.from !== 'held') entered = r;
+  const untouched = rows.length > 0 && rows.every(isImportHoldRow);
+  if (!entered) return { heldBy: 'system', by: '', reason: '', at: null, untouched };
+  const reason = String((entered.evidence as { reason?: unknown } | null)?.reason ?? '');
+  const heldBy: HeldBy = isImportHoldRow(entered) ? 'import' : entered.actor === 'user' ? 'owner' : entered.actor.startsWith('coordinator:') ? 'coordinator' : entered.actor.startsWith('session:') || entered.actor.startsWith('declared:') ? 'session' : 'system';
+  return { heldBy, by: entered.actor, reason, at: entered.at, untouched };
+}
 
 /** Which actor classes may send each event (the "who" column of 09 5.3). */
 export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
@@ -370,6 +395,8 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'set-project': ['user'],
   // V32: same as V24 and V25.
   'set-tier': ['user'],
+  // V33: same as V24; `decide` also requires an untouched import history.
+  'release-import-hold': ['user'],
   // V26: any caller of the user class and a judgment run may set a wake (it only says when to look again, and `--clear` undoes it); V27 is the dispatcher's.
   'set-wake': ['user', 'judgment'],
   wake: ['dispatcher'],
@@ -466,6 +493,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
   'set-executor': z.object({ executor: ExecutorInput.nullable(), reason: z.string().trim().max(500).default('') }),
+  'release-import-hold': z.object({ reason: z.string().trim().max(500).default('') }),
   'set-tier': z.object({ tier: z.enum(['small', 'large']), reason: z.string().trim().max(500).default('') }),
   'set-project': z.object({ project: z.string().trim().min(1).nullable(), reason: z.string().trim().max(500).default('') }),
   'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().min(300).max(31_536_000).optional(), note: z.string().trim().max(500).optional(), clear: z.boolean().optional() }),
