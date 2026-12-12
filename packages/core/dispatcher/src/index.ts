@@ -1337,23 +1337,35 @@ ${history.text}` : basePrompt;
       const owner = who === 'user' || who === 'coordinator';
       const toOwner = req.to === 'owner';
       if (!toOwner && !/^person:\S{1,64}$/.test(req.to)) return refusedClaim('person-id-invalid');
-      // The owner as the new worker is recorded by the user only (as X2d); a person by the owner or a coordinator, or by the claimer who hands over its own task.
-      if (toOwner && who !== 'user') {
-        const live = (await sessions.byTask({ taskId: task.id })).find((r) => r.kind === 'external' && r.status === 'running');
-        if (!(live && live.claimedBy === actor)) return refusedClaim('not-owner');
+      const endId = `handover:${actor}:${req.commandId}:end`;
+      const claimId = `handover:${req.commandId}`;
+      const newClaim = (t: TaskView) => claimCore(t, actor, { commandId: claimId, workerKind: toOwner ? 'owner' : 'person', workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
+      const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
+      const live = externals.find((r) => r.status === 'running');
+      const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text})` : '';
+      const note = `handed over to ${req.to}${req.note.trim() ? `: ${req.note.trim()}` : ''}${prevText}`;
+      const endIt = (r: RunView) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage: null });
+      // Step 1 ends the old run. Its receipt is keyed by the command (and the caller), so a repeat gets the old answer and never touches a newer run.
+      if (live) {
+        const holds = mayAct(actor, live);
+        if (!holds && !owner) return refusedClaim('not-claimer');
+        if (toOwner && who !== 'user' && !holds) return refusedClaim('not-owner');
+        const ended = await endIt(live);
+        if (!ended.run) return refusedClaim('no-claim');
+        if (!ended.ended) return refusedClaim(`status-${ended.run.status}`);
+        if (ended.run.status === 'ended') await applyRun(ended.run);
+      } else {
+        // No live run: a repeat after step 1 (the receipt exists), or the owner delegating a task that is ready.
+        const last = externals[externals.length - 1];
+        const probe = last ? await endIt(last) : null;
+        const retry = probe?.ended === true; // the stored answer of step 1: this is a repeat of the same handover
+        if (retry && probe?.run?.status === 'ended') await applyRun(probe.run);
+        if (!retry && !owner) return refusedClaim('no-claim');
+        if (!retry && toOwner && who !== 'user') return refusedClaim('not-owner');
       }
-      const note = `handed over to ${req.to}${req.note.trim() ? `: ${req.note.trim()}` : ''}`;
-      const wantKind = toOwner ? 'owner' : 'person';
-      const wantId = toOwner ? 'owner' : req.to;
-      const liveNow = (await sessions.byTask({ taskId: task.id })).find((r) => r.kind === 'external' && r.status === 'running');
-      // A repeat after both steps: the new run is already there, and ending it again would undo the handover.
-      if (liveNow && liveNow.workerKind === wantKind && liveNow.workerId === wantId && liveNow.claimedBy === actor) return claimCore(task, actor, { commandId: `handover:${req.commandId}`, workerKind: wantKind, workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
-      // Step 1: end the old run (X5 for the claimer, X8 for the owner) with its own command id; a repeat resumes at step 2.
-      const ended = await handlers.handback({ commandId: `handover:${req.commandId}`, taskId: task.id, actor: req.actor, note, to: null, force: owner, waitFor: null }, ctx);
       const mid = (await ledger.get({ id: task.id })) as TaskView;
-      if (!ended.ok && !(mid.state === 'ready' && ended.reason === 'no-claim' && owner)) return { ...refusedClaim(ended.reason ?? 'handback-refused'), state: mid.state, rev: mid.rev };
-      // Step 2: the new run. The dispatcher skips the task (executor external); a failure leaves it ready.
-      return claimCore(mid, actor, { commandId: `handover:${req.commandId}`, workerKind: toOwner ? 'owner' : 'person', workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
+      // Step 2: the new run. The dispatcher skips the task (executor external) in between; a failure leaves it ready.
+      return newClaim(mid);
     },
 
     async submit(req, ctx) {

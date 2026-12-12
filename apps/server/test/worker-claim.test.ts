@@ -330,4 +330,32 @@ describe('handover (X12)', () => {
     expect(await h.handover(USER, id, { to: 'person:Mina' })).toMatchObject({ ok: true, run: { workerKind: 'person', claimedBy: 'user' } });
     expect(await h.handover(USER, id, { to: 'owner' })).toMatchObject({ ok: true, run: { workerKind: 'owner' } });
   });
+
+  it('a stale repeat of an old handover does not end the newer run, and a session that handed its claim back cannot delegate the task', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    await h.handover(S1, id, { commandId: 'ho1', to: 'person:Bob' });
+    const carol = await h.handover(USER, id, { commandId: 'ho2', to: 'person:Carol' });
+    expect(carol).toMatchObject({ ok: true, run: { workerId: 'person:Carol' } });
+    await h.handover(S1, id, { commandId: 'ho1', to: 'person:Bob' });
+    const live = (await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running');
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatchObject({ workerId: 'person:Carol' });
+    const id2 = await h.mk();
+    await h.claim(S1, id2);
+    await h.handback(S1, id2, { note: 'no' });
+    expect(await h.handover(S1, id2, { commandId: 'ho9', to: 'person:Bob' })).toMatchObject({ ok: false, reason: 'no-claim' });
+  });
+
+  it('the handover keeps the earlier next step in the new worker note', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    await h.handback(S1, id, { note: 'do the parser first' });
+    await h.claim(S1, id);
+    await h.handover(S1, id, { to: 'person:Mina', note: 'needs the editor' });
+    expect((await h.l.get({ id }))!.nextStep).toMatchObject({ text: expect.stringContaining('do the parser first') });
+  });
 });
+
