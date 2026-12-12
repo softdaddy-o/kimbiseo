@@ -125,7 +125,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-rmrow__meta, .kw-rmrow__now { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
 .kw-rmrow__side { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-2); max-width: 40%; }
 .kw-rmrow__num { color: var(--muted); font-size: .85rem; white-space: nowrap; }
-.kw-toolbar .kw-rmmore { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2); }
+.kw-toolbar--open .kw-rmmore { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2); }
 @media (max-width: 600px) { .kw-rmrow { flex-wrap: wrap; } .kw-rmrow__side { max-width: none; justify-content: flex-start; flex-basis: 100%; padding-left: 2.2em; } }
 .kw-goal { margin: 0 0 var(--sp-2); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
 .kw-panel h4 { margin: var(--sp-3) 0 var(--sp-1); font-size: .85rem; color: var(--muted); }

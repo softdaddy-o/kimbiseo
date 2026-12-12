@@ -121,6 +121,20 @@ describe('module pages in a DOM', () => {
     expect(d.querySelector('#page .kw-cli')!.textContent).toContain('--status retired');
   });
 
+  it('roadmap list: the filter panel is closed until the Filters button opens it, and the button counts the changed choices', async () => {
+    const { d } = await open('#/roadmap', RM);
+    const tools = d.querySelector('#page .kw-toolbar') as HTMLElement;
+    const btn = d.querySelector('#page .kw-toolbar__toggle') as HTMLButtonElement;
+    expect(tools.classList.contains('kw-toolbar--open')).toBe(false);
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+    btn.click();
+    expect(tools.classList.contains('kw-toolbar--open')).toBe(true);
+    expect(btn.getAttribute('aria-expanded')).toBe('true');
+    ([...d.querySelectorAll('.kw-seg__btn')].find((b) => b.textContent === 'Tag') as HTMLButtonElement).click();
+    await tick(10);
+    expect(btn.textContent).toContain('(1)');
+  });
+
   it('roadmap list: an empty ledger says so, and the list is not drawn from the cache of another page', async () => {
     const { d } = await open('#/roadmap', { ...RM, 'ledger.projects': [] });
     expect(text(d)).toContain('No project');

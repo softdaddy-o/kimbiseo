@@ -195,7 +195,7 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
   // A filter or an order that the ledger does not apply needs every task of the state (the ledger cuts by last change), so it reads the full page then.
   const wide = o.search !== undefined || o.minPriority !== undefined || o.asked === true || o.unasked === true || o.withoutProject === true || (o.sort !== undefined && o.sort !== 'updated');
   const [found, asks] = await Promise.all([
-    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined && o.recent === undefined ? { project: o.project } : {}) }))),
+    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], summary: true, order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined && o.recent === undefined ? { project: o.project } : {}) }))),
     b.ledger.asks({ status: 'open', limit: 1000 }),
   ]);
   const tasks = found.flat();
@@ -733,7 +733,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         async (b) => {
           const projects = await b.ledger.projects({});
           // three calls however many projects there are: the projects, all milestones, the task counts
-          const [allMs, counted] = await Promise.all([b.ledger.milestones({}), b.ledger.counts({ states: [...OPEN_TASK_STATES] })]);
+          const [allMs, counted] = await Promise.all([b.ledger.milestones({ summary: true }), b.ledger.counts({ states: [...OPEN_TASK_STATES] })]);
           const milestones = new Map<string, typeof allMs>();
           for (const m of allMs) milestones.set(m.projectId, [...(milestones.get(m.projectId) ?? []), m]);
           const arranged = arrangeList(buildList(projects, milestones, counted.rows), opts);

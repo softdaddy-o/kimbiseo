@@ -1249,7 +1249,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return row ? view(row) : null;
     },
 
-    async find({ states, dueBy, limit, order, project, wakeDue }) {
+    async find({ states, dueBy, limit, order, project, wakeDue, summary }) {
       const rows = await storage.transaction((tx) =>
         tx.find('tasks', {
           where: states || project !== undefined || wakeDue !== undefined ? { ...(states ? { state: { in: states } } : {}), ...(project !== undefined ? { project } : {}), ...(wakeDue !== undefined ? { wakeAt: { lte: wakeDue } } : {}) } : undefined,
@@ -1257,7 +1257,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           limit: dueBy ? 1000 : limit,
         }),
       );
-      const tasks = rows.map(view).filter((t) => (!dueBy || t.nextRunAt === null || t.nextRunAt <= dueBy) && (wakeDue === undefined || t.wakeAt !== null));
+      const tasks = rows.map(view).map((t) => (summary ? { ...t, body: {}, spec: null, pin: null } : t)).filter((t) => (!dueBy || t.nextRunAt === null || t.nextRunAt <= dueBy) && (wakeDue === undefined || t.wakeAt !== null));
       return tasks.slice(0, limit);
     },
 
@@ -1362,8 +1362,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('projects', { orderBy: [{ field: 'id' }] }))) as never;
     },
 
-    async milestones({ projectId }) {
-      return (await storage.transaction((tx) => tx.find('milestones', { ...(projectId !== undefined ? { where: { projectId } } : {}), orderBy: [{ field: 'projectId' }, { field: 'order' }], limit: 100000 }))).map(milestoneView) as never;
+    async milestones({ projectId, summary }) {
+      return (await storage.transaction((tx) => tx.find('milestones', { ...(projectId !== undefined ? { where: { projectId } } : {}), orderBy: [{ field: 'projectId' }, { field: 'order' }], limit: 100000 }))).map(milestoneView).map((m) => (summary ? { ...m, spec: null, pin: null, goal: { title: ((m.goal ?? {}) as { title?: unknown }).title ?? null } } : m)) as never;
     },
 
     async counts({ states }) {

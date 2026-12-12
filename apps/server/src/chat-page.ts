@@ -139,8 +139,8 @@ export const CHAT_SCRIPT = `
         call('asks', { status: 'open', limit: 200 }),
         call('inbox', { statuses: ['new', 'clarifying'], limit: 50 }),
         call('recentExchanges', { by: AUTHOR, channel: CHANNEL, limit: 20 }),
-        call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], limit: 1000 }),
-        call('find', { states: ['done'], order: 'updated_desc', limit: 20 }),
+        call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], summary: true, limit: 1000 }),
+        call('find', { states: ['done'], summary: true, order: 'updated_desc', limit: 20 }),
         call('submitRequests', { limit: 50 }).catch(function () { return []; }), // a server without the query shows none
       ]);
       var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });

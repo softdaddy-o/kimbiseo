@@ -211,7 +211,14 @@ describe('collections', () => {
     await ok(h.c.putMilestone({ commandId: h.cid(), id: 'a1', projectId: 'a', order: 1 }));
     expect((await h.c.milestones({})).map((m) => m.id)).toEqual(['a1', 'm1', 'm2']);
 
+    const sum = await h.c.milestones({ summary: true });
+    expect(sum.map((m) => m.id)).toEqual(['a1', 'm1', 'm2']);
+    expect(sum.every((m) => m.spec === null && m.pin === null)).toBe(true);
     const t = await mk(h);
+    const lite = (await h.c.find({ summary: true, limit: 10 }))[0]!;
+    expect([lite.body, lite.spec, lite.pin]).toEqual([{}, null, null]);
+    expect(lite.id).toBe(t.id);
+    expect(lite.title).toBe((await h.c.find({ limit: 10 }))[0]!.title);
     // counts: a row per project and state, made inside the module
     expect((await h.c.counts({})).rows.reduce((n, r) => n + r.n, 0)).toBeGreaterThanOrEqual(1);
     const all = (await h.c.counts({})).rows;

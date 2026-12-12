@@ -28,11 +28,21 @@ export const PAGES_VIEW_SCRIPT = `
 
   // ---- the roadmap: the list (#/roadmap) and one project (#/roadmap/<id>) ----
   var RM_STATUS = { active: 'ok', planned: 'muted', parked: 'warn', retired: 'muted', done: 'ok' };
-  var rmUi = { view: JSON.parse(JSON.stringify(PG.ROADMAP_DEFAULTS)), built: false, list: [], groupsSig: '', collapsed: {} };
+  var rmUi = { view: JSON.parse(JSON.stringify(PG.ROADMAP_DEFAULTS)), built: false, list: [], groupsSig: '', collapsed: {}, open: false };
   function rmView() { try { var v = JSON.parse(store.get('kim.roadmapView') || 'null'); if (v && typeof v === 'object') { if (PG.ROADMAP_GROUP_BY.indexOf(v.groupBy) >= 0) rmUi.view.groupBy = v.groupBy; if (PG.ROADMAP_SORT.indexOf(v.sort) >= 0) rmUi.view.sort = v.sort; } } catch (e) {} }
   rmView();
   function rmSave() { store.set('kim.roadmapView', JSON.stringify({ groupBy: rmUi.view.groupBy, sort: rmUi.view.sort })); }
-  function rmChanged(patch) { Object.keys(patch).forEach(function (k) { rmUi.view[k] = patch[k]; }); rmSave(); rmDrawGroups(true); }
+  function rmChanged(patch) { Object.keys(patch).forEach(function (k) { rmUi.view[k] = patch[k]; }); rmSave(); rmSyncTools(); rmDrawGroups(true); }
+  /** The filter panel opens with the Filters button; the button counts the choices that differ from the defaults. */
+  function rmSyncTools() {
+    var b = rmUi.built; if (!b || !b.tools) return;
+    var v = rmUi.view; var d = PG.ROADMAP_DEFAULTS;
+    var active = (v.groupBy !== d.groupBy ? 1 : 0) + (v.sort !== d.sort ? 1 : 0) + (v.group !== '' ? 1 : 0) + (v.tag !== '' ? 1 : 0) + (v.status.length > 0 ? 1 : 0);
+    b.toggle.lastChild.textContent = active > 0 ? T('Filters') + ' (' + active + ')' : T('Filters');
+    b.toggle.setAttribute('aria-expanded', rmUi.open ? 'true' : 'false');
+    b.toggle.setAttribute('aria-controls', 'rm-filters');
+    b.tools.className = rmUi.open ? 'kw-toolbar kw-toolbar--open' : 'kw-toolbar';
+  }
   function rmRow(r) {
     var a = el('a', 'kw-rmrow'); a.href = '#/roadmap/' + encodeURIComponent(r.id);
     a.appendChild(el('span', 'kw-rmrow__rank', r.rank === null ? '-' : String(r.rank)));
@@ -83,12 +93,15 @@ export const PAGES_VIEW_SCRIPT = `
     var status = UI.chipGroup({ label: T('Status'), values: v.status, options: PG.ROADMAP_STATUS.map(function (k) { return { value: k, label: T(k), tone: RM_STATUS[k] || 'muted' }; }), onChange: function (x) { rmChanged({ status: x }); } });
     var count = el('p', 'kw-count', ''); count.id = 'rm-count'; count.setAttribute('role', 'status'); count.setAttribute('aria-live', 'polite');
     var tools = el('div', 'kw-toolbar'); tools.setAttribute('role', 'search'); tools.setAttribute('aria-label', T('Roadmap controls'));
-    var top = el('div', 'kw-toolbar__top'); top.appendChild(search.el); top.appendChild(group.el);
-    var more = el('div', 'kw-toolbar__more kw-rmmore'); [sort.el, groupSel.el, tagSel.el, status.el].forEach(function (x) { more.appendChild(x); });
+    var toggle = UI.button({ label: T('Filters'), icon: 'filter', onClick: function () { rmUi.open = !rmUi.open; rmSyncTools(); } });
+    toggle.classList.add('kw-toolbar__toggle');
+    var top = el('div', 'kw-toolbar__top'); top.appendChild(search.el); top.appendChild(toggle);
+    var more = el('div', 'kw-toolbar__more kw-rmmore'); more.id = 'rm-filters'; [group.el, sort.el, groupSel.el, tagSel.el, status.el].forEach(function (x) { more.appendChild(x); });
     tools.appendChild(top); tools.appendChild(more); tools.appendChild(count);
     box.appendChild(tools);
     var groups = el('div', 'kw-rmgroups'); groups.id = 'rm-groups'; box.appendChild(groups);
-    rmUi.built = { groupSel: groupSel, tagSel: tagSel, groupVals: '', tagVals: '' };
+    rmUi.built = { tools: tools, toggle: toggle, groupSel: groupSel, tagSel: tagSel, groupVals: '', tagVals: '' };
+    rmSyncTools();
   }
   function rmOptions() {
     var b = rmUi.built; var v = rmUi.view;

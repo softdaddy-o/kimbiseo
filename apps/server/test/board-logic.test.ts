@@ -188,7 +188,7 @@ describe('board logic: the command line of a view', () => {
   it('names what the page loads: all open states in full, 20 done tasks (chat-page.ts reads exactly these)', () => {
     expect((B as any).OPEN_KEYS).toEqual(['backlog', 'ready', 'running', 'waiting', 'held']);
     expect((B as any).DONE_LOADED).toBe(20);
-    expect(CHAT_SCRIPT).toContain("call('find', { states: ['done'], order: 'updated_desc', limit: " + (B as any).DONE_LOADED + " })");
+    expect(CHAT_SCRIPT).toContain("call('find', { states: ['done'], summary: true, order: 'updated_desc', limit: " + (B as any).DONE_LOADED + " })");
     for (const s of (B as any).OPEN_KEYS) expect(CHAT_SCRIPT).toContain("'" + s + "'");
   });
 });

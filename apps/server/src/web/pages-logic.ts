@@ -140,7 +140,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var projects = await call('ledger', 'projects', arg ? { id: arg } : {});
       if (wantList) {
         // the same calls as kim roadmap: the projects, every milestone in one call, the task counts in one call
-        var lr = await Promise.all([call('ledger', 'milestones', {}), call('ledger', 'counts', { states: OPEN_TASK_STATES })]);
+        var lr = await Promise.all([call('ledger', 'milestones', { summary: true }), call('ledger', 'counts', { states: OPEN_TASK_STATES })]);
         var lm = {};
         lr[0].forEach(function (m) { (lm[m.projectId] = lm[m.projectId] || []).push(m); });
         var list = buildList(projects, lm, lr[1].rows);
