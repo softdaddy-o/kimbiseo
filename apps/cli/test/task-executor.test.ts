@@ -37,3 +37,20 @@ describe('kim task executor', () => {
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.executor).toBeNull();
   });
 });
+
+describe('kim project add and kim task project', () => {
+  it('creates a project, moves a task into it and out again; refuses an existing project and an unknown one', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'own fix');
+    expect((await kim(h, ['project', 'add', 'P-own', '--title', 'own fixes', '--executor', 'session'])).code).toBe(0);
+    expect((await kim(h, ['project', 'add', 'P-own', '--title', 'again'])).code).toBe(2);
+    const moved = await kim(h, ['task', 'project', id, 'P-own', '--reason', 'group']);
+    expect(moved.code).toBe(0);
+    expect(moved.stdout.trim()).toBe(`project of #${id}: P-own`);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.project).toBe('P-own');
+    expect((await kim(h, ['task', 'project', id, 'P-none-such'])).stderr).toMatch(/no-such-project/);
+    expect((await kim(h, ['task', 'project', id, 'none'])).code).toBe(0);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.project).toBeNull();
+  });
+});

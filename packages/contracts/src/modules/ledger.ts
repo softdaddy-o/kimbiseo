@@ -462,6 +462,9 @@ export const SetExecutorReq = z.object({
   reason: z.string().default(''),
 });
 
+/** V28: the owner moves a task to another project (null: none). */
+export const SetProjectReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), project: z.string().min(1).nullable(), reason: z.string().default('') });
+
 /** V26: sets or clears the wake of a task (`clear: true`, or `at` and/or `everySec`). Without `at`, `everySec` starts the first wake one interval from now. */
 export const SetWakeReq = z.object({
   commandId: z.string(),
@@ -517,7 +520,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.4.0',
+  version: '2.5.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -535,6 +538,8 @@ export const ledgerContract = defineContract({
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
     /** V26: sets or clears the wake of a task; a thread note and an event record it. `rev` is neither compared nor raised. The dispatcher fires a due wake with the `wake` event (V27). */
     setWake: { req: SetWakeReq, res: TransitionRes },
+    /** V28: moves a task to another project (or none) for the owner or a coordinator; refused while a run holds it or while it has a milestone. `rev` is neither compared nor raised. */
+    setProject: { req: SetProjectReq, res: TransitionRes },
     /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */
     applyJudgment: {
       req: z.object({ commandId: z.string(), site: JudgmentSite, runId: z.string().nullable().default(null), actions: z.array(JudgmentAction) }),

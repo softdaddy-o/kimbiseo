@@ -334,6 +334,14 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, t.id)).toMatchObject({ state: 'ready', wakeAt: null, nextStep: { kind: 'work', text: 'check again' } });
     return t.id;
   },
+  V28: async (h) => {
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'p28', title: 'p28', status: 'active', goal: {}, settings: {} }));
+    const t = await mk(h);
+    const before = await get(h, t.id);
+    await ok(h.c.setProject({ commandId: h.cid(), taskId: t.id, actor: 'user', project: 'p28', reason: 'group' }));
+    expect(await get(h, t.id)).toMatchObject({ project: 'p28', rev: before.rev, state: before.state });
+    return t.id;
+  },
 };
 
 const covered = new Set<string>();

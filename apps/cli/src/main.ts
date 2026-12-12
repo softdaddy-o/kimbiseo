@@ -540,6 +540,64 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  taskCmd
+    .command('project')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('<project>', 'the project id, or none')
+    .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)', '')
+    .option('--json', 'print one JSON document')
+    .description('move a task to another project, or to none (owner or coordinator; refused while a run holds the task, and for a task with a milestone)')
+    .action(async (taskId: string, projectText: string, o: { reason: string; json?: boolean }) => {
+      if (o.reason.trim().length > 500) {
+        io.err('error: --reason must be at most 500 characters');
+        process.exitCode = 2;
+        return;
+      }
+      const project = projectText === 'none' ? null : projectText;
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const r = await b.ledger.setProject({ commandId: newCommandId('proj'), actor: 'user', taskId: id, project, reason: o.reason.trim() });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`project of ${formatTaskId(id)}: ${project ?? 'none'}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  program
+    .command('project')
+    .description('projects of the ledger')
+    .command('add')
+    .argument('<id>', 'the project id')
+    .requiredOption('--title <text>', 'the title')
+    .option('--executor <executor>', 'kim or session: who works the tasks of the project that have no executor of their own')
+    .option('--json', 'print one JSON document')
+    .description('create a project; refused when the id exists (a project is never overwritten here)')
+    .action(async (id: string, o: { title: string; executor?: string; json?: boolean }) => {
+      if (o.executor !== undefined && o.executor !== 'kim' && o.executor !== 'session') {
+        io.err('error: --executor must be kim or session');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          if ((await b.ledger.projects({ id })).length > 0) {
+            io.err(`refused: project ${id} exists`);
+            process.exitCode = 2;
+            return;
+          }
+          const r = await b.ledger.putProject({ commandId: newCommandId('padd'), id, title: o.title, status: 'active', goal: {}, settings: o.executor === 'kim' || o.executor === 'session' ? { executor: o.executor } : {} });
+          emit(io, o.json, r, () => (r.ok ? io.out(`project ${id} created`) : io.err(`refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   defineList(program.command('ls'));
   defineList(program.command('list', { hidden: true }));
 
