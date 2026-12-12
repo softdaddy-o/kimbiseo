@@ -210,6 +210,9 @@ describe('board logic: the one-glance head', () => {
 
 describe('board logic: the owner number of the head', () => {
   it('shows ? and says so when the report could not give the number, and N+ when the report lists only part', () => {
+    const loading = JSON.parse(JSON.stringify((B as any).summary([row('5', 'e')], undefined)));
+    expect(loading.kpis[0].n).toBe('?');
+    expect(loading.status.map((p: any) => p.en)).toEqual(['nothing running', '{n} next in line']); // nothing said for the owner while it loads
     const none = JSON.parse(JSON.stringify((B as any).summary([row('2', 'b', { state: 'review', group: 'review' })], null)));
     expect(none.kpis[0]).toEqual({ key: 'mine', label: 'For you', n: '?', tone: null });
     expect(none.status[0]).toEqual({ en: 'your to-do could not be read', vals: {}, strong: true });

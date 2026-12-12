@@ -488,6 +488,8 @@ ${PAGES_VIEW_SCRIPT}
   }
   function signOut(message) {
     core = null;
+    resetBoardOwner();
+    root.KimPages.resetRoadmapCache(); // the report and roadmap answers of the last account go too
     shownItem = null;
     clearTimeout(timer);
     store.del('kim.token');

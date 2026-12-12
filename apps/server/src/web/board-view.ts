@@ -164,11 +164,17 @@ export const BOARD_VIEW_SCRIPT = `
   function loadOwner() {
     if (boardUi.ownerBusy || !core || Date.now() - (boardUi.ownerAt || 0) < 20000) return;
     boardUi.ownerBusy = true;
-    root.KimPages.progressDoc(core.mod).then(function (doc) { boardUi.owner = root.KimReport.ownerCount(doc); }, function () { boardUi.owner = null; }).then(function () {
-      boardUi.ownerBusy = false; boardUi.ownerAt = Date.now();
+    var gen = boardUi.ownerGen || 0; // a sign-out in between makes the answer stale: it is dropped
+    root.KimPages.progressDoc(core.mod).then(function (doc) { return root.KimReport.ownerCount(doc); }, function () { return null; }).then(function (owner) {
+      boardUi.ownerBusy = false;
+      if (gen !== (boardUi.ownerGen || 0)) return;
+      boardUi.owner = owner; boardUi.ownerAt = Date.now();
       if (boardUi.built) drawBoardHead(boardUi.lastTasks);
     });
   }
+
+  /** Sign-out: the owner's number of the last account is not shown to the next one. */
+  function resetBoardOwner() { boardUi.ownerGen = (boardUi.ownerGen || 0) + 1; boardUi.owner = undefined; boardUi.ownerAt = 0; boardUi.ownerBusy = false; boardUi.headSig = ''; }
 
   function renderBoard(tasks) {
     boardUi.lastTasks = tasks;
