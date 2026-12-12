@@ -1,4 +1,8 @@
 import type { HttpPage } from '@kimbiseo/contracts';
+import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
+import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
+import { PAGE_STYLE } from './web/style.js';
+import { WIDGETS_SCRIPT } from './web/widgets.js';
 
 // CH3: the minimal chat page of the http entrance. One page with its style and script inline (no external script, font, image or request); it asks for the
 // token, keeps it in this browser only, and talks to the same ledger calls as `kim chat` (`addInbox`, `addThread`, `asks`, `transition`, `recentExchanges`,
@@ -137,12 +141,15 @@ export const CHAT_SCRIPT = `
       open.forEach(function (a) { if (a.kind === 'result_review') review[a.taskId] = true; else asked[a.taskId] = true; });
       var groups = {};
       GROUPS.forEach(function (g) { groups[g] = []; });
+      var list = [];
       results[3].concat(results[4]).forEach(function (t) {
         var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
-        (groups[g] || (groups[g] = [])).push({ id: t.id, title: t.title, project: t.project, state: t.state, updatedAt: t.updatedAt });
+        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt };
+        (groups[g] || (groups[g] = [])).push(row);
+        list.push(row);
       });
       var questions = await Promise.all(open.map(enrich));
-      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, handIn: results[5] };
+      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5] };
     }
 
     return { call: call, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
@@ -277,17 +284,6 @@ export const CHAT_SCRIPT = `
     if (box.lastChild) box.lastChild.scrollIntoView({ block: 'nearest' });
   }
 
-  var COLS = [
-    { key: 'mine', label: T('For you'), groups: ['review', 'asked'], always: true },
-    { key: 'ready', label: T('Next'), groups: ['ready'], always: true },
-    { key: 'running', label: T('Running'), groups: ['running'], always: true },
-    { key: 'waiting', label: T('Waiting'), groups: ['waiting'], always: true },
-    { key: 'held', label: T('Held'), groups: ['held'], always: true },
-    { key: 'backlog', label: T('Backlog'), groups: ['backlog'], always: false },
-    { key: 'done', label: T('Done (recent)'), groups: ['done'], always: true }
-  ];
-  var activeCol = 'mine';
-
   function when(iso) {
     var t = Date.parse(iso);
     if (!isFinite(t)) return '';
@@ -298,37 +294,7 @@ export const CHAT_SCRIPT = `
     return T('{n} d ago', { n: Math.round(m / 1440) });
   }
 
-  function renderBoard(groups) {
-    var tabs = $('tabs');
-    var board = $('board');
-    tabs.textContent = '';
-    board.textContent = '';
-    var shown = COLS.filter(function (c) { return c.always || c.groups.some(function (g) { return (groups[g] || []).length > 0; }); });
-    if (!shown.some(function (c) { return c.key === activeCol; })) activeCol = shown[0].key;
-    shown.forEach(function (c) {
-      var list = [];
-      c.groups.forEach(function (g) { (groups[g] || []).forEach(function (t) { list.push({ t: t, g: g }); }); });
-      var tab = el('button', c.key === activeCol ? 'tab on' : 'tab', c.label + ' ' + list.length);
-      tab.type = 'button';
-      tab.addEventListener('click', function () { activeCol = c.key; renderBoard(groups); });
-      tabs.appendChild(tab);
-      var col = el('section', 'col' + (c.key === 'mine' ? ' mine' : '') + (c.key === activeCol ? ' show' : ''));
-      col.appendChild(el('h3', '', c.label + ' (' + list.length + ')'));
-      if (list.length === 0) col.appendChild(el('p', 'meta', T('none')));
-      list.forEach(function (x) {
-        var a = el('a', 'card link');
-        a.href = '#/item/' + encodeURIComponent(x.t.id);
-        a.appendChild(el('span', 'ct', ref(x.t.id) + ' ' + x.t.title));
-        var meta = (x.t.project ? x.t.project + ' · ' : '') + when(x.t.updatedAt);
-        a.appendChild(el('span', 'meta', meta));
-        if (x.g === 'review') a.appendChild(el('span', 'tag', T('Result waiting for review')));
-        if (x.g === 'asked') a.appendChild(el('span', 'tag', T('Waiting for your answer')));
-        col.appendChild(a);
-      });
-      board.appendChild(col);
-    });
-  }
-
+${BOARD_VIEW_SCRIPT}
   function renderItem(box, d, asks) {
     box.textContent = '';
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
@@ -405,7 +371,7 @@ export const CHAT_SCRIPT = `
         $('questions-head').hidden = mine === 0;
         renderHandIn(state.handIn || []);
         if (!typingIn('questions')) renderQuestions(state.questions, $('questions'));
-        renderBoard(state.tasks);
+        renderBoard(state.taskList);
       } else if (r.name === 'item') {
         if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
       } else {
@@ -477,58 +443,6 @@ export const CHAT_SCRIPT = `
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
 
-const STYLE = `
-:root { color-scheme: light dark; --bg: #fff; --fg: #1b1f24; --muted: #5b6573; --card: #f3f5f8; --line: #d5dae1; --accent: #1f5fd1; --accent-fg: #fff; --bad: #b3261e; --ok: #1a7f37; }
-@media (prefers-color-scheme: dark) { :root { --bg: #14171b; --fg: #e6e9ee; --muted: #9aa5b4; --card: #1e2329; --line: #333b45; --accent: #6fa0f5; --accent-fg: #0b1220; --bad: #ff8a80; --ok: #6fd08c; } }
-* { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.45 system-ui, sans-serif; overflow-x: hidden; }
-main, header { max-width: 72rem; margin: 0 auto; padding: 0 16px; }
-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
-h1 { font-size: 1.1rem; margin: 0; }
-h2 { font-size: 1rem; margin: 20px 0 8px; }
-h3 { font-size: .9rem; margin: 12px 0 4px; color: var(--muted); }
-ul { list-style: none; margin: 0; padding: 0; }
-p { margin: 0 0 4px; overflow-wrap: anywhere; white-space: pre-line; }
-.meta { color: var(--muted); font-size: .85rem; }
-.card, .turn { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
-.me { font-weight: 600; }
-.bot { color: var(--accent); }
-.q { font-weight: 600; }
-.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-button, input, textarea, select { font: inherit; color: inherit; max-width: 100%; }
-button { min-height: 44px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; overflow-wrap: anywhere; }
-button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-button:disabled { opacity: .5; cursor: default; }
-input[type=text], input[type=password], textarea { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); }
-textarea { min-height: 5.5rem; resize: vertical; }
-form { display: grid; gap: 8px; }
-.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.note { min-height: 1.4em; font-size: .9rem; }
-.note.bad, .bad { color: var(--bad); }
-.ok { color: var(--ok); }
-[hidden] { display: none !important; }
-nav { display: flex; gap: 4px; align-items: center; overflow-x: auto; white-space: nowrap; }
-.navlink { padding: 8px 12px; border-radius: 8px; color: var(--fg); text-decoration: none; min-height: 40px; display: inline-flex; align-items: center; gap: 6px; }
-.navlink.on { background: var(--accent); color: var(--accent-fg); }
-.badge { background: var(--bad); color: #fff; border-radius: 999px; padding: 0 7px; font-size: .75rem; }
-.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; align-items: start; }
-.col { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px; min-width: 0; }
-.col.mine { border: 2px solid var(--accent); }
-.col h3 { margin: 0 0 6px; }
-.card.link { display: block; text-decoration: none; color: inherit; background: var(--bg); padding: 8px 10px; margin-bottom: 6px; }
-.card.link .ct { display: block; font-weight: 600; overflow-wrap: anywhere; }
-.card.link .meta { display: block; }
-.tag { display: inline-block; font-size: .72rem; border: 1px solid var(--accent); color: var(--accent); border-radius: 6px; padding: 0 6px; margin-top: 2px; }
-.tabs { display: none; gap: 6px; overflow-x: auto; margin: 8px 0; }
-.tab { white-space: nowrap; min-height: 40px; }
-.tab.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
-.item-title { margin-top: 8px; }
-.back { display: inline-block; margin-top: 8px; color: var(--accent); }
-@media (max-width: 700px) { .board { grid-template-columns: 1fr; } .col { display: none; } .col.show { display: block; } .tabs { display: flex; } }
-
-`;
-
 const BODY = `
 <header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
@@ -550,8 +464,8 @@ const BODY = `
       <h2 id="questions-head" hidden>Questions for you</h2>
       <ul id="questions"></ul>
       <h2>Task board</h2>
-      <div id="tabs" class="tabs"></div>
-      <div id="board" class="board"></div>
+      <div id="board-controls"></div>
+      <div id="board" class="kw-board"></div>
     </section>
     <section id="view-item" hidden>
       <a class="back" href="#/board">Back to the board</a>
@@ -582,8 +496,10 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
   const json = JSON.stringify(strings).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>KimBiseo</title>
-<style nonce="${nonce}">${STYLE}</style></head><body>${BODY}
+<style nonce="${nonce}">${PAGE_STYLE}</style></head><body>${BODY}
 <script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};window.KIM_STRINGS = ${json};</script>
+<script nonce="${nonce}">${WIDGETS_SCRIPT}</script>
+<script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
 

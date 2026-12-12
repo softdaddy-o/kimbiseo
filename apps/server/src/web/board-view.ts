@@ -1,0 +1,137 @@
+// The board screen: the toolbar (search, group, sort, filters) built from the widgets and the groups of cards drawn from `KimBoard.apply`.
+// It runs inside the page script, after `KimUI` (widgets) and `KimBoard` (logic) are defined, and uses the page's `T`, `ref`, `when`, `store` and `el`.
+// Text from the ledger goes in with `textContent` only. The toolbar is built once and updated in place, so a refresh every few seconds never takes the
+// focus out of the search box or closes an open list.
+
+/** The board part of the page script (a fragment: it is put inside the page function, not run alone). No backslash and no backtick, so it needs no escaping. */
+export const BOARD_VIEW_SCRIPT = `
+  // ---- the board: toolbar and groups ----
+  var UI = root.KimUI;
+  var BD = root.KimBoard;
+  var PAGE = 40; // cards drawn in a group before "Show more"
+  var VIEW_KEY = 'kim.boardView';
+  var view = (function () { try { return BD.normalize(JSON.parse(store.get(VIEW_KEY) || 'null')); } catch (e) { return BD.defaults(); } })();
+  var boardUi = { collapsed: {}, shown: {}, filtersOpen: false, built: null, lastTasks: [], optionKeys: {} };
+
+  var GROUP_LABEL = { mine: T('For you'), ready: T('Next'), running: T('Running'), waiting: T('Waiting'), held: T('Held'), backlog: T('Backlog'), done: T('Done (recent)') };
+  function groupLabel(key) {
+    if (view.groupBy === 'state') return GROUP_LABEL[key] || key;
+    if (view.groupBy === 'project') return key === BD.NO_PROJECT ? T('No project') : key;
+    if (view.groupBy === 'priority') return key === 'none' ? T('No priority') : T('Priority {n}', { n: key });
+    return T('All tasks');
+  }
+  function stateTone(t) { return 'state-' + (BD.stateKey(t) === 'mine' ? 'mine' : t.state); }
+  function stateName(t) { var k = BD.stateKey(t); return GROUP_LABEL[k] || t.state; }
+  function saveView() { store.set(VIEW_KEY, JSON.stringify(view)); }
+  function changed(patch) {
+    Object.keys(patch).forEach(function (k) { view[k] = patch[k]; });
+    view = BD.normalize(view);
+    boardUi.shown = {};
+    saveView();
+    syncToolbar();
+    drawBoard();
+  }
+
+  function buildToolbar() {
+    var b = {};
+    b.search = UI.searchBox({ label: T('Search tasks'), placeholder: T('Number, title or project'), clearLabel: T('Clear search'), value: view.q, onInput: function (q) { changed({ q: q }); } });
+    b.layout = UI.segmented({ label: T('Layout'), value: view.layout, options: [{ value: 'columns', label: T('Columns'), icon: 'columns' }, { value: 'list', label: T('List'), icon: 'list' }], onChange: function (v) { changed({ layout: v }); } });
+    b.group = UI.select({ label: T('Group by'), value: view.groupBy, options: [{ value: 'state', label: T('State') }, { value: 'project', label: T('Project') }, { value: 'priority', label: T('Priority') }, { value: 'none', label: T('No grouping') }], onChange: function (v) { changed({ groupBy: v }); } });
+    b.sort = UI.select({ label: T('Sort by'), value: view.sortBy, options: [{ value: 'updated', label: T('Last change') }, { value: 'priority', label: T('Priority') }, { value: 'id', label: T('Task number') }, { value: 'title', label: T('Title') }], onChange: function (v) { changed({ sortBy: v }); } });
+    b.dir = UI.segmented({ label: T('Sort direction'), value: view.dir, options: [{ value: 'desc', label: T('High to low'), icon: 'down', title: T('Newest or highest first') }, { value: 'asc', label: T('Low to high'), icon: 'up', title: T('Oldest or lowest first') }], onChange: function (v) { changed({ dir: v }); } });
+    b.project = UI.select({ label: T('Project'), value: '', options: [{ value: '', label: T('All projects') }], onChange: function (v) { changed({ project: v === '' ? null : v === '-' ? BD.NO_PROJECT : v.slice(1) }); } });
+    b.prio = UI.select({ label: T('Priority at least'), value: '', options: [{ value: '', label: T('Any priority') }], onChange: function (v) { changed({ minPriority: v === '' ? null : Number(v) }); } });
+    b.states = UI.chipGroup({ label: T('States'), values: view.states, options: BD.STATE_KEYS.map(function (k) { return { value: k, label: GROUP_LABEL[k], tone: 'state-' + k }; }), onChange: function (v) { changed({ states: v }); } });
+    b.count = UI.h('p', { cls: 'kw-count', attrs: { role: 'status', 'aria-live': 'polite' } });
+    b.reset = UI.button({ label: T('Clear filters'), icon: 'reset', variant: 'ghost', onClick: function () { changed({ q: '', states: [], project: null, minPriority: null }); b.search.input.focus(); } });
+    b.more = UI.button({ label: T('Filters'), icon: 'filter', onClick: function () { boardUi.filtersOpen = !boardUi.filtersOpen; syncToolbar(); } });
+    b.more.classList.add('kw-toolbar__toggle');
+    var advanced = UI.h('div', { cls: 'kw-toolbar__more', attrs: { id: 'board-filters' } }, [b.group.el, b.sort.el, b.dir.el, b.project.el, b.prio.el, b.states.el]);
+    var top = UI.h('div', { cls: 'kw-toolbar__top' }, [b.search.el, b.layout.el, b.more]);
+    var foot = UI.h('div', { cls: 'kw-toolbar__foot' }, [b.count, b.reset]);
+    b.root = UI.h('div', { cls: 'kw-toolbar', attrs: { role: 'search', 'aria-label': T('Task board controls') } }, [top, advanced, foot]);
+    b.more.setAttribute('aria-controls', 'board-filters');
+    return b;
+  }
+
+  /** The options of a select are rebuilt only when the list of values changed (a refresh must not close an open list). */
+  function syncOptions(sel, name, opts, value) {
+    var key = opts.map(function (o) { return o.value; }).join('|');
+    if (boardUi.optionKeys[name] !== key) { boardUi.optionKeys[name] = key; sel.setOptions(opts, value); } else sel.set(value);
+  }
+
+  function syncToolbar() {
+    var b = boardUi.built;
+    if (!b) return;
+    var f = BD.facets(boardUi.lastTasks);
+    b.layout.set(view.layout); b.group.set(view.groupBy); b.sort.set(view.sortBy); b.dir.set(view.dir); b.states.set(view.states); b.states.setCounts(f.states);
+    if (b.search.input.value !== view.q) b.search.set(view.q);
+    var projects = [{ value: '', label: T('All projects') }].concat(f.projects.map(function (p) { return p === BD.NO_PROJECT ? { value: '-', label: T('No project') } : { value: '+' + p, label: p }; }));
+    var cur = view.project === null ? '' : view.project === BD.NO_PROJECT ? '-' : '+' + view.project;
+    if (cur !== '' && !projects.some(function (o) { return o.value === cur; })) projects.push({ value: cur, label: view.project === BD.NO_PROJECT ? T('No project') : view.project });
+    syncOptions(b.project, 'project', projects, cur);
+    var prios = [{ value: '', label: T('Any priority') }].concat(f.priorities.map(function (p) { return { value: String(p), label: String(p) }; }));
+    var pcur = view.minPriority === null ? '' : String(view.minPriority);
+    if (pcur !== '' && !prios.some(function (o) { return o.value === pcur; })) prios.push({ value: pcur, label: pcur });
+    syncOptions(b.prio, 'prio', prios, pcur);
+    var active = (view.q.trim() !== '' ? 1 : 0) + (view.states.length > 0 ? 1 : 0) + (view.project !== null ? 1 : 0) + (view.minPriority !== null ? 1 : 0);
+    b.reset.hidden = active === 0;
+    b.more.lastChild.textContent = active > 0 ? T('Filters') + ' (' + active + ')' : T('Filters');
+    b.more.setAttribute('aria-expanded', boardUi.filtersOpen ? 'true' : 'false');
+    b.root.className = boardUi.filtersOpen ? 'kw-toolbar kw-toolbar--open' : 'kw-toolbar';
+  }
+
+  function taskCard(t, withState) {
+    var a = el('a', 'card link kw-task kw-task--' + stateTone(t).slice(6));
+    a.href = '#/item/' + encodeURIComponent(t.id);
+    a.appendChild(el('span', 'ct', ref(t.id) + ' ' + t.title));
+    var bits = [];
+    if (t.project) bits.push(t.project);
+    if (typeof t.priority === 'number') bits.push(T('priority {n}', { n: t.priority }));
+    var w = when(t.updatedAt); if (w) bits.push(w);
+    a.appendChild(el('span', 'meta', bits.join(' · ')));
+    var tags = el('span', 'kw-task__tags');
+    if (withState) tags.appendChild(UI.badge(stateName(t), stateTone(t)));
+    if (t.group === 'review') tags.appendChild(UI.badge(T('Result waiting for review'), 'accent'));
+    if (t.group === 'asked') tags.appendChild(UI.badge(T('Waiting for your answer'), 'accent'));
+    if (tags.firstChild) a.appendChild(tags);
+    return a;
+  }
+
+  function drawBoard() {
+    var box = $('board');
+    var b = boardUi.built;
+    var res = BD.apply(boardUi.lastTasks, view);
+    box.textContent = '';
+    box.className = 'kw-board kw-board--' + view.layout;
+    b.count.textContent = BD.isFiltered(view) ? T('Showing {shown} of {total} tasks', { shown: res.shown, total: res.total }) : T('{total} tasks', { total: res.total });
+    if (res.total === 0) { box.appendChild(UI.emptyState(T('No tasks yet'), T('Send a request in Chat and it appears here.'))); return; }
+    if (res.shown === 0) { box.appendChild(UI.emptyState(T('No task matches'), T('Change the search or clear the filters.'))); return; }
+    res.groups.forEach(function (g) {
+      var id = view.groupBy + ':' + g.key;
+      var open = !boardUi.collapsed[id];
+      var sec = el('section', 'kw-group kw-group--' + view.groupBy + (view.groupBy === 'state' && g.key === 'mine' ? ' mine' : ''));
+      var head = UI.h('button', { cls: 'kw-group__head', attrs: { type: 'button', 'aria-expanded': open ? 'true' : 'false' } }, [UI.icon(open ? 'down' : 'up'), UI.h('span', { cls: 'kw-group__name', text: groupLabel(g.key) }), UI.h('span', { cls: 'kw-group__n', text: String(g.tasks.length) })]);
+      head.addEventListener('click', function () { boardUi.collapsed[id] = open; drawBoard(); });
+      sec.appendChild(head);
+      if (open) {
+        if (g.tasks.length === 0) sec.appendChild(el('p', 'meta kw-group__none', T('none')));
+        var limit = boardUi.shown[id] || PAGE;
+        g.tasks.slice(0, limit).forEach(function (t) { sec.appendChild(taskCard(t, view.groupBy !== 'state' || view.layout === 'list')); });
+        if (g.tasks.length > limit) {
+          var more = UI.button({ label: T('Show {n} more', { n: Math.min(PAGE, g.tasks.length - limit) }), onClick: function () { boardUi.shown[id] = limit + PAGE; drawBoard(); } });
+          more.classList.add('kw-group__more');
+          sec.appendChild(more);
+        }
+      }
+      box.appendChild(sec);
+    });
+  }
+
+  function renderBoard(tasks) {
+    boardUi.lastTasks = tasks;
+    if (!boardUi.built) { boardUi.built = buildToolbar(); $('board-controls').appendChild(boardUi.built.root); }
+    syncToolbar();
+    drawBoard();
+  }
+`;
