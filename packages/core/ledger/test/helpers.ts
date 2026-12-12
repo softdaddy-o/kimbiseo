@@ -144,6 +144,11 @@ export function vcsConflict(holderKind: HolderKind, over: Partial<Omit<StoredCon
   return { ...base, key: conflictKey(base), holderKind };
 }
 
+/** The evidence of `claim-unit`. */
+export function unitClaim(requestedBy: string, over: Record<string, unknown> = {}): Record<string, unknown> {
+  return { requestedBy, vcs: 'p4', type: 'change', ref: '73620', unitKey: '2222222222222222', machine: 'm1', project: null, via: 'claim', ...over };
+}
+
 /** The evidence of `run-end:conflict`. */
 export function conflictEvidence(runId: string, conflicts: StoredConflict[], over: Record<string, unknown> = {}): Record<string, unknown> {
   return { runId, attempt: 1, phase: 'run', machine: null, project: null, plugin: 'workspace-x', supportsRecheck: true, adopt: false, conflicts, ...over };

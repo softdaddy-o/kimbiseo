@@ -3,7 +3,7 @@
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
-import { StoredConflictSchema } from '@kimbiseo/contracts';
+import { StoredConflictSchema, UnitType } from '@kimbiseo/contracts';
 import { ExecutorInput, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
@@ -313,6 +313,9 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V29a', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['running'], summary: 'the conflict needs a person: one vcs-conflict question with the standard options' },
   { id: 'V29r', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['ready'], summary: 'the base changed the same paths: a re-plan next step' },
   { id: 'V29c', rule: 'V29', event: 'conflict-cleared', from: ['running'], to: ['ready'], summary: 'the VCS says the conflict is gone before an answer: the question is cancelled' },
+  { id: 'V30', rule: 'V30', event: 'answer', from: ['running'], to: ['ready'], summary: 'a conflict question answered adopt: the holder units become this task\'s (change registrations), checked by the plugin first' },
+  { id: 'V31', rule: 'V31', event: 'claim-unit', from: ['backlog', 'ready', 'running', 'waiting', 'held'], to: 'same', summary: 'the dispatcher registers a unit for the task (owner or coordinator for any unit; the claimer of a live external run only for a new one); rev unchanged' },
+  { id: 'V31r', rule: 'V31', event: 'release-unit', from: ['backlog', 'ready', 'running', 'waiting', 'held', 'done'], to: 'same', summary: 'the dispatcher registers the unit as released; the unit itself is untouched; rev unchanged' },
   { id: 'V12h', rule: 'V12', event: 'wait-met', from: ['held'], to: ['held'], summary: 'a wait met while held is closed; the state stays' },
   { id: 'V13r', rule: 'V13r', event: 'wait-expired', from: ['waiting'], to: ['waiting'], summary: 'recheck: until moves by one span, at most escalateAfter' },
   { id: 'V13e', rule: 'V13e', event: 'wait-expired', from: ['waiting'], to: ['running'], summary: 'escalate: the wait closes and the user is asked' },
@@ -382,6 +385,9 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'run-end:policy': ['dispatcher'],
   'run-end:conflict': ['dispatcher'],
   'conflict-cleared': ['dispatcher'],
+  // V31: the dispatcher alone writes it, on behalf of the caller it names in the evidence (`requestedBy`); a session's own call is refused `not-dispatcher` by this list.
+  'claim-unit': ['dispatcher'],
+  'release-unit': ['dispatcher'],
   'wait-met': ['dispatcher'],
   'wait-expired': ['dispatcher'],
   'resolve-judgment': ['judgment', 'dispatcher'],
@@ -500,6 +506,8 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   // V29: the conflicts as the core attributed them (holder kinds included). The disposition is decided here, in the transaction, from the task's own history.
   'run-end:conflict': z.object({ runId, attempt: z.number().int().min(1), phase: z.enum(['prepare', 'run']), machine: z.string().nullable(), project: z.string().nullable(), plugin: z.string().min(1), supportsRecheck: z.boolean(), summary: z.string().max(500).optional(), adopt: z.boolean().default(false), conflicts: z.array(StoredConflictSchema).min(1).max(50) }).passthrough(),
   'conflict-cleared': z.object({ askId: z.string().min(1) }).passthrough(),
+  'claim-unit': z.object({ requestedBy: z.string().min(1), vcs: z.enum(['p4', 'git', 'svn', 'hg']), type: UnitType, ref: z.string().min(1).max(200), unitKey: z.string().regex(/^[0-9a-f]{16}$/), machine: z.string().nullable(), project: z.string().nullable(), via: z.enum(['claim', 'new']) }).passthrough(),
+  'release-unit': z.object({ requestedBy: z.string().min(1), unitKey: z.string().regex(/^[0-9a-f]{16}$/) }).passthrough(),
   'wait-met': z.object({ waitId: z.string().min(1) }).passthrough(),
   'wait-expired': z.object({ waitId: z.string().min(1) }).passthrough(),
   'resolve-judgment': z.object({ waitId: z.string().min(1), verdict: z.enum(['met', 'extend', 'escalate']), until: iso.nullable().optional() }).passthrough(),

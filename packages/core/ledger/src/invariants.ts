@@ -1,5 +1,5 @@
 // The nine invariants of 09 5.1. The ledger checks them at the end of every write transaction; a violation rolls the write back.
-import type { Tx } from '@kimbiseo/contracts';
+import type { Rec, Tx } from '@kimbiseo/contracts';
 import type { TaskView } from '@kimbiseo/contracts';
 
 export interface Counts {
@@ -30,6 +30,30 @@ export function violations(task: Pick<TaskView, 'id' | 'state' | 'runId' | 'bloc
   const gaps = c.gaps ?? 0;
   if (gaps > 1 || (gaps > 0 && state === 'done')) out.push('I10');
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// I13 (vcs-conflicts.md 5): a unit (a change, a branch, a working copy) is owned by at most one task. "Task T owns unit U" is "the latest registration of U belongs to T
+// and its state is `opened`, `shelved` or `submit_ready`". A registration by another task over an owned unit would silently take it, so it is refused.
+
+export const OWNED_UNIT_STATES: readonly string[] = ['opened', 'shelved', 'submit_ready'];
+
+/** The latest registration of a unit among `change` artifacts, by the registration counter `meta.rev` (the clock can step back). */
+export function latestOfUnit(rows: readonly Rec[], unitKey: string): Rec | undefined {
+  let best: Rec | undefined;
+  for (const r of rows) {
+    const m = r.meta as Rec | undefined;
+    if (!m || m.unitKey !== unitKey) continue;
+    if (best === undefined || Number(m.rev ?? 0) >= Number((best.meta as Rec).rev ?? 0)) best = r;
+  }
+  return best;
+}
+
+/** The task that owns the unit now, or null. */
+export function unitOwner(rows: readonly Rec[], unitKey: string): string | null {
+  const last = latestOfUnit(rows, unitKey);
+  if (!last || !OWNED_UNIT_STATES.includes(String((last.meta as Rec).state))) return null;
+  return (last.taskId as string | null) ?? null;
 }
 
 export class InvariantError extends Error {

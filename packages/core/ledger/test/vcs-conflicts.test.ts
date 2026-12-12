@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MIN, boot, conflictEvidence, get, mk, ok, start, tr, vcsConflict } from './helpers.js';
+import { MIN, boot, conflictEvidence, get, mk, ok, start, tr, unitClaim, vcsConflict } from './helpers.js';
 import type { H } from './helpers.js';
 
 // V29 and V29c (vcs-conflicts.md 4.2): the disposition is decided in the ledger transaction from the conflicts and the task's own history.
@@ -217,5 +217,118 @@ describe('conflict-cleared', () => {
     const ask = (await h.c.asks({ taskId: id, status: 'open' }))[0]!;
     expect(await tr(h, id, 'conflict-cleared', 'dispatcher', { askId: 'wrong' })).toMatchObject({ ok: false, reason: 'ask-mismatch' });
     expect(await tr(h, id, 'conflict-cleared', 'dispatcher', { askId: ask.id })).toMatchObject({ ok: false, reason: 'not-a-conflict-question' });
+  });
+});
+
+describe('V31: claiming and releasing a unit', () => {
+  const changes = async (h: H, id: string) => ((await h.c.artifactsList({ taskId: id, kind: 'change' })) as Array<{ meta: Record<string, unknown> }>).map((a) => a.meta);
+
+  it('only the dispatcher writes it; a session or the owner calling directly is refused', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    for (const actor of ['user', 'session:abc', 'declared:abc', 'coordinator:abc']) {
+      expect(await tr(h, t.id, 'claim-unit', actor, unitClaim('user')), actor).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    }
+    expect((await changes(h, t.id)).length).toBe(0);
+  });
+
+  it('a unit has one owner: another task claiming it is refused unit-owned, and a registration too', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const b = await mk(h);
+    await ok(tr(h, a.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    expect(await tr(h, b.id, 'claim-unit', 'dispatcher', unitClaim('user'))).toMatchObject({ ok: false, reason: 'unit-owned' });
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: b.id, kind: 'change', path: 'c', meta: { vcs: 'p4', ref: '73620', state: 'opened', unitKey: '2222222222222222' } })).toMatchObject({ ok: false, reason: 'unit-owned' });
+    // the owner's own re-registration, and a registration that does not take the unit, are fine
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: a.id, kind: 'change', path: 'c', meta: { vcs: 'p4', ref: '73620', state: 'shelved', unitKey: '2222222222222222' } })).toMatchObject({ ok: true });
+    // after a release the other task can take it
+    await ok(tr(h, a.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '2222222222222222' }));
+    await ok(tr(h, b.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    expect((await changes(h, b.id)).at(-1)).toMatchObject({ state: 'opened', unitKey: '2222222222222222' });
+  });
+
+  it('refuses a done task, a session claiming an existing unit, and a release by a non-owner or of a unit the task does not own', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    expect(await tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('session:s1'))).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('session:s1', { via: 'new' }))).toMatchObject({ ok: false, reason: 'not-live-claimer' });
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('coordinator:c1')));
+    expect(await tr(h, t.id, 'release-unit', 'dispatcher', { requestedBy: 'session:s1', unitKey: '2222222222222222' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await tr(h, t.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '3333333333333333' })).toMatchObject({ ok: false, reason: 'not-owned' });
+    await ok(tr(h, t.id, 'close', 'user', { reason: 'done' }));
+    expect(await tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('user', { unitKey: '4444444444444444', ref: '9' }))).toMatchObject({ ok: false, reason: 'task-done' });
+    // a done task may still release what it holds
+    await ok(tr(h, t.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '2222222222222222' }));
+  });
+
+  it('a session may make a new unit only while it is the claimer of the task\'s live run, and the registration carries that run', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const runId = 'run-ext-1';
+    await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId, claimedBy: 'declared:s1' }));
+    expect(await tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s2', { via: 'new' }))).toMatchObject({ ok: false, reason: 'not-live-claimer' });
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s1', { via: 'new' })));
+    expect(await h.c.artifactsList({ taskId: t.id, kind: 'change' })).toMatchObject([{ runId, meta: { via: 'new', requestedBy: 'declared:s1' } }]);
+    // after the run ended the same session is not the live claimer any more
+    await ok(tr(h, t.id, 'run-end:next', 'dispatcher', { runId, next: { text: 'later' } }));
+    await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'run-ext-2', claimedBy: 'declared:s9' }));
+    expect(await tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s1', { via: 'new', unitKey: '5555555555555555', ref: '5' }))).toMatchObject({ ok: false, reason: 'not-live-claimer' });
+  });
+
+  it('a released unit is reopened by a registration only by the owner or a coordinator', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    await ok(tr(h, t.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '2222222222222222' }));
+    const reg = (by: string) => h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'change', path: 'c', by, meta: { vcs: 'p4', ref: '73620', state: 'opened', unitKey: '2222222222222222' } });
+    expect(await reg('session:s1')).toMatchObject({ ok: false, reason: 'change-closed' });
+  });
+});
+
+describe('V30: adopt', () => {
+  const asking = async (h: H, over: Record<string, unknown> = {}, c = vcsConflict('unclaimed')) => {
+    const { id, runId } = await running(h);
+    const r = await ok(tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [c], { adopt: true, ...over })));
+    return { id, askId: r.askId as string };
+  };
+  const yes = [{ unitKey: '1111111111111111', exists: true, state: 'pending', sameIdentity: true }];
+
+  it('is offered only when every holder is unclaimed and the plugin adopts', async () => {
+    const h = await boot();
+    const a = await asking(h);
+    expect((await h.c.asks({ taskId: a.id, status: 'open' }))[0]!.options).toContain('adopt');
+    const b = await asking(h, {}, vcsConflict('other-identity'));
+    expect((await h.c.asks({ taskId: b.id, status: 'open' }))[0]!.options).not.toContain('adopt');
+    expect(await tr(h, b.id, 'answer', 'user', { askId: b.askId, answer: { choice: 'adopt', describe: yes } })).toMatchObject({ ok: false, reason: 'invalid-choice' });
+    const c = await asking(h, { adopt: false });
+    expect(await tr(h, c.id, 'answer', 'user', { askId: c.askId, answer: { choice: 'adopt', describe: yes } })).toMatchObject({ ok: false, reason: 'invalid-choice' });
+  });
+
+  it('needs the owner, and the plugin\'s yes for every unit; a refusal leaves the question open', async () => {
+    const h = await boot();
+    const a = await asking(h);
+    expect(await tr(h, a.id, 'answer', 'user', { askId: a.askId, answer: { choice: 'adopt' } })).toMatchObject({ ok: false, reason: 'adopt-unverified' });
+    for (const bad of [{ exists: false }, { state: 'submitted' }, { sameIdentity: false }]) {
+      expect(await tr(h, a.id, 'answer', 'user', { askId: a.askId, answer: { choice: 'adopt', describe: [{ ...yes[0], ...bad }] } }), JSON.stringify(bad)).toMatchObject({ ok: false, reason: 'adopt-unverified' });
+    }
+    expect(await tr(h, a.id, 'answer', 'session:s1', { askId: a.askId, answer: { choice: 'adopt', describe: yes } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect((await h.c.asks({ taskId: a.id, status: 'open' })).length).toBe(1);
+    expect(await get(h, a.id)).toMatchObject({ state: 'running' });
+  });
+
+  it('is refused when another task owns the unit by now (I13)', async () => {
+    const h = await boot();
+    const a = await asking(h);
+    const other = await mk(h);
+    await ok(tr(h, other.id, 'claim-unit', 'dispatcher', unitClaim('user', { unitKey: '1111111111111111', ref: '72471' })));
+    expect(await tr(h, a.id, 'answer', 'user', { askId: a.askId, answer: { choice: 'adopt', describe: yes } })).toMatchObject({ ok: false, reason: 'unit-owned' });
+  });
+
+  it('a hold answer records the handover reason with the set key', async () => {
+    const h = await boot();
+    const a = await asking(h, {}, vcsConflict('other-identity'));
+    await ok(tr(h, a.id, 'answer', 'user', { askId: a.askId, answer: { choice: 'hold' } }));
+    const row = (await h.c.transitions({ taskId: a.id })).at(-1)!;
+    expect(row.evidence).toMatchObject({ reason: expect.stringMatching(/^vcs-handover:[0-9a-f]{16}$/) });
   });
 });

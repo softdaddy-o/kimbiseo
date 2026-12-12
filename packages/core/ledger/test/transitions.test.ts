@@ -2,7 +2,7 @@
 // this file walks it, runs each row's scenario, and then checks the stored transition against the row.
 import { describe, expect, it } from 'vitest';
 import { TRANSITION_TABLE } from '@kimbiseo/ledger';
-import { HOUR, MIN, artifact, boot, conflictEvidence, vcsConflict, extWait, get, lastTransition, mk, ok, start, toAsking, toWaiting, tr } from './helpers.js';
+import { HOUR, MIN, artifact, boot, conflictEvidence, unitClaim, vcsConflict, extWait, get, lastTransition, mk, ok, start, toAsking, toWaiting, tr } from './helpers.js';
 import type { H } from './helpers.js';
 
 type Scenario = (h: H) => Promise<string>;
@@ -197,6 +197,33 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, id)).toMatchObject({ state: 'ready', runId: null });
     expect((await h.c.asks({ taskId: id }))[0]).toMatchObject({ status: 'cancelled', answer: { cleared: true } });
     return id;
+  },
+  V30: async (h) => {
+    const { id, runId } = await running(h);
+    const unclaimed = vcsConflict('unclaimed');
+    const r = await ok(tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [unclaimed], { adopt: true, machine: 'm1', project: 'P-x' })));
+    await ok(tr(h, id, 'answer', 'user', { askId: r.askId, answer: { choice: 'adopt', describe: [{ unitKey: '1111111111111111', exists: true, state: 'pending', sameIdentity: true }] } }));
+    expect(await get(h, id)).toMatchObject({ state: 'ready', runId: null });
+    expect(((await get(h, id)).nextStep as { text: string }).text).toBe('adopted 72471');
+    const changes = (await h.c.artifactsList({ taskId: id, kind: 'change' })) as Array<{ meta: Record<string, unknown> }>;
+    expect(changes).toHaveLength(1);
+    expect(changes[0]!.meta).toMatchObject({ vcs: 'p4', ref: '72471', state: 'opened', unitKey: '1111111111111111', machine: 'm1', project: 'P-x', via: 'claim' });
+    return id;
+  },
+  V31: async (h) => {
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    expect((await h.c.artifactsList({ taskId: t.id, kind: 'change' }))).toHaveLength(1);
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready', rev: 1 });
+    return t.id;
+  },
+  V31r: async (h) => {
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    await ok(tr(h, t.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '2222222222222222' }));
+    const changes = (await h.c.artifactsList({ taskId: t.id, kind: 'change' })) as Array<{ meta: Record<string, unknown> }>;
+    expect(changes.map((c) => c.meta.state)).toEqual(['opened', 'released']);
+    return t.id;
   },
   V13e: async (h) => {
     const e = await escalated(h);

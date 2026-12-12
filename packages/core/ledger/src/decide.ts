@@ -6,6 +6,7 @@ import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts,
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
+import { unitOwner } from './invariants.js';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
 import { evaluateTaskGate, pinFor } from './specs.js';
@@ -39,6 +40,8 @@ export interface Plan {
   newWait?: Rec;
   askUpdates: Array<{ id: string; patch: Rec }>;
   newAsk?: Rec;
+  /** `change` registrations written with the transition (V30, V31), in the same transaction. */
+  newArtifacts?: Rec[];
   thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null }>;
   events: Array<{ type: string; payload: Rec }>;
   extra: { waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number } };
@@ -219,7 +222,7 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-wake' && event !== 'wake' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
@@ -299,6 +302,12 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (env.cfg.exhaustion === 'reject') return reject('retry-exhausted');
       return runEndEscalate(env, task, ev, retryable ? 'retries-exhausted' : 'not-retryable');
     }
+
+    case 'claim-unit':
+      return claimUnit(env, task, ev);
+
+    case 'release-unit':
+      return releaseUnit(env, task, ev);
 
     case 'run-end:conflict':
       return runEndConflict(env, task, ev);
@@ -728,8 +737,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
       // ask: one question per set and wait cycle; a set that comes back after its wait cap gets a new one (`<n>` counts the earlier ones).
       const prefix = `${VCS_ASK_PREFIX}${setKey}:`;
       const earlier = (await tx.find('asks', { where: { taskId: task.id, subject: { gte: prefix, lt: `${prefix}\uffff` } }, limit: 500 })).length;
-      // `adopt` is offered only when V30 can apply it (a later landing); until then the question is built without it.
-      const q = buildConflictQuestion(conflicts, { supportsRecheck, adopt: false });
+      const q = buildConflictQuestion(conflicts, { supportsRecheck, adopt: ev.adopt === true });
       const askId = env.ids();
       const on = { machine: ev.machine ?? null, project: ev.project ?? null, plugin: ev.plugin, conflicts };
       const p = plan('V29', 'V29a', 'running', { runId: null, nextRunAt: null }, {
@@ -758,6 +766,111 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
       return p;
     }
   }
+}
+
+// ---------------------------------------------------------------------------------------------
+// V31 (claim or release a unit) and V30 (adopt): ownership of an existing unit is `change` registrations (vcs-conflicts.md 5).
+
+type UnitMeta = { vcs: string; type: string; ref: string; unitKey: string; machine: string | null; project: string | null };
+
+/** The registration of a unit for a task: the next `rev` of that unit's own list, so the latest is the state. */
+async function unitRegistration(env: Env, task: TaskView, u: UnitMeta, state: 'opened' | 'released', extra: { via: string; requestedBy: string; runId: string | null; basis?: string }): Promise<Rec> {
+  const rows = await env.tx.find('artifacts', { where: { kind: 'change' } });
+  const same = rows.filter((r) => (r.meta as Rec).vcs === u.vcs && (r.meta as Rec).ref === u.ref);
+  const prev = [...same].sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0)).at(-1);
+  const prevMeta = (prev?.meta ?? {}) as Rec;
+  return {
+    id: env.ids(),
+    taskId: task.id,
+    projectId: null,
+    runId: extra.runId,
+    kind: 'change',
+    path: `unit:${u.vcs}:${u.ref}`,
+    hash: '',
+    meta: {
+      vcs: u.vcs,
+      ref: u.ref,
+      state,
+      unitKey: u.unitKey,
+      machine: u.machine,
+      project: u.project,
+      unitType: u.type,
+      via: extra.via,
+      requestedBy: extra.requestedBy,
+      by: 'dispatcher',
+      intent: (prevMeta.intent as string | undefined) ?? 'prototype',
+      rev: same.length + 1,
+      description: (prevMeta.description as string | undefined) ?? '',
+    },
+    registeredAt: iso(env.now),
+  };
+}
+
+async function claimUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx } = env;
+  const u = ev as unknown as UnitMeta & { requestedBy: string; via: 'claim' | 'new' };
+  if (task.state === 'done') return reject('task-done');
+  let runId: string | null = null;
+  if (!isOwnerActor(u.requestedBy)) {
+    // A session gets a unit KimBiseo made for it (`--new`) and never claims an existing one. It must be the claimer of the task's live run: read here, in the transaction.
+    if (u.via !== 'new') return reject('not-owner');
+    if (task.state !== 'running' || task.runId === null) return reject('not-live-claimer');
+    const rows = (await tx.find('transitions', { where: { taskId: task.id }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 50 })) as unknown as Array<{ event: string; evidence: Rec | null }>;
+    const lastStart = rows.findIndex((r) => r.event === 'run-start');
+    if (lastStart < 0 || rows.slice(0, lastStart).some((r) => r.event.startsWith('run-end:')) || rows[lastStart]!.evidence?.claimedBy !== u.requestedBy || rows[lastStart]!.evidence?.runId !== task.runId) return reject('not-live-claimer');
+    runId = task.runId;
+  }
+  const rows = await tx.find('artifacts', { where: { kind: 'change' } });
+  const owner = unitOwner(rows, u.unitKey);
+  if (owner !== null && owner !== task.id) return reject('unit-owned');
+  const art = await unitRegistration(env, task, u, 'opened', { via: u.via === 'new' ? 'new' : 'claim', requestedBy: u.requestedBy, runId });
+  const p = plan('V31', 'V31', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: u.unitKey, ref: u.ref, state: 'opened', via: u.via } }] });
+  p.thread.push({ by: 'dispatcher', kind: 'note', text: `unit ${oneLine(u.ref)} claimed` });
+  return p;
+}
+
+async function releaseUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx } = env;
+  const r = ev as unknown as { requestedBy: string; unitKey: string };
+  if (!isOwnerActor(r.requestedBy)) return reject('not-owner');
+  const rows = await tx.find('artifacts', { where: { kind: 'change' } });
+  if (unitOwner(rows, r.unitKey) !== task.id) return reject('not-owned');
+  const last = rows.filter((x) => (x.meta as Rec).unitKey === r.unitKey).sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0)).at(-1)!;
+  const m = last.meta as Rec;
+  const art = await unitRegistration(env, task, { vcs: String(m.vcs), type: String(m.unitType ?? 'change'), ref: String(m.ref), unitKey: r.unitKey, machine: (m.machine as string | null) ?? null, project: (m.project as string | null) ?? null }, 'released', { via: 'release', requestedBy: r.requestedBy, runId: null });
+  const p = plan('V31', 'V31:release', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: r.unitKey, ref: String(m.ref), state: 'released' } }] });
+  p.thread.push({ by: 'dispatcher', kind: 'note', text: `unit ${oneLine(String(m.ref))} released` });
+  return p;
+}
+
+/** V30: the owner answered `adopt`. Each holder unit of the question becomes this task's, after the plugin said it exists, is pending and is the same identity. */
+async function adoptUnits(env: Env, task: TaskView, actor: string, ask: AskView, ans: Rec, answered: { id: string; patch: Rec }): Promise<Plan | Reject> {
+  const from = ask.fromWait as { on: { machine: string | null; project: string | null; conflicts: StoredConflict[] } };
+  if (!isOwnerActor(String(answered.patch.answeredBy ?? actor))) return reject('not-owner');
+  const holders = new Map<string, { type: string; ref: string; vcs: string }>();
+  for (const c of from.on.conflicts) if (c.holder.unit && c.holder.unitKey) holders.set(c.holder.unitKey, { type: c.holder.unit.type, ref: c.holder.unit.ref, vcs: c.vcs });
+  if (holders.size === 0) return reject('adopt-no-unit');
+  // The plugin's `describeUnit` was asked before this call; its answer is in the evidence and must say yes for every unit.
+  const described = Array.isArray(ans.describe) ? (ans.describe as Array<Rec>) : [];
+  for (const unitKey of holders.keys()) {
+    const d = described.find((x) => x.unitKey === unitKey);
+    if (!d || d.exists !== true || d.state !== 'pending' || d.sameIdentity !== true) return reject('adopt-unverified');
+  }
+  const rows = await env.tx.find('artifacts', { where: { kind: 'change' } });
+  const arts: Rec[] = [];
+  for (const [unitKey, h] of holders) {
+    const owner = unitOwner(rows, unitKey);
+    if (owner !== null && owner !== task.id) return reject('unit-owned');
+    arts.push(await unitRegistration(env, task, { vcs: h.vcs, type: h.type, ref: h.ref, unitKey, machine: from.on.machine, project: from.on.project }, 'opened', { via: 'claim', requestedBy: String(answered.patch.answeredBy ?? actor), runId: null }));
+  }
+  const refs = [...holders.values()].map((h) => oneLine(h.ref)).join(', ');
+  const p = plan('V30', 'V30', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, `adopted ${refs}`, actor, env.now) }, {
+    askUpdates: [answered],
+    newArtifacts: arts,
+    logEvidence: { askId: ask.id, units: [...holders.keys()], describe: described },
+    events: [{ type: 'task.unit.changed', payload: { units: [...holders.keys()], state: 'opened', via: 'adopt' } }],
+  });
+  return p;
 }
 
 /** V29c: the VCS says the conflict is gone before the owner answered. The dispatcher checked it with the plugin; the ledger checks the question. */
@@ -856,13 +969,16 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   if (!from) return done('ready', 'V14', { nextRunAt: null });
 
   const choice = ans.choice;
-  if (typeof choice !== 'string' || !(ESCALATION_OPTIONS as readonly string[]).includes(choice)) return reject('invalid-choice');
+  const vcsAsk = ask.subject.startsWith(VCS_ASK_PREFIX);
+  const known = vcsAsk ? [...ESCALATION_OPTIONS, 'adopt'] : (ESCALATION_OPTIONS as readonly string[]);
+  if (typeof choice !== 'string' || !known.includes(choice)) return reject('invalid-choice');
   // A question that listed its options accepts only those (a conflict question without `keep-waiting` has nothing that could recheck).
   const offered = ask.options as unknown;
   if (Array.isArray(offered) && offered.length > 0 && !offered.includes(choice)) return reject('invalid-choice');
+  if (choice === 'adopt') return adoptUnits(env, task, actor, ask as AskView, ans, answered);
   switch (choice) {
     case 'hold':
-      return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null });
+      return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null }, vcsAsk ? { logEvidence: { reason: `vcs-handover:${ask.subject.split(':')[1] ?? ''}` } } : {});
     case 'close':
       return done('done', 'V14:close', { nextStep: null, nextRunAt: null });
     case 'proceed':

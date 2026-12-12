@@ -5,7 +5,7 @@ import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts
 import { decide } from './decide.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
-import { InvariantError, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations } from './invariants.js';
+import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
 import { DEFAULT_CONFIG, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
@@ -175,7 +175,7 @@ function entryKeysOf(entries: ReadonlyArray<{ at: string; by: string; kind: stri
 }
 const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
 
-const P4_STATES = ['opened', 'shelved', 'submit_ready', 'submitted', 'withdrawn'];
+const P4_STATES = ['opened', 'shelved', 'submit_ready', 'submitted', 'withdrawn', 'released'];
 /** Who may call a prototype change list a deliverable or reopen a closed one: the user or a coordinating session (caller-identity.md). */
 const isIntentJudge = (by: string): boolean => isOwnerActor(by) || by === 'coordinator';
 
@@ -210,7 +210,7 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
     if (prev !== undefined && !isIntentJudge(by)) return { ok: false, reason: 'change-intent-needs-user' };
   }
   // A change list handed in or withdrawn is reopened only by the user or the coordinator.
-  if ((prev?.state === 'submitted' || prev?.state === 'withdrawn') && meta.state !== prev.state && !isIntentJudge(by)) return { ok: false, reason: 'change-closed' };
+  if ((prev?.state === 'submitted' || prev?.state === 'withdrawn' || prev?.state === 'released') && meta.state !== prev.state && !isIntentJudge(by)) return { ok: false, reason: 'change-closed' };
   if (meta.state === 'submit_ready') {
     if (intent !== 'deliverable') return { ok: false, reason: 'change-prototype-not-ready' };
     const checks = meta.checks as Rec | undefined;
@@ -429,6 +429,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     if (p.newWait) await tx.insert('waits', p.newWait);
     for (const u of p.askUpdates) await tx.update('asks', u.id, u.patch);
     if (p.newAsk) await tx.insert('asks', p.newAsk);
+    for (const a of p.newArtifacts ?? []) {
+      const m = a.meta as Rec;
+      // I13, checked again where the row is written: a unit another task owns is never taken over by a registration.
+      if (OWNED_UNIT_STATES.includes(String(m.state)) && typeof m.unitKey === 'string') {
+        const owner = unitOwner(await tx.find('artifacts', { where: { kind: 'change' } }), m.unitKey);
+        if (owner !== null && owner !== task.id) throw new InvariantError(task.id, ['I13']);
+      }
+      await tx.insert('artifacts', a);
+      await assertArtifact(tx, a.id as string);
+    }
     for (const t of p.thread) await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: t.by, kind: t.kind, text: t.text, runId: t.runId ?? null, ref: null });
     const seq = await logTransition(tx, {
       taskId: task.id,
@@ -959,6 +969,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
         if (req.kind === 'change' && !(typeof meta.vcs === 'string' && typeof meta.ref === 'string' && typeof meta.state === 'string')) {
           return { ok: false as const, reason: 'change-meta-invalid', state: null, rev: null };
+        }
+        // I13: a registration that keeps or takes a unit (`unitKey`) is refused when another task owns it.
+        if (req.kind === 'change' && typeof meta.unitKey === 'string' && OWNED_UNIT_STATES.includes(String(meta.state))) {
+          const owner = unitOwner(await tx.find('artifacts', { where: { kind: 'change' } }), meta.unitKey);
+          if (owner !== null && owner !== (req.taskId ?? null)) return { ok: false as const, reason: 'unit-owned', state: null, rev: null };
         }
         let stored: Rec = meta;
         if (req.kind === 'change' && meta.vcs === 'p4') {

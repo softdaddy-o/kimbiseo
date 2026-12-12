@@ -304,6 +304,8 @@ export const TransitionEvent = z.enum([
   'run-end:policy',
   'run-end:conflict',
   'conflict-cleared',
+  'claim-unit',
+  'release-unit',
   'wait-met',
   'wait-expired',
   'resolve-judgment',
@@ -532,7 +534,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.10.0',
+  version: '2.11.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
