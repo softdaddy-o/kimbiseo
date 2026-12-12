@@ -680,7 +680,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   // ---- workers outside the dispatcher (dual-execution.md section 13): claim, submit, handback -------------------------------------------
   // The name the call carries: a session that declares itself (KIM_SESSION_ID) is a session, anyone else is the owner. A server replaces it with the bound principal.
-  const callerName = (): string => (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(process.env.KIM_SESSION_ID ?? '') ? `declared:${process.env.KIM_SESSION_ID!.toLowerCase()}` : 'user');
+  const callerName = (): string => {
+    const id = process.env.KIM_SESSION_ID;
+    if (id === undefined || id === '') return 'user';
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('KIM_SESSION_ID must be a session GUID (or unset it to act as the owner)');
+    return `declared:${id.toLowerCase()}`;
+  };
   program
     .command('claim')
     .argument('<taskId>', 'task number (123 or #123)')

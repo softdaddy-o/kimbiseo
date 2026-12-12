@@ -1276,9 +1276,9 @@ ${history.text}` : basePrompt;
       if (!live) {
         const last = externals[externals.length - 1];
         const left = last && (last.status === 'ended' || last.status === 'cancelled');
-        // The end of the run was done by a handback (its end or cancel receipt exists): the retry finishes the apply and the executor step.
+        // The end of the run was done by a handback (its end receipt exists; a cancelled run only for the owner): the retry finishes the apply and the executor step.
         const byHandback = left && (await sessions.endExternal({ commandId: `handback:${last.id}:end`, runId: last.id, outcome: 'next', result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null })).ended;
-        if (last && left && (mayAct(actor, last) || owner) && (byHandback || last.status === 'cancelled')) live = last;
+        if (last && left && (owner || mayAct(actor, last)) && (byHandback || (owner && last.status === 'cancelled'))) live = last;
         else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       }
       const note = req.note.trim() || `released by ${actor}`;

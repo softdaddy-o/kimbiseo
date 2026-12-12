@@ -65,4 +65,16 @@ describe('a session that declares itself', () => {
     h.env.KIM_SESSION_ID = guid;
     expect((await kim(h, ['submit', id, '--next', 'later'])).code).toBe(0);
   });
+
+  it('an id that is not a GUID is refused, never read as the owner', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await externalReady(h, 'session work');
+    h.env.KIM_SESSION_ID = 'not-a-guid';
+    const r = await kim(h, ['claim', id]);
+    expect(r.code).not.toBe(0);
+    delete h.env.KIM_SESSION_ID;
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('ready');
+  });
 });
+

@@ -265,5 +265,13 @@ describe('review fixes', () => {
     await h.d.handlers.tick({});
     expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
   });
+
+  it('after the owner took a claim away, the claimer is not told the handback went through', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id, { force: true })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.handback(S1, id)).toMatchObject({ ok: false, reason: 'no-claim' });
+  });
 });
 
