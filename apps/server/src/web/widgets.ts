@@ -1,5 +1,5 @@
 // The widget layer of the page: small functions that build the parts every screen is put together from (button, badge, chip group, segmented control,
-// select, search box, empty state, icon). A screen builds with these and carries no markup of its own; the look is set only by `style.ts`
+// select, search box, empty state, icon, and the page hierarchy: status line, KPI strip, section, row, state pill, assignee chip). A screen builds with these and carries no markup of its own; the look is set only by `style.ts`
 // (the `kw-*` classes and the tokens). The same structure as the GDE web tools (`webtool-ui.js`: a widget layer, one style file with tokens), with no
 // library: the page loads nothing from outside.
 //
@@ -177,6 +177,71 @@ export const WIDGETS_SCRIPT = String.raw`
     return line;
   }
 
-  root.KimUI = { table: table, kv: kv, cliLine: cliLine, h: h, icon: icon, button: button, badge: badge, field: field, select: select, segmented: segmented, chipGroup: chipGroup, searchBox: searchBox, emptyState: emptyState };
+  // ---- the page hierarchy (docs/design/web-ux/web-ux.md): status line, KPI strip, collapsible sections with a summary row, one-line rows ----
+
+  /** A task state as a pill: a dot (its shape differs per state) and the word. state: backlog, ready, running, review, waiting, held, done. */
+  function pill(state, label) { return h('span', { cls: 'kw-pill kw-pill--' + state, text: label }); }
+
+  /** Who has a task: a glyph for the kind and the name. kind: owner, kim, session, person. */
+  function who(kind, name, glyph) {
+    return h('span', { cls: 'kw-who kw-who--' + kind }, [h('span', { cls: 'kw-who__g', text: glyph || '', attrs: { 'aria-hidden': 'true' } }), h('span', { cls: 'kw-who__t', text: name })]);
+  }
+
+  /** The one-line status of a page. parts: [{ text, strong }]; the strong parts are bold. */
+  function statusLine(parts) {
+    var p = h('p', { cls: 'kw-status' });
+    parts.forEach(function (x, i) {
+      if (i > 0) p.appendChild(document.createTextNode(x.sep === undefined ? ', ' : x.sep));
+      p.appendChild(x.strong ? h('b', { text: x.text }) : document.createTextNode(x.text));
+    });
+    return p;
+  }
+
+  /** A strip of key numbers. items: [{ label, n, tone ('bad' | 'warn' | 'accent' | null), onClick }]. With onClick a number is a button (e.g. it opens its section). */
+  function kpiStrip(items, label) {
+    var box = h('div', { cls: 'kw-kpis', attrs: { role: 'list', 'aria-label': label } });
+    items.forEach(function (x) {
+      var cls = 'kw-kpi' + (x.tone ? ' kw-kpi--' + x.tone : x.n === 0 ? ' kw-kpi--zero' : '');
+      var k = h(x.onClick ? 'button' : 'div', { cls: cls, attrs: { type: x.onClick ? 'button' : undefined, role: 'listitem' }, on: x.onClick ? { click: x.onClick } : {} }, [h('span', { cls: 'kw-kpi__n', text: String(x.n) }), h('span', { cls: 'kw-kpi__label', text: x.label })]);
+      box.appendChild(k);
+    });
+    return box;
+  }
+
+  /**
+   * A collapsible section with a summary row: name, count, a short summary on the right. o: { id, title, count, summary, open, quiet, onToggle(open) }.
+   * Returns { el, body }: the rows go into body.
+   */
+  function section(o) {
+    var d = h('details', { cls: 'kw-sec' + (o.quiet ? ' kw-sec--quiet' : '') + (o.tone ? ' kw-sec--' + o.tone : ''), attrs: { id: o.id } });
+    d.open = !!o.open;
+    var s = h('summary', { cls: 'kw-sec__head' }, [
+      h('span', { cls: 'kw-sec__chev', attrs: { 'aria-hidden': 'true' } }, [icon('right')]),
+      h('span', { cls: 'kw-sec__name' }, [h('span', { cls: 'kw-sec__title', text: o.title }), h('span', { cls: 'kw-sec__n', text: String(o.count) })]),
+      h('span', { cls: 'kw-sec__sum', text: o.summary || '' })
+    ]);
+    var body = h('div', { cls: 'kw-sec__body' });
+    d.appendChild(s); d.appendChild(body);
+    // setting open while building also fires a toggle event later; only a change away from the built state is reported
+    var last = d.open;
+    if (o.onToggle) d.addEventListener('toggle', function () { if (d.open === last) return; last = d.open; o.onToggle(d.open); });
+    return { el: d, body: body };
+  }
+
+  /** A sub-heading inside a section: a label and its count. */
+  function subhead(label, count) { return h('p', { cls: 'kw-sub' }, [h('span', { text: label }), h('span', { text: count === undefined ? '' : String(count) })]); }
+
+  /**
+   * One line per item. o: { href, lead (node, e.g. a pill), ref ('#12'), title, lines: [text], who (node), side (text), sideTitle, mark (text) }.
+   * With href the row is a link, otherwise a plain block.
+   */
+  function row(o) {
+    var main = h('span', { cls: 'kw-row__main' }, [h('span', { cls: 'kw-row__title' }, [o.ref ? h('span', { cls: 'kw-row__id', text: o.ref }) : null, o.mark ? h('span', { cls: 'kw-row__mark', text: o.mark }) : null, o.title])]);
+    (o.lines || []).forEach(function (t) { if (t) main.appendChild(h('span', { cls: 'kw-row__meta', text: t })); });
+    var side = h('span', { cls: 'kw-row__side' }, [o.who || null, o.side ? h('span', { cls: 'kw-row__time', text: o.side, attrs: { title: o.sideTitle } }) : null]);
+    return h(o.href ? 'a' : 'div', { cls: 'kw-row' + (o.lead ? ' kw-row--lead' : ''), attrs: { href: o.href } }, [o.lead || null, main, side]);
+  }
+
+  root.KimUI = { table: table, kv: kv, cliLine: cliLine, h: h, icon: icon, button: button, badge: badge, field: field, select: select, segmented: segmented, chipGroup: chipGroup, searchBox: searchBox, emptyState: emptyState, pill: pill, who: who, statusLine: statusLine, kpiStrip: kpiStrip, section: section, subhead: subhead, row: row };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

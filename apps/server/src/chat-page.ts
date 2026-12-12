@@ -3,6 +3,7 @@ import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
 import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
 import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
+import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
 import { PAGE_STYLE } from './web/style.js';
 import { WIDGETS_SCRIPT } from './web/widgets.js';
 
@@ -588,6 +589,7 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
 <script nonce="${nonce}">${WIDGETS_SCRIPT}</script>
 <script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${REPORT_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
 

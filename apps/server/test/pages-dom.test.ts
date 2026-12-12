@@ -153,10 +153,23 @@ describe('module pages in a DOM', () => {
     expect(d.querySelector('#page h2')!.textContent).toBe('Report');
     expect(d.getElementById('nav-report')!.className).toBe('navlink on');
     expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim report progress');
-    expect(text(d)).toContain('P-1 One');
-    expect(text(d)).toContain('Run me');
-    expect(text(d)).toContain('waits on the owner (decision)');
-    expect(text(d)).toContain('Which way?');
+    // the five sections in order, each with its count; the empty one is closed and says why
+    expect([...d.querySelectorAll('#page .kw-sec__title')].map((x) => x.textContent)).toEqual(['Running now', 'Next to run', 'For the owner', 'Blocked', 'Waiting and held', 'Projects', 'Machines']);
+    expect([...d.querySelectorAll('#page .kw-sec__n')].map((x) => x.textContent)).toEqual(['1', '0', '1', '1', '0', '1', '1']);
+    expect((d.getElementById('rp-now') as HTMLDetailsElement).open).toBe(true);
+    expect((d.getElementById('rp-next') as HTMLDetailsElement).open).toBe(false);
+    expect(d.getElementById('rp-next')!.textContent).toContain('Nothing is ready to run.');
+    expect(d.getElementById('rp-now')!.textContent).toContain('Run me');
+    expect(d.getElementById('rp-now')!.querySelector('.kw-who')!.textContent).toContain('KimBiseo');
+    expect(d.getElementById('rp-blocked')!.textContent).toContain('Waits for the owner: decision');
+    expect(d.getElementById('rp-owner')!.textContent).toContain('Which way?');
+    expect(d.querySelector('#page .kw-status')!.textContent).toBe('1 for you, 1 running, 1 blocked.');
+    expect([...d.querySelectorAll('#page .kw-kpi__n')].map((x) => x.textContent)).toEqual(['1', '0', '1', '1', '0']);
+    // a KPI opens its section; the open or closed state of a section is kept for the next visit
+    ([...d.querySelectorAll('#page button.kw-kpi')][1] as HTMLButtonElement).click();
+    expect((d.getElementById('rp-next') as HTMLDetailsElement).open).toBe(true);
+    expect(JSON.parse(dom.window.localStorage.getItem('kim.reportOpen')!)).toEqual({ next: true });
+    expect(d.getElementById('rp-now')!.querySelector('a.kw-row')!.getAttribute('href')).toBe('#/item/7');
     expect(calls).toContain('server.reportProgress');
     dom.window.location.hash = '#/report/away';
     dom.window.dispatchEvent(new dom.window.Event('hashchange'));

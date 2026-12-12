@@ -254,26 +254,76 @@ export const PAGES_VIEW_SCRIPT = `
     });
     box.appendChild(p);
   }
-  function rpProgress(box, d) {
-    var pr = d.projects;
-    if (!pr) box.appendChild(rpList(T('Projects'), undefined, null));
-    else {
-      var head = panel(T('Projects') + ' (' + pr.rows.length + (pr.total > pr.rows.length ? ' ' + T('of') + ' ' + pr.total : '') + ')');
-      box.appendChild(head);
-      pr.rows.forEach(function (p) {
-        var c = panel(p.id + ' ' + p.title + (p.milestones ? '  ' + p.milestones.done + '/' + p.milestones.total : ''));
-        if (p.current !== undefined) {
-          c.appendChild(el('p', 'meta', T('Now') + ': ' + (p.current ? p.current.id + ' ' + p.current.title + ' (' + p.current.status + ')' : T('none')) + '   ' + T('Next') + ': ' + (p.next ? p.next.id + ' ' + p.next.title : T('none'))));
-        }
-        c.appendChild(rpList(T('Running'), p.running, rpTask));
-        c.appendChild(rpList(T('Candidates'), p.candidates, rpTask));
-        c.appendChild(rpList(T('Blocked'), p.blocked, function (b) { return rpTaskText(b, b.why === 'owner' ? T('waits on the owner') + ' (' + b.askKind + ')' : b.why === 'wait' ? T('waits for') + ' ' + b.label + ' ' + T('until') + ' ' + when(b.until) : T('held') + (b.holdUntil ? ' ' + T('until') + ' ' + when(b.holdUntil) : '')); }));
-        c.appendChild(rpList(T('Recent'), p.recent, rpThread));
-        box.appendChild(c);
+  // ---- the progress report (#/report): the page model of report-logic.ts drawn with the hierarchy widgets (status line, KPI strip, sections) ----
+  var RPM = root.KimReport;
+  var RP_STATE = { backlog: T('Backlog'), ready: T('Ready'), running: T('Running'), review: T('In review'), waiting: T('Waiting'), held: T('Held'), done: T('Done') };
+  var RP_TITLE = { now: T('Running now'), next: T('Next to run'), owner: T('For the owner'), blocked: T('Blocked'), waiting: T('Waiting and held') };
+  var RP_EMPTY = { now: T('Nothing runs now.'), next: T('Nothing is ready to run.'), owner: T('Nothing waits for you.'), blocked: T('Nothing is blocked.'), waiting: T('Nothing waits and nothing is held.') };
+  var RP_TONE = { owner: 'accent', blocked: 'bad', waiting: 'warn' };
+  var RP_WHO = { owner: T('Owner'), kim: T('KimBiseo'), session: T('Session'), person: T('Person') };
+  function rpOpenState() { try { var v = JSON.parse(store.get('kim.reportOpen') || 'null'); return v && typeof v === 'object' ? v : {}; } catch (e) { return {}; } }
+  function rpSetOpen(key, open) { var v = rpOpenState(); v[key] = open; store.set('kim.reportOpen', JSON.stringify(v)); }
+  /** A time as a clock: today 19:25, another day 12/13 17:32 (the reader's time zone); the full time is the title. */
+  function clock(iso) {
+    var t = new Date(iso); if (!isFinite(t.getTime())) return '';
+    var n = new Date(); var hm = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+    return t.toDateString() === n.toDateString() ? hm : (t.getMonth() + 1) + '/' + t.getDate() + ' ' + hm;
+  }
+  /** A message of the model in the reader's language; a value { at } is a time, shown as a clock in the future and as an age in the past. */
+  function rpMsg(msg) {
+    if (!msg) return '';
+    if (msg.at) return Date.parse(msg.at) > Date.now() ? clock(msg.at) : when(msg.at);
+    var vals = {};
+    Object.keys(msg.vals || {}).forEach(function (k) { var v = msg.vals[k]; vals[k] = v && typeof v === 'object' && v.at ? rpMsg(v) : v === null || v === undefined ? '' : v; });
+    return T(msg.en, vals);
+  }
+  function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || '' : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
+  function rpRow(r) {
+    return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
+  }
+  function rpSection(s, opened) {
+    var empty = s.total === 0 && !s.cut;
+    var summary = s.key === 'next' && !empty && s.timed === false ? T('in the order the dispatcher takes them') : s.total > s.rows.length && !s.groups ? T('{n} shown', { n: s.rows.length }) : '';
+    var open = !s.read ? false : opened[s.key] === undefined ? !empty : !!opened[s.key];
+    var sec = UI.section({ id: 'rp-' + s.key, title: RP_TITLE[s.key], count: !s.read ? '?' : s.cut ? s.total + '+' : s.total, summary: summary, open: open, quiet: empty || !s.read, tone: empty ? null : RP_TONE[s.key], onToggle: function (o) { rpSetOpen(s.key, o); } });
+    if (!s.read) sec.body.appendChild(el('p', 'kw-sec__empty', T('Not read (see warnings)')));
+    else if (empty) sec.body.appendChild(el('p', 'kw-sec__empty', RP_EMPTY[s.key]));
+    else if (s.groups) s.groups.forEach(function (g) { if (g.total === 0) return; sec.body.appendChild(UI.subhead(rpMsg(g.label), g.total)); g.rows.forEach(function (r) { sec.body.appendChild(rpRow(r)); }); if (g.total > g.rows.length) sec.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: g.total - g.rows.length }))); });
+    else { s.rows.forEach(function (r) { sec.body.appendChild(rpRow(r)); }); if (s.cut) sec.body.appendChild(el('p', 'kw-sec__empty', T('This report lists only part of the open tasks, so more may be ready.'))); if (s.total > s.rows.length) sec.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: s.total - s.rows.length }))); }
+    return sec.el;
+  }
+  /** The two context sections under the five: project progress and machines, closed until opened. */
+  function rpContext(d, opened) {
+    var out = [];
+    if (d.projects) {
+      var ps = UI.section({ id: 'rp-projects', title: T('Projects'), count: d.projects.total, summary: '', open: !!opened.projects, onToggle: function (o) { rpSetOpen('projects', o); } });
+      d.projects.rows.forEach(function (p) {
+        ps.body.appendChild(UI.row({ href: '#/roadmap/' + encodeURIComponent(p.id), title: p.title, lines: [p.current ? T('Now') + ': ' + p.current.title : T('No open milestone')], side: p.milestones ? p.milestones.done + '/' + p.milestones.total : '' }));
       });
+      out.push(ps.el);
     }
-    rpOwner(box, d.owner);
-    rpMachines(box, d.machines);
+    if (d.machines) {
+      var ms = UI.section({ id: 'rp-machines', title: T('Machines'), count: d.machines.length, summary: '', open: !!opened.machines, onToggle: function (o) { rpSetOpen('machines', o); } });
+      d.machines.forEach(function (m) {
+        var free = m.resources.rows.filter(function (r) { return r.available === true; }).length;
+        ms.body.appendChild(UI.row({ href: '#/resources', title: m.id || '-', lines: [T('{a} of {b} free, {h} held, {q} queued', { a: free, b: m.resources.total, h: m.held.total, q: m.queued.total })] }));
+      });
+      out.push(ms.el);
+    }
+    return out;
+  }
+  function rpProgress(box, d) {
+    var mdl = RPM.model(d);
+    if (!mdl.known) { var bad = panel(''); bad.appendChild(el('p', 'bad', T('This page does not know the report schema {s}.', { s: String(mdl.schema) }))); box.appendChild(bad); return; }
+    box.appendChild(UI.statusLine(mdl.status.map(function (p, i) { var t = rpMsg(p.msg); if (i === 0) t = t.charAt(0).toUpperCase() + t.slice(1); return { text: t + (i === mdl.status.length - 1 ? '.' : ''), strong: !!p.strong }; })));
+    box.appendChild(UI.kpiStrip(mdl.kpis.map(function (k) {
+      return { label: T(k.label), n: k.more ? k.n + '+' : k.n, tone: k.tone, onClick: function () { var s = $('rp-' + k.key); if (!s) return; s.open = true; rpSetOpen(k.key, true); if (s.scrollIntoView) s.scrollIntoView({ block: 'start' }); } };
+    }), T('Key numbers')));
+    var opened = rpOpenState();
+    var secs = el('div', 'kw-secs');
+    mdl.sections.forEach(function (s) { secs.appendChild(rpSection(s, opened)); });
+    rpContext(d, opened).forEach(function (n) { secs.appendChild(n); });
+    box.appendChild(secs);
   }
   function rpAway(box, d) {
     box.appendChild(el('p', 'meta', T('Window starts') + ' ' + when(d.since.at) + ' (' + (d.since.basis === 'option' ? T('from the since field') : d.since.basis === 'last-input' ? T('the last input of the owner') : T('fallback: 24 hours')) + ')'));
