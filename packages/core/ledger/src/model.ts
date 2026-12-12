@@ -57,6 +57,7 @@ export const ledgerSchema: CollectionSchema[] = [
     idKind: 'serial',
     fields: {
       state: { type: 'string', enum: enums.state },
+      executor: { type: 'string', enum: ['kim', 'session'], nullable: true },
       rev: { type: 'int' },
       lane: { type: 'string', enum: ['fast', 'normal'] },
       priority: { type: 'int' },
@@ -271,7 +272,7 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
@@ -323,6 +324,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V18', rule: 'V18', event: 'reopen', from: ['done'], to: ['ready'], summary: 'reopen by a user post or an external reopen' },
   { id: 'V21', rule: 'V21', event: 'set-blocked-by', from: ['backlog', 'ready', 'waiting', 'held', 'running'], to: 'same', summary: 'replace blockedBy; rev unchanged' },
   { id: 'V22', rule: 'V22', event: 'sync-update', from: OPEN.concat('done'), to: 'same', summary: 'tracker updates title, body or priority; rev unchanged' },
+  { id: 'V25', rule: 'V25', event: 'set-executor', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets who works the task (kim, session or inherit); not while a run holds it; rev unchanged' },
   { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
 ];
 
@@ -355,6 +357,8 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'sync-update': ['tracker'],
   // The classes that map to `user` (coordinator, session, declared, unknown) pass here; `decide` then requires `isOwnerActor` and answers `not-owner` otherwise.
   'set-priority': ['user'],
+  // Same as V24: the classes that map to `user` pass here and `decide` requires `isOwnerActor`.
+  'set-executor': ['user'],
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -447,6 +451,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   hold: z.object({ reason: z.string().min(1), until: iso.nullable().optional() }).passthrough(),
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
+  'set-executor': z.object({ executor: z.enum(['kim', 'session']).nullable(), reason: z.string().trim().max(500).default('') }),
   'set-priority': z.object({ priority: z.number().int().min(0).max(1000), reason: z.string().trim().min(1).max(500) }),
 };
 

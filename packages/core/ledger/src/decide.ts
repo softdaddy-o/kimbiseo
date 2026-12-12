@@ -24,13 +24,13 @@ export interface Reject {
 
 export interface Plan {
   ok: true;
-  /** Row number of the design (V1 ... V24). */
+  /** Row number of the design (V1 ... V25). */
   rule: string;
   /** Which branch of the row ran, for the event log. */
   branch: string;
   to: TaskState;
   patch: Rec;
-  /** Whether `rev` goes up. V21, V22 and V24 keep it. */
+  /** Whether `rev` goes up. V21, V22, V24 and V25 keep it. */
   bump: boolean;
   waitUpdates: Array<{ id: string; patch: Rec }>;
   newWait?: Rec;
@@ -197,11 +197,11 @@ const isRunning = (t: TaskView): boolean => t.state === 'running' && t.runId !==
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
-  if (event === 'set-priority' && !isOwnerActor(actor)) return reject('not-owner');
+  if ((event === 'set-priority' || event === 'set-executor') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -389,6 +389,17 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         events: [{ type: 'task.priority.changed', payload: { from, to, reason: ev.reason as string } }],
       });
       p.thread.push({ by: actor, kind: 'note', text: `priority ${from} -> ${to}: ${ev.reason as string}` });
+      return p;
+    }
+
+    case 'set-executor': {
+      // V25: an absolute set like V24. A task that a run holds keeps its executor, so the claim and the preference cannot disagree.
+      if (task.state === 'running') return reject('running-task');
+      const to = ev.executor as 'kim' | 'session' | null;
+      const from = task.executor ?? null;
+      if (from === to) return plan('V25', 'V25:same', task.state, {}, { bump: false });
+      const p = plan('V25', 'V25', task.state, { executor: to }, { bump: false, events: [{ type: 'task.executor.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: `executor ${from ?? 'inherit'} -> ${to ?? 'inherit'}${ev.reason ? `: ${ev.reason as string}` : ''}` });
       return p;
     }
 

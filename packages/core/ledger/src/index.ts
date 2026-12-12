@@ -80,6 +80,13 @@ const MIGRATIONS = [
     name: 'reports of projects, project status done',
     run: async () => {},
   },
+  {
+    // V25: `tasks.executor` (nullable) is added by `define`; a row written before reads as null (inherit the project's value, else `kim`).
+    from: 6,
+    to: 7,
+    name: 'task executor',
+    run: async () => {},
+  },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -123,7 +130,7 @@ const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 /** Rows written before MG2c have no `importOutcome`: it reads as null. */
 const view = (r: Rec): TaskView =>
-  ({ ...r, importOutcome: r.importOutcome ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
+  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
@@ -339,6 +346,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     }
     const id = (await tx.insert('tasks', {
       state,
+      executor: null,
       rev: 1,
       lane: req.lane,
       priority: req.priority,
@@ -731,6 +739,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     syncUpdate: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'sync-update', rev: 0, actor: req.actor, evidence: { fields: req.fields, version: req.version } }) as never,
 
     setPriority: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-priority', rev: 0, actor: req.actor, evidence: { priority: req.priority, reason: req.reason } }) as never,
+
+    setExecutor: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-executor', rev: 0, actor: req.actor, evidence: { executor: req.executor, reason: req.reason } }) as never,
 
     async setSpec(req) {
       // SV1. Only a user or a judgment run writes a specification (a model drafts, code gates); the run that holds a task never rewrites its own brief.

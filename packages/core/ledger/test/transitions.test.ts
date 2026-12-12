@@ -309,6 +309,14 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, t.id)).toMatchObject({ priority: 900, rev: before.rev, state: before.state });
     return t.id;
   },
+  V25: async (h) => {
+    const t = await mk(h);
+    const before = await get(h, t.id);
+    expect(before.executor).toBeNull();
+    await ok(h.c.setExecutor({ commandId: h.cid(), taskId: t.id, actor: 'user', executor: 'session', reason: 'my own fix' }));
+    expect(await get(h, t.id)).toMatchObject({ executor: 'session', rev: before.rev, state: before.state });
+    return t.id;
+  },
 };
 
 const covered = new Set<string>();

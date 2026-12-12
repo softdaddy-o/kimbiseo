@@ -33,6 +33,13 @@ export type ImportOutcome = z.infer<typeof ImportOutcome>;
 export const ImportProfile = z.enum(['full', 'history']);
 export type ImportProfile = z.infer<typeof ImportProfile>;
 
+/** Who works a task: the dispatcher (`kim`) or a local session that claims it (`session`). Docs: dual-execution.md. */
+export const Executor = z.enum(['kim', 'session']);
+export type Executor = z.infer<typeof Executor>;
+
+/** The executor a task has: its own value, else its project's, else `kim`. The effective value is derived here and never stored. */
+export const effectiveExecutor = (task: { executor?: Executor | null }, project: { settings?: { executor?: Executor } } | null | undefined): Executor => task.executor ?? project?.settings?.executor ?? 'kim';
+
 export const TaskView = z.object({
   id: z.string(),
   state: TaskState,
@@ -57,6 +64,8 @@ export const TaskView = z.object({
   holdUntil: ts.nullable(),
   /** The run that currently holds the task: set by run-start, cleared when the run's result is applied. */
   runId: z.string().nullable(),
+  /** The task's own executor; null inherits the project's setting (`effectiveExecutor`). Written only by `setExecutor`. */
+  executor: Executor.nullable().default(null),
   /** A key into the template file (core-schema 5.3b). Code never branches on its name. */
   kind: z.string(),
   /** The milestone whose specification the task inherits, or null. */
@@ -175,6 +184,8 @@ export const FollowUp = z.object({ title: z.string().min(1), body: json.default(
 export const ProjectSettings = z
   .object({
     requireReview: z.boolean(),
+    /** Who works the project's tasks that have no executor of their own. Absent: `kim`. */
+    executor: Executor,
     queuePolicy: z.enum(['gate', 'exempt']),
     /** `false`: a judgment run (an LLM) may not put a new task into this project; only an import or a person's command may. Default: allowed. */
     judgmentAssignable: z.boolean(),
@@ -435,6 +446,15 @@ export const SetPriorityReq = z.object({
   reason: z.string(),
 });
 
+/** V25: the owner sets who works a task (`kim`, `session`, or null to inherit the project's value). */
+export const SetExecutorReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  actor: z.string(),
+  executor: Executor.nullable(),
+  reason: z.string().default(''),
+});
+
 export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
 
 /**
@@ -479,7 +499,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.2.0',
+  version: '2.3.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -493,6 +513,8 @@ export const ledgerContract = defineContract({
     syncUpdate: { req: SyncUpdateReq, res: TransitionRes },
     /** V24: sets `priority` with a reason, for the owner or a coordinator; a thread note and an event record it. `rev` is neither compared nor raised. */
     setPriority: { req: SetPriorityReq, res: TransitionRes },
+    /** V25: sets `executor` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
+    setExecutor: { req: SetExecutorReq, res: TransitionRes },
     /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */
     applyJudgment: {
       req: z.object({ commandId: z.string(), site: JudgmentSite, runId: z.string().nullable().default(null), actions: z.array(JudgmentAction) }),
