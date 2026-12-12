@@ -146,6 +146,24 @@ describe('the chat page', () => {
     expect(seen).toEqual([undefined, '"v1"', '"v1"']);
   });
 
+  it('a failed call after a held answer throws instead of returning the held copy, and a server without a tag sends no if-none-match', async () => {
+    const ctx: Record<string, unknown> = {};
+    runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
+    const seen: Array<string | undefined> = [];
+    let fail = false;
+    const fetch = async (_p: string, init: { headers: Record<string, string> }) => {
+      seen.push(init.headers['if-none-match']);
+      if (fail) return { ok: false, status: 500, text: async () => JSON.stringify({ ok: false, error: { message: 'boom' } }) };
+      return { ok: true, status: 200, headers: { get: () => null }, text: async () => JSON.stringify({ ok: true, res: [] }) };
+    };
+    const core = (ctx.KimChat as { makeCore(env: unknown): { call(op: string, r: unknown): Promise<any> } }).makeCore({ fetch, token: 't', major: 2, now: Date.now, random: Math.random });
+    await core.call('find', {});
+    await core.call('find', {});
+    expect(seen).toEqual([undefined, undefined]);
+    fail = true;
+    await expect(core.call('find', {})).rejects.toThrow('boom');
+  });
+
   it('every element the script looks up exists in the page, and no hash can stop the page', () => {
     const body = html.slice(html.indexOf('<body>'), html.indexOf('<script'));
     const made = new Set([...CHAT_SCRIPT.matchAll(/\.id = '([\w-]+)'/g)].map((m) => m[1]));

@@ -444,11 +444,24 @@ ${PAGES_VIEW_SCRIPT}
     // Every 3 seconds while answers change; slower while nothing does (every query answered 304), back to 3 seconds at the first touch or key.
     var wait = idleRounds < 5 ? 3000 : idleRounds < 15 ? 6000 : 12000;
     timer = setTimeout(function () {
-      (document.hidden ? Promise.resolve() : refresh()).then(function () { idleRounds = core && !core.takeChanged() ? idleRounds + 1 : 0; loop(); }, loop);
+      var hidden = document.hidden;
+      (hidden ? Promise.resolve() : refresh()).then(function () {
+        // a hidden round, a failed round or a changed answer does not count as idle
+        var failed = $('status').className === 'bad';
+        idleRounds = !hidden && core && !core.takeChanged() && !failed ? idleRounds + 1 : hidden ? idleRounds : 0;
+        loop();
+      }, loop);
     }, wait);
   }
   var idleRounds = 0;
-  ['pointerdown', 'keydown', 'hashchange'].forEach(function (n) { window.addEventListener(n, function () { idleRounds = 0; }); });
+  /** A touch, a key, a page change or a return to the tab: back to the 3 second rhythm, and the wait that is running is not kept at its slow length. */
+  function wake(refreshNow) {
+    var was = idleRounds; idleRounds = 0;
+    if (!core) return;
+    if (refreshNow) { clearTimeout(timer); refresh().then(loop, loop); } else if (was >= 5) loop();
+  }
+  ['pointerdown', 'keydown', 'hashchange'].forEach(function (n) { window.addEventListener(n, function () { wake(false); }); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) wake(true); });
 
   function signIn(token) {
     core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, majors: root.KIM_MAJORS, now: Date.now, random: Math.random });
