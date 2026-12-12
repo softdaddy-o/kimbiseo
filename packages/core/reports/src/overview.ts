@@ -34,6 +34,8 @@ export interface PendingView {
   rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }>;
 }
 export interface OverviewData {
+  /** Task states by id, for the state of the task of a question. */
+  taskStates?: Map<string, string>;
   /** The report time; every time comparison uses it, never the clock of the reader. */
   at?: string;
   /** Live runs of every kind and worker (`sessions.active`). */
@@ -122,6 +124,8 @@ export interface ReviewRow {
   askId: string;
   taskId: string | null;
   title: string;
+  /** The state the task is in now; null for a question that has no task. */
+  state: string | null;
   /** The first line of the result the run gave; null when it could not be read. */
   summary: string | null;
   since: string;
@@ -129,6 +133,8 @@ export interface ReviewRow {
 }
 export interface DecisionRow {
   askId: string;
+  /** The state the task is in now; null for a question that has no task. */
+  state: string | null;
   taskId: string | null;
   title: string;
   kind: string;
@@ -255,7 +261,8 @@ export interface AskLine {
 
 function buildOwnerSection(data: OverviewData & { submits?: Array<{ ref: string; taskId: string; description: string }> }, asks: AskLists, limit: number): OwnerSection {
   const out: OwnerSection = {};
-  const decisionOf = (a: AskLine): DecisionRow => ({ askId: a.askId, taskId: a.taskId, title: a.title, kind: a.kind, question: oneLine(a.question, 200), options: a.options, since: a.createdAt });
+  const stateOf = (id: string | null): string | null => (id !== null ? (data.taskStates?.get(id) ?? null) : null);
+  const decisionOf = (a: AskLine): DecisionRow => ({ askId: a.askId, state: stateOf(a.taskId), taskId: a.taskId, title: a.title, kind: a.kind, question: oneLine(a.question, 200), options: a.options, since: a.createdAt });
   const listed = data.pending && data.pending.available ? data.pending.rows : [];
   const byChange = new Map(listed.map((p) => [p.change, p]));
   if (data.submits) {
@@ -280,7 +287,7 @@ function buildOwnerSection(data: OverviewData & { submits?: Array<{ ref: string;
     out.notReady = list(listed.filter((p) => !p.ready && !submitted.has(p.change)).map((p): ChangeRow & { notReady: string[] } => ({ change: p.change, description: p.description, files: p.files, link: p.link, registered: known.has(p.change), taskId: known.get(p.change) ?? null, workspace: p.workspace, notReady: p.notReady })), limit);
   }
   if (asks.review) {
-    out.review = { total: asks.review.total, rows: asks.review.rows.map((a): ReviewRow => ({ askId: a.askId, taskId: a.taskId, title: a.title, summary: a.taskId ? (data.resultLines?.get(a.taskId) ?? null) : null, since: a.createdAt, options: a.options })) };
+    out.review = { total: asks.review.total, rows: asks.review.rows.map((a): ReviewRow => ({ askId: a.askId, state: stateOf(a.taskId), taskId: a.taskId, title: a.title, summary: a.taskId ? (data.resultLines?.get(a.taskId) ?? null) : null, since: a.createdAt, options: a.options })) };
   }
   if (asks.decide) out.decide = { total: asks.decide.total, rows: asks.decide.rows.map(decisionOf) };
   if (asks.act) out.act = { total: asks.act.total, rows: asks.act.rows.map(decisionOf) };
@@ -339,6 +346,7 @@ function buildHeld(data: OverviewData, limit: number): HeldSection | undefined {
 }
 
 export function buildOverview(data: OverviewData & Leases & { submits?: Array<{ ref: string; taskId: string; description: string }> }, base: { tasks?: TaskView[]; waits?: WaitView[]; asks: AskLists }, limit: number): Overview {
+  data = { ...data, taskStates: new Map((base.tasks ?? []).map((t) => [t.id, t.state])) };
   const now = buildNow(data, base.tasks, limit);
   const priority = new Map((base.tasks ?? []).map((t) => [t.id, t.priority]));
   const sorted = data.submits ? { ...data, submits: [...data.submits].sort((x, y) => (priority.get(y.taskId) ?? 0) - (priority.get(x.taskId) ?? 0) || x.ref.localeCompare(y.ref)) } : data;

@@ -806,6 +806,8 @@ describe('progress: the five questions', () => {
     expect(d.owner.submit?.rows).toEqual([]);
     expect(d.owner.notReady?.rows[0]).toMatchObject({ change: '8', notReady: ['no-files'] });
     expect(d.owner.review?.rows.map((r) => r.askId)).toEqual(['r1']);
+    expect(d.owner.review?.rows[0]?.state).toEqual(expect.any(String));
+    expect(d.owner.decide?.rows[0]?.state).toEqual(expect.any(String));
     expect(d.owner.decide?.rows.map((r) => r.askId)).toEqual(['d1']);
     const text = renderProgress(d).join('\n');
     expect(text).toContain('not registered');
