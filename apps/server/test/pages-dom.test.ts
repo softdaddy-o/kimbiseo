@@ -172,6 +172,26 @@ describe('module pages in a DOM', () => {
     expect(d.querySelector('#page .kw-cli')!.textContent).toBe("Same in the CLI: kim report away --since '07:30'");
   });
 
+  it('report: a since the server refuses is shown once with its reason and is not asked again at every refresh', async () => {
+    let refused = 0;
+    const { dom, d, calls } = await open('#/report/away', { ...ANSWERS, 'server.reportAway': AWAY, 'server.reportProgress': PROGRESS });
+    (d.getElementById('rp-since') as HTMLInputElement).value = '25:00';
+    const w = dom.window as any;
+    const orig = w.fetch;
+    w.fetch = async (path: string, init: any) => {
+      if (path.endsWith('/reportAway') && JSON.parse(init.body).since === '25:00') { refused++; return { ok: false, status: 400, json: async () => ({ ok: false, error: { message: 'since needs an ISO time' } }) }; }
+      return orig(path, init);
+    };
+    d.querySelector('.kw-rpsince')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(80);
+    expect(text(d)).toContain('The since text was not accepted: since needs an ISO time');
+    expect(d.getElementById('rp-since')).not.toBeNull();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(80);
+    expect(refused).toBe(1);
+    expect(calls).toContain('server.reportAway');
+  });
+
   it('report: a failing query shows its reason under the title', async () => {
     const { d } = await open('#/report', ANSWERS, ['server.reportProgress']);
     expect(text(d)).toContain('boom server.reportProgress');

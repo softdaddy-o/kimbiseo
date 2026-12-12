@@ -122,7 +122,8 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   function reportCli(tab, since) { return tab === 'away' ? 'kim report away' + (since ? " --since '" + since.replace(/'/g, "'\\''") + "'" : '') : 'kim report progress'; }
   var reportSince = '';
   var reportCache = { key: '', at: 0, doc: null };
-  function setReportSince(v) { reportSince = String(v || '').trim(); reportCache = { key: '', at: 0, doc: null }; }
+  var reportNotice = '';
+  function setReportSince(v) { reportSince = String(v || '').trim(); reportNotice = ''; reportCache = { key: '', at: 0, doc: null }; }
   function resetRoadmapCache() { reportCache = { key: '', at: 0, doc: null }; reportSince = ''; roadmapCache = { key: '', at: 0, rows: null }; }
   var FIND_LIMIT = 1000;
   var roadmapCache = { key: '', at: 0, rows: null };
@@ -167,10 +168,21 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       // the document of the command, built by the server with the code of kim report; building it reads the whole ledger, so an answer is reused for 20 seconds
       var tab = arg === 'away' ? 'away' : 'progress';
       var rk = tab + ':' + reportSince;
-      if (reportCache.key === rk && Date.now() - reportCache.at < 20000) return { tab: tab, since: reportSince, doc: reportCache.doc };
-      var doc = tab === 'away' ? await call('server', 'reportAway', reportSince ? { since: reportSince } : {}) : await call('server', 'reportProgress', {});
+      if (reportCache.key === rk && Date.now() - reportCache.at < 20000) return { tab: tab, since: reportSince, doc: reportCache.doc, notice: tab === 'away' ? reportNotice : '' };
+      var doc;
+      var asked = reportSince;
+      try {
+        doc = tab === 'away' ? await call('server', 'reportAway', reportSince ? { since: reportSince } : {}) : await call('server', 'reportProgress', {});
+      } catch (e) {
+        // a since text the server refuses is not asked again every refresh: the page goes back to the last-input window and says why, until the next try
+        if (tab !== 'away' || !asked) throw e;
+        reportNotice = e.message; reportSince = ''; reportCache = { key: '', at: 0, doc: null };
+        doc = await call('server', 'reportAway', {});
+        reportCache = { key: 'away:', at: Date.now(), doc: doc };
+        return { tab: tab, since: '', doc: doc, notice: reportNotice, refused: asked };
+      }
       reportCache = { key: rk, at: Date.now(), doc: doc };
-      return { tab: tab, since: reportSince, doc: doc };
+      return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
     }
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };
     if (key === 'health') return { report: await call('health', 'report', {}) };

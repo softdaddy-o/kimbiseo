@@ -249,6 +249,7 @@ export const PAGES_VIEW_SCRIPT = `
       m.resources.rows.forEach(function (r) { ul.appendChild(el('li', '', r.id + ' (' + r.kind + '): ' + (r.present === false ? T('absent') : r.observedAt === null ? T('not observed') : r.available === null ? T('unknown') : r.available ? T('free') : T('busy') + (r.busyReason ? ': ' + r.busyReason : '')))); });
       m.held.rows.forEach(function (x) { ul.appendChild(el('li', '', T('held') + ' ' + x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + (x.overdue ? ' ' + T('OVERDUE') : ''))); });
       m.queued.rows.forEach(function (x) { ul.appendChild(el('li', '', T('queued') + ' ' + x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + (x.blockedReason ? ', ' + x.blockedReason : '') + (x.etaMin !== null ? ', ' + T('eta {n} min', { n: x.etaMin }) : ''))); });
+      [['resources', m.resources], ['held', m.held], ['queued', m.queued]].forEach(function (c) { if (c[1].total > c[1].rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: c[1].total - c[1].rows.length }) + ' (' + c[0] + ')')); });
       p.appendChild(ul);
     });
     box.appendChild(p);
@@ -291,9 +292,9 @@ export const PAGES_VIEW_SCRIPT = `
     box.appendChild(rpList(T('Problems'), d.problems, function (p) { return p.level + ' ' + p.id + (p.value !== null ? ' = ' + Math.round(p.value * 100) / 100 + ' ' + p.unit : '') + (p.note ? ' - ' + p.note : ''); }));
   }
   function drawReport(box, data) {
-    var tabs = el('div', 'kw-rptabs'); tabs.setAttribute('role', 'tablist');
+    var tabs = el('nav', 'kw-rptabs'); tabs.setAttribute('aria-label', T('Report'));
     [['progress', T('Progress'), '#/report'], ['away', T('While away'), '#/report/away']].forEach(function (t) {
-      var a = el('a', 'kw-rptab' + (data.tab === t[0] ? ' on' : ''), t[1]); a.href = t[2]; a.setAttribute('role', 'tab'); a.setAttribute('aria-selected', data.tab === t[0] ? 'true' : 'false'); tabs.appendChild(a);
+      var a = el('a', 'kw-rptab' + (data.tab === t[0] ? ' on' : ''), t[1]); a.href = t[2]; if (data.tab === t[0]) a.setAttribute('aria-current', 'page'); tabs.appendChild(a);
     });
     box.appendChild(tabs);
     if (data.tab === 'away') {
@@ -303,6 +304,7 @@ export const PAGES_VIEW_SCRIPT = `
       form.appendChild(UI.field(T('Since (a date, a time of day, or an ISO time with a zone; empty: the last input of the owner)'), input, 'rp-since')); form.appendChild(go);
       form.addEventListener('submit', function (ev) { ev.preventDefault(); PG.setReportSince(input.value); pageShown = { key: null, arg: '', sig: '' }; refresh(); });
       box.appendChild(form);
+      if (data.notice) { var nt = panel(''); nt.appendChild(el('p', 'bad', T('The since text was not accepted:') + ' ' + data.notice)); box.appendChild(nt); }
     }
     var d = data.doc;
     box.appendChild(el('p', 'meta', T('Built') + ' ' + when(d.at) + (d.partial ? '  ' + T('PARTIAL') : '')));
