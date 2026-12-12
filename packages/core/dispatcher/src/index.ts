@@ -3,7 +3,7 @@ import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, Pr
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, workerOf } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -484,7 +484,16 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   const readyMs = (task: TaskView): number => Math.max(0, clock.now().getTime() - Date.parse(task.updatedAt));
 
   /** True when machines.json sets a `link` or a `maxRuns` anywhere: only then may several runs be live, each machine within its own cap. */
-  const severalPlaces = (): boolean => Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
+  const machineCaps = (): boolean => Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
+  /** A provider cap also lets several runs live at once (placement.md 2); the machine default of one live run follows `machineCaps` only. */
+  const severalPlaces = (): boolean => machineCaps() || Object.keys(opts.placement?.machines.providerLimits ?? {}).length > 0;
+
+  /** Live runs of the dispatcher (kind `work`: judgment runs and external runs of a local session or a person are not its own) of one provider on all machines. */
+  async function liveOfProvider(provider: string): Promise<number> {
+    return (await sessions.active({})).filter((r) => r.kind === 'work' && r.provider === provider).length;
+  }
+  /** The `provider-full` trace is written once for a task, provider and cap (a provider at its cap is the steady state, not an event for every round). */
+  const reportedFull = new Set<string>();
 
   /** Live runs (judgment runs excluded) placed on a machine: `null` is this machine. Counted from the stored runs at the moment of the call. */
   async function liveOn(machine: string | null): Promise<number> {
@@ -506,7 +515,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
     for (const [id, m] of Object.entries(placement.machines.machines)) {
       if (id === placement.machineId || !m.link) continue;
-      const mapped = m.workspaces[task.project ?? '*'];
+      const mapped = workspaceEntryFor(m.workspaces, task.project ?? null);
       if (task.project != null && !mapped) continue;
       if ((await liveOn(id)) >= (m.maxRuns ?? 1)) continue;
       if (!(await placement.linked.ready(id))) continue;
@@ -541,6 +550,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     {
       const waiting = new Set(ready.map((t) => t.id));
       for (const id of [...passedOver.keys()]) if (!waiting.has(id)) passedOver.delete(id);
+      for (const k of [...reportedFull]) if (!waiting.has(k.split('|')[0] ?? '')) reportedFull.delete(k);
     }
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
     due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
@@ -559,7 +569,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // A project may carry its own profile (`<tier profile>@<project>`, e.g. one that lets the worker edit files in a git worktree).
       // Only the profile file decides: a task without that file keeps the tier profile, so no project gets wider tools by accident.
       const tierProfile = tierProfiles[task.tier] ?? 'worker-small';
-      const profileName = task.project && opts.profiles[`${tierProfile}@${task.project}`] ? `${tierProfile}@${task.project}` : tierProfile;
+      // The profile of the project is `<tier>@<project>`; failing that, the `profile` its workspace entry names on this machine (placement.md 1): `<tier>@<that>`.
+      const entryProfile = task.project && opts.placement ? workspaceEntryFor(opts.placement.machines.machines[opts.placement.machineId]?.workspaces ?? {}, task.project)?.profile : undefined;
+      const profileName = task.project && opts.profiles[`${tierProfile}@${task.project}`] ? `${tierProfile}@${task.project}` : entryProfile && opts.profiles[`${tierProfile}@${entryProfile}`] ? `${tierProfile}@${entryProfile}` : tierProfile;
       const profile = opts.profiles[profileName];
       if (!profile) {
         countSkip('no-profile');
@@ -585,7 +597,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         const res = resolveWorkspace(opts.placement.machines, opts.placement.machineId, task.project ?? null);
         const localCap = opts.placement.machines.machines[opts.placement.machineId]?.maxRuns;
         // Without a cap this machine keeps its old limit of one live run.
-        const localFull = severalPlaces() ? (await liveOn(null)) >= (localCap ?? 1) : false;
+        const localFull = machineCaps() ? (await liveOn(null)) >= (localCap ?? 1) : false;
         // Only a profile that says `any` may leave this machine, and only when this one cannot take the run (no mapping for the project, or its own cap reached).
         if ((res.kind === 'unmapped' || localFull) && profile.placement === 'any') {
           const chosen = await chooseLinked(task, providers);
@@ -622,7 +634,21 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled')).length;
       let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
       let lastBudgetReason = 'budget';
+      let providerFull = 0;
       for (const provider of providersToTry) {
+        // A provider at its cap (machines.json providerLimits, all machines together) is not tried; the next fitting one is.
+        // Provider caps without any machine cap: a provider that has no cap of its own keeps the old limit of one live run (the caps must not lift every other provider's limit).
+        const cap = opts.placement?.machines.providerLimits?.[provider.id]?.maxRuns ?? (!machineCaps() && Object.keys(opts.placement?.machines.providerLimits ?? {}).length > 0 ? 1 : undefined);
+        if (cap !== undefined && (await liveOfProvider(provider.id)) >= cap) {
+          providerFull++;
+          countSkip('provider-full');
+          const fullKey = `${task.id}|${provider.id}|${cap}`;
+          if (!reportedFull.has(fullKey)) {
+            reportedFull.add(fullKey);
+            await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'provider-full', inputs: { provider: provider.id, cap, waitedMs: readyMs(task) }, outcome: 'skipped' });
+          }
+          continue;
+        }
         const r = await tokens.reserve({
           commandId: `reserve:${runKey}:${provider.id}`,
           runKey: `${runKey}:${provider.id}`,
@@ -640,8 +666,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: r.reasonCode, inputs: { provider: provider.id, waitedMs: readyMs(task), limit: 'budget' }, outcome: 'denied' });
       }
       if (!reservation) {
-        stalled = 'no provider could reserve budget';
-        passOver(task.id, lastBudgetReason, stalled);
+        stalled = providerFull === providersToTry.length ? 'every fitting provider is at its limit' : `no provider could reserve budget${providerFull > 0 ? ` (${providerFull} at their limit)` : ''}`;
+        passOver(task.id, providerFull === providersToTry.length ? 'provider-at-limit' : lastBudgetReason, stalled);
         continue;
       }
 
@@ -1258,6 +1284,31 @@ ${history.text}` : basePrompt;
         inconsistencies: found.map((f) => ({ row: f.row, taskId: f.taskId, runId: f.runId, ageSec: Math.round(f.ageMs / 1000), assignmentId: f.assignmentId ?? null })),
         oldestInconsistencyAgeSec: oldest === null ? null : Math.round(oldest / 1000),
       };
+    },
+    async placement() {
+      const file = opts.placement?.machines;
+      const local = opts.placement?.machineId ?? null;
+      const active = (await sessions.active({})).filter((r) => r.kind === 'work');
+      const providerIds = new Set<string>([...opts.providers().map((p) => p.id), ...Object.keys(file?.providerLimits ?? {})]);
+      const providers = [...providerIds].sort().map((id) => ({ id, maxRuns: file?.providerLimits?.[id]?.maxRuns ?? null, live: active.filter((r) => r.provider === id).length }));
+      const ids = new Set<string>(Object.keys(file?.machines ?? {}));
+      if (local !== null) ids.add(local);
+      const machines = [...ids].map((id) => {
+        const m = file?.machines[id];
+        const isLocal = id === local;
+        const maxRuns = m?.maxRuns ?? null;
+        const effectiveMax = isLocal ? (maxRuns ?? (machineCaps() ? 1 : severalPlaces() ? null : 1)) : (maxRuns ?? 1);
+        return {
+          id,
+          local: isLocal,
+          via: isLocal ? null : (m?.link?.plugin ?? (m?.runner ? 'runner' : null)),
+          maxRuns,
+          effectiveMax,
+          live: active.filter((r) => (r.machine ?? null) === (isLocal ? null : id)).length,
+          workspaces: Object.entries(m?.workspaces ?? {}).map(([key, w]) => ({ key, plugin: w.plugin })),
+        };
+      });
+      return { providers, machines };
     },
     async setExecutor(req, ctx) {
       // The transport has already read the old name `session` as `external`; a direct caller may not have been through it.

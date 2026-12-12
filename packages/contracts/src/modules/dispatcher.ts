@@ -15,7 +15,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.7.0',
+  version: '1.8.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -150,6 +150,29 @@ export const dispatcherContract = defineContract({
         available: z.boolean(),
         error: z.string().nullable().default(null),
         rows: z.array(z.object({ workspace: z.string(), change: z.string(), description: z.string(), files: z.number().int(), ready: z.boolean(), notReady: z.array(z.string()), link: z.string().nullable() })),
+      }),
+    },
+    /**
+     * What the running server loaded from `machines.json` and how much of it is in use now (placement.md 3): per provider its cap and live runs, per machine
+     * its cap and live runs, and the workspace keys mapped there (plugin id only: options may hold paths or user names and are never sent).
+     */
+    placement: {
+      req: z.object({}).default({}),
+      res: z.object({
+        providers: z.array(z.object({ id: z.string(), maxRuns: z.number().int().nullable(), live: z.number().int() })),
+        machines: z.array(
+          z.object({
+            id: z.string(),
+            local: z.boolean(),
+            /** The plugin id of its link, `runner` for a resident runner, or null for the local machine. */
+            via: z.string().nullable(),
+            maxRuns: z.number().int().nullable(),
+            /** The cap the dispatcher applies now: its `maxRuns`, else the default (1 on a linked machine; on the local machine 1 unless several places are enabled), or null for no cap. */
+            effectiveMax: z.number().int().nullable(),
+            live: z.number().int(),
+            workspaces: z.array(z.object({ key: z.string(), plugin: z.string() })),
+          }),
+        ),
       }),
     },
     ...traceOutboxOps.queries,

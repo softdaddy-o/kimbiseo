@@ -300,6 +300,7 @@ export const PASS_OVER: Record<string, string> = {
   'machine-full': 'The machine is at its limit of live runs.',
   'no-profile': 'No worker profile exists for the tier of the task.',
   'no-provider-with-required-capabilities': 'No provider offers what the profile needs.',
+  'provider-at-limit': 'Every fitting provider is at its limit of live runs (machines file).',
   'task-has-live-run': 'The task already has a live run.',
   'start-failed': 'The run did not start.',
   'task-changed': 'The task changed while the run was starting.',

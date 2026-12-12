@@ -7,6 +7,7 @@ import { chatPageHtml } from '../src/chat-page.js';
 const ANSWERS: Record<string, unknown> = {
   'sessions.active': [{ id: 'run-0001abcd', taskId: '7', status: 'running', provider: 'claude', model: 'm', account: 'a1', machine: 'mac', step: 'running', startedAt: '2026-12-12T00:00:00Z', reservedAt: '2026-12-12T00:00:00Z', heartbeatAt: null, pendingCancel: true, linkState: 'unreachable' }],
   'dispatcher.status': { activeRuns: 1, ready: 2, running: 3, inconsistencies: [{ row: 'r1', taskId: '9', runId: null, ageSec: 12.4, assignmentId: null }] },
+  'dispatcher.placement': { providers: [{ id: 'claude', maxRuns: 3, live: 2 }, { id: 'codex', maxRuns: null, live: 0 }], machines: [{ id: 'pc', local: true, via: null, maxRuns: null, effectiveMax: null, live: 2, workspaces: [{ key: 'P-acme-*', plugin: 'workspace-p4' }, { key: '*', plugin: 'workspace-none' }] }, { id: 'mac', local: false, via: 'link-ssh', maxRuns: null, effectiveMax: 1, live: 0, workspaces: [] }] },
   'server.info': { pid: 42, version: '0.0.0', startedAt: '2026-12-12T00:00:00Z', rounds: 5, roundErrors: 0, lastRoundMs: 100, roundP95Ms: 200, draining: false },
   'health.report': { overall: { level: 'yellow', score: 80 }, computedAt: '2026-12-12T00:00:00Z', modules: { ledger: { level: 'green', score: 100, signals: [{ id: 'ledger.x', level: 'green', value: 1.234, unit: 'n', note: null }] } } },
   'tokens.status': [{ account: 'main', provider: 'claude', status: 'available', ceilingPct: 100, windows: [{ kind: '5h', state: 'measured', usedPct: 10.04, heldPct: 0, headroomPct: 89.96, resetAt: null, source: 'manual' }] }],
@@ -306,6 +307,21 @@ describe('module pages in a DOM', () => {
     expect(text(d)).toContain('overdue');
     expect(text(d)).toContain('free it');
     expect(calls).toEqual(expect.arrayContaining(['resources.machines', 'resources.directives']));
+  });
+
+  it('dispatcher: sessions per provider and per machine with the workspace keys, the same answer as kim placement; an old server without the query still shows the page', async () => {
+    const { d } = await open('#/dispatcher');
+    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('kim status, kim placement');
+    const t = text(d);
+    expect(t).toContain('Sessions per provider');
+    expect(t).toContain('claude');
+    expect(t).toContain('P-acme-* -> workspace-p4');
+    expect(t).toContain('1 (default)');
+    expect(t).toContain('this machine');
+    const old = await open('#/dispatcher', ANSWERS, ['dispatcher.placement']);
+    expect(text(old.d)).toContain('Sessions per provider');
+    expect(text(old.d)).toContain('Not read.');
+    expect(text(old.d)).toContain('Tasks per state');
   });
 
   it('dispatcher, health and tokens show their numbers', async () => {

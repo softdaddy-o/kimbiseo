@@ -16,5 +16,6 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [held-and-waiting.md](held-and-waiting.md) | Design proposal (#1977): `held` means a person stopped a task (reason and resume decider); every condition is a `waiting` wait; wakes become `time` waits; `kim task after`; board wording; migration (V34, V35; V11 replaces the start-failure hold) |
 | [vcs-conflicts.md](vcs-conflicts.md) | Design proposal (#1972): typed conflicts of workspace units (p4 changes, Git worktrees and branches, SVN, Mercurial), holder attribution, the `vcs` wait, the conflict question, unit ownership (V29 to V31, I13) and a p4-first rollout |
 | [dual-execution.md](dual-execution.md) | Design proposal (#1964): a task is worked by KimBiseo (dispatcher) or by a local session, a person or the owner (workers, section 13), with the ledger rules unchanged |
+| [placement.md](placement.md) | Placement (#1968): session limits per provider and per machine, workspace keys with prefix patterns for groups of projects (company projects on the local PC), `kim placement`, the query `dispatcher.placement` |
 
 Section numbers (for example 4.13 or 5.3) are continuous across the three core files.

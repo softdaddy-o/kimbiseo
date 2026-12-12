@@ -183,6 +183,17 @@ export const PAGES_VIEW_SCRIPT = `
     var dp = panel(T('Dispatcher'));
     dp.appendChild(UI.kv([[T('Active runs'), String(d.dispatcher.activeRuns)], [T('Ready'), String(d.dispatcher.ready)], [T('Running'), String(d.dispatcher.running)]]));
     box.appendChild(dp);
+    var pl = d.placement;
+    var pp = panel(T('Sessions per provider'));
+    if (!pl) pp.appendChild(el('p', 'meta', T('Not read.')));
+    else {
+      pp.appendChild(UI.table([{ label: T('Provider') }, { label: T('Live') }, { label: T('Limit') }], pl.providers.map(function (x) { return [x.id, String(x.live), x.maxRuns === null ? T('no limit') : String(x.maxRuns)]; }), T('none')));
+      var mp = panel(T('Sessions per machine'));
+      mp.appendChild(UI.table([{ label: T('Machine') }, { label: T('Via') }, { label: T('Live') }, { label: T('Limit') }, { label: T('Workspaces') }],
+        pl.machines.map(function (m) { return [m.id + (m.local ? ' (' + T('this machine') + ')' : ''), m.via || '-', String(m.live), m.effectiveMax === null ? T('no limit') : m.effectiveMax + (m.maxRuns === null ? ' (' + T('default') + ')' : ''), m.workspaces.length === 0 ? '-' : m.workspaces.map(function (w) { return (w.key === '*' ? T('(no project)') : w.key) + ' -> ' + w.plugin; }).join(', ')]; }), T('none')));
+    }
+    box.appendChild(pp);
+    if (pl) box.appendChild(mp);
     var tp = panel(T('Tasks per state'));
     tp.appendChild(UI.kv(Object.keys(d.tasks).map(function (k) { return [k, String(d.tasks[k])]; })));
     box.appendChild(tp);

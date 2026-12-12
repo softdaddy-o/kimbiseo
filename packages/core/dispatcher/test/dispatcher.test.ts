@@ -514,6 +514,98 @@ describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', 
   });
 });
 
+describe('dispatcher: provider limits and workspace patterns (placement.md)', () => {
+  const machinesWith = (extra: Record<string, unknown>, workspaces: Record<string, { plugin: string; options?: Record<string, unknown> }> = {}) => ({
+    schemaVersion: 3 as const,
+    machines: { m1: { workspaces: Object.fromEntries(Object.entries({ '*': { plugin: 'workspace-none' }, ...workspaces }).map(([k, e]) => [k, { plugin: e.plugin, options: e.options ?? {} }])) } },
+    ...extra,
+  });
+  const two = [{ id: 'fake', capabilities: { structuredOutput: 'none' } }, { id: 'other', capabilities: { structuredOutput: 'none' } }];
+  const both = { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake', 'other'] } };
+
+  it('does not start on a provider at its limit, tries the next fitting provider, and says so when all are full', async () => {
+    const busy = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => two, profiles: both, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ provider: 'other' });
+    const w2 = world({ tasks: [task()], runs: [busy] });
+    const d2 = await build(w2, 3, { providers: () => [two[0]], profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } }, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    const r = await d2.tick();
+    expect(w2.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toBe('every fitting provider is at its limit');
+    const out = await d2.handlers.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.some((e) => e.reason === 'provider-full')).toBe(true);
+  });
+
+  it('a limit above the live count lets a second run start while another lives, and a judgment run is not counted', async () => {
+    const live = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [live, run({ id: 'r-j', taskId: 'y', kind: 'judgment', status: 'running', provider: 'fake' } as Partial<RunView>)] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 2 } } }) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(1);
+  });
+
+  it('an external run is not counted toward a provider cap', async () => {
+    const ext = run({ id: 'r-ext', taskId: 'e1', runKey: 'e1:1:external:1', kind: 'external', status: 'running', provider: 'fake' } as Partial<RunView>);
+    const w = world({ tasks: [task()], runs: [ext] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(1);
+  });
+
+  it('writes the provider-full trace once, not on every tick', async () => {
+    const busy = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => [two[0]], profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } }, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    await d.tick();
+    await d.tick();
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.filter((e) => e.reason === 'provider-full').length).toBe(1);
+  });
+
+  it('a provider without its own cap keeps one live run while only provider caps are set', async () => {
+    const busy = run({ id: 'r-other', taskId: 'x', status: 'running', provider: 'other' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => [two[1]], profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['other'] } }, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 3 } } }) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(0);
+  });
+
+  it('placement reports provider limits with live counts and the machine cap in force', async () => {
+    const w = world({ tasks: [], runs: [run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' })] });
+    const d = await build(w, 3, { providers: () => two, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 3 } } }, { 'P-acme-*': { plugin: 'workspace-p4' } }) } });
+    const p = await d.handlers.placement({});
+    expect(p.providers).toEqual([{ id: 'fake', maxRuns: 3, live: 1 }, { id: 'other', maxRuns: null, live: 0 }]);
+    expect(p.machines).toEqual([{ id: 'm1', local: true, via: null, maxRuns: null, effectiveMax: null, live: 1, workspaces: [{ key: '*', plugin: 'workspace-none' }, { key: 'P-acme-*', plugin: 'workspace-p4' }] }]);
+  });
+
+  it('a project that matches a prefix pattern gets that workspace, and the exact key wins over the pattern', async () => {
+    const w = world({ tasks: [task({ project: 'P-acme-hlod' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machinesWith({}, { 'P-acme-*': { plugin: 'workspace-p4', options: { a: 1 } }, 'P-acme-hlod': { plugin: 'workspace-git-clone' } }) } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ workspace: { plugin: 'workspace-git-clone', project: 'P-acme-hlod' } });
+    const w2 = world({ tasks: [task({ project: 'P-acme-other' } as Partial<TaskView>)], runs: [] });
+    const d2 = await build(w2, 3, { placement: { machineId: 'm1', machines: machinesWith({}, { 'P-acme-*': { plugin: 'workspace-p4', options: { a: 1 } } }) } });
+    await d2.tick();
+    expect(w2.reserveRequests[0]).toMatchObject({ workspace: { plugin: 'workspace-p4', options: { a: 1 }, project: 'P-acme-other' } });
+  });
+
+  it('a workspace entry names the profile of its projects; the exact <tier>@<project> wins, and a missing profile file means the tier profile', async () => {
+    const profiles = { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] }, 'worker-small@p4-read': { model: 'm', timeoutSec: 7, prefer: ['fake'] }, 'worker-small@P-acme-x': { model: 'm', timeoutSec: 9, prefer: ['fake'] } };
+    const placement = { machineId: 'm1', machines: { schemaVersion: 3 as const, machines: { m1: { workspaces: { 'P-acme-*': { plugin: 'workspace-p4', options: {}, profile: 'p4-read' }, 'Q-*': { plugin: 'workspace-p4', options: {}, profile: 'absent' } } } } } };
+    const w = world({ tasks: [task({ project: 'P-acme-a' } as Partial<TaskView>)], runs: [] });
+    await (await build(w, 3, { profiles, placement })).tick();
+    expect(w.reserveRequests[0]).toMatchObject({ profile: 'worker-small@p4-read' });
+    const w2 = world({ tasks: [task({ project: 'P-acme-x' } as Partial<TaskView>)], runs: [] });
+    await (await build(w2, 3, { profiles, placement })).tick();
+    expect(w2.reserveRequests[0]).toMatchObject({ profile: 'worker-small@P-acme-x' });
+    const w3 = world({ tasks: [task({ project: 'Q-1' } as Partial<TaskView>)], runs: [] });
+    await (await build(w3, 3, { profiles, placement })).tick();
+    expect(w3.reserveRequests[0]).toMatchObject({ profile: 'worker-small' });
+  });
+});
+
 describe('dispatcher: a run that broke its guards', () => {
   it('goes to a judgment wait (policy), never to a retry', async () => {
     const policy = ended({ outcome: 'policy', result: { reason: 'policy', retryable: false, detail: 'a model outside the allowed list ran: x' } as never, modelsUsed: ['x'] });

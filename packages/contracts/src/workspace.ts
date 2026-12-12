@@ -115,7 +115,14 @@ export async function callRemoteWorkspace(link: MachineLink, plugin: { name: str
 
 // ---- machines.json -------------------------------------------------------------------------------
 
-export const MachineWorkspaceEntrySchema = z.object({ plugin: z.string().min(1), options: z.record(z.string(), z.unknown()).default({}) }).strict();
+export const MachineWorkspaceEntrySchema = z
+  .object({
+    plugin: z.string().min(1),
+    options: z.record(z.string(), z.unknown()).default({}),
+    /** The profile suffix for the projects this entry serves: `<tier>@<profile>` is used when it exists (and no `<tier>@<project>` does). A file name cannot hold a `*`, so a group of projects names its profile here. */
+    profile: z.string().min(1).optional(),
+  })
+  .strict();
 export type MachineWorkspaceEntry = z.infer<typeof MachineWorkspaceEntrySchema>;
 
 /** The link of a machine (machine-transport.md, 4.1): a machine-link plugin id and its options. A machine without one is the local machine. */
@@ -129,6 +136,29 @@ export const MachineProviderSettingSchema = z.object({ executable: z.string().mi
 export const MachineRunnerEntrySchema = z.object({}).strict();
 export type MachineRunnerEntry = z.infer<typeof MachineRunnerEntrySchema>;
 
+/** The most live runs of one provider on all machines together. */
+export const ProviderLimitSchema = z.object({ maxRuns: z.number().int().min(1) }).strict();
+export type ProviderLimit = z.infer<typeof ProviderLimitSchema>;
+
+/** A workspace or profile key: `*` alone, or text with at most one `*`, as its last character, after a non-empty prefix. */
+export function isProjectKey(key: string): boolean {
+  const star = key.indexOf('*');
+  return star === -1 || key === '*' || (star === key.length - 1 && star > 0);
+}
+
+/**
+ * The key that serves a project (placement.md 1): the exact key, else the pattern `<prefix>*` with the longest prefix of the project id. Never the bare `*`
+ * (that one is for tasks without a project). Undefined when no key serves it.
+ */
+export function matchProjectKey(keys: Iterable<string>, project: string): string | undefined {
+  let best: string | undefined;
+  for (const k of keys) {
+    if (k === project) return k;
+    if (k.length > 1 && k.endsWith('*') && project.startsWith(k.slice(0, -1)) && (best === undefined || k.length > best.length)) best = k;
+  }
+  return best;
+}
+
 export const MachineEntrySchema = z
   .object({
     link: MachineLinkEntrySchema.optional(),
@@ -136,7 +166,7 @@ export const MachineEntrySchema = z
     runner: MachineRunnerEntrySchema.optional(),
     /** The most runs live on this machine at once. Absent: no cap on the local machine, 1 on a linked machine. */
     maxRuns: z.number().int().min(1).optional(),
-    /** Project id (or `*` for tasks without a project) -> the default workspace there. */
+    /** Project id, a prefix pattern `<prefix>*` (placement.md 1), or `*` for tasks without a project -> the default workspace there. */
     workspaces: z.record(z.string().min(1), MachineWorkspaceEntrySchema).default({}),
     /** Provider plugin id -> its settings on this machine. */
     providers: z.record(z.string().min(1), MachineProviderSettingSchema).optional(),
@@ -151,9 +181,16 @@ export const MachinesFileSchema = z
     /** Format version of this file (09 4.18): its own number, `FORMAT_VERSIONS.machines`. */
     schemaVersion: z.literal(FORMAT_VERSIONS.machines),
     machines: z.record(z.string().min(1), MachineEntrySchema).default({}),
+    /** Provider id -> the most live runs of that provider on all machines together (placement.md 1). Absent provider: no cap. */
+    providerLimits: z.record(z.string().min(1), ProviderLimitSchema).optional(),
   })
   .strict()
   .superRefine((f, ctx) => {
+    for (const [id, m] of Object.entries(f.machines)) {
+      for (const key of Object.keys(m.workspaces)) {
+        if (!isProjectKey(key)) ctx.addIssue({ code: 'custom', path: ['machines', id, 'workspaces', key], message: 'a key is a project id, a prefix pattern ending in one * (P-acme-*), or * alone' });
+      }
+    }
     // A runner credential is issued for a machine id of this form (credentials.ts); an entry under another key could never get one.
     for (const [id, m] of Object.entries(f.machines)) {
       if (m.runner && !MachineId.safeParse(id).success) ctx.addIssue({ code: 'custom', path: ['machines', id, 'runner'], message: 'a machine with a runner needs an id of 1 to 40 characters from a-z, 0-9 and -' });
@@ -169,10 +206,17 @@ export type WorkspaceResolution =
   /** A project is set and this machine has no entry for it: this machine is not a candidate, nothing starts in a guessed folder. */
   | { kind: 'unmapped'; machineId: string; project: string };
 
+/** The workspace entry that serves a project in one machine's `workspaces`; a task without a project uses `*`. */
+export function workspaceEntryFor(workspaces: Record<string, MachineWorkspaceEntry>, project: string | null): MachineWorkspaceEntry | undefined {
+  if (project === null) return workspaces['*'];
+  const key = matchProjectKey(Object.keys(workspaces), project);
+  return key === undefined ? undefined : workspaces[key];
+}
+
 /** Decided by code, never by a model (core 4.15.1). */
 export function resolveWorkspace(file: MachinesFile, machineId: string, project: string | null): WorkspaceResolution {
   const forMachine = file.machines[machineId]?.workspaces ?? {};
-  const entry = forMachine[project ?? '*'];
+  const entry = workspaceEntryFor(forMachine, project);
   if (entry) return { kind: 'mapped', entry };
   if (project === null) return { kind: 'default' };
   return { kind: 'unmapped', machineId, project };

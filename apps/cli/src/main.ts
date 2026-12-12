@@ -24,6 +24,7 @@ import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { GoalChange, GroupBy, ListOptions, ListSort } from './roadmap.js';
+import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from './placement.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
@@ -937,7 +938,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const server = b.server ? await b.server.info({}) : null;
           const queued = listOutbox(b.home).length;
           const ds = await b.dispatcher.status({});
-          emit(io, o.json, { mode: b.mode, server, tasks: counts, queued, dispatcher: { activeRuns: ds.activeRuns, ready: ds.ready, running: ds.running }, inconsistencies: ds.inconsistencies, oldestInconsistencyAgeSec: ds.oldestInconsistencyAgeSec }, () => {
+          // A running server older than this command has no `placement` query: `kim status` must still work.
+          const placement = await b.dispatcher.placement({}).catch(() => null);
+          emit(io, o.json, { mode: b.mode, server, tasks: counts, queued, dispatcher: { activeRuns: ds.activeRuns, ready: ds.ready, running: ds.running }, placement, inconsistencies: ds.inconsistencies, oldestInconsistencyAgeSec: ds.oldestInconsistencyAgeSec }, () => {
             if (server) {
               io.out(`server: up (pid ${server.pid}, version ${server.version}, started ${server.startedAt})${server.draining ? ' DRAINING: no new runs' : ''}`);
               io.out(`  rounds: ${server.rounds} (${server.roundErrors} failed), last ${server.lastRoundMs ?? '-'} ms, p95 ${server.roundP95Ms ?? '-'} ms`);
@@ -945,6 +948,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             } else io.out('server: not running (commands run in this process)');
             io.out(`tasks: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}`);
             io.out(`dispatcher: ${ds.activeRuns} active run(s), ${ds.ready} ready, ${ds.running} running`);
+            io.out(placement ? placementSummary(placement) : 'placement: not available from this server');
             if (queued > 0) io.out(`queued commands: ${queued}`);
             for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: ${i.taskId ? `task ${formatTaskId(i.taskId)}` : `assignment ${i.assignmentId ?? '-'}`} run ${i.runId ?? '-'} for ${i.ageSec}s`);
           });
@@ -969,6 +973,68 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false, readOnly: true },
       );
     });
+
+  const placementCmd = program
+    .command('placement')
+    .description('which machine runs what: sessions per provider and per machine, and the workspace of each project (read-only without a subcommand)')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const p = await b.dispatcher.placement({});
+          emit(io, o.json, p, () => {
+            for (const line of placementLines(p)) io.out(line);
+          });
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
+      );
+    });
+  // The edits change machines.json only (placement.md 3): checked first, the old file kept, effective at the next server start.
+  const placementEdit = (cmd: Command, change: (doc: Record<string, unknown>, ...a: any[]) => void): Command =>
+    cmd.action(async (...args: any[]) => {
+      try {
+        const cmdObj = args[args.length - 1] as Command;
+        const opts = cmdObj.opts() as { plugin?: string; option?: string[]; profile?: string };
+        const positional = args.slice(0, -2) as string[];
+        const { file, backup } = editMachinesFile(loadConfig().configDir, (doc) => change(doc, positional, opts));
+        io.out(`written ${file}${backup ? ` (the old file is kept as ${backup})` : ''}`);
+        io.out('takes effect at the next server start; kim placement shows what the running server uses');
+      } catch (e) {
+        if (e instanceof PlacementEditError) {
+          io.err(`error: ${e.message}`);
+          process.exitCode = 2;
+        } else process.exitCode = reportFailure(io, e);
+      }
+    });
+  const limitOf = (v: string): number | null => {
+    if (v === 'none') return null;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 1) throw new PlacementEditError(`"${v}" is not a whole number of 1 or more, or none`);
+    return n;
+  };
+  placementEdit(placementCmd.command('provider-max').argument('<provider>', 'provider id, for example claude or codex (kim placement lists them)').argument('<n>', 'the most live runs of it on all machines together, or none').description('set or clear the session limit of one provider'), (doc, [provider, n]) => {
+    setProviderMax(doc, provider as string, limitOf(n as string));
+    // a provider limit lets several runs live at once; without a machine limit the providers that have none are then not capped at all (placement.md 2)
+    const machines = Object.values(((doc.machines ?? {}) as Record<string, { link?: unknown; maxRuns?: unknown }>));
+    const limited = Object.keys(((doc.providerLimits ?? {}) as Record<string, unknown>)).length > 0;
+    if (limited && !machines.some((m) => m.link !== undefined || m.maxRuns !== undefined)) io.err('warning: no machine has a link or a maxRuns, so a provider without a limit has no cap now; set provider-max for each provider, or machine-max for this machine');
+  });
+  placementEdit(placementCmd.command('machine-max').argument('<machine>', 'a machine of machines.json').argument('<n>', 'the most live runs placed there, or none').description('set or clear the session limit of one machine'), (doc, [machine, n]) =>
+    setMachineMax(doc, machine as string, limitOf(n as string)),
+  );
+  placementEdit(
+    placementCmd
+      .command('map')
+      .argument('<machine>', 'a machine id of machines.json (a new id adds a machine entry)')
+      .argument('<project>', 'a project id, a prefix pattern such as P-acme-*, or * for tasks without a project')
+      .requiredOption('--plugin <id>', 'the workspace plugin, for example workspace-p4 or workspace-git-clone')
+      .option('--profile <name>', 'use the profile <tier>@<name> for these projects (a profile file cannot have a * in its name)')
+      .option('--option <k=v>', 'a plugin option, repeatable (a value that is JSON is read as JSON)', (v: string, all: string[] = []) => [...all, v])
+      .description('map a project (or a group of projects) to a workspace on a machine'),
+    (doc, [machine, project], opts) => mapWorkspace(doc, machine as string, project as string, opts.plugin as string, parseOptions(opts.option ?? []), opts.profile),
+  );
+  placementEdit(placementCmd.command('unmap').argument('<machine>').argument('<project>', 'the key as shown by kim placement').description('remove a workspace mapping'), (doc, [machine, project]) => unmapWorkspace(doc, machine as string, project as string));
 
   projectCmd
     .command('set')

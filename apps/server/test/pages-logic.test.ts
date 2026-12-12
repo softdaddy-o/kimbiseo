@@ -17,7 +17,7 @@ describe('module pages: what each reads', () => {
       ['report', ['kim report progress', 'kim report away']],
       ['resources', ['kim machines', 'kim grant directives', 'kim grant list']],
       ['sessions', ['kim sessions']],
-      ['dispatcher', ['kim status']],
+      ['dispatcher', ['kim status', 'kim placement']],
       ['health', ['kim health']],
       ['tokens', ['kim tokens status']],
     ]);
@@ -38,7 +38,7 @@ describe('module pages: what each reads', () => {
     const d = await P.load('dispatcher', call);
     await P.load('resources', call);
     expect(seen.sort()).toEqual([
-      'dispatcher.status', 'health.report', 'ledger.counts', 'resources.directives', 'resources.machines', 'server.info', 'sessions.active', 'tokens.status',
+      'dispatcher.placement', 'dispatcher.status', 'health.report', 'ledger.counts', 'resources.directives', 'resources.machines', 'server.info', 'sessions.active', 'tokens.status',
     ]);
     expect(d.tasks).toEqual({ backlog: 2, ready: 2, running: 2, waiting: 2, held: 2 });
     await expect(P.load('x', call)).rejects.toThrow('no such page');

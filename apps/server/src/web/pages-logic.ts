@@ -2,7 +2,7 @@
 // (`cli` lists them; the page prints that line), and reads only contract queries that the CLI also reads, so the web adds no state and no function of its own:
 //
 //   sessions    kim sessions                      sessions.active
-//   dispatcher  kim status                        dispatcher.status, server.info, ledger.counts
+//   dispatcher  kim status, kim placement         dispatcher.status, dispatcher.placement, server.info, ledger.counts
 //   health      kim health                        health.report
 //   tokens      kim tokens status                 tokens.status
 //   roadmap     kim roadmap, kim roadmap show <id>  ledger.projects, ledger.milestones, ledger.counts: the list (#/roadmap) and one project (#/roadmap/<id>)
@@ -23,7 +23,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     { key: 'report', title: 'Report', cli: ['kim report progress', 'kim report away'] },
     { key: 'resources', title: 'Resources', cli: ['kim machines', 'kim grant directives', 'kim grant list'] },
     { key: 'sessions', title: 'Sessions', cli: ['kim sessions'] },
-    { key: 'dispatcher', title: 'Dispatcher', cli: ['kim status'] },
+    { key: 'dispatcher', title: 'Dispatcher', cli: ['kim status', 'kim placement'] },
     { key: 'health', title: 'Health', cli: ['kim health'] },
     { key: 'tokens', title: 'Tokens', cli: ['kim tokens status'] }
   ];
@@ -194,7 +194,8 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var parts = await Promise.all([call('dispatcher', 'status', {}), soft(call('server', 'info', {})), call('ledger', 'counts', { states: STATES })]);
       var counts = {}; STATES.forEach(function (s) { counts[s] = 0; });
       parts[2].rows.forEach(function (r) { if (r.state in counts) counts[r.state] += r.n; });
-      return { dispatcher: parts[0], server: parts[1], tasks: counts };
+      // the placement (limits and workspace keys) is what kim placement prints; a server without the query shows none
+      return { dispatcher: parts[0], server: parts[1], tasks: counts, placement: await soft(call('dispatcher', 'placement', {})) };
     }
     if (key === 'resources') {
       // the machines come grouped by the resources module (resources.machines): the same answer as kim machines and the report

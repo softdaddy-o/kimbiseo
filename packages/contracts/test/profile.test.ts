@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   FORMAT_VERSIONS,
   MachinesFileSchema,
+  isProjectKey,
+  matchProjectKey,
+  workspaceEntryFor,
   ProfileBodySchema,
   extractJson,
   modelAllowed,
@@ -182,5 +185,37 @@ describe('machines.json version 3 (resident runner)', () => {
     expect(upgradeMachinesDoc('f', v2)).toEqual({ doc: { schemaVersion: 3, machines: v2.machines }, migrated: true });
     const v1 = { schemaVersion: 1, machines: { m: { p: { plugin: 'x' } } } };
     expect(upgradeMachinesDoc('f', v1)).toEqual({ doc: { schemaVersion: 3, machines: { m: { workspaces: { p: { plugin: 'x' } } } } }, migrated: true });
+  });
+});
+
+describe('project keys and provider limits of machines.json (placement.md 1)', () => {
+  it('a key is an id, one trailing * after a prefix, or * alone', () => {
+    for (const k of ['p', 'P-acme-*', '*']) expect(isProjectKey(k)).toBe(true);
+    for (const k of ['*x', 'a*b', 'a**', 'P-*-x']) expect(isProjectKey(k)).toBe(false);
+  });
+
+  it('the exact key wins, then the longest prefix; the bare * never serves a project', () => {
+    expect(matchProjectKey(['P-acme-*', 'P-acme-a', '*'], 'P-acme-a')).toBe('P-acme-a');
+    expect(matchProjectKey(['P-*', 'P-acme-*'], 'P-acme-b')).toBe('P-acme-*');
+    expect(matchProjectKey(['P-*'], 'Q-1')).toBeUndefined();
+    expect(matchProjectKey(['*'], 'p')).toBeUndefined();
+    expect(matchProjectKey(['P-acme-*'], 'P-acme-')).toBe('P-acme-*');
+  });
+
+  it('workspaceEntryFor: a task without a project uses *, a project never falls back to it', () => {
+    const ws = { '*': { plugin: 'n', options: {} }, 'P-*': { plugin: 'g', options: {} } };
+    expect(workspaceEntryFor(ws, null)?.plugin).toBe('n');
+    expect(workspaceEntryFor(ws, 'P-1')?.plugin).toBe('g');
+    expect(workspaceEntryFor(ws, 'Q-1')).toBeUndefined();
+  });
+
+  it('the file accepts providerLimits and pattern keys, and refuses a bad key, a zero limit and an unknown limit field', () => {
+    const base = { schemaVersion: FORMAT_VERSIONS.machines, machines: { m: { workspaces: { 'P-acme-*': { plugin: 'workspace-p4' } } } }, providerLimits: { claude: { maxRuns: 3 } } };
+    expect(MachinesFileSchema.safeParse(base).success).toBe(true);
+    expect(MachinesFileSchema.safeParse({ ...base, machines: { m: { workspaces: { 'a*b': { plugin: 'x' } } } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ ...base, providerLimits: { claude: { maxRuns: 0 } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ ...base, providerLimits: { claude: { maxRuns: 1, extra: 1 } } }).success).toBe(false);
+    const { providerLimits: _drop, ...without } = base;
+    expect(MachinesFileSchema.safeParse(without).success).toBe(true);
   });
 });

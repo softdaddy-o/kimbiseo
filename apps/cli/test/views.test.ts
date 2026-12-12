@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
@@ -134,5 +134,36 @@ describe('kim roadmap and kim roadmap show', () => {
     await kim(home, ['project', 'set', 'alpha', '--group', 'none', '--untag', 'web', '--untag', 'ai', '--rank', 'none']);
     const cleared = JSON.parse((await kim(home, ['roadmap', '--json'])).stdout);
     expect(cleared.groups.flatMap((g: { rows: unknown[] }) => g.rows).find((r: { id: string }) => r.id === 'alpha')).toMatchObject({ group: 'personal', tags: [], rank: null });
+  });
+});
+
+describe('kim placement', () => {
+  it('shows providers and machines, kim status carries the summary, and the edits write machines.json and are refused when invalid', async () => {
+    const home = fresh();
+    const show = await kim(home, ['placement']);
+    expect(show.code, show.stderr).toBe(0);
+    expect(show.stdout).toContain('Providers (live runs / limit, all machines)');
+    expect(show.stdout).toContain('Machines (live runs / limit)');
+    expect((await kim(home, ['status'])).stdout).toMatch(/placement: providers .*machines /);
+    expect(JSON.parse((await kim(home, ['placement', '--json'])).stdout)).toMatchObject({ providers: expect.any(Array), machines: expect.any(Array) });
+
+    const set = await kim(home, ['placement', 'provider-max', 'claude', '2']);
+    expect(set.code, set.stderr).toBe(0);
+    expect(set.stdout).toContain('takes effect at the next server start');
+    const map = await kim(home, ['placement', 'map', 'pc', 'P-acme-*', '--plugin', 'workspace-p4', '--option', 'allowOpenedInOwnChange=false', '--profile', 'p4-read']);
+    expect(map.code, map.stderr).toBe(0);
+    const file = JSON.parse(readFileSync(join(home.home, 'config', 'machines.json'), 'utf8'));
+    expect(file.providerLimits).toEqual({ claude: { maxRuns: 2 } });
+    expect(file.machines.pc.workspaces['P-acme-*']).toEqual({ plugin: 'workspace-p4', options: { allowOpenedInOwnChange: false }, profile: 'p4-read' });
+
+    const bad = await kim(home, ['placement', 'provider-max', 'claude', '0']);
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain('whole number');
+    const badKey = await kim(home, ['placement', 'map', 'pc', 'a*b', '--plugin', 'workspace-none']);
+    expect(badKey.code).toBe(2);
+    expect(JSON.parse(readFileSync(join(home.home, 'config', 'machines.json'), 'utf8'))).toEqual(file);
+    const cleared = await kim(home, ['placement', 'provider-max', 'claude', 'none']);
+    expect(cleared.code, cleared.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(join(home.home, 'config', 'machines.json'), 'utf8')).providerLimits).toBeUndefined();
   });
 });
