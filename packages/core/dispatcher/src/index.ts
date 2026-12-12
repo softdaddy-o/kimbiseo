@@ -1405,7 +1405,7 @@ ${history.text}` : basePrompt;
       if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? null : req.to))) return refusedClaim('self-review');
       const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text.split('\n')[0]!.slice(0, 300)})` : '';
       const note = `handed over to ${req.to}${req.note.trim() ? `: ${req.note.trim()}` : ''}${prevText}`;
-      const endIt = (r: RunView) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage: null });
+      const endIt = (r: RunView) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage: req.usage });
       // Step 1 ends the old run. Its receipt is keyed by the command (and the caller), so a repeat gets the old answer and never touches a newer run.
       if (live) {
         const holds = mayAct(actor, live);
@@ -1526,7 +1526,7 @@ ${history.text}` : basePrompt;
         const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
         if (cancelled.run) await applyRun(cancelled.run);
       } else {
-        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: waitFor } : {}) } as never, usage: null });
+        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: waitFor } : {}) } as never, usage: req.usage });
         if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
       }
       let after = (await ledger.get({ id: task.id })) as TaskView;

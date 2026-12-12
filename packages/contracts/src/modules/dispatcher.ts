@@ -71,6 +71,7 @@ export const dispatcherContract = defineContract({
         to: z.string().min(1),
         note: z.string().default(''),
         due: z.string().nullable().default(null),
+        usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null),
       }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView.nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
     },
@@ -96,7 +97,7 @@ export const dispatcherContract = defineContract({
      * coordinator. `force` releases a run someone else holds (owner or coordinator). The claimer or, for a person or owner run, the user may hand back.
      */
     handback: {
-      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), note: z.string().default(''), to: z.literal('kim').nullable().default(null), force: z.boolean().default(false), waitFor: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).nullable().default(null) }),
+      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), note: z.string().default(''), to: z.literal('kim').nullable().default(null), force: z.boolean().default(false), usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null), waitFor: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).nullable().default(null) }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
     },
     ...traceOutboxOps.commands,
