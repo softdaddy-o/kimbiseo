@@ -245,7 +245,7 @@ describe('module pages in a DOM', () => {
 
   it('report: project progress lists every project by group, the busiest group open, each with its counts and first open tasks', async () => {
     const L = (rows: unknown[], total = rows.length) => ({ total, rows });
-    const proj = (id: string, group: string, status: string, rank: number, counts: object, top: unknown[], topTotal = top.length) => ({ id, title: 'Title ' + id, group, status, rank, milestones: { done: 1, total: 4 }, current: { id: id + '/M2', order: 2, title: 'Milestone of ' + id, status: 'active' }, next: null, running: L([]), candidates: L([]), blocked: L([]), recent: L([]), counts, top: L(top, topTotal) });
+    const proj = (id: string, group: string, status: string, rank: number, counts: object, top: unknown[], topTotal = top.length) => ({ id, title: 'Title ' + id, group, groupRank: group === 'Work' ? 1 : 2, status, rank, milestones: { done: 1, total: 4 }, current: { id: id + '/M2', order: 2, title: 'Milestone of ' + id, status: 'active' }, next: null, running: L([]), candidates: L([]), blocked: L([]), recent: L([]), counts, top: L(top, topTotal) });
     const t = (taskId: string, state: string) => ({ taskId, title: 'Task ' + taskId, state, priority: 500 });
     const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [],
       now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
@@ -255,16 +255,17 @@ describe('module pages in a DOM', () => {
         proj('P-parked', 'Work', 'parked', 1, { running: 0, waiting: 0, held: 1, ready: 0, backlog: 0 }, [t('6', 'held')]),
         proj('P-busy', 'Work', 'active', 2, { running: 1, waiting: 0, held: 4, ready: 0, backlog: 12 }, [t('7', 'running'), t('8', 'held'), t('9', 'held')], 17),
       ]) };
-    const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
+    const { dom, d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const sec = d.getElementById('rp-projects')!;
     expect(sec.querySelector('.kw-sec__n')!.textContent).toBe('3');
-    // the group with the most open work is open; inside it active projects first, then the roadmap rank
+    // the server's first group (groupRank) is open, though its rows came second; inside it active projects first, then the roadmap rank
     expect(sec.querySelector('.kw-sub')!.textContent).toContain('Work');
     const first = [...sec.querySelectorAll('.kw-sec__body > a.kw-row')].map((r) => r.getAttribute('href'));
     expect(first).toEqual(['#/roadmap/P-busy', '#/roadmap/P-parked']);
     const busy = sec.querySelector('.kw-sec__body > a.kw-row')!;
     expect(busy.textContent).toContain('Now: Milestone of P-busy');
     expect(busy.textContent).toContain('Running 1, waiting 0, held 4, backlog 12');
+    expect(busy.textContent).not.toContain('ready');
     expect(busy.textContent).toContain('Milestones 1/4');
     const subs = [...sec.querySelectorAll('.kw-sec__body > .kw-subrows')[0].querySelectorAll('a.kw-row')].map((r) => r.getAttribute('href'));
     expect(subs).toEqual(['#/item/7', '#/item/8', '#/item/9']);
@@ -276,6 +277,7 @@ describe('module pages in a DOM', () => {
     expect(fold.querySelector('summary')!.textContent).toBe('Home: 1');
     fold.open = true; fold.dispatchEvent(new d.defaultView!.Event('toggle'));
     expect(fold.querySelector('a.kw-row')!.getAttribute('href')).toBe('#/roadmap/P-small');
+    expect(JSON.parse(dom.window.localStorage.getItem('kim.reportOpen')!)['pg:Home']).toBe(true); // kept, so a redraw opens it again
   });
 
   it('report: a failing query shows its reason under the title', async () => {

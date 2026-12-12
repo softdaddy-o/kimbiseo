@@ -306,12 +306,16 @@ export const PAGES_VIEW_SCRIPT = `
     if (total > rows.length) box.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: total - rows.length })));
   }
   /** A group that is listed but not counted: a closed disclosure with its count; its rows are built when it is opened. */
-  function rpFold(label, count, rows, listed) {
-    var d = el('details', 'kw-fold'); var sum = el('summary', 'kw-fold__sum', T('{label}: {n}', { label: label, n: count })); d.appendChild(sum);
+  /** A closed disclosure with a count; its content is built when it is opened. Its open state is kept under key (the page is redrawn on every new report). */
+  function rpFoldWith(label, count, key, opened, build) {
+    var d = el('details', 'kw-fold'); d.appendChild(el('summary', 'kw-fold__sum', T('{label}: {n}', { label: label, n: count })));
     var built = false;
-    d.addEventListener('toggle', function () { if (!d.open || built) return; built = true; rpRows(d, rows, listed); });
+    function fill() { if (!d.open || built) return; built = true; build(d); }
+    if (opened[key]) { d.open = true; fill(); }
+    d.addEventListener('toggle', function () { fill(); if (!!opened[key] !== d.open) { opened[key] = d.open; rpSetOpen(key, d.open); } });
     return d;
   }
+  function rpFold(label, count, rows, listed, key, opened) { return rpFoldWith(label, count, key, opened, function (d) { rpRows(d, rows, listed); }); }
   function rpSection(s, opened) {
     var empty = s.total === 0 && !s.cut && !(s.groups && s.groups.some(function (g) { return g.total > 0 || g.rows.length > 0; }));
     var cutNote = s.cut ? el('p', 'kw-sec__empty', s.partRead ? T('Part of this was not read (see warnings), so there may be more.') : s.key === 'next' ? T('This report lists only part of the open tasks, so more may be ready.') : T('This report lists only part of the tasks, so there may be more.')) : null;
@@ -323,7 +327,7 @@ export const PAGES_VIEW_SCRIPT = `
     else if (s.groups) s.groups.forEach(function (g) {
       if (g.total === 0) return;
       var listed = g.listed === undefined ? g.total : g.listed;
-      if (g.uncounted) { sec.body.appendChild(rpFold(rpMsg(g.label), g.total, g.rows, listed)); return; }
+      if (g.uncounted) { sec.body.appendChild(rpFold(rpMsg(g.label), g.total, g.rows, listed, 'fold:' + s.key + ':' + g.key, opened)); return; }
       sec.body.appendChild(UI.subhead(rpMsg(g.label), g.total)); rpRows(sec.body, g.rows, listed);
       if (g.note) sec.body.appendChild(el('p', 'kw-sec__empty', rpMsg(g.note)));
     });
@@ -335,8 +339,8 @@ export const PAGES_VIEW_SCRIPT = `
   var RP_PSTATUS = { planned: T('Planned'), parked: T('Parked'), done: T('Done') };
   /** One project: its row (to its roadmap), then its first open tasks with their state. */
   function rpProject(box, p) {
-    var lines = [p.current ? T('Now') + ': ' + p.current : T('No open milestone')];
-    if (p.counts) lines.push(T('Running {a}, waiting {b}, held {c}, backlog {d}', { a: p.counts.running || 0, b: p.counts.waiting || 0, c: p.counts.held || 0, d: p.counts.backlog || 0 }) + (p.counts.ready ? ' · ' + T('ready {n}', { n: p.counts.ready }) : ''));
+    var lines = [p.current ? T('Now: {m}', { m: p.current }) : T('No open milestone')];
+    if (p.counts) { var cv = { a: p.counts.running || 0, b: p.counts.waiting || 0, c: p.counts.held || 0, d: p.counts.backlog || 0, e: p.counts.ready || 0 }; lines.push(cv.e ? T('Running {a}, waiting {b}, held {c}, backlog {d}, ready {e}', cv) : T('Running {a}, waiting {b}, held {c}, backlog {d}', cv)); }
     box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.id ? p.title : T('No project'), mark: RP_PSTATUS[p.status] || '', lines: lines, side: p.milestones && p.milestones.total ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
     if (!p.top) return;
     var sub = el('div', 'kw-subrows');
@@ -344,7 +348,7 @@ export const PAGES_VIEW_SCRIPT = `
     if (p.top.total > p.top.rows.length) sub.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: p.top.total - p.top.rows.length })));
     box.appendChild(sub);
   }
-  /** Project progress: every project by group, the group with the most open work open, the others closed with their count. */
+  /** Project progress: every project by group in the server's group order, the first group open, the others closed with their count. */
   function rpProjects(d, opened) {
     var pm = RPM.projectsOf(d); if (!pm) return null;
     var open = opened.projects === undefined ? true : !!opened.projects;
@@ -352,10 +356,7 @@ export const PAGES_VIEW_SCRIPT = `
     pm.groups.forEach(function (g, i) {
       var label = g.name === '' ? T('Projects') : g.name === '-' ? T('No group') : g.name;
       if (i === 0) { ps.body.appendChild(UI.subhead(label, g.projects.length)); g.projects.forEach(function (p) { rpProject(ps.body, p); }); return; }
-      var f = el('details', 'kw-fold'); f.appendChild(el('summary', 'kw-fold__sum', T('{label}: {n}', { label: label, n: g.projects.length })));
-      var built = false;
-      f.addEventListener('toggle', function () { if (!f.open || built) return; built = true; g.projects.forEach(function (p) { rpProject(f, p); }); });
-      ps.body.appendChild(f);
+      ps.body.appendChild(rpFoldWith(label, g.projects.length, 'pg:' + g.name, opened, function (f) { g.projects.forEach(function (p) { rpProject(f, p); }); }));
     });
     if (pm.total > pm.listed) ps.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: pm.total - pm.listed })));
     return ps.el;

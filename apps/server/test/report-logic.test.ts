@@ -223,3 +223,11 @@ describe('project progress', () => {
     expect(R.projectsOf({})).toBeNull();
   });
 });
+
+describe('project progress: group order', () => {
+  it('orders groups by the server groupRank, and without one keeps the order the rows came in (never a name or a count)', () => {
+    const p = (id: string, group: string, groupRank?: number) => ({ id, title: id, group, ...(groupRank === undefined ? {} : { groupRank }), milestones: null, current: null });
+    expect(plain(R.projectsOf({ projects: L([p('a', 'Home', 2), p('b', 'Work', 1), p('c', 'Home', 2)]) })).groups.map((g: any) => g.name)).toEqual(['Work', 'Home']);
+    expect(plain(R.projectsOf({ projects: L([p('a', 'Zed'), p('b', 'Alpha')]) })).groups.map((g: any) => g.name)).toEqual(['Zed', 'Alpha']);
+  });
+});

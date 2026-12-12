@@ -297,9 +297,10 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   }
 
   /**
-   * Project progress: every project of the report, by group, so a project whose tasks are all held or in the backlog still shows. Groups with the most open
-   * work come first (the first one is shown open); inside a group active projects come first, then by roadmap rank. Fields a server does not send yet are
-   * left out: counts (open tasks by state), top (the first open tasks), group, status, rank. Without top the running and ready rows stand in.
+   * Project progress: every project of the report, by group, so a project whose tasks are all held or in the backlog still shows. Groups come in the
+   * server's order (groupRank, from its configuration; without it the order the rows came in); the first one is shown open. Inside a group active projects
+   * come first, then by roadmap rank. Fields a server does not send yet are left out: counts (open tasks by state), top (the first open tasks), group,
+   * groupRank, status, rank. Without top the running and ready rows stand in.
    * Returns null when the document has no projects.
    */
   var OPEN_STATES = ['running', 'waiting', 'held', 'ready', 'backlog'];
@@ -317,14 +318,13 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
       }
       var row = { id: p.id, title: p.title || p.id || '', status: p.status || null, rank: typeof p.rank === 'number' ? p.rank : null, milestones: p.milestones || null, current: p.current ? p.current.title : null, counts: counts, open: open, top: top };
       var g = p.group === undefined ? '' : p.group || '-';
-      if (!byGroup[g]) { byGroup[g] = []; order.push(g); }
+      if (!byGroup[g]) { byGroup[g] = []; order.push({ name: g, rank: typeof p.groupRank === 'number' ? p.groupRank : null, seen: order.length }); }
       byGroup[g].push(row);
     });
-    function work(rows) { return rows.reduce(function (a, r) { return a + (r.open || 0); }, 0); }
-    var groups = order.map(function (g) {
-      var rows = byGroup[g].slice().sort(function (a, b) { return (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || (a.rank === null ? 1e9 : a.rank) - (b.rank === null ? 1e9 : b.rank); });
-      return { name: g, projects: rows, work: work(rows) };
-    }).sort(function (a, b) { return b.work - a.work || (a.name === '-' ? 1 : 0) - (b.name === '-' ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+    var groups = order.slice().sort(function (a, b) { return (a.rank === null ? 1e9 : a.rank) - (b.rank === null ? 1e9 : b.rank) || a.seen - b.seen; }).map(function (g) {
+      var rows = byGroup[g.name].slice().sort(function (a, b) { return (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || (a.rank === null ? 1e9 : a.rank) - (b.rank === null ? 1e9 : b.rank); });
+      return { name: g.name, projects: rows };
+    });
     return { total: totalOf(pr), listed: rowsOf(pr).length, groups: groups };
   }
 
