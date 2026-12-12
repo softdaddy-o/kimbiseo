@@ -151,6 +151,48 @@ export async function serviceStatus(o: ServiceOptions = {}): Promise<ServiceStat
 }
 
 // ---------------------------------------------------------------------------------------------
+// Waiting for a server that was just started. A healthy boot can be slow (the round before the socket opens re-attaches to runs; on 2026-12-12 it took
+// 228 s), so "no answer yet" is a failure only when nothing shows the server is still starting.
+
+export interface ServingProbe {
+  /** The version the running server reports, or null when it does not answer. */
+  version(): Promise<string | null>;
+  /** True while a server process of this state folder is known to be starting or running (the starting marker, or the pid in server.json). */
+  alive(): boolean;
+  sleep(ms: number): Promise<void>;
+  now(): number;
+}
+
+export interface ServingWait {
+  ok: boolean;
+  version: string | null;
+  waitedMs: number;
+  /** Why the wait ended without an answer. */
+  reason?: string;
+}
+
+/**
+ * Polls until the server answers. While `alive()` is true the wait goes on up to `maxMs`; when no sign of life is seen for `graceMs`
+ * (the wrapper has not started the program yet, or it died at once) the wait ends early.
+ */
+export async function waitForServing(p: ServingProbe, o: { graceMs?: number; maxMs?: number; stepMs?: number } = {}): Promise<ServingWait> {
+  const graceMs = o.graceMs ?? 30_000;
+  const maxMs = o.maxMs ?? 900_000;
+  const stepMs = o.stepMs ?? 200;
+  const t0 = p.now();
+  let lastSign = t0;
+  for (;;) {
+    const v = await p.version();
+    const now = p.now();
+    if (v !== null) return { ok: true, version: v, waitedMs: now - t0 };
+    if (p.alive()) lastSign = now;
+    if (now - lastSign >= graceMs) return { ok: false, version: null, waitedMs: now - t0, reason: 'no server process showed up in ' + Math.round(graceMs / 1000) + ' seconds' };
+    if (now - t0 >= maxMs) return { ok: false, version: null, waitedMs: now - t0, reason: 'the server process is alive but did not answer in ' + Math.round(maxMs / 1000) + ' seconds' };
+    await p.sleep(stepMs);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Upgrade (09 4.20): back up right before, swap the program, start, check the version. On a failure stop and say how to go back.
 
 export interface UpgradeSteps {

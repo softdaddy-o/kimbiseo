@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FORMAT_VERSIONS } from '@kimbiseo/contracts';
-import { buildWrapper, installService, migrateConfigFiles, planInstall, serviceStatus, taskName, uninstallService, upgradeService } from '@kimbiseo/host';
+import { buildWrapper, installService, migrateConfigFiles, planInstall, serviceStatus, taskName, uninstallService, upgradeService, waitForServing } from '@kimbiseo/host';
 import type { Exec, UpgradeSteps } from '@kimbiseo/host';
 
 const dirs: string[] = [];
@@ -154,6 +154,39 @@ describe('upgrade steps (a row per outcome)', () => {
     const r = await upgradeService(steps(log, { backup: async () => Promise.reject(new Error('disk full')) }), '1.1.0');
     expect(r.failed?.step).toBe('backup');
     expect(log).not.toContain('install');
+  });
+});
+
+describe('waitForServing (a slow but healthy boot is not a failure)', () => {
+  const clock = (answerAtMs: number | null, aliveUntilMs: number) => {
+    let t = 0;
+    return {
+      version: async () => (answerAtMs !== null && t >= answerAtMs ? '1.1.0' : null),
+      alive: () => t < aliveUntilMs,
+      sleep: async (ms: number) => void (t += ms),
+      now: () => t,
+    };
+  };
+  it('waits 228 seconds for an answer while the process is alive (the 2026-12-12 boot)', async () => {
+    const r = await waitForServing(clock(228_000, Infinity));
+    expect(r).toMatchObject({ ok: true, version: '1.1.0' });
+    expect(r.waitedMs).toBeGreaterThanOrEqual(228_000);
+  });
+  it('ends early when no process shows up', async () => {
+    const r = await waitForServing(clock(null, 0));
+    expect(r.ok).toBe(false);
+    expect(r.waitedMs).toBeLessThan(40_000);
+    expect(r.reason).toMatch(/no server process/);
+  });
+  it('ends early when the process dies without answering', async () => {
+    const r = await waitForServing(clock(null, 10_000));
+    expect(r.ok).toBe(false);
+    expect(r.waitedMs).toBeLessThan(50_000);
+  });
+  it('a process that stays alive but never answers ends at the maximum', async () => {
+    const r = await waitForServing(clock(null, Infinity), { maxMs: 60_000 });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/alive but did not answer/);
   });
 });
 

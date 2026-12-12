@@ -112,6 +112,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const idleMs = opts.idleTickMs ?? 30_000;
   const minGap = opts.minRoundGapMs ?? 2_000;
   let accepting = true;
+  // True until the socket is open. The round before that only re-attaches to runs an earlier server left; it starts nothing, because a start can
+  // take minutes (a run on a linked machine: ssh probe, workspace and spawn took 228 s on 2026-12-12) and nobody can ask the server anything meanwhile.
+  let preListen = true;
   // A `kim` command that arrives first holds the database lock for a moment. Wait for it instead of exiting: a service wrapper
   // must not be left without a server because of a short-lived command.
   const lockDeadline = Date.now() + (opts.lockWaitMs ?? 60_000);
@@ -128,8 +131,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       opts.onProgress?.(`could not renew the starting marker: ${(e as Error).message}`);
     }
   };
-  const renewTimer = setInterval(renew, 250);
+  // The marker stays through the whole start (lock wait, and the round before the socket opens), so a client such as `kim service upgrade`
+  // can tell a server that is still starting from one that is gone.
+  let renewTimer: NodeJS.Timeout | undefined = setInterval(renew, 250);
   renewTimer.unref();
+  const endStarting = (): void => {
+    waiting = false;
+    clearInterval(renewTimer);
+    renewTimer = undefined;
+    removeStarting(stateHome, process.pid);
+  };
   try {
     for (;;) {
       try {
@@ -138,7 +149,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           ...(opts.home ? { home: opts.home } : {}),
           ...(opts.env ? { env: opts.env } : {}),
           ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-          acceptNew: () => accepting,
+          acceptNew: () => accepting && !preListen,
           ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
           ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
         });
@@ -160,11 +171,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         await new Promise((r) => setTimeout(r, 250));
       }
     }
-  } finally {
-    // Whatever the outcome (started, refused, timed out), the marker is not left behind.
-    clearInterval(renewTimer);
-    removeStarting(stateHome, process.pid);
+  } catch (e) {
+    // Refused or timed out: the marker is not left behind.
+    endStarting();
+    throw e;
   }
+  // The lock is ours; from here the marker says "starting" until the socket is open (or the start fails).
+  waiting = true;
+  renew();
   const home = host.home;
   const startedAt = new Date().toISOString();
   const backupJob = createBackupJob({ host, startedAtMs: Date.now(), ...(opts.backup ?? {}) });
@@ -442,6 +456,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
 
   /** A start that fails gives back what it holds: the load timer and the database lock. */
   const failStart = async (e: unknown): Promise<never> => {
+    endStarting();
     clearInterval(loadTimer);
     await httpListener?.close();
     await listener?.close();
@@ -464,7 +479,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const kit = await host.openTransport('socket');
   if (!kit.listen) return failStart(new ContractError('the socket transport cannot listen'));
 
-  // Re-attach to runs left by an earlier server before anyone can talk to us.
+  // Re-attach to runs left by an earlier server before anyone can talk to us (no new run is started in this round: see preListen).
   await runRound();
   try {
     listener = await kit.listen({ endpoint, token, credentials: (t) => credentials.lookup(t) }, served);
@@ -472,6 +487,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   } catch (e) {
     return failStart(e);
   }
+  preListen = false;
+  endStarting();
   // We hold the database lock, so a server.json that is still here belongs to a server that is gone.
   const info: ServerInfoFile = { formatVersion: 1, pid: process.pid, endpoint, token, version: appVersion(), startedAt, home };
   protection = writeServerInfo(home, { pid: info.pid, endpoint, token, version: info.version, startedAt, home });

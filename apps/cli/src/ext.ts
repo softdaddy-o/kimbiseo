@@ -6,7 +6,7 @@ import type { Command } from 'commander';
 import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, healthContract, npmCommand, pidExists, serverContract, sleep, splitCommandLine } from '@kimbiseo/contracts';
 import { addPack, initValues, listPacks, removePack, rollbackPack, testPack, upgradePack } from '@kimbiseo/packs';
 import type { PackOps } from '@kimbiseo/packs';
-import { appVersion, backupHome, readSecrets, storeSecrets, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, serviceStatus, startService, uninstallService, upgradeService } from '@kimbiseo/host';
+import { appVersion, backupHome, readSecrets, storeSecrets, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, readStarting, serviceStatus, startService, uninstallService, upgradeService, waitForServing } from '@kimbiseo/host';
 
 interface Io {
   out: (line: string) => void;
@@ -412,7 +412,18 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
             install: () => runInstallCommand(o.installCmd),
             start: async () => {
               await startService({ home });
-              for (let i = 0; i < 150 && (await version()) === null; i++) await sleep(200);
+              // A slow but healthy boot is not a failure: wait while a server process of this folder is starting or running.
+              const w = await waitForServing({
+                version,
+                alive: () => {
+                  if (readStarting(home) !== null) return true;
+                  const f = readServerInfo(home);
+                  return f.status === 'ok' && pidExists(f.info.pid);
+                },
+                sleep,
+                now: Date.now,
+              });
+              if (!w.ok) io.err('the server did not answer after the start: ' + (w.reason ?? ''));
             },
           },
           o.expect,

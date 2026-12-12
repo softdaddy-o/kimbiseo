@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ContractError, StorageLockedError } from '@kimbiseo/contracts';
-import { createHost, serverFilePath } from '@kimbiseo/host';
+import { createHost, readStarting, serverFilePath } from '@kimbiseo/host';
 import { startServer } from '@kimbiseo/server';
 import type { RunningServer } from '@kimbiseo/server';
 import { connect, makeHome, waitFor } from './helpers.js';
@@ -43,6 +43,39 @@ describe('resident server', () => {
     } finally {
       await c.remote.close();
     }
+  });
+
+  it('the round before the socket opens only re-attaches: a ready task waits for the first round after it (a slow start must not hide the server)', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const command = await createHost({ home: home.home, env: home.env });
+    const created = await command.ledger.create({ commandId: 'pre1', title: 'ready before start', body: { prompt: 'hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
+    const id = (created as { id: string }).id;
+    await command.close();
+    // The gap before the first round after the open is long, so only the round before the open could have started the task.
+    const server = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 60_000 });
+    servers.push(server);
+    const c = await connect(home.home);
+    try {
+      expect((await c.server.info({})).rounds).toBe(1);
+      expect((await c.ledger.get({ id }))?.state).toBe('ready');
+      await waitFor('task done after the first round', async () => {
+        await server.roundNow();
+        return (await c.ledger.get({ id }))?.state === 'done' ? true : null;
+      });
+    } finally {
+      await c.remote.close();
+    }
+  });
+
+  it('the starting marker is there during the round before the socket opens, and gone once the socket is open', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const seen: Array<ReturnType<typeof readStarting>> = [];
+    const server = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 60_000, onRoundDone: () => void seen.push(readStarting(home.home)) });
+    servers.push(server);
+    expect(seen[0]?.pid).toBe(process.pid);
+    expect(readStarting(home.home)).toBeNull();
   });
 
   it('is the only owner of the database: a second server on the same state folder is refused', async () => {
