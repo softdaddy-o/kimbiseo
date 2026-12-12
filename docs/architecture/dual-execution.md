@@ -249,6 +249,8 @@ Idempotency: command ids are `claim:<taskId>:<rev>:<workerId>` and the step ids 
 | `owner` | none | same as `person` | the owner is the owner |
 | `kimbiseo` | the existing run supervision | the existing rules | unchanged |
 
+Renewal and lapse are two writes of one row and the first writer wins: a renewal that is written before the lapse keeps the run alive even when the lease had already run out; the lapse is decided inside its own transaction from the row as it is then. `sessions.openExternal` answers a repeated run key only for the same task, claimer and worker while the run is live (`run-key-used` otherwise), and `endExternal` keeps a receipt per command id, so a retried submit is told "ended" and not "a lapse won".
+
 A reminder for a silent person is a **wake** (V26): `kim wake <id> --in 3d` puts the task into the owner's attention. The wake does not touch a running task (V27 refuses `running-task` and tries again), so for a delegated task it only becomes visible once the run ends; the report line (`overdue`) is the reminder while it runs. This is stated so nobody builds a second reminder.
 
 ### 13.5 Listing, filters, reports, web (all read-only, derived)
@@ -269,7 +271,7 @@ A reminder for a silent person is a **wake** (V26): `kim wake <id> --in 3d` puts
 ### 13.7 Order of work (replaces section 11 for units 2 to 5)
 
 2. **Worker on the run** (2 days): run kind `external`, `workerKind`/`workerId`/`spec` columns, `openSession` with workers, `touch`/lapse only with a lease, `sessions.active` filters, `workerOf`, executor rename migration (ledger schema 9).
-3. **Sagas** (2 days): `dispatcher.claim` (X2, X2d), `submit`, `handback` (X11), `handover` (X12), reconcile X10, `applyRun` `next` branch, tests for each failure case of section 9 and 13.3.
+3. **Sagas** (2 days; they must also guard the process-only paths that read a task's run: the apply pass over `running` tasks (`settle`, second loop), reconcile's second loop and S1's `unapplied` check on `byTask`, and they call `sessions.refresh` for external runs so a lease can lapse): `dispatcher.claim` (X2, X2d), `submit`, `handback` (X11), `handover` (X12), reconcile X10, `applyRun` `next` branch, tests for each failure case of section 9 and 13.3.
 4. **CLI and screens** (1.5 days): `kim claim [--for]`, `submit`, `unclaim`, `handback`, `handover`, `ping`, `kim ls --by`, `kim sessions --by`, `kim claims`, worker text in `kim show`, reports and the web board.
 5. **Usage and hook** (1 day, unchanged), then grants for workers (stage 5, separate task).
 Also in stage 2: the open items of the unit 1 review (`ledger.find` stops at 200 so kim tasks can hide behind many `external` tasks; `status().ready` counts tasks the dispatcher will not start; the export file does not carry `executor`) and three wake test gaps (ISO normalisation of `at`, the `task.woken` event on a refused backlog wake, a due wake on a running task skipped by `fireWakes`).

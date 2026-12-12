@@ -55,6 +55,29 @@ describe('external runs', () => {
     await expect(h.open({ taskId: '4', workerKind: 'session', workerId: 'x' })).rejects.toThrow(/no workerId/);
   });
 
+  it('a run key answers the same claim only; a replay of a command answers the first answer; a terminal run is never reused', async () => {
+    const h = await boot();
+    const a = await h.open({ runKey: 'K' });
+    expect(await h.open({ runKey: 'K', claimedBy: S2 })).toMatchObject({ created: false, refused: 'run-key-used' });
+    expect(await h.open({ runKey: 'K', taskId: '2' })).toMatchObject({ created: false, refused: 'run-key-used' });
+    expect(await h.open({ runKey: 'K' })).toMatchObject({ created: false, run: { id: a.run.id } });
+    const first = await h.c.openExternal({ commandId: 'same', runKey: 'R2', taskId: '9', taskRev: 1, claimedBy: S1, workerKind: 'session', leaseTtlSec: 3600 } as never);
+    expect(await h.c.openExternal({ commandId: 'same', runKey: 'R2', taskId: '9', taskRev: 1, claimedBy: S1, workerKind: 'session', leaseTtlSec: 3600 } as never)).toEqual(first);
+    await h.c.endExternal({ commandId: 'e', runId: a.run.id, outcome: 'next' });
+    expect(await h.open({ runKey: 'K' })).toMatchObject({ created: false, refused: 'run-key-used' });
+  });
+
+  it('a renewal written before the lapse keeps the run alive, even after the lease ran out; a replay of the end answers ended', async () => {
+    const h = await boot();
+    const a = await h.open();
+    h.clock.advance(3700 * 1000);
+    expect(await h.c.touch({ claimedBy: S1 })).toEqual({ renewed: 1 });
+    expect((await h.c.refresh({ runId: a.run.id })).run).toMatchObject({ status: 'running' });
+    const end = await h.c.endExternal({ commandId: 'e1', runId: a.run.id, outcome: 'next' });
+    expect(end.ended).toBe(true);
+    expect(await h.c.endExternal({ commandId: 'e1', runId: a.run.id, outcome: 'next' })).toMatchObject({ ended: true });
+  });
+
   it('touch renews only the claimers runs that have a lease; a lease that ran out ends the run as lost, a run without a lease never lapses', async () => {
     const h = await boot();
     const a = await h.open();

@@ -195,7 +195,6 @@ export function isToolCallMarkup(text: string): boolean {
   return /^\s*<\/?(?:invoke|parameter|function_calls|antml:[a-z_]+)\b/i.test(text);
 }
 
-/** True when the file exists and is a run file of a version this program cannot interpret (newer, or not a version at all). */
 /** The rule for the worker fields of an `external` run: a session has no stored id (it is `claimedBy`), a person is `person:<name>`, the owner is `owner`. */
 function externalWorkerProblem(kind: string, id: string | null): string | null {
   if (kind === 'session') return id === null ? null : 'a session run stores no workerId';
@@ -203,6 +202,7 @@ function externalWorkerProblem(kind: string, id: string | null): string | null {
   return id !== null && /^person:\S{1,64}$/.test(id) ? null : 'a person run has a workerId person:<name> (1 to 64 characters, no spaces)';
 }
 
+/** True when the file exists and is a run file of a version this program cannot interpret (newer, or not a version at all). */
 function isUnreadableVersion(path: string): boolean {
   try {
     const doc = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
@@ -882,11 +882,25 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const verifiedAt = new Map<string, number>();
   const IDENTITY_RECHECK_MS = 30_000;
 
+  /**
+   * The lapse is decided inside the transaction that writes it, from the row as it is then: a renewal that was written first wins (renewal and lapse are both
+   * writes of one row, so the first writer decides, and an expired lease that was renewed before the lapse was written stays alive).
+   */
   async function refreshExternal(row: RunRow): Promise<RunRow> {
-    const ttl = ((row.spec ?? {}) as { leaseTtlSec?: number | null }).leaseTtlSec ?? null;
-    if (row.status !== 'running' || ttl === null || row.heartbeatAt === null) return row;
-    if (clock.now().getTime() <= Date.parse(row.heartbeatAt as string) + ttl * 1000) return row;
-    return (await markLost(row, 'lease-expired')) ?? ((await getRow(row.id)) as RunRow);
+    if (row.status !== 'running') return row;
+    const out = await storage.transaction(async (tx: Tx) => {
+      const cur = (await tx.get('runs', row.id)) as RunRow | null;
+      if (!cur || cur.status !== 'running') return cur;
+      const ttl = ((cur.spec ?? {}) as { leaseTtlSec?: number | null }).leaseTtlSec ?? null;
+      if (ttl === null || cur.heartbeatAt === null) return cur;
+      const nowMs = clock.now().getTime();
+      if (nowMs <= Date.parse(cur.heartbeatAt as string) + ttl * 1000) return cur;
+      const patch = { status: 'lost', outcome: null, endedAt: iso(clock.now()) };
+      await tx.update('runs', cur.id, patch, { status: 'running' });
+      await outbox.record(tx, traceFor(cur, { kind: 'failure', name: 'sessions.run.lost', reason: 'lease-expired', inputs: { claimedBy: cur.claimedBy ?? null, lastHeartbeatMs: Math.max(0, nowMs - Date.parse(cur.heartbeatAt as string)) }, outcome: 'lost', error: { class: lostClass('lease-expired'), message: 'lease-expired' } }));
+      return { ...cur, ...patch } as RunRow;
+    });
+    return out ?? row;
   }
 
   async function refreshRow(row: RunRow): Promise<RunRow> {
@@ -1615,8 +1629,13 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         const existing = await tx.find('runs', { where: { runKey: req.runKey }, limit: 1 });
         let row: Rec;
         let created = false;
-        if (existing[0]) row = existing[0];
-        else {
+        if (existing[0]) {
+          // The same run key answers the same claim only: same task, claimer and worker, and the run still live. A terminal run is never reused.
+          const e = existing[0];
+          const same = e.kind === 'external' && String(e.taskId) === String(req.taskId) && e.claimedBy === req.claimedBy && e.workerKind === req.workerKind && ACTIVE_RUN_STATUSES.includes(e.status as never);
+          if (!same) return { run: toView(e), created: false, refused: 'run-key-used' } as never;
+          row = e;
+        } else {
           const live = await tx.find('runs', { where: { taskId: req.taskId, status: { in: ACTIVE_RUN_STATUSES } }, orderBy: [{ field: 'reservedAt' }], limit: 1 });
           if (live[0]) {
             // A repeat of the claim by the same principal gets its own run back (and its lease renewed); anything else is refused, and not remembered.
@@ -1688,11 +1707,22 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       });
     },
 
-    async endExternal({ runId, outcome, result, usage }) {
-      const row = await getRow(runId);
-      if (!row || row.kind !== 'external') return { run: row ? toView(row) : null, ended: false };
-      const cur = await advance(runId, ['running'], { status: 'ended', outcome, result, usage, endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.ended', reason: 'external-submit', inputs: { outcome }, outcome: 'ended' }));
-      return { run: toView((cur ?? (await getRow(runId)) ?? row) as Rec), ended: cur !== null };
+    async endExternal({ commandId, runId, outcome, result, usage }) {
+      return storage.transaction(async (tx) => {
+        // A retry of the same command answers what the first answered ("I ended it"), not "a lapse won".
+        const prev = await tx.get('commands', commandId);
+        if (prev) return prev.result as never;
+        const row = (await tx.get('runs', runId)) as RunRow | null;
+        if (!row || row.kind !== 'external') return { run: row ? toView(row) : null, ended: false } as never;
+        if (row.status !== 'running') return { run: toView(row), ended: false } as never;
+        const at = iso(clock.now());
+        const patch = { status: 'ended', outcome, result, usage, endedAt: at };
+        await tx.update('runs', runId, patch, { status: 'running' });
+        await outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.run.ended', reason: 'external-submit', inputs: { outcome }, outcome: 'ended' }));
+        const out = { run: toView({ ...row, ...patch }), ended: true };
+        await tx.insert('commands', { id: commandId, result: out, at });
+        return out as never;
+      });
     },
 
     async start({ commandId, runId }) {

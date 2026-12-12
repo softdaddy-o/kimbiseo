@@ -167,7 +167,7 @@ export const sessionsContract = defineContract({
         host: z.string().default(''),
         cwd: z.string().default(''),
       }),
-      res: z.object({ run: RunView, created: z.boolean(), refused: z.literal('task-has-live-run').optional() }),
+      res: z.object({ run: RunView, created: z.boolean(), refused: z.enum(['task-has-live-run', 'run-key-used']).optional() }),
     },
     /** Renews the lease of every live `external` run whose `claimedBy` is the principal (only runs that have a lease). */
     touch: { req: z.object({ claimedBy: z.string().min(1) }), res: z.object({ renewed: z.number().int() }), naturallyIdempotent: true },
