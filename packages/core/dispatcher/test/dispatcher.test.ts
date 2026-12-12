@@ -342,6 +342,14 @@ describe('dispatcher placement (machines.json)', () => {
     expect(after.rows.at(-1)).toMatchObject({ taskId: 'b', status: 'external', reason: null });
   });
 
+  it('changeLink fills the link template of the machine without listing anything', async () => {
+    const w = world({ tasks: [], runs: [] });
+    const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4' } } }) } });
+    expect(await none.handlers.changeLink({ refs: ['5'] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: null }] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4', options: { submitLink: 'http://x/{change}/go' } } } }) } });
+    expect(await d.handlers.changeLink({ refs: ['5', '6'] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: 'http://x/5/go' }, { ref: '6', link: 'http://x/6/go' }] });
+  });
+
   it('pendingChanges lists what the workspace plugin lists and says when no workspace can', async () => {
     const w = world({ tasks: [], runs: [] });
     const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4' } } }) } });

@@ -91,6 +91,7 @@ function fake(w: Partial<World> = {}): ReportSource {
     },
     dispatcher: {
       queue: q('queue', () => ({ total: 0, rows: [] })),
+      changeLink: async ({ refs }: Any) => q('changeLink', () => ({ rows: refs.map((ref: string) => ({ ref, link: `http://x/${ref}` })) }))(),
       pendingChanges: q('pendingChanges', () => ({ available: true, error: null, rows: [] })),
       status: q('status', () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: world.inconsistencies, oldestInconsistencyAgeSec: null })),
     },
@@ -251,7 +252,7 @@ describe('owner turn', () => {
     expect(doc.owner.review?.rows.map((r) => r.askId)).toEqual(['a5']);
     // the ledger's own change lists show even when no workspace could list change lists
     expect(doc.owner.submit?.rows.map((r) => r.change)).toEqual(['CL2', 'CL1']);
-    expect(doc.owner.submit?.rows[0]).toEqual({ change: 'CL2', description: 'high', taskId: 't2' });
+    expect(doc.owner.submit?.rows[0]).toEqual({ change: 'CL2', description: 'high', link: 'http://x/CL2', taskId: 't2' });
   });
 
   it('keeps the full size of a cut list and says "and N more" in the text', async () => {

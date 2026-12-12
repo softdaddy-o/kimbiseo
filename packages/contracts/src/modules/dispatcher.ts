@@ -15,7 +15,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.9.0',
+  version: '1.10.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -152,6 +152,14 @@ export const dispatcherContract = defineContract({
         error: z.string().nullable().default(null),
         rows: z.array(z.object({ workspace: z.string(), change: z.string(), description: z.string(), files: z.number().int(), ready: z.boolean(), notReady: z.array(z.string()), link: z.string().nullable() })),
       }),
+    },
+    /**
+     * Where the owner submits each change list: the plugin option `submitLink` of a workspace of this machine, `{change}` replaced by the ref. A ref with no such option has a null link.
+     * No change list is read, so the answer does not depend on a listing.
+     */
+    changeLink: {
+      req: z.object({ refs: z.array(z.string()).max(1000).default([]) }).default({ refs: [] }),
+      res: z.object({ rows: z.array(z.object({ ref: z.string(), link: z.string().nullable() })) }),
     },
     /**
      * What the running server loaded from `machines.json` and how much of it is in use now (placement.md 3): per provider its cap and live runs, per machine

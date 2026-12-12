@@ -142,7 +142,7 @@ The owner could not tell from the first version what was going on. The document 
 | `blocked` | What is stuck, why, since when, and what happens next? | open judgment waits, `dispatcher.queue` (passed over), queued leases with a blocked reason, tasks held by the system | One row per cause: `reason`, `since`, `next.code`. |
 | `held` | Who held what? | `ledger.holds` | `groups` count by `import` (the Song import's bulk hold; shown as "imported from Song, not sorted yet"), `owner`, `coordinator`, `session`, `system`. Only the on-purpose holds are listed. |
 
-Change lists to submit. Only what the ledger holds as ready (`ledger.submitRequests`: a deliverable that was shelved, built, tested and reviewed by someone else) is listed. The owner's workspace is not listed, so a change list that is not registered (`kim change register`) does not appear.
+Change lists to submit. Only what the ledger holds as ready (`ledger.submitRequests`: a deliverable that was shelved, built, tested and reviewed by someone else) is listed. The owner's workspace is not listed, so a change list that is not registered (`kim change register`) does not appear. Each row has a `link`: the plugin option `submitLink` of a workspace entry of this machine (machines file, `{change}` replaced), read by `dispatcher.changeLink`; null without the option. It is configuration, not a version control query.
 
 Held tasks. `ledger.holds` reads each held task's history and names who put it on hold: the last transition into `held` (`import` rows and the bulk hold with reason `import-hold` count as `import`). `untouched` means the whole history is import rows; V33 (`kim task release-imported`) moves such tasks to backlog.
 

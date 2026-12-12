@@ -21,7 +21,7 @@ const empty: ReportSource = {
   },
   sessions: { active: async () => [] },
   resources: { machines: async () => [] },
-  dispatcher: { queue: async () => ({ total: 0, rows: [] }), pendingChanges: async () => ({ available: true, error: null, rows: [] }), status: async () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: [], oldestInconsistencyAgeSec: null }) as never },
+  dispatcher: { queue: async () => ({ total: 0, rows: [] }), changeLink: async ({ refs }: { refs: string[] }) => ({ rows: refs.map((ref) => ({ ref, link: null })) }), status: async () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: [], oldestInconsistencyAgeSec: null }) as never },
 } as never;
 
 describe('the report queries of the server module', () => {

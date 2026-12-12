@@ -29,6 +29,8 @@ export interface HoldView {
   rows: Array<{ taskId: string; title: string; project: string | null; priority: number; heldBy: 'import' | 'owner' | 'coordinator' | 'session' | 'system'; by: string; reason: string; decider?: string; heldAt: string | null; untouched: boolean }>;
 }
 export interface OverviewData {
+  /** The submit link of each change list by ref (`dispatcher.changeLink`; config only, no version control query). */
+  links?: Map<string, string | null>;
   /** Task states by id, for the state of the task of a question. */
   taskStates?: Map<string, string>;
   /** The report time; every time comparison uses it, never the clock of the reader. */
@@ -104,6 +106,8 @@ export interface NextSection {
 export interface ChangeRow {
   change: string;
   description: string;
+  /** Where the owner submits it: the `submitLink` template of the machines file with the change number filled in; null without a template. */
+  link: string | null;
   taskId: string | null;
 }
 export interface ReviewRow {
@@ -247,7 +251,7 @@ function buildOwnerSection(data: OverviewData & { submits?: Array<{ ref: string;
   const decisionOf = (a: AskLine): DecisionRow => ({ askId: a.askId, state: stateOf(a.taskId), taskId: a.taskId, title: a.title, kind: a.kind, question: oneLine(a.question, 200), options: a.options, since: a.createdAt });
   if (data.submits) {
     // To submit: what the ledger holds as ready to hand in (a deliverable that was shelved, built, tested and reviewed by someone else).
-    out.submit = list((data.submits ?? []).map((s): ChangeRow => ({ change: s.ref, description: s.description, taskId: s.taskId })), limit);
+    out.submit = list((data.submits ?? []).map((s): ChangeRow => ({ change: s.ref, description: s.description, link: data.links?.get(s.ref) ?? null, taskId: s.taskId })), limit);
   }
   if (asks.review) {
     out.review = { total: asks.review.total, rows: asks.review.rows.map((a): ReviewRow => ({ askId: a.askId, state: stateOf(a.taskId), taskId: a.taskId, title: a.title, summary: a.taskId ? (data.resultLines?.get(a.taskId) ?? null) : null, since: a.createdAt, options: a.options })) };
@@ -356,7 +360,7 @@ export function overviewLines(o: Overview): string[] {
   out.push(...section('scheduled wakes', o.next.wakes, (w) => `${taskTag(w.taskId, w.title)} - ${w.wakeAt}${w.everySec ? ` (every ${w.everySec} s)` : ''}: ${WAKE_TEXT[w.effect]}${w.external ? ' No KimBiseo run starts: the task is for an external worker.' : ''}`, '  '));
   out.push(...section('waits', o.next.waits, (w) => `${taskTag(w.taskId, w.title)} - ${w.kind} wait until ${w.until}: ${oneLine(w.label, 80)}. ${w.onExpire === 'judgment' ? `A judgment run decides again at ${w.until}.` : w.onExpire === 'recheck_extend' ? `Rechecked at ${w.until}.` : w.onExpire === 'escalate_user' ? `The owner is asked at ${w.escalateAfter}.` : `The task fails at ${w.until}.`}`, '  '));
   out.push('', '3. Waiting on the owner');
-  const changeLine = (c: ChangeRow): string => `${c.change} ${oneLine(c.description, 80)}${c.taskId ? ` - ${formatTaskId(c.taskId)}` : ''}`;
+  const changeLine = (c: ChangeRow): string => `${c.change} ${oneLine(c.description, 80)}${c.taskId ? ` - ${formatTaskId(c.taskId)}` : ''}${c.link ? `\n      ${c.link}` : ''}`;
   out.push(...section('change lists registered as ready', o.owner.submit, changeLine, '  '));
   out.push(...section('results waiting for the owner', o.owner.review, (r) => `${taskTag(r.taskId, r.title)}${r.summary ? ` - ${oneLine(r.summary, 100)}` : ''} - waiting since ${r.since}`, '  '));
   out.push(...section('questions waiting for the owner', o.owner.decide, (d) => `${taskTag(d.taskId, d.title)} - ${oneLine(d.question, 100)}`, '  '));

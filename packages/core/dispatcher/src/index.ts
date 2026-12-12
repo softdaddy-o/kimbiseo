@@ -1211,6 +1211,13 @@ ${history.text}` : basePrompt;
         })),
       };
     },
+    async changeLink({ refs }) {
+      const machine = opts.placement?.machines.machines[opts.placement.machineId];
+      const template = Object.values(machine?.workspaces ?? {})
+        .map((e) => e.options?.submitLink)
+        .find((l): l is string => typeof l === 'string' && l.includes('{change}'));
+      return { rows: refs.map((ref) => ({ ref, link: template ? template.split('{change}').join(ref) : null })) };
+    },
     async pendingChanges() {
       if (!opts.workspaces || !opts.placement) return { available: false, error: null, rows: [] };
       const now = clock.now().getTime();
