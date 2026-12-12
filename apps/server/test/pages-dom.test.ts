@@ -11,6 +11,8 @@ const ANSWERS: Record<string, unknown> = {
   'health.report': { overall: { level: 'yellow', score: 80 }, computedAt: '2026-12-12T00:00:00Z', modules: { ledger: { level: 'green', score: 100, signals: [{ id: 'ledger.x', level: 'green', value: 1.234, unit: 'n', note: null }] } } },
   'tokens.status': [{ account: 'main', provider: 'claude', status: 'available', ceilingPct: 100, windows: [{ kind: '5h', state: 'measured', usedPct: 10.04, heldPct: 0, headroomPct: 89.96, resetAt: null, source: 'manual' }] }],
   'resources.machines': [{ id: 'pc', resources: [{ id: 'pc.editor', kind: 'editor', machine: null, present: true, available: false, busyReason: 'in use', observedAt: null }], held: [{ id: 'l1', resourceId: 'pc.editor', state: 'granted', holder: 'sess', taskId: '7', grantedAt: '2026-12-12T00:00:00Z', requestedAt: '2026-12-12T00:00:00Z', expiresAt: '2020-01-01T00:00:00Z' }], queued: [] }],
+  'ledger.projects': [{ id: 'P-1', title: 'One', status: 'active', goal: { text: 'goal: x' }, settings: {} }],
+  'ledger.milestones': [{ id: 'P-1/M2', order: 2, status: 'pending', goal: { title: 'Second' }, dependsOn: ['P-1/M1'] }, { id: 'P-1/M1', order: 1, status: 'done', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] }],
   'resources.directives': [{ id: 'd1', resourceId: 'pc.editor', state: 'requested', requestedAt: '2026-12-12T00:00:00Z', reason: 'free it' }],
 };
 const opened: JSDOM[] = [];
@@ -47,9 +49,38 @@ async function open(hash: string, answers: Record<string, unknown> = ANSWERS, fa
   await tick();
   return { dom, d, calls };
 }
+const ROADMAP_FIND = [{ id: '5', state: 'done', milestone: 'P-1/M1' }, { id: '6', state: 'ready', milestone: 'P-1/M1' }];
 const text = (d: Document) => d.getElementById('page')!.textContent!;
 
 describe('module pages in a DOM', () => {
+  it('roadmap: a panel per project with its milestones in order, goal, deliverable, success and linked tasks; the same three queries as the CLI; a project link; the CLI line names the project', async () => {
+    const { d, calls } = await open('#/roadmap', { ...ANSWERS, 'ledger.find': ROADMAP_FIND });
+    expect(d.querySelector('#page h2')!.textContent).toBe('Roadmap');
+    expect(d.querySelector('#page .kw-cli')!.textContent).toContain('Same in the CLI: kim roadmap show');
+    expect(d.getElementById('nav-roadmap')!.className).toBe('navlink on');
+    expect(new Set(calls.filter((c) => c.startsWith('ledger.') && c !== 'ledger.find').filter((c) => /projects|milestones/.test(c)))).toEqual(new Set(['ledger.projects', 'ledger.milestones']));
+    const t = text(d);
+    expect(t).toContain('P-1 One');
+    expect(t).toContain('goal: x');
+    expect(t).toContain('2 tasks: 1 ready, 1 done');
+    const rows = [...d.querySelectorAll('#page tbody tr')].map((r) => r.textContent!);
+    expect(rows[0]).toContain('First');
+    expect(rows[0]).toContain('s');
+    expect(rows[1]).toContain('Second');
+    expect(rows[1]).toContain('depends on P-1/M1');
+    const link = d.querySelector('#page h3 a') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('#/roadmap/P-1');
+    const one = await open('#/roadmap/P-1', { ...ANSWERS, 'ledger.find': ROADMAP_FIND });
+    expect(one.d.querySelector('#page .kw-cli')!.textContent).toContain('Same in the CLI: kim roadmap show P-1');
+    expect(one.d.getElementById('nav-roadmap')!.className).toBe('navlink on');
+  });
+
+  it('roadmap: an unknown project shows the reason under the page title', async () => {
+    const { d } = await open('#/roadmap/P-9', { ...ANSWERS, 'ledger.projects': [] });
+    expect(d.querySelector('#page h2')!.textContent).toBe('Roadmap');
+    expect(text(d)).toContain('no project P-9');
+  });
+
   it('each page shows its title and the CLI command that shows the same, and marks its menu entry', async () => {
     for (const [hash, title, cli] of [['resources', 'Resources', 'kim machines'], ['sessions', 'Sessions', 'kim sessions'], ['dispatcher', 'Dispatcher', 'kim status'], ['health', 'Health', 'kim health'], ['tokens', 'Tokens', 'kim tokens status']] as const) {
       const { d } = await open(`#/${hash}`);

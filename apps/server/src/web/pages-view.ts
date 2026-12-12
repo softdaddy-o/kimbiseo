@@ -6,7 +6,7 @@
 export const PAGES_VIEW_SCRIPT = `
   // ---- module pages ----
   var PG = root.KimPages;
-  var PAGE_TITLE = { resources: T('Resources'), sessions: T('Sessions'), dispatcher: T('Dispatcher'), health: T('Health'), tokens: T('Tokens') };
+  var PAGE_TITLE = { roadmap: T('Roadmap'), resources: T('Resources'), sessions: T('Sessions'), dispatcher: T('Dispatcher'), health: T('Health'), tokens: T('Tokens') };
   function taskLink(id) {
     if (id === null || id === undefined) return '-';
     var a = el('a', '', ref(id)); a.href = '#/item/' + encodeURIComponent(id); return a;
@@ -14,6 +14,31 @@ export const PAGES_VIEW_SCRIPT = `
   function timeCell(iso) { if (!iso) return '-'; var s = el('span', '', when(iso)); s.title = iso; return s; }
   function yesNo(v) { return v === null || v === undefined ? '-' : v ? T('yes') : T('no'); }
   function panel(title) { var p = el('section', 'kw-panel'); if (title) p.appendChild(el('h3', '', title)); return p; }
+
+
+  function milestoneTable(p) {
+    return UI.table([{ label: '#' }, { label: T('State') }, { label: T('Milestone') }, { label: T('Goal') }, { label: T('Deliverable') }, { label: T('Success') }, { label: T('Tasks') }],
+      p.milestones.map(function (m) {
+        var title = el('span', '', m.title); title.title = m.id;
+        if (m.dependsOn.length > 0) title.appendChild(el('div', 'meta', T('depends on') + ' ' + m.dependsOn.join(', ')));
+        var tasks = m.tasks.total === 0 ? '-' : T('{n} tasks', { n: m.tasks.total }) + ': ' + PG.TASK_STATES.filter(function (s) { return (m.tasks.byState[s] || 0) > 0; }).map(function (s) { return m.tasks.byState[s] + ' ' + s; }).join(', ');
+        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), title, m.goal || '-', m.deliverable || '-', m.success || '-', tasks];
+      }), T('No milestones'));
+  }
+
+  function drawRoadmap(box, d) {
+    if (d.projects.length === 0) box.appendChild(UI.emptyState(T('No project'), ''));
+    d.projects.forEach(function (p) {
+      var panel_ = panel('');
+      var h = el('h3', ''); var a = el('a', '', p.id + ' ' + p.title); a.href = '#/roadmap/' + encodeURIComponent(p.id); h.appendChild(a); h.appendChild(document.createTextNode(' ')); h.appendChild(UI.badge(p.status, p.status === 'active' ? 'ok' : 'muted'));
+      panel_.appendChild(h);
+      panel_.appendChild(el('p', 'meta', T('{n} milestones', { n: p.milestones.length }) + ', ' + (p.tasks.total === 0 ? T('no tasks') : T('{n} tasks', { n: p.tasks.total }) + ': ' + PG.TASK_STATES.filter(function (s) { return (p.tasks.byState[s] || 0) > 0; }).map(function (s) { return p.tasks.byState[s] + ' ' + s; }).join(', '))));
+      if (p.goal) { var g = el('pre', 'kw-goal', p.goal); panel_.appendChild(g); }
+      panel_.appendChild(milestoneTable(p));
+      if (p.milestones.length > 0 && p.unassigned.total > 0) panel_.appendChild(el('p', 'meta', T('Without a milestone') + ': ' + T('{n} tasks', { n: p.unassigned.total })));
+      box.appendChild(panel_);
+    });
+  }
 
   function drawResources(box, d) {
     if (d.machines.length === 0) box.appendChild(UI.emptyState(T('No resources are defined'), ''));
@@ -94,12 +119,12 @@ export const PAGES_VIEW_SCRIPT = `
     });
   }
 
-  var DRAW = { resources: drawResources, sessions: drawSessions, dispatcher: drawDispatcher, health: drawHealth, tokens: drawTokens };
+  var DRAW = { roadmap: drawRoadmap, resources: drawResources, sessions: drawSessions, dispatcher: drawDispatcher, health: drawHealth, tokens: drawTokens };
   var pageShown = { key: null, sig: '' };
   /** data is what KimPages.load gave, or { pageError } when the page's query failed (the page then shows the reason under its own title, never the previous page). */
-  function renderPage(key, data) {
+  function renderPage(key, data, arg) {
     var box = $('page');
-    var sig = key + JSON.stringify(data);
+    var sig = key + ':' + (arg || '') + JSON.stringify(data);
     var same = pageShown.key === key && pageShown.sig === sig;
     // nothing changed: only the time is refreshed; the user's focus, selection and scroll stay. While the focus is inside the page a changed page waits for the next refresh without it.
     if (same) { var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: new Date().toLocaleTimeString() }); return; }
@@ -111,7 +136,7 @@ export const PAGES_VIEW_SCRIPT = `
     var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated';
     head.appendChild(upd);
     box.appendChild(head);
-    box.appendChild(UI.cliLine(T('Same in the CLI:'), page.cli));
+    box.appendChild(UI.cliLine(T('Same in the CLI:'), arg ? [page.cli[0] + ' ' + arg] : page.cli));
     if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); pageShown = { key: key, sig: sig }; return; }
     DRAW[key](box, data);
     pageShown = { key: key, sig: sig }; // set only after the page was drawn: a draw that throws is tried again at the next refresh

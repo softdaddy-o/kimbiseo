@@ -342,12 +342,14 @@ ${PAGES_VIEW_SCRIPT}
     var h = location.hash || '#/board';
     var m = /^#\\/item\\/(.+)$/.exec(h);
     if (m) { try { return { name: 'item', id: decodeURIComponent(m[1]) }; } catch (e) { return { name: 'board' }; } }
+    var rm = /^#\\/roadmap(?:\\/(.+))?$/.exec(h);
+    if (rm) { try { return { name: 'page', key: 'roadmap', arg: rm[1] ? decodeURIComponent(rm[1]) : '' }; } catch (e) { return { name: 'board' }; } }
     var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);
-    if (pg) return { name: 'page', key: pg[1] };
+    if (pg) return { name: 'page', key: pg[1], arg: '' };
     return { name: h === '#/chat' ? 'chat' : 'board' };
   }
 
-  var NAVS = ['board', 'chat', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
+  var NAVS = ['board', 'chat', 'roadmap', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
   function showView(r) {
     ['board', 'item', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
     var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board';
@@ -373,7 +375,7 @@ ${PAGES_VIEW_SCRIPT}
       $('comment-note').textContent = '';
     }
     var pending = core.load();
-    var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod).then(function (d) { return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { pageError: e.message }; }) : null;
+    var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod, r.arg).then(function (d) { return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { pageError: e.message }; }) : null;
     var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
     return Promise.all([pending, itemP, pageP]).then(function (res) {
       if (ticket !== seq) return;
@@ -387,7 +389,7 @@ ${PAGES_VIEW_SCRIPT}
         if (!typingIn('questions')) renderQuestions(state.questions, $('questions'));
         renderBoard(state.taskList);
       } else if (r.name === 'page') {
-        renderPage(r.key, res[2]);
+        renderPage(r.key, res[2], r.arg);
       } else if (r.name === 'item') {
         if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
       } else {
@@ -465,7 +467,7 @@ ${PAGES_VIEW_SCRIPT}
 `;
 
 const BODY = `
-<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
     <h2>Sign in</h2>

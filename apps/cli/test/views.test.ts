@@ -1,3 +1,7 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import { kim, makeHome, runToEnd } from './helpers.js';
 import type { TestHome } from './helpers.js';
@@ -59,5 +63,45 @@ describe('kim machines', () => {
     expect(text.stdout).toContain('Machines');
     const json = await kim(home, ['machines', '--json']);
     expect(Array.isArray(JSON.parse(json.stdout))).toBe(true);
+  });
+});
+
+describe('kim roadmap show', () => {
+  it('says so on a new home, refuses an unknown project, and shows the imported projects and milestones', async () => {
+    const home = fresh();
+    expect((await kim(home, ['roadmap', 'show'])).stdout).toContain('no project');
+    const none = await kim(home, ['roadmap', 'show', 'nope']);
+    expect(none.code).toBe(1);
+    expect(none.stderr).toContain('no project nope');
+
+    const dir = mkdtempSync(join(tmpdir(), 'kb-roadmap-show-'));
+    try {
+      const file = join(dir, 'roadmap.json');
+      writeFileSync(
+        file,
+        JSON.stringify({
+          format: 'song-roadmap-export/1',
+          projects: [{ legacyId: 'alpha', order: 0, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha' }, settings: {} }],
+          milestones: [
+            { legacyId: 'alpha/M2', projectLegacyId: 'alpha', order: 2, status: 'pending', goal: { title: 'Second' }, dependsOn: ['alpha/M1'] },
+            { legacyId: 'alpha/M1', projectLegacyId: 'alpha', order: 1, status: 'done', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] },
+          ],
+          reports: [],
+        }),
+      );
+      const imp = await kim(home, ['import', 'roadmap', file]);
+      expect(imp.code, imp.stderr + imp.stdout).toBe(0);
+    } finally {
+      await removeDirPatiently(dir);
+    }
+    const text = await kim(home, ['roadmap', 'show', 'alpha']);
+    expect(text.code, text.stderr).toBe(0);
+    expect(text.stdout).toContain('alpha [active] Alpha (2 milestone(s); no tasks)');
+    expect(text.stdout.indexOf('1. [done] First')).toBeLessThan(text.stdout.indexOf('2. [pending] Second'));
+    expect(text.stdout).toContain('success: s');
+    const json = JSON.parse((await kim(home, ['roadmap', 'show', '--json'])).stdout);
+    expect(json).toHaveLength(1);
+    expect(json[0].milestones.map((m: { id: string }) => m.id)).toEqual(['alpha/M1', 'alpha/M2']);
+    expect(json[0].milestones[0]).toMatchObject({ title: 'First', goal: 'g', deliverable: 'd', success: 's', tasks: { total: 0 } });
   });
 });

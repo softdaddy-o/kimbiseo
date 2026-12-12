@@ -20,6 +20,7 @@ import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
 import { buildAway, buildProgress, machineLinesOf, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
 import type { ReportSource } from './report.js';
+import { buildRoadmap, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { Backend, OpenOptions } from './backend.js';
 
 interface Io {
@@ -492,6 +493,40 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const machines = await b.resources.machines({});
           emit(io, o.json, machines, () => {
             for (const line of machineLinesOf(machines, new Date().toISOString())) io.out(line);
+          });
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
+      );
+    });
+
+  const roadmapCmd = program.command('roadmap').description('the roadmap of the ledger: projects, milestones and the tasks linked to them (read-only)');
+  roadmapCmd
+    .command('show')
+    .argument('[project]', 'one project id; without it every project')
+    .description('per project: its goal and status; per milestone: goal, deliverable, success criteria, state and the count of linked tasks by state')
+    .option('--json', 'print one JSON document')
+    .action(async (project: string | undefined, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const projects = await b.ledger.projects(project !== undefined ? { id: project } : {});
+          if (project !== undefined && projects.length === 0) {
+            emit(io, o.json, { ok: false, reason: 'no-such-project', project }, () => io.err(`error: no project ${project}`));
+            process.exitCode = 1;
+            return;
+          }
+          const milestones = new Map<string, Awaited<ReturnType<typeof b.ledger.milestones>>>();
+          const tasks = new Map<string, Awaited<ReturnType<typeof b.ledger.find>>>();
+          await Promise.all(
+            projects.map(async (p) => {
+              const [ms, ts] = await Promise.all([b.ledger.milestones({ projectId: p.id }), b.ledger.find({ states: [...TASK_STATES], project: p.id, order: 'updated_desc', limit: 1000 })]);
+              milestones.set(p.id, ms);
+              tasks.set(p.id, ts);
+            }),
+          );
+          const rows = buildRoadmap(projects, milestones, tasks);
+          emit(io, o.json, rows, () => {
+            for (const line of roadmapLines(rows)) io.out(line);
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },
