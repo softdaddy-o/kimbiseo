@@ -1071,12 +1071,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     ['close', 'close', 'end a task without finishing it'],
   ];
   for (const [name, event, description] of queued) {
-    program
+    const cmd = program
       .command(name)
       .argument('<id>', 'task number (123 or #123)')
       .description(description)
-      .option('--json', 'print one JSON document')
-      .action(async (given: string, o: { json?: boolean }) => {
+      .option('--json', 'print one JSON document');
+    // hold and close require a reason in their evidence (ledger EVIDENCE); resume takes none.
+    if (event === 'close') cmd.option('--reason <text>', 'why the task ends unfinished', 'closed by the owner');
+    cmd.action(async (given: string, o: { json?: boolean; reason?: string }) => {
+        const evidence = event === 'hold' ? { reason: 'user' } : event === 'close' ? { reason: o.reason || 'closed by the owner' } : {};
         const commandId = newCommandId(name);
         const id = await resolveTaskId(null, given);
         const opened = await openBackend({}).catch((e: unknown) => {
@@ -1086,7 +1089,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         if (!opened) return;
         if (!opened.ok) {
           if (opened.kind === 'down') {
-            const file = enqueue(loadConfig().home, { commandId, kind: 'transition', taskId: id, event, actor: 'user', evidence: event === 'hold' ? { reason: 'user' } : {} });
+            const file = enqueue(loadConfig().home, { commandId, kind: 'transition', taskId: id, event, actor: 'user', evidence });
             emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. The command was queued (${file}) and is sent when the server is back.`));
           } else io.err(`error: ${opened.reason}`);
           process.exitCode = opened.kind === 'down' ? 3 : 2;
@@ -1100,7 +1103,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 1;
             return;
           }
-          const r = await b.ledger.transition({ commandId, taskId: id, event, rev: task.rev, actor: 'user', evidence: event === 'hold' ? { reason: 'user' } : {} });
+          const r = await b.ledger.transition({ commandId, taskId: id, event, rev: task.rev, actor: 'user', evidence });
           emit(io, o.json, r, () => (r.ok ? io.out(`${name}: task ${formatTaskId(id)} is now ${r.state}`) : io.err(`${name} refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 1;
         } finally {
