@@ -14,7 +14,11 @@ describe('stateLabel', () => {
     expect(label({ kind: 'task', on: { mode: 'all' } }, ['1966', '1851']).text).toBe('waiting \u2014 until #1966 and #1851 are done');
     expect(label({ kind: 'task', on: { mode: 'any' } }, ['1966', '1851']).text).toBe('waiting \u2014 until #1966 or #1851 is done');
     expect(label({ kind: 'lease', on: { leaseIds: ['l1'] }, label: 'editor on build-pc' }).text).toBe('waiting \u2014 until editor on build-pc is free');
-    expect(label({ kind: 'vcs', on: { path: 'Source/A.cpp', holderTask: '73' } }).text).toBe('waiting \u2014 until Source/A.cpp is released (#73)');
+    const held = { vcs: 'p4', kind: 'opened-in-other-unit', resource: { type: 'path', id: '//depot/Source/A.cpp' }, holder: { unit: { type: 'change', ref: '72471' }, sameIdentity: true }, holderKind: 'unclaimed' };
+    const vcsOn = (c: object) => ({ machine: null, project: null, plugin: 'workspace-p4', conflicts: [c] });
+    expect(label({ kind: 'vcs', on: vcsOn(held) }).text).toBe('waiting \u2014 until //depot/Source/A.cpp is released');
+    expect(label({ kind: 'vcs', on: vcsOn({ ...held, holderTask: '73' }) }).text).toBe('waiting \u2014 until //depot/Source/A.cpp is released (#73)');
+    expect(label({ kind: 'vcs', on: vcsOn({ ...held, resource: { type: 'unit', id: '72471' } }) }).text).toBe('waiting \u2014 until 72471 is released');
     expect(label({ kind: 'judgment', on: { question: 'q' } }).text).toBe('waiting \u2014 for a judgment');
     expect(label({ kind: 'external', on: { source: 'jira', key: 'k' } }).text).toBe('waiting \u2014 for a signal from jira');
     expect(label({ kind: 'file', on: { path: '/tmp/out/report.json', after: '2026-12-12T00:00:00Z' } }).text).toBe('waiting \u2014 for file report.json');

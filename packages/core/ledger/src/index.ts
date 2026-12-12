@@ -1010,8 +1010,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             if (known.length === 1) stored = { ...meta, unitKey: known[0] };
             else if (known.length > 1 && OWNED_UNIT_STATES.includes(String(meta.state))) return { ok: false as const, reason: 'unit-key-required', state: null, rev: null };
           }
-          // I13: a registration that keeps or takes a unit (`unitKey`) is refused when another task owns it.
-          if (typeof stored.unitKey === 'string' && OWNED_UNIT_STATES.includes(String(meta.state))) {
+          // I13: a registration over a unit (`unitKey`) is refused when another task owns it.
+          // Any state, not only an owned one: another task's closing row over an owned unit would free it for a claim by anyone.
+          if (typeof stored.unitKey === 'string') {
             const owner = unitOwner(rows, stored.unitKey);
             if (owner !== null && owner !== (req.taskId ?? null)) return { ok: false as const, reason: 'unit-owned', state: null, rev: null };
           }

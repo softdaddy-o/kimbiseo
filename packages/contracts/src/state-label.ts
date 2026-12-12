@@ -75,8 +75,14 @@ function waitPart(w: LabelWait, blockedBy: readonly string[], fill: (p: Part) =>
       return { key: 'until {resource} is free', vals: { resource: name } };
     }
     case 'vcs': {
-      const path = typeof on.path === 'string' ? on.path : w.label || 'a workspace unit';
-      return typeof on.holderTask === 'string' ? { key: 'until {path} is released ({task})', vals: { path, task: formatTaskId(on.holderTask) } } : { key: 'until {path} is released', vals: { path } };
+      // The wait the ledger writes (vcs-conflicts.md 4.1) is `{ machine, project, plugin, conflicts }`; the first conflict names what is held: a path, else the holder unit.
+      // A reader that has derived the holding task (the ledger stores none) may put it on the conflict as `holderTask`.
+      const first = (Array.isArray(on.conflicts) && on.conflicts.length > 0 && on.conflicts[0] !== null && typeof on.conflicts[0] === 'object' ? on.conflicts[0] : {}) as Rec;
+      const resource = (first.resource !== null && typeof first.resource === 'object' ? first.resource : {}) as Rec;
+      const holderUnit = ((first.holder as Rec | undefined)?.unit ?? {}) as Rec;
+      const path = resource.type === 'path' && typeof resource.id === 'string' ? resource.id : typeof holderUnit.ref === 'string' ? holderUnit.ref : typeof resource.id === 'string' ? resource.id : w.label || 'a workspace unit';
+      const holder = typeof first.holderTask === 'string' ? first.holderTask : undefined;
+      return holder !== undefined ? { key: 'until {path} is released ({task})', vals: { path, task: formatTaskId(holder) } } : { key: 'until {path} is released', vals: { path } };
     }
     case 'judgment':
       return { key: 'for a judgment', vals: {} };

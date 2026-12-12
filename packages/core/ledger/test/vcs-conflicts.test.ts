@@ -395,3 +395,18 @@ describe('unitKey carry is not a guess', () => {
     expect(await reg(h, c.id, { vcs: 'p4', ref: '500', state: 'opened', unitKey: 'eeeeeeeeeeeeeeee' })).not.toMatchObject({ reason: 'unit-key-required' });
   });
 });
+
+describe('I13 holds for every state of a registration', () => {
+  it('another task cannot free an owned unit by registering a closing state over it', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const c = await mk(h);
+    await ok(tr(h, a.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    for (const state of ['submitted', 'withdrawn', 'released']) {
+      expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: c.id, kind: 'change', path: 'c', meta: { vcs: 'p4', ref: '73620', state } }), state).toMatchObject({ ok: false, reason: 'unit-owned' });
+    }
+    // the owner's own close-out still works, and then the unit is free
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: a.id, kind: 'change', path: 'c', meta: { vcs: 'p4', ref: '73620', state: 'submitted' } })).toMatchObject({ ok: true });
+    await ok(tr(h, c.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+  });
+});
