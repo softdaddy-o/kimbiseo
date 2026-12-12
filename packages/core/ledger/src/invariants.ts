@@ -106,7 +106,9 @@ export const EXTERNAL_FIELDS = ['title', 'body', 'priority'] as const;
 /** I8: the fields a tracker owns may change only through V22 (and V1 at creation). V24 (the owner sets the priority) may change `priority` only. */
 export function externalFieldViolations(patch: Record<string, unknown>, rule: string): string[] {
   if (rule === 'V22') return [];
-  const guarded = rule === 'V24' ? EXTERNAL_FIELDS.filter((f) => f !== 'priority') : EXTERNAL_FIELDS;
+  // V24 may write the priority and V36 the title (the owner or a coordinator); every other rule none of them
+  const own = rule === 'V24' ? 'priority' : rule === 'V36' ? 'title' : null;
+  const guarded = EXTERNAL_FIELDS.filter((f) => f !== own);
   return guarded.some((f) => f in patch) ? ['I8'] : [];
 }
 

@@ -44,7 +44,7 @@ export interface Plan {
   newArtifacts?: Rec[];
   thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null }>;
   events: Array<{ type: string; payload: Rec }>;
-  extra: { waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number } };
+  extra: { waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number }; title?: { from: string; to: string } };
   /** Fields to add to the evidence stored with the transition (for example both artifacts of an approved review). */
   logEvidence?: Rec;
 }
@@ -283,11 +283,11 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-title' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
-  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait') && !isOwnerActor(actor)) return reject('not-owner');
+  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait' || event === 'set-title') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -576,6 +576,17 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         events: [{ type: 'task.priority.changed', payload: { from, to, reason: ev.reason as string } }],
       });
       p.thread.push({ by: actor, kind: 'note', text: `priority ${from} -> ${to}: ${ev.reason as string}` });
+      return p;
+    }
+
+    case 'set-title': {
+      // V36: an absolute set like V24. A linked task keeps the new title until the tracker's own title changes (the three-way pull, core-schema I8).
+      const to = ev.title as string;
+      const from = task.title;
+      if (from === to) return plan('V36', 'V36:same', task.state, {}, { bump: false, extra: { title: { from, to } } });
+      const reason = (ev.reason as string) ?? '';
+      const p = plan('V36', 'V36', task.state, { title: to }, { bump: false, extra: { title: { from, to } }, events: [{ type: 'task.title.changed', payload: { from, to, reason } }] });
+      p.thread.push({ by: actor, kind: 'note', text: `title "${from}" -> "${to}"${reason ? `: ${reason}` : ''}` });
       return p;
     }
 

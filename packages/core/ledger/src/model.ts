@@ -278,7 +278,7 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier' | 'release-import-hold' | 'set-wait' | 'clear-wait';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier' | 'release-import-hold' | 'set-wait' | 'clear-wait' | 'set-title';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
@@ -349,6 +349,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V32', rule: 'V32', event: 'set-tier', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets the tier (small or large); not while a run holds it; rev unchanged' },
   { id: 'V33', rule: 'V33', event: 'release-import-hold', from: ['held'], to: ['backlog'], summary: 'the owner or a coordinator moves a task that the Song import held and nobody has handled since (its history is only import rows) from held to backlog; rev raised (a client that read the held task has a stale rev, and the import sync sees a handled task)' },
   { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
+  { id: 'V36', rule: 'V36', event: 'set-title', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator renames the task; the thread keeps the old and the new title; rev unchanged' },
 ];
 
 export type HeldBy = 'import' | 'owner' | 'coordinator' | 'session' | 'system';
@@ -423,6 +424,8 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'set-tier': ['user'],
   // V33: same as V24; `decide` also requires an untouched import history.
   'release-import-hold': ['user'],
+  // V36: same as V24.
+  'set-title': ['user'],
   // V26: any caller of the user class and a judgment run may set a wake (a `time` wait); from `held` the V16 caller rule applies, so a judgment run cannot.
   'set-wake': ['user', 'judgment'],
   // V27 is retired (held-and-waiting.md): a wake is a `time` wait that V12 releases. The name stays for stored rows.
@@ -541,6 +544,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   'clear-wait': z.object({ reason: z.string().trim().min(1).max(500), clearBlockedBy: z.boolean().optional() }),
   wake: z.object({ wakeAt: iso }).passthrough(),
   'set-priority': z.object({ priority: z.number().int().min(0).max(1000), reason: z.string().trim().min(1).max(500) }),
+  'set-title': z.object({ title: z.string().trim().min(1).max(200).regex(/^[^\r\n]*$/), reason: z.string().trim().max(500).default('') }),
 };
 
 /** The options of an escalated-wait question (09 5.2 `escalate_user`). */

@@ -383,6 +383,55 @@ describe('pull: the external side is the authority for content and closure', () 
     });
   });
 
+  describe('the title is three-way like the priority: the owner may rename (V36), the tracker wins only when its title changes', () => {
+    const rename = (h: H, taskId: string, title: string) => h.ledger.setTitle({ commandId: h.cid(), taskId, actor: 'user', title });
+
+    it('keeps the owner title when the tracker sends a new version with the same external title, and follows a new external title', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.sync();
+      expect(await rename(h, taskId, 'Owner title')).toMatchObject({ ok: true });
+      h.world.edit(ext, { priority: 400 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect(await task(h, taskId)).toMatchObject({ title: 'Owner title', priority: 400 });
+      h.world.edit(ext, { title: 'Renamed on the tracker' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('Renamed on the tracker');
+      await rename(h, taskId, 'Owner again');
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('Owner again');
+    });
+
+    it('with no stored title a link follows the tracker as before, unless the owner renamed it (V36), which then wins; the baseline is recorded', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      const clear = () => h.storage.namespace('tracker').transaction(async (tx) => {
+        const [l] = await tx.find('links', { limit: 5 });
+        await tx.update('links', l!.id as string, { fieldHashes: {} });
+      });
+      await clear();
+      h.world.edit(ext, { title: 'External one' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('External one');
+      expect((await links(h))[0]!.fieldHashes.title).toEqual(expect.any(String));
+      await clear();
+      await rename(h, taskId, 'Owner title');
+      h.world.edit(ext, { title: 'External two' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('Owner title');
+      expect((await links(h))[0]!.fieldHashes.title).toEqual(expect.any(String));
+      h.world.edit(ext, { title: 'External three' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('External three');
+    });
+  });
+
   it('an external closure closes the task (V17) and is not pushed back', async () => {
     const h = await boot();
     const { ext, taskId } = await taken(h);

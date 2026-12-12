@@ -511,6 +511,61 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  // V36: the owner (or a coordinator) renames a task. The caller named here is `user`; the server replaces it with the bound principal.
+  taskCmd
+    .command('title')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('<title...>', 'the new title (one line, 1 to 200 characters; the words are joined with spaces)')
+    .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)')
+    .option('--http <url>', 'call the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
+    .option('--json', 'print one JSON document')
+    .description('rename a task (owner or coordinator); the thread keeps the old and the new title, and a linked task keeps it until the tracker changes its own title')
+    .action(async (taskId: string, words: string[], o: { reason?: string; http?: string; json?: boolean }) => {
+      const title = words.join(' ').trim();
+      const reason = o.reason?.trim();
+      if (title === '' || title.length > 200 || /[\r\n]/.test(title)) {
+        io.err('error: the title must be one line of 1 to 200 characters');
+        process.exitCode = 2;
+        return;
+      }
+      if (reason !== undefined && reason.length > 500) {
+        io.err('error: --reason must be at most 500 characters');
+        process.exitCode = 2;
+        return;
+      }
+      type Out = Awaited<ReturnType<Backend['ledger']['setTitle']>>;
+      const show = (id: string, r: Out): void => {
+        emit(io, o.json, r, () => {
+          if (r.ok) io.out(r.title && r.title.from === r.title.to ? `title of ${formatTaskId(id)} unchanged: "${title}"` : `title of ${formatTaskId(id)}: "${r.title?.from ?? ''}" -> "${r.title?.to ?? title}"`);
+          else io.err(`refused: ${r.reason}`);
+        });
+        if (!r.ok) process.exitCode = 2;
+      };
+      const req = { commandId: newCommandId('title'), actor: 'user', title, ...(reason ? { reason } : {}) };
+      taskId = await resolveTaskId(null, taskId);
+      if (o.http) {
+        try {
+          const token = process.env.KIM_HTTP_TOKEN ?? '';
+          if (token === '') throw new Error('--http needs the owner token in KIM_HTTP_TOKEN');
+          const major = Number.parseInt(ledgerContract.version.split('.')[0] ?? '', 10);
+          const res = await fetch(new URL(`/api/ledger/v${major}/setTitle`, o.http), { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ ...req, taskId }) });
+          const body = (await res.json()) as { ok: boolean; res?: Out; error?: { message?: string } };
+          if (!body.ok || !body.res) throw new Error(body.error?.message ?? `the call failed with HTTP ${res.status}`);
+          show(taskId, body.res);
+        } catch (e) {
+          process.exitCode = reportFailure(io, e);
+        }
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          show(id, await b.ledger.setTitle({ ...req, taskId: id }));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   // V26 (held-and-waiting.md, W2): a wake is a `time` wait. `kim task wait` sets it (and clears any wait); `kim wake` is its old name.
   type WaitOpts = { until?: string; in?: string; every?: string; note?: string; clear?: boolean; reason?: string; json?: boolean };
   const fail = (msg: string): void => {

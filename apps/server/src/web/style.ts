@@ -69,6 +69,10 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .navlink.on { background: var(--accent); color: var(--accent-fg); }
 .badge { background: var(--bad); color: #fff; border-radius: 999px; padding: 0 7px; font-size: .75rem; }
 .item-title { margin-top: var(--sp-2); }
+.item-head { display: flex; align-items: baseline; gap: var(--sp-2); flex-wrap: wrap; }
+.item-head .item-title { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.item-titleform { display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center; flex: 1 1 100%; margin-top: var(--sp-2); }
+.item-titleform input { flex: 1 1 16rem; min-width: 0; }
 .back { display: inline-block; margin-top: var(--sp-2); }
 
 /* widgets (widgets.ts) */

@@ -397,6 +397,8 @@ export const TransitionRes = z.union([
     answer: json.optional(),
     /** V24: the priority before and after (equal for a repeat, which changes nothing). */
     priority: z.object({ from: z.number().int(), to: z.number().int() }).optional(),
+    /** V36: the title before and after (equal for a repeat, which changes nothing). */
+    title: z.object({ from: z.string(), to: z.string() }).optional(),
   }),
   Rejected,
 ]);
@@ -458,6 +460,15 @@ export const SetPriorityReq = z.object({
   actor: z.string(),
   priority: z.number().int().min(0).max(1000),
   reason: z.string(),
+});
+
+/** V36: the owner or a coordinator renames a task: one line of 1 to 200 characters after trimming; the reason is optional. The ledger checks `actor` (the server writes the bound principal there). */
+export const SetTitleReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  actor: z.string(),
+  title: z.string(),
+  reason: z.string().optional(),
 });
 
 /** V25: the owner sets who works a task (`kim`, `external`, or null to inherit the project's value). */
@@ -557,7 +568,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.11.0',
+  version: '2.12.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -571,6 +582,8 @@ export const ledgerContract = defineContract({
     syncUpdate: { req: SyncUpdateReq, res: TransitionRes },
     /** V24: sets `priority` with a reason, for the owner or a coordinator; a thread note and an event record it. `rev` is neither compared nor raised. */
     setPriority: { req: SetPriorityReq, res: TransitionRes },
+    /** V36: sets `title` for the owner or a coordinator; a thread note and an event keep the old and the new title. `rev` is neither compared nor raised. */
+    setTitle: { req: SetTitleReq, res: TransitionRes },
     /** V25: sets `executor` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
     /** V32: sets `tier` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. */

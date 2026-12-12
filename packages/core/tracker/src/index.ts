@@ -333,23 +333,31 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     // Content (external authority): the local copy follows. Only the fields that differ are written.
     const wanted = { title: view.title, body: { prompt: view.body, source: { tracker: link.tracker, externalId: link.externalId } }, priority: view.priority };
     const fields: Record<string, unknown> = {};
-    if (pulls('title') && task.title !== wanted.title) fields.title = wanted.title;
     if (pulls('body') && hashValue(task.body) !== hashValue(wanted.body)) fields.body = wanted.body;
-    // Priority is three-way: the owner may set it locally (V24), so the external value is written only when it moved since the last pull. With no stored value
-    // (a link made before the three-way rule) the local copy follows as before, unless the owner already set the priority (a V24 row), which then wins.
-    const priorityHash = hashValue(view.priority);
-    const hasBaseline = typeof link.fieldHashes.priority === 'string';
-    const ownerSet = pulls('priority') && !hasBaseline && task.priority !== wanted.priority && (await ledger.transitions({ taskId: task.id })).some((t) => t.rule === 'V24');
-    const priorityMoved = pulls('priority') && (hasBaseline ? link.fieldHashes.priority !== priorityHash : !ownerSet);
-    if (priorityMoved && task.priority !== wanted.priority) fields.priority = wanted.priority;
+    // Priority (V24) and title (V36) are three-way: the owner may set them locally, so the external value is written only when it moved since the last pull.
+    // With no stored value (a link made before the three-way rule) the local copy follows as before, unless the owner already set the field (a row of its
+    // rule), which then wins. The stored value of each field is its hash after the pull.
+    let rows: Array<{ rule: string }> | null = null;
+    const ownerRule = async (rule: string): Promise<boolean> => (rows ??= await ledger.transitions({ taskId: task.id })).some((t) => t.rule === rule);
+    const hashes: Record<string, string> = {};
+    for (const [field, rule] of [['title', 'V36'], ['priority', 'V24']] as const) {
+      if (!pulls(field)) continue;
+      const hash = hashValue(wanted[field]);
+      hashes[field] = hash;
+      const hasBaseline = typeof link.fieldHashes[field] === 'string';
+      const ownerSet = !hasBaseline && task[field] !== wanted[field] && (await ownerRule(rule));
+      const moved = hasBaseline ? link.fieldHashes[field] !== hash : !ownerSet;
+      if (moved && task[field] !== wanted[field]) fields[field] = wanted[field];
+    }
     let synced = true;
     if (Object.keys(fields).length > 0) {
       const r = await ledger.syncUpdate({ commandId: `sync:${link.id}:${view.version}:${link.lastPullAt ?? ''}`, taskId: task.id, actor, fields, version: view.version });
       if (r.ok) report.applied += 1;
       else synced = false;
     }
-    if (pulls('priority') && synced && link.fieldHashes.priority !== priorityHash) {
-      link.fieldHashes = { ...link.fieldHashes, priority: priorityHash };
+    const stale = Object.keys(hashes).filter((f) => link.fieldHashes[f] !== hashes[f]);
+    if (synced && stale.length > 0) {
+      link.fieldHashes = { ...link.fieldHashes, ...Object.fromEntries(stale.map((f) => [f, hashes[f]])) };
       await patchLink(link.id, { fieldHashes: link.fieldHashes });
     }
 
@@ -730,7 +738,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
           linkedAt: nowIso(),
           remoteVersion: view.version,
           // The task was just made with the external priority, so that value is the baseline of the three-way priority pull.
-          fieldHashes: { priority: hashValue(view.priority) },
+          fieldHashes: { title: hashValue(view.title), priority: hashValue(view.priority) },
           syncState: 'ok',
           lastPullAt: null,
           lastPushAt: null,

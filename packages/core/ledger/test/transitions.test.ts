@@ -383,6 +383,14 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, t.id)).toMatchObject({ priority: 900, rev: before.rev, state: before.state });
     return t.id;
   },
+  V36: async (h) => {
+    const t = await mk(h);
+    const before = await get(h, t.id);
+    const r = await ok(h.c.setTitle({ commandId: h.cid(), taskId: t.id, actor: 'user', title: 'A clearer title' }));
+    expect(r.title).toEqual({ from: before.title, to: 'A clearer title' });
+    expect(await get(h, t.id)).toMatchObject({ title: 'A clearer title', rev: before.rev, state: before.state });
+    return t.id;
+  },
   V25: async (h) => {
     const t = await mk(h);
     const before = await get(h, t.id);

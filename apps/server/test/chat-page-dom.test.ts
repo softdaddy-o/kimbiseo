@@ -183,6 +183,59 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('item')!.textContent).not.toContain('priority');
   });
 
+  it('renames the opened task with the same command as kim task title, keeps the typed text across a refresh, and shows a refusal', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    const rename = [...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement;
+    rename.click();
+    const input = d.getElementById('item-title-input') as HTMLInputElement;
+    expect(input.value).toBe('Second task');
+    input.value = 'Better name';
+    input.dispatchEvent(new dom.window.Event('input'));
+    input.blur();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect((d.getElementById('item-title-input') as HTMLInputElement).value).toBe('Better name'); // a redraw keeps what was typed
+    // a refusal (not the owner) is shown and the form stays
+    (dom.window as any).fetch = ((orig) => async (path: string, init: { body: string }) => {
+      if (path.endsWith('/setTitle')) { fake.calls.push({ op: 'setTitle', req: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ ok: true, res: { ok: false, reason: 'not-owner', state: null, rev: null } }) }; }
+      return orig(path, init);
+    })((dom.window as any).fetch);
+    d.getElementById('item-title-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(60);
+    expect(d.getElementById('item-title-form')!.textContent).toContain('Refused: not-owner');
+    expect(fake.calls.filter((c) => c.op === 'setTitle').map((c) => [c.req.taskId, c.req.title])).toEqual([['t2', 'Better name']]);
+    expect(fake.calls.find((c) => c.op === 'setTitle')!.req.commandId).toMatch(/^web:/);
+    // Escape closes the form without a call
+    d.getElementById('item-title-input')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBeNull();
+    expect(d.querySelector('#item-head h2')!.textContent).toContain('Second task');
+  });
+
+  it('a rename that the ledger accepts closes the form and shows the new title', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    (dom.window as any).fetch = ((orig) => async (path: string, init: { body: string }) => {
+      if (path.endsWith('/setTitle')) { const req = JSON.parse(init.body); fake.tasks[req.taskId] = { ...fake.tasks[req.taskId], title: req.title }; return { ok: true, status: 200, json: async () => ({ ok: true, res: { ok: true, taskId: req.taskId, state: 'running', rev: 3, transitionSeq: 9, title: { from: 'First task', to: req.title } } }) }; }
+      return orig(path, init);
+    })((dom.window as any).fetch);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    (d.getElementById('item-title-input') as HTMLInputElement).value = '  Clear name  ';
+    d.getElementById('item-title-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(80);
+    expect(d.getElementById('item-title-form')).toBeNull();
+    expect(d.querySelector('#item-head h2')!.textContent).toContain('Clear name');
+  });
+
   it('shows the wake of a task as kim wake does, on the board card and in the opened task, read only', async () => {
     const fake = fresh();
     const at = new Date(2030, 1, 1, 9, 0, 0).toISOString();

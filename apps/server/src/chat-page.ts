@@ -191,7 +191,9 @@ export const CHAT_SCRIPT = `
     }
 
     function takeChanged() { var c = changed; changed = false; return c; }
-    return { takeChanged: takeChanged, call: call, mod: mod, send: send, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
+    function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
+    return { takeChanged: takeChanged, call: call, mod: mod, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -364,16 +366,48 @@ export const CHAT_SCRIPT = `
 
 ${BOARD_VIEW_SCRIPT}
 ${PAGES_VIEW_SCRIPT}
+  /** The task being renamed (its id), so a refresh keeps the form open; null when no title is being edited. */
+  var titleEdit = null;
+  /** What was typed in the rename form, kept across a redraw. */
+  var titleDraft = null;
+  /** The rename form of the task page: the same command as kim task title. */
+  function titleForm(t) {
+    var form = el('form', 'item-titleform'); form.id = 'item-title-form';
+    var input = el('input', 'kw-select'); input.id = 'item-title-input'; input.type = 'text'; input.value = titleDraft !== null ? titleDraft : t.title; input.maxLength = 200; input.setAttribute('aria-label', T('Task title')); input.setAttribute('autocomplete', 'off');
+    var save = UI.button({ variant: 'primary', label: T('Save') }); save.type = 'submit';
+    var cancel = UI.button({ variant: 'ghost', label: T('Cancel'), onClick: function () { titleEdit = null; titleDraft = null; refresh(); } });
+    var note = el('span', 'note', ''); note.setAttribute('role', 'status');
+    input.addEventListener('input', function () { titleDraft = input.value; });
+    form.appendChild(input); form.appendChild(save); form.appendChild(cancel); form.appendChild(note);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var title = input.value.trim();
+      if (title === '' || title.length > 200) { note.textContent = T('The title must be 1 to 200 characters.'); note.className = 'note bad'; return; }
+      save.disabled = true;
+      core.rename(t.id, title).then(function (r) {
+        if (r.ok) { input.blur(); titleEdit = null; titleDraft = null; return refresh(); }
+        note.textContent = T('Refused: {r}', { r: r.reason }); note.className = 'note bad'; save.disabled = false;
+      }, function (err) { note.textContent = err.message; note.className = 'note bad'; save.disabled = false; });
+    });
+    input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { input.blur(); titleEdit = null; titleDraft = null; refresh(); } });
+    return form;
+  }
   function renderItem(box, d, asks) {
     box.textContent = '';
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
     var review = asks.some(function (a) { return a.kind === 'result_review'; });
-    box.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
+    var head = el('div', 'item-head'); head.id = 'item-head';
+    if (titleEdit === t.id) head.appendChild(titleForm(t));
+    else {
+      head.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
+      head.appendChild(UI.button({ variant: 'ghost', label: T('Rename'), onClick: function () { titleEdit = t.id; titleDraft = null; renderItem(box, d, asks); var i = $('item-title-input'); if (i) { i.focus(); i.select(); } } }));
+    }
+    box.appendChild(head);
     var wakeLine = wakeText(t, true);
     if (wakeLine) box.appendChild(el('p', 'meta', T('Wake: ') + wakeLine));
     box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
-    box.appendChild(UI.cliLine(T('Same in the CLI:'), ['kim show ' + t.id]));
+    box.appendChild(UI.cliLine(T('Same in the CLI:'), titleEdit === t.id ? ['kim task title ' + t.id + ' <title>'] : ['kim show ' + t.id]));
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
     box.appendChild(el('h3', '', T('Recent runs')));
@@ -455,7 +489,7 @@ ${PAGES_VIEW_SCRIPT}
       } else if (r.name === 'page') {
         renderPage(r.key, res[2], r.arg);
       } else if (r.name === 'item') {
-        if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
+        if (!typingIn('item-asks') && !typingIn('item-head')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
       } else {
         renderConversation(state);
       }

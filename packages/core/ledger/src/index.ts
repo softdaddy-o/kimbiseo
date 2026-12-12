@@ -137,7 +137,7 @@ export interface Ledger {
 }
 
 type Rejected = { ok: false; reason: string; state: TaskView['state'] | null; rev: number | null };
-type Applied = { ok: true; taskId: string; state: TaskView['state']; rev: number; transitionSeq: number; waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number } };
+type Applied = { ok: true; taskId: string; state: TaskView['state']; rev: number; transitionSeq: number; waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number }; title?: { from: string; to: string } };
 type Result = Applied | Rejected;
 
 class RevConflict extends Error {
@@ -463,6 +463,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     if (p.extra.askId) out.askId = p.extra.askId;
     if (p.extra.answer) out.answer = p.extra.answer;
     if (p.extra.priority) out.priority = p.extra.priority;
+    if (p.extra.title) out.title = p.extra.title;
     return out;
   }
 
@@ -853,6 +854,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       }
       return { total: tasks.length, rows: out } as never;
     },
+
+    setTitle: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-title', rev: 0, actor: req.actor, evidence: { title: req.title, ...(req.reason !== undefined ? { reason: req.reason } : {}) } }) as never,
 
     setTier: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-tier', rev: 0, actor: req.actor, evidence: { tier: req.tier, reason: req.reason } }) as never,
 
