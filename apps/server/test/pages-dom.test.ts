@@ -252,12 +252,13 @@ describe('module pages in a DOM', () => {
       owner: { submit: L([]), outside: L([]), review: L([]), decide: L([]), act: L([]) },
       projects: L([
         proj('P-small', 'Home', 'active', 1, { running: 0, waiting: 0, held: 0, ready: 1, backlog: 0 }, [t('5', 'ready')]),
+        proj('P-empty', 'Home', 'active', 2, { running: 0, waiting: 0, held: 0, ready: 0, backlog: 0 }, []),
         proj('P-parked', 'Work', 'parked', 1, { running: 0, waiting: 0, held: 1, ready: 0, backlog: 0 }, [t('6', 'held')]),
         proj('P-busy', 'Work', 'active', 2, { running: 1, waiting: 0, held: 4, ready: 0, backlog: 12 }, [t('7', 'running'), t('8', 'held'), t('9', 'held')], 17),
       ]) };
     const { dom, d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const sec = d.getElementById('rp-projects')!;
-    expect(sec.querySelector('.kw-sec__n')!.textContent).toBe('3');
+    expect(sec.querySelector('.kw-sec__n')!.textContent).toBe('4');
     // the server's first group (groupRank) is open, though its rows came second; inside it active projects first, then the roadmap rank
     expect(sec.querySelector('.kw-sub')!.textContent).toContain('Work');
     const first = [...sec.querySelectorAll('.kw-sec__body > a.kw-row')].map((r) => r.getAttribute('href'));
@@ -274,9 +275,10 @@ describe('module pages in a DOM', () => {
     // the other groups are closed, with their count, and built when opened
     const fold = sec.querySelector('details.kw-fold') as HTMLDetailsElement;
     expect(fold.open).toBe(false);
-    expect(fold.querySelector('summary')!.textContent).toBe('Home: 1');
+    expect(fold.querySelector('summary')!.textContent).toBe('Home: 2');
     fold.open = true; fold.dispatchEvent(new d.defaultView!.Event('toggle'));
     expect(fold.querySelector('a.kw-row')!.getAttribute('href')).toBe('#/roadmap/P-small');
+    expect(fold.querySelectorAll('.kw-subrows')).toHaveLength(1); // a project with no open task gets no empty task box
     expect(JSON.parse(dom.window.localStorage.getItem('kim.reportOpen')!)['pg:Home']).toBe(true); // kept, so a redraw opens it again
   });
 

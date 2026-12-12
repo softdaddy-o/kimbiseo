@@ -342,7 +342,7 @@ export const PAGES_VIEW_SCRIPT = `
     var lines = [p.current ? T('Now: {m}', { m: p.current }) : T('No open milestone')];
     if (p.counts) { var cv = { a: p.counts.running || 0, b: p.counts.waiting || 0, c: p.counts.held || 0, d: p.counts.backlog || 0, e: p.counts.ready || 0 }; lines.push(cv.e ? T('Running {a}, waiting {b}, held {c}, backlog {d}, ready {e}', cv) : T('Running {a}, waiting {b}, held {c}, backlog {d}', cv)); }
     box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.id ? p.title : T('No project'), mark: RP_PSTATUS[p.status] || '', lines: lines, side: p.milestones && p.milestones.total ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
-    if (!p.top) return;
+    if (!p.top || !p.top.rows.length) return; // no open task: no empty box
     var sub = el('div', 'kw-subrows');
     // the server's label says more than the state when a question is open (In review, Question open)
     p.top.rows.forEach(function (t) { sub.appendChild(UI.row({ href: '#/item/' + encodeURIComponent(t.id), lead: t.state ? UI.pill(t.label === 'In review' ? 'review' : t.state, t.label ? T(t.label) : RP_STATE[t.state]) : null, ref: ref(t.id), title: t.title })); });
