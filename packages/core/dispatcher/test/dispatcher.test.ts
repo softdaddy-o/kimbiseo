@@ -89,6 +89,8 @@ interface World {
   projects?: Array<{ id: string; settings: Record<string, unknown> }>;
   /** A run that appears right after the first `setExecutor` write (a claim that raced it); `holds` also makes the task `running`, so the undo is refused. */
   raceAfterWrite?: { holds: boolean };
+  /** A transition event the scripted ledger refuses with this reason (the wake tests). */
+  refuseEvent?: { event: string; reason: string };
   /** Calls of `setExecutor` that reached the ledger. */
   executorWrites?: Array<Record<string, unknown>>;
 }
@@ -128,6 +130,7 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
     find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
     transition: async (req: { commandId: string; event: string; taskId: string }) => {
       log(`transition ${req.event} ${req.commandId}`);
+      if (w.refuseEvent && w.refuseEvent.event === req.event) return { ok: false, reason: w.refuseEvent.reason, state: null, rev: null };
       if (w.failNextTransition) {
         w.failNextTransition = false;
         throw new Error('simulated crash');
@@ -529,5 +532,34 @@ describe('executor: a task meant for a local session is never started (dual-exec
     const d4 = await build(w4);
     expect(await d4.handlers.setExecutor({ commandId: 'c5', taskId: 't1', actor: 'user', executor: 'session', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'run-started-value-kept' });
     expect(await d2.handlers.setExecutor({ commandId: 'c3', taskId: 'nope', actor: 'user', executor: 'kim', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'unknown-task' });
+  });
+});
+
+describe('wake: a due wake is fired by the round (V27, roadmap WK)', () => {
+  const due = (over: Partial<TaskView> = {}) => task({ id: 'w1', state: 'done', wakeAt: '2020-01-01T00:00:00.000Z', wakeEverySec: null, wakeNote: 'again', ...over } as Partial<TaskView>);
+  const traces = async (d: Awaited<ReturnType<typeof build>>, name: string) => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 })).filter((e) => e.name === name);
+
+  it('sends the wake with a command id that names the wake time, and records it; a wake in the future is left alone', async () => {
+    const w = world({ tasks: [due(), due({ id: 'w2', wakeAt: '2099-01-01T00:00:00.000Z' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls.filter((c) => c.startsWith('transition wake'))).toEqual(['transition wake wake:w1:2020-01-01T00:00:00.000Z']);
+    const fired = await traces(d, 'dispatcher.wake.fired');
+    expect(fired).toHaveLength(1);
+    expect(fired[0]).toMatchObject({ taskId: 'w1', reason: 'wake-due', inputs: { wakeAt: '2020-01-01T00:00:00.000Z', from: 'done' } });
+  });
+
+  it('a refusal for a running task is quiet and tried again; another refusal is told once however many rounds follow', async () => {
+    const w = world({ tasks: [due()], runs: [] });
+    w.refuseEvent = { event: 'wake', reason: 'running-task' };
+    const d = await build(w);
+    await d.tick();
+    await d.tick();
+    expect(w.calls.filter((c) => c.startsWith('transition wake'))).toHaveLength(2);
+    expect(await traces(d, 'dispatcher.wake.refused')).toHaveLength(0);
+    w.refuseEvent = { event: 'wake', reason: 'something-odd' };
+    await d.tick();
+    await d.tick();
+    expect(await traces(d, 'dispatcher.wake.refused')).toHaveLength(1);
   });
 });

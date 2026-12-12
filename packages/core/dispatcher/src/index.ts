@@ -354,6 +354,40 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
   }
 
+  /** Refusals of a due wake already reported, by task, wake time and reason (a refused wake is tried again every round and is told once). */
+  const reportedWakeRefusals = new Set<string>();
+  /** Reasons that mean "not now", not a problem: a task that runs keeps its wake for the next round. */
+  const QUIET_WAKE_REFUSALS = new Set(['running-task', 'not-due', 'wake-changed', 'no-wake']);
+
+  /**
+   * Fires the wakes that are due (V27, roadmap WK): the ledger holds the time, this reads it every round, so a stored wake survives a restart
+   * and a long outage fires once. The command id names the wake time, so a repeat of the same wake is harmless. A failure never stops the round.
+   */
+  async function fireWakes(): Promise<number> {
+    let fired = 0;
+    try {
+      const nowIso = iso(clock.now());
+      for (const t of await ledger.find({ wakeDue: nowIso, limit: 50 })) {
+        if (!t.wakeAt || t.wakeAt > nowIso) continue;
+        const r = await ledger.transition({ commandId: `wake:${t.id}:${t.wakeAt}`, taskId: t.id, event: 'wake', rev: t.rev, actor: ACTOR, evidence: { wakeAt: t.wakeAt } });
+        if (r.ok) {
+          fired++;
+          await trace({ kind: 'action', name: 'dispatcher.wake.fired', taskId: t.id, reason: 'wake-due', inputs: { wakeAt: t.wakeAt, from: t.state, to: r.state, lateMs: Math.max(0, clock.now().getTime() - Date.parse(t.wakeAt)), every: t.wakeEverySec ?? null }, outcome: r.state });
+          say(`task ${t.id} woken (${t.state} -> ${r.state})`);
+        } else if (!QUIET_WAKE_REFUSALS.has(r.reason)) {
+          const key = `${t.id}:${t.wakeAt}:${r.reason}`;
+          if (!reportedWakeRefusals.has(key)) {
+            reportedWakeRefusals.add(key);
+            await trace({ kind: 'failure', name: 'dispatcher.wake.refused', taskId: t.id, reason: r.reason, inputs: { wakeAt: t.wakeAt, state: t.state }, outcome: 'refused' });
+          }
+        }
+      }
+    } catch (e) {
+      opts.logger?.warn?.('wake step failed', { reason: e instanceof Error ? e.message : String(e) });
+    }
+    return fired;
+  }
+
   async function settle(): Promise<number> {
     let applied = 0;
     const active = await sessions.active({});
@@ -874,7 +908,7 @@ ${history.text}` : basePrompt;
     let started = 0;
     try {
       // Steps 1 and 2 (waits) run inside the settle step, before the runs are refreshed (step 4); the step timer measures them together.
-      let applied = await step('settle', async () => (waitEngine ? await waitEngine.tick() : 0) + (await settle()));
+      let applied = await step('settle', async () => (waitEngine ? await waitEngine.tick() : 0) + (await fireWakes()) + (await settle()));
       await step('tracker', () => trackerRound());
       // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
       applied += await step('reconcile', () => reconcile());
