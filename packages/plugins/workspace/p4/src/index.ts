@@ -1,16 +1,22 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { PendingChange, PluginContext, WorkspaceInstance, WorkspaceOutcome, WorkspacePlugin } from '@kimbiseo/contracts';
+import { WorkspaceConflictError, conflictKey } from '@kimbiseo/contracts';
+import type { ConflictKind, InspectResult, PendingChange, PluginContext, VcsConflict, WorkspaceInstance, WorkspaceOutcome, WorkspacePlugin } from '@kimbiseo/contracts';
 
 const run = promisify(execFile);
 
 export const manifest: WorkspacePlugin['manifest'] = {
   slot: 'workspace',
   apiVersion: '1.0.0',
-  capabilities: { isolated: false, needsGit: false },
+  capabilities: {
+    isolated: false,
+    needsGit: false,
+    conflicts: { kinds: ['opened-in-other-unit', 'exclusive-lock', 'unit-owned-by-other', 'unit-gone'] satisfies ConflictKind[], adopt: true },
+  },
 };
 
 export interface P4Options {
@@ -46,11 +52,18 @@ interface Meta {
   change: string;
   state: 'running' | 'finished' | 'kept';
   outcome?: WorkspaceOutcome;
+  /** Pending changes the task owned when the run started (vcs-conflicts.md 5): the run works in the first and may open files in any of them. Absent: the run made its own. */
+  owned?: string[];
   /** What the run must leave as it found it (see `verify`). */
   snapshot: { lastSubmitted: string; opened: string[] };
 }
 
 /** The text of a change list this plugin creates. It goes into a shared system, so it carries no name of a personal tool, task or number. */
+const UNIT_REF = /^[1-9][0-9]*$/;
+
+/** The key of a change (vcs-conflicts.md 3.1): the server's own id, never its address, so every machine computes the same value. */
+export const unitKeyOf = (serverID: string, change: string): string => createHash('sha256').update(`p4|${serverID}|${change}`).digest('hex').slice(0, 16);
+
 const DESCRIPTION = 'Pending change created by an automated assistant for a person to review. Not for submit.';
 
 /** `p4 -ztag` output: one `... key value` line per field. Repeated records are separated by a line that starts a new first key. */
@@ -102,10 +115,104 @@ export function create(ctx: PluginContext): WorkspaceInstance {
   };
   const info = async () => tagged(await p4(['-ztag', 'info']))[0] ?? {};
 
+  /** A new empty pending change with the neutral description. */
+  async function makeChange(): Promise<string> {
+    const spec = await p4(['change', '-o']);
+    const filled = spec.replace(/^Description:\r?\n(?:\t.*\r?\n?)*/m, `Description:\n\t${DESCRIPTION}\n`).replace(/^Files:\r?\n(?:\t.*\r?\n?)*/m, '');
+    if (!filled.includes(DESCRIPTION)) throw new Error('workspace-p4: the change spec had no Description field to fill');
+    const made = /Change (\d+) created/.exec(await p4(['change', '-i'], filled));
+    if (!made) throw new Error('workspace-p4: p4 did not report the new change list number');
+    return made[1]!;
+  }
+
+  /** The spec of a change, or undefined when the server says the change is unknown (a deleted or never-made number). Any other failure (unreachable server) is thrown. */
+  async function changeSpec(change: string): Promise<Record<string, string> | undefined> {
+    try {
+      return tagged(await p4(['-ztag', 'change', '-o', change]))[0];
+    } catch (e) {
+      // The server's own words for a number it does not have; stderr only, since the message also holds the command line and a connect failure can say "no such host".
+      if (/\bChange \d+ unknown\b|no such change/i.test((e as { stderr?: string }).stderr ?? '')) return undefined;
+      throw e;
+    }
+  }
+
+  /** A path is exclusively held by someone else: a `p4 lock` (fstat `otherLock*`) or a `+l` file open in another client. One test for `inspect` and `recheck`. */
+  const lockedElsewhere = (f: Record<string, string>, rows: Array<Record<string, string>>, user: string | undefined, client: string | undefined): boolean =>
+    Object.keys(f).some((k) => k.startsWith('otherLock')) || rows.some((r) => (r.client !== client || r.user !== user) && /\+\w*l/.test(r.type ?? ''));
+
+  const keyOf = (i: Record<string, string>, change: string): string | undefined => (i.serverID ? unitKeyOf(i.serverID, change) : undefined);
+
+  const conflict = (kind: ConflictKind, resource: VcsConflict['resource'], holder: VcsConflict['holder'], phase: VcsConflict['phase'], detail?: Record<string, string>): VcsConflict => {
+    const h = { ...holder, ...(holder.unitKey === undefined ? {} : { unitKey: holder.unitKey }) };
+    if (h.unitKey === undefined) delete (h as { unitKey?: string }).unitKey;
+    return { key: conflictKey({ vcs: 'p4', kind, resource, holder: h }), vcs: 'p4', kind, resource, holder: h, phase, at: new Date().toISOString(), ...(detail ? { detail } : {}) };
+  };
+
+  /** The facts of a pending or submitted change, outside any run. Reads only. */
+  async function describe(ref: string, i: Record<string, string>): Promise<{ unitKey: string; exists: boolean; state: 'pending' | 'submitted' | 'gone'; sameIdentity: boolean; files: number }> {
+    if (!UNIT_REF.test(ref)) throw new Error(`workspace-p4: not a change number: ${ref.slice(0, 40)}`);
+    const unitKey = keyOf(i, ref);
+    if (unitKey === undefined) throw new Error('unit-key-unavailable: the p4 server reports no serverID, so a change cannot be given a key that every machine computes the same way');
+    const user = o.user ?? i.userName;
+    const client = o.client ?? i.clientName;
+    const spec = await changeSpec(ref);
+    if (spec?.Status === 'pending') {
+      const files = tagged(await p4(['-ztag', 'opened', '-c', ref])).length;
+      return { unitKey, exists: true, state: 'pending', sameIdentity: spec.User === user && spec.Client === client, files };
+    }
+    if (spec?.Status === 'submitted') return { unitKey, exists: true, state: 'submitted', sameIdentity: spec.User === user, files: 0 };
+    // A pending change may be renumbered when it is submitted: resolve the number as a submitted change.
+    let renumbered = false;
+    try {
+      renumbered = tagged(await p4(['-ztag', 'describe', '-s', '-O', ref])).some((r) => r.status === 'submitted');
+    } catch (e) {
+      // Only the server's "no such changelist" means it is not there; an unreachable server is an error.
+      if (!/no such change/i.test((e as { stderr?: string }).stderr ?? '')) throw e;
+    }
+    return { unitKey, exists: renumbered, state: renumbered ? 'submitted' : 'gone', sameIdentity: false, files: 0 };
+  }
+
   async function snapshot(user: string, client: string): Promise<Meta['snapshot']> {
     const last = tagged(await p4(['-ztag', 'changes', '-m', '1', '-s', 'submitted', '-u', user, '-c', client]))[0]?.change ?? '0';
     const opened = tagged(await p4(['-ztag', 'opened'])).map((r) => `${r.depotFile ?? ''}#${r.change ?? ''}`).sort();
     return { lastSubmitted: last, opened };
+  }
+
+  /**
+   * What the run must leave as it found it. Files opened in the run's own change or in a change the task owned at the start are allowed (with `allowOpenedInOwnChange`).
+   * With `bothWays` (`inspect`), a file that was open at the start in a change the run does not own and is no longer open (reverted or moved) is a violation too.
+   */
+  async function violationsOf(ref: unknown, bothWays: boolean): Promise<string[]> {
+    const { change, user, client, owned } = ref as { change: string; user: string; client: string; owned?: string[] };
+    const own = new Set([change, ...(owned ?? [])]);
+    const snap = readMeta(stateDir, change)?.snapshot;
+    if (!snap) return ['no snapshot of the p4 state was taken before the run: it cannot be shown to be unchanged'];
+    const out: string[] = [];
+    try {
+      const last = tagged(await p4(['-ztag', 'changes', '-m', '1', '-s', 'submitted', '-u', user, '-c', client]))[0]?.change ?? '0';
+      if (last !== snap.lastSubmitted) out.push(`something was submitted from this client during the run (latest ${snap.lastSubmitted} -> ${last})`);
+      for (const c of own) {
+        const mine = await changeSpec(c);
+        if (!mine || mine.Status !== 'pending') out.push(`the run's change list ${c} is not pending any more (${mine?.Status ?? 'gone'})`);
+      }
+      const opened = tagged(await p4(['-ztag', 'opened'])).map((r) => ({ key: `${r.depotFile ?? ''}#${r.change ?? ''}`, change: r.change ?? '' }));
+      const before = new Set(snap.opened);
+      for (const f of opened) {
+        if (before.has(f.key)) continue;
+        if (!o.allowOpenedInOwnChange) out.push(`a file was opened during the run: ${f.key}`);
+        else if (!own.has(f.change)) out.push(`a file was opened outside the run's own change list: ${f.key}`);
+      }
+      if (bothWays) {
+        const now = new Set(opened.map((f) => f.key));
+        for (const key of snap.opened) {
+          const inChange = key.slice(key.lastIndexOf('#') + 1);
+          if (!now.has(key) && !own.has(inChange)) out.push(`a file open in another change list was reverted or moved during the run: ${key}`);
+        }
+      }
+    } catch (e) {
+      out.push(`the integrity check could not run: ${(e as Error).message}`);
+    }
+    return out;
   }
 
   return {
@@ -115,36 +222,114 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       const user = o.user ?? i.userName;
       const client = o.client ?? i.clientName;
       if (!root || !user || !client) throw new Error('workspace-p4: p4 info gave no client root, user or client name (is the client set and the server reachable?)');
-      const spec = await p4(['change', '-o']);
-      const filled = spec.replace(/^Description:\r?\n(?:\t.*\r?\n?)*/m, `Description:\n\t${DESCRIPTION}\n`).replace(/^Files:\r?\n(?:\t.*\r?\n?)*/m, '');
-      if (!filled.includes(DESCRIPTION)) throw new Error('workspace-p4: the change spec had no Description field to fill');
-      const made = /Change (\d+) created/.exec(await p4(['change', '-i'], filled));
-      if (!made) throw new Error('workspace-p4: p4 did not report the new change list number');
-      const change = made[1]!;
+      const units = (task.units ?? []).filter((u) => u.vcs === 'p4' && u.type === 'change');
+      if (units.length > 0) {
+        // The task owns pending changes: work in the first instead of making one, after each is shown to exist, be pending and be this workspace's (a read only check).
+        const bad: VcsConflict[] = [];
+        for (const u of units) {
+          const d = await describe(u.ref, i);
+          if (!d.exists || d.state !== 'pending' || d.unitKey !== u.unitKey) bad.push(conflict('unit-gone', { type: 'unit', id: u.ref }, { unit: { type: 'change', ref: u.ref }, unitKey: u.unitKey, sameIdentity: false }, 'prepare'));
+          else if (!d.sameIdentity) bad.push(conflict('unit-owned-by-other', { type: 'unit', id: u.ref }, { unit: { type: 'change', ref: u.ref }, unitKey: u.unitKey, sameIdentity: false }, 'prepare'));
+        }
+        if (bad.length > 0) throw new WorkspaceConflictError(bad);
+        const owned = units.map((u) => u.ref);
+        writeMeta(stateDir, { formatVersion: 1, runId: runRef.id, taskId: task.id, change: owned[0]!, owned, state: 'running', snapshot: await snapshot(user, client) });
+        return { cwd: o.subdir ? join(root, o.subdir) : root, ref: { change: owned[0]!, user, client, owned } };
+      }
+      const change = await makeChange();
       writeMeta(stateDir, { formatVersion: 1, runId: runRef.id, taskId: task.id, change, state: 'running', snapshot: await snapshot(user, client) });
       return { cwd: o.subdir ? join(root, o.subdir) : root, ref: { change, user, client } };
     },
-    async verify(ref) {
-      const { change, user, client } = ref as { change: string; user: string; client: string };
-      const snap = readMeta(stateDir, change)?.snapshot;
-      if (!snap) return ['no snapshot of the p4 state was taken before the run: it cannot be shown to be unchanged'];
-      const out: string[] = [];
-      try {
-        const last = tagged(await p4(['-ztag', 'changes', '-m', '1', '-s', 'submitted', '-u', user, '-c', client]))[0]?.change ?? '0';
-        if (last !== snap.lastSubmitted) out.push(`something was submitted from this client during the run (latest ${snap.lastSubmitted} -> ${last})`);
-        const mine = tagged(await p4(['-ztag', 'change', '-o', change]))[0];
-        if (!mine || mine.Status !== 'pending') out.push(`the run's change list ${change} is not pending any more (${mine?.Status ?? 'gone'})`);
-        const opened = tagged(await p4(['-ztag', 'opened'])).map((r) => ({ key: `${r.depotFile ?? ''}#${r.change ?? ''}`, change: r.change ?? '' }));
-        const before = new Set(snap.opened);
-        for (const f of opened) {
-          if (before.has(f.key)) continue;
-          if (!o.allowOpenedInOwnChange) out.push(`a file was opened during the run: ${f.key}`);
-          else if (f.change !== change) out.push(`a file was opened outside the run's own change list: ${f.key}`);
+    verify: (ref) => violationsOf(ref, false),
+    async inspect(ref, claim) {
+      const out: InspectResult = { violations: await violationsOf(ref, true), conflicts: [], notes: [] };
+      // A violation ends the run `policy`; the claim is not looked at.
+      if (out.violations.length > 0 || !claim) return out;
+      const { change, owned } = ref as { change: string; user: string; client: string; owned?: string[] };
+      const own = new Set([change, ...(owned ?? [])]);
+      const i = await info();
+      const user = o.user ?? i.userName;
+      const client = o.client ?? i.clientName;
+      for (const path of claim.paths) {
+        // A claim names a file, so a depot path without wildcards or a revision: anything else would query the whole server or another file.
+        if (!path.startsWith('//') || /[*%@#]|\.\.\./.test(path)) {
+          out.notes.push('a claimed path is not a plain depot file path and was not checked');
+          continue;
         }
-      } catch (e) {
-        out.push(`the integrity check could not run: ${(e as Error).message}`);
+        try {
+          const rows = tagged(await p4(['-ztag', 'opened', '-a', path]));
+          const f = tagged(await p4(['-ztag', 'fstat', path]))[0] ?? {};
+          const holderRow = rows.find((r) => r.client !== client || r.user !== user);
+          if (lockedElsewhere(f, rows, user, client)) {
+            out.conflicts.push(conflict('exclusive-lock', { type: 'path', id: path }, { sameIdentity: false }, 'verify', holderRow?.user ? { user: holderRow.user } : undefined));
+            continue;
+          }
+          const mine = rows.find((r) => r.client === client && r.user === user && !own.has(r.change ?? ''));
+          if (mine) {
+            const ref2 = mine.change ?? 'default';
+            const k = UNIT_REF.test(ref2) ? keyOf(i, ref2) : undefined;
+            out.conflicts.push(conflict('opened-in-other-unit', { type: 'path', id: path }, { unit: { type: 'change', ref: ref2 }, ...(k ? { unitKey: k } : {}), sameIdentity: true }, 'verify'));
+          } else if (holderRow) out.notes.push(`a claimed path is open in another client without an exclusive lock, so it blocks nothing: ${path}`);
+        } catch (e) {
+          out.notes.push(`a claimed path could not be checked: ${(e as Error).message.slice(0, 160)}`);
+        }
+      }
+      for (const u of claim.units) {
+        if (!UNIT_REF.test(u)) {
+          out.notes.push(`a claimed unit is not a change number and was not checked: ${u.slice(0, 60)}`);
+          continue;
+        }
+        try {
+          const d = await describe(u, i);
+          const holder = { unit: { type: 'change' as const, ref: u }, unitKey: d.unitKey, sameIdentity: d.sameIdentity };
+          if (!d.exists || d.state !== 'pending') out.conflicts.push(conflict('unit-gone', { type: 'unit', id: u }, { ...holder, sameIdentity: false }, 'verify'));
+          else if (!d.sameIdentity) out.conflicts.push(conflict('unit-owned-by-other', { type: 'unit', id: u }, holder, 'verify'));
+          else if (!own.has(u)) out.notes.push(`a claimed unit ${u} is pending and this workspace's own, so it blocks nothing here`);
+        } catch (e) {
+          out.notes.push(`a claimed unit could not be checked: ${(e as Error).message.slice(0, 200)}`);
+        }
       }
       return out;
+    },
+    async recheck(conflicts) {
+      const i = await info().catch(() => null);
+      const user = o.user ?? i?.userName;
+      const client = o.client ?? i?.clientName;
+      return Promise.all(
+        conflicts.map(async (c) => {
+          try {
+            if (!i || !user || !client) return { key: c.key, state: 'unknown' as const };
+            if (c.kind === 'opened-in-other-unit' && c.resource.type === 'path') {
+              const rows = tagged(await p4(['-ztag', 'opened', '-a', c.resource.id]));
+              const held = rows.some((r) => r.client === client && r.user === user && r.change === c.holder.unit?.ref);
+              return { key: c.key, state: held ? ('held' as const) : ('cleared' as const) };
+            }
+            if (c.kind === 'exclusive-lock' && c.resource.type === 'path') {
+              const rows = tagged(await p4(['-ztag', 'opened', '-a', c.resource.id]));
+              const f = tagged(await p4(['-ztag', 'fstat', c.resource.id]))[0] ?? {};
+              return { key: c.key, state: lockedElsewhere(f, rows, user, client) ? ('held' as const) : ('cleared' as const) };
+            }
+            if ((c.kind === 'unit-gone' || c.kind === 'unit-owned-by-other') && c.resource.type === 'unit') {
+              const d = await describe(c.resource.id, i);
+              const stillBad = c.kind === 'unit-gone' ? !d.exists || d.state !== 'pending' : d.exists && d.state === 'pending' && !d.sameIdentity;
+              return { key: c.key, state: stillBad ? ('held' as const) : ('cleared' as const) };
+            }
+            return { key: c.key, state: 'unknown' as const };
+          } catch {
+            return { key: c.key, state: 'unknown' as const };
+          }
+        }),
+      );
+    },
+    async describeUnit(unit) {
+      if (unit.type !== 'change') throw new Error(`workspace-p4: a ${unit.type} is not a p4 unit`);
+      return describe(unit.ref, await info());
+    },
+    async createUnit() {
+      const i = await info();
+      if (!i.serverID) throw new Error('unit-key-unavailable: the p4 server reports no serverID, so a change cannot be given a key that every machine computes the same way');
+      const change = await makeChange();
+      return { type: 'change' as const, ref: change, unitKey: unitKeyOf(i.serverID, change) };
     },
     async pending() {
       const i = await info();
@@ -174,7 +359,7 @@ export function create(ctx: PluginContext): WorkspaceInstance {
     async finalize(ref, outcome) {
       const { change } = ref as { change: string };
       const meta = readMeta(stateDir, change);
-      if (meta) writeMeta(stateDir, { ...meta, state: outcome === 'next' || outcome === 'wait' || outcome === 'conflict' ? 'kept' : 'finished', outcome });
+      if (meta) writeMeta(stateDir, { ...meta, state: meta.owned !== undefined || outcome === 'next' || outcome === 'wait' || outcome === 'conflict' ? 'kept' : 'finished', outcome });
       // Kept on purpose: a pending change list may hold work; a person decides about it.
       return { kept: true, detail: { change } };
     },

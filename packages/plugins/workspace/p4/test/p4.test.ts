@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { nullLogger, systemClock } from '@kimbiseo/contracts';
-import { create, tagged } from '../src/index.js';
+import { VcsConflictSchema, WorkspaceConflictError, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { create, manifest, tagged, unitKeyOf } from '../src/index.js';
 
 const fake = fileURLToPath(new URL('./fake-p4.mjs', import.meta.url));
 
@@ -95,5 +95,200 @@ describe('workspace-p4', () => {
     expect(by['202']!.notReady).toEqual(['shelved']);
     expect(by['204']!.notReady).toEqual(['no-files']);
     expect(by['205']!.notReady).toEqual(['unresolved']);
+  });
+});
+
+describe('workspace-p4 conflicts', () => {
+  let dir: string;
+  let stateFile: string;
+  const state = () => JSON.parse(readFileSync(stateFile, 'utf8'));
+  const patch = (f: (s: Record<string, any>) => void) => { const s = state(); f(s); writeFileSync(stateFile, JSON.stringify(s)); };
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'kbp4c-'));
+    stateFile = join(dir, 'state.json');
+    writeFileSync(stateFile, JSON.stringify({ root: join(dir, 'ws'), serverID: 'srv-1', next: 100, changes: { '73620': 'pending', '72471': 'pending' }, submitted: ['90'], opened: [] }));
+    process.env.FAKE_P4_STATE = stateFile;
+  });
+  afterEach(() => { delete process.env.FAKE_P4_STATE; rmSync(dir, { recursive: true, force: true }); });
+  const open = (extra: Record<string, unknown> = {}) => create({ id: 'p', options: { p4: process.execPath, prefixArgs: [fake], stateDir: join(dir, 'state'), allowOpenedInOwnChange: true, ...extra }, clock: systemClock, logger: nullLogger } as never);
+  const unit = (ref: string) => ({ unitKey: unitKeyOf('srv-1', ref), vcs: 'p4' as const, type: 'change' as const, ref });
+  const started = async (ws: ReturnType<typeof open>) => (await ws.prepare({ id: 't', project: 'p', units: [unit('73620')] }, { id: 'r' })).ref;
+
+  it('declares the conflicts capability', () => {
+    expect(manifest.capabilities.conflicts?.adopt).toBe(true);
+  });
+
+  it('the unit key depends on the server id and the change, not on the address', () => {
+    expect(unitKeyOf('srv-1', '73620')).toMatch(/^[0-9a-f]{16}$/);
+    expect(unitKeyOf('srv-1', '73620')).toBe(unitKeyOf('srv-1', '73620'));
+    expect(unitKeyOf('srv-2', '73620')).not.toBe(unitKeyOf('srv-1', '73620'));
+  });
+
+  it('prepare with an owned unit works in it and creates no change', async () => {
+    const ws = open();
+    const ref = await started(ws);
+    expect((ref as { change: string }).change).toBe('73620');
+    expect(state().next).toBe(100);
+    expect(await ws.verify!(ref)).toEqual([]);
+  });
+
+  it('prepare refuses a submitted, missing or another user unit with a typed conflict, and creates nothing', async () => {
+    patch((s) => { s.changes['73620'] = 'submitted'; s.changeInfo = { '72471': { User: 'someone', Client: 'c1' } }; });
+    const ws = open();
+    const err = await ws.prepare({ id: 't', project: 'p', units: [unit('73620'), unit('72471'), unit('555')] }, { id: 'r' }).catch((e) => e);
+    expect(err).toBeInstanceOf(WorkspaceConflictError);
+    expect((err as WorkspaceConflictError).conflicts.map((c) => [c.kind, c.resource.id])).toEqual([['unit-gone', '73620'], ['unit-owned-by-other', '72471'], ['unit-gone', '555']]);
+    for (const c of (err as WorkspaceConflictError).conflicts) expect(VcsConflictSchema.safeParse(c).success).toBe(true);
+    expect(state().next).toBe(100);
+  });
+
+  it('describeUnit: pending, submitted, renumbered, gone, and no server id', async () => {
+    const ws = open();
+    expect(await ws.describeUnit!({ type: 'change', ref: '73620' })).toMatchObject({ exists: true, state: 'pending', sameIdentity: true, unitKey: unitKeyOf('srv-1', '73620') });
+    patch((s) => { s.changes['73620'] = 'submitted'; });
+    expect(await ws.describeUnit!({ type: 'change', ref: '73620' })).toMatchObject({ exists: true, state: 'submitted' });
+    patch((s) => { delete s.changes['72471']; s.renumbered = { '72471': '80001' }; });
+    expect(await ws.describeUnit!({ type: 'change', ref: '72471' })).toMatchObject({ exists: true, state: 'submitted' });
+    expect(await ws.describeUnit!({ type: 'change', ref: '999' })).toMatchObject({ exists: false, state: 'gone' });
+    patch((s) => { delete s.serverID; });
+    await expect(ws.describeUnit!({ type: 'change', ref: '73620' })).rejects.toThrow(/unit-key-unavailable/);
+    await expect(ws.createUnit!({ id: 't', project: 'p' })).rejects.toThrow(/unit-key-unavailable/);
+  });
+
+  it('createUnit makes an empty change with the neutral description and gives its key', async () => {
+    const ws = open();
+    const u = await ws.createUnit!({ id: 'task-9', project: 'p' });
+    expect(u).toEqual({ type: 'change', ref: '101', unitKey: unitKeyOf('srv-1', '101') });
+    expect(state().descriptions['101']).not.toMatch(/task-9/);
+  });
+
+  it('inspect: a claimed path open in another change of the same client is opened-in-other-unit with the same identity', async () => {
+    const ws = open();
+    patch((s) => { s.opened = [{ depotFile: '//depot/Loading.cpp', change: '72471' }]; s.openedAll = [{ depotFile: '//depot/Loading.cpp', change: '72471', client: 'c1', user: 'u1' }]; });
+    const ref = await started(ws);
+    const out = await ws.inspect!(ref, { paths: ['//depot/Loading.cpp'], units: [] });
+    expect(out.violations).toEqual([]);
+    expect(out.conflicts).toHaveLength(1);
+    expect(out.conflicts[0]).toMatchObject({ kind: 'opened-in-other-unit', vcs: 'p4', resource: { type: 'path', id: '//depot/Loading.cpp' }, holder: { unit: { type: 'change', ref: '72471' }, unitKey: unitKeyOf('srv-1', '72471'), sameIdentity: true } });
+    expect(VcsConflictSchema.safeParse(out.conflicts[0]).success).toBe(true);
+  });
+
+  it('inspect: an exclusive lock elsewhere is exclusive-lock; a non-exclusive open by another client only a note; a path in the owned change nothing', async () => {
+    const ws = open();
+    patch((s) => {
+      s.openedAll = [
+        { depotFile: '//depot/Locked.uasset', change: '5', client: 'other', user: 'bob', type: 'binary+l' },
+        { depotFile: '//depot/Shared.cpp', change: '6', client: 'other', user: 'bob', type: 'text' },
+        { depotFile: '//depot/Mine.cpp', change: '73620', client: 'c1', user: 'u1' },
+      ];
+      s.fstat = { '//depot/Locked.uasset': { depotFile: '//depot/Locked.uasset', otherLock: 'bob@other', otherLock0: 'bob@other' } };
+    });
+    const ref = await started(ws);
+    const out = await ws.inspect!(ref, { paths: ['//depot/Locked.uasset', '//depot/Shared.cpp', '//depot/Mine.cpp', 'local/x.cpp'], units: [] });
+    expect(out.conflicts.map((c) => [c.kind, c.holder.sameIdentity])).toEqual([['exclusive-lock', false]]);
+    expect(out.conflicts[0]!.detail).toEqual({ user: 'bob' });
+    expect(out.notes).toHaveLength(2);
+  });
+
+  it('inspect: a claimed unit that is submitted is unit-gone, one of another user unit-owned-by-other', async () => {
+    const ws = open();
+    const ref = await started(ws);
+    patch((s) => { s.changes['72471'] = 'submitted'; s.changes['300'] = 'pending'; s.changeInfo = { '300': { User: 'bob', Client: 'x' } }; });
+    const out = await ws.inspect!(ref, { paths: [], units: ['72471', '300', '73620'] });
+    expect(out.conflicts.map((c) => [c.kind, c.resource.id])).toEqual([['unit-gone', '72471'], ['unit-owned-by-other', '300']]);
+  });
+
+  it('inspect: a file moved out of another change, or reverted, is a violation and the claim is not looked at', async () => {
+    const ws = open();
+    patch((s) => { s.opened = [{ depotFile: '//depot/a.cpp', change: '72471' }]; });
+    const ref = await started(ws);
+    patch((s) => { s.opened = [{ depotFile: '//depot/a.cpp', change: '73620' }]; });
+    const out = await ws.inspect!(ref, { paths: ['//depot/a.cpp'], units: [] });
+    expect(out.violations.join(' ')).toMatch(/reverted or moved/);
+    expect(out.conflicts).toEqual([]);
+    patch((s) => { s.opened = []; });
+    expect((await ws.inspect!(ref, null)).violations.join(' ')).toMatch(/reverted or moved/);
+    expect(await ws.verify!(ref)).toEqual([]);
+  });
+
+  it('inspect: a file opened in the owned change is no violation, and without a claim there are no conflicts', async () => {
+    const ws = open();
+    const ref = await started(ws);
+    patch((s) => { s.opened = [{ depotFile: '//depot/new.cpp', change: '73620' }]; });
+    expect(await ws.inspect!(ref, null)).toEqual({ violations: [], conflicts: [], notes: [] });
+  });
+
+  it('recheck: held while the file stays in the other change, cleared after it moves or the change is submitted, unknown when p4 fails', async () => {
+    const ws = open();
+    patch((s) => { s.openedAll = [{ depotFile: '//depot/Loading.cpp', change: '72471', client: 'c1', user: 'u1' }]; s.opened = s.openedAll; });
+    const ref = await started(ws);
+    const { conflicts } = await ws.inspect!(ref, { paths: ['//depot/Loading.cpp'], units: [] });
+    const c = conflicts[0]!;
+    expect(await ws.recheck!([c])).toEqual([{ key: c.key, state: 'held' }]);
+    patch((s) => { s.openedAll = [{ depotFile: '//depot/Loading.cpp', change: '73620', client: 'c1', user: 'u1' }]; });
+    expect(await ws.recheck!([c])).toEqual([{ key: c.key, state: 'cleared' }]);
+    patch((s) => { s.fail = true; });
+    expect(await ws.recheck!([c])).toEqual([{ key: c.key, state: 'unknown' }]);
+  });
+
+  it('recheck of a lock and of a unit conflict', async () => {
+    const ws = open();
+    patch((s) => { s.openedAll = [{ depotFile: '//depot/L.uasset', change: '5', client: 'o', user: 'bob', type: 'binary+l' }]; s.fstat = { '//depot/L.uasset': { depotFile: '//depot/L.uasset', otherLock0: 'bob@o' } }; s.changes['72471'] = 'submitted'; });
+    const ref = await started(ws);
+    const out = await ws.inspect!(ref, { paths: ['//depot/L.uasset'], units: ['72471'] });
+    expect(out.conflicts.map((c) => c.kind)).toEqual(['exclusive-lock', 'unit-gone']);
+    expect((await ws.recheck!(out.conflicts)).map((r) => r.state)).toEqual(['held', 'held']);
+    patch((s) => { s.fstat = {}; s.openedAll = []; s.changes['72471'] = 'pending'; });
+    expect((await ws.recheck!(out.conflicts)).map((r) => r.state)).toEqual(['cleared', 'cleared']);
+  });
+
+  it('a +l file open elsewhere with no p4 lock is held by recheck too (one lock test for inspect and recheck)', async () => {
+    const ws = open();
+    patch((s) => { s.openedAll = [{ depotFile: '//depot/P.uasset', change: '5', client: 'o', user: 'bob', type: 'binary+l' }]; });
+    const ref = await started(ws);
+    const out = await ws.inspect!(ref, { paths: ['//depot/P.uasset'], units: [] });
+    expect(out.conflicts.map((c) => c.kind)).toEqual(['exclusive-lock']);
+    expect((await ws.recheck!(out.conflicts)).map((r) => r.state)).toEqual(['held']);
+  });
+
+  it('a claimed path with a wildcard, a revision or a local form is only a note; a path p4 cannot answer for is a note, not a thrown error', async () => {
+    const ws = open();
+    const ref = await started(ws);
+    const out = await ws.inspect!(ref, { paths: ['//depot/...', '//depot/a.cpp#3', '//depot/*.cpp', 'local/a.cpp'], units: [] });
+    expect(out.conflicts).toEqual([]);
+    expect(out.notes).toHaveLength(4);
+    expect(out.notes.join(' ')).not.toContain('local');
+    patch((s) => { s.failOpenedAll = true; });
+    const failing = await ws.inspect!(ref, { paths: ['//depot/b.cpp'], units: [] });
+    expect(failing.conflicts).toEqual([]);
+    expect(failing.notes.join(' ')).toMatch(/could not be checked/);
+  });
+
+  it('a unit pending and the workspace own that is not the run unit blocks nothing but says so; a unit key of another server is not the unit', async () => {
+    const ws = open();
+    const ref = await started(ws);
+    const out = await ws.inspect!(ref, { paths: [], units: ['72471'] });
+    expect(out.conflicts).toEqual([]);
+    expect(out.notes.join(' ')).toMatch(/72471/);
+    const err = await ws.prepare({ id: 't', project: 'p', units: [{ ...unit('72471'), unitKey: unitKeyOf('other-server', '72471') }] }, { id: 'r2' }).catch((e) => e);
+    expect(err).toBeInstanceOf(WorkspaceConflictError);
+    expect((err as WorkspaceConflictError).conflicts[0]!.kind).toBe('unit-gone');
+  });
+
+  it('a change list the task owns stays idle in classify after a done run (a person decides about it)', async () => {
+    const ws = open();
+    const ref = await started(ws);
+    await ws.finalize(ref, 'done');
+    expect((await ws.classify()).map((c) => c.state)).toEqual(['idle']);
+  });
+
+  it('describeUnit of a deleted change is gone, not an error; an unreachable server is an error', async () => {
+    const ws = open();
+    expect(await ws.describeUnit!({ type: 'change', ref: '4242' })).toMatchObject({ exists: false, state: 'gone' });
+    patch((s) => { s.fail = true; });
+    await expect(ws.describeUnit!({ type: 'change', ref: '73620' })).rejects.toThrow();
+    // a failure after the unknown answer, at the renumber lookup, is an error too
+    patch((s) => { s.fail = false; s.failDescribe = true; });
+    await expect(ws.describeUnit!({ type: 'change', ref: '4242' })).rejects.toThrow();
   });
 });
