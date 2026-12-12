@@ -265,7 +265,7 @@ a.kw-row:hover { background: var(--surface-2); }
   .kw-sec__sum { display: none; }
   .kw-row, .kw-row--lead { grid-template-columns: minmax(0, 1fr) auto; padding: var(--sp-2) var(--sp-3); }
   .kw-row--lead > .kw-pill { grid-column: 1 / -1; justify-self: start; }
-  .kw-row__side .kw-who__t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* hidden on screen, still read aloud */
+  .kw-row__side .kw-who__t { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* hidden on screen, still read aloud */
   .kw-who { padding-right: 3px; }
   .kw-sub { padding: var(--sp-3) var(--sp-3) var(--sp-1); }
 }

@@ -277,7 +277,7 @@ export const PAGES_VIEW_SCRIPT = `
     Object.keys(msg.vals || {}).forEach(function (k) { var v = msg.vals[k]; vals[k] = v && typeof v === 'object' && v.at ? rpMsg(v) : v && typeof v === 'object' && 'kind' in v ? KIND_LABEL[v.kind] || v.kind : v === null || v === undefined ? '' : v; });
     return T(msg.en, vals);
   }
-  function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || '' : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
+  function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
   function rpRow(r) {
     return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
   }
