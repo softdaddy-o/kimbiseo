@@ -296,6 +296,38 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return { known: true, schema: doc.schema, at: doc.at, partial: !!doc.partial, warnings: doc.warnings || [], sections: sections, kpis: kpis(sections), status: status(sections) };
   }
 
+  /**
+   * Project progress: every project of the report, by group, so a project whose tasks are all held or in the backlog still shows. Groups with the most open
+   * work come first (the first one is shown open); inside a group active projects come first, then by roadmap rank. Fields a server does not send yet are
+   * left out: counts (open tasks by state), top (the first open tasks), group, status, rank. Without top the running and ready rows stand in.
+   * Returns null when the document has no projects.
+   */
+  var OPEN_STATES = ['running', 'waiting', 'held', 'ready', 'backlog'];
+  function projectsOf(doc) {
+    var pr = doc && doc.projects; if (!pr) return null;
+    var byGroup = Object.create(null); var order = [];
+    rowsOf(pr).forEach(function (p) {
+      var counts = p.counts && typeof p.counts === 'object' ? p.counts : null;
+      var open = counts ? OPEN_STATES.reduce(function (a, k) { return a + (typeof counts[k] === 'number' ? counts[k] : 0); }, 0) : null;
+      var top;
+      if (p.top) top = { rows: rowsOf(p.top).slice(0, 3).map(function (t) { return { id: String(t.taskId), title: t.title, state: stateOf(t.state) }; }), total: totalOf(p.top) };
+      else {
+        var some = rowsOf(p.running).concat(rowsOf(p.candidates)).slice(0, 3);
+        top = some.length ? { rows: some.map(function (t) { return { id: String(t.id || t.taskId), title: t.title, state: stateOf(t.state) }; }), total: some.length } : null;
+      }
+      var row = { id: p.id, title: p.title || p.id || '', status: p.status || null, rank: typeof p.rank === 'number' ? p.rank : null, milestones: p.milestones || null, current: p.current ? p.current.title : null, counts: counts, open: open, top: top };
+      var g = p.group === undefined ? '' : p.group || '-';
+      if (!byGroup[g]) { byGroup[g] = []; order.push(g); }
+      byGroup[g].push(row);
+    });
+    function work(rows) { return rows.reduce(function (a, r) { return a + (r.open || 0); }, 0); }
+    var groups = order.map(function (g) {
+      var rows = byGroup[g].slice().sort(function (a, b) { return (a.status === 'active' ? 0 : 1) - (b.status === 'active' ? 0 : 1) || (a.rank === null ? 1e9 : a.rank) - (b.rank === null ? 1e9 : b.rank); });
+      return { name: g, projects: rows, work: work(rows) };
+    }).sort(function (a, b) { return b.work - a.work || (a.name === '-' ? 1 : 0) - (b.name === '-' ? 1 : 0) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+    return { total: totalOf(pr), listed: rowsOf(pr).length, groups: groups };
+  }
+
   /** The owner's number of a report document, as the report's KPI shows it: { n, more }; n is null when the document cannot give it. */
   function ownerCount(doc) {
     var mdl = model(doc);
@@ -303,6 +335,6 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return k ? { n: k.n, more: !!k.more } : { n: null, more: false };
   }
 
-  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model, ownerCount: ownerCount, assigneeOf: assigneeOf, ownerTasks: ownerTasks, passOverText: function (code) { return PASS_OVER[code]; } };
+  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model, ownerCount: ownerCount, projectsOf: projectsOf, assigneeOf: assigneeOf, ownerTasks: ownerTasks, passOverText: function (code) { return PASS_OVER[code]; } };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

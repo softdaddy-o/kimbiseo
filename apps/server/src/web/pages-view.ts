@@ -332,15 +332,37 @@ export const PAGES_VIEW_SCRIPT = `
     return sec.el;
   }
   /** The two context sections under the five: project progress and machines, closed until opened. */
+  var RP_PSTATUS = { planned: T('Planned'), parked: T('Parked'), done: T('Done') };
+  /** One project: its row (to its roadmap), then its first open tasks with their state. */
+  function rpProject(box, p) {
+    var lines = [p.current ? T('Now') + ': ' + p.current : T('No open milestone')];
+    if (p.counts) lines.push(T('Running {a}, waiting {b}, held {c}, backlog {d}', { a: p.counts.running || 0, b: p.counts.waiting || 0, c: p.counts.held || 0, d: p.counts.backlog || 0 }) + (p.counts.ready ? ' · ' + T('ready {n}', { n: p.counts.ready }) : ''));
+    box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.id ? p.title : T('No project'), mark: RP_PSTATUS[p.status] || '', lines: lines, side: p.milestones && p.milestones.total ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
+    if (!p.top) return;
+    var sub = el('div', 'kw-subrows');
+    p.top.rows.forEach(function (t) { sub.appendChild(UI.row({ href: '#/item/' + encodeURIComponent(t.id), lead: t.state ? UI.pill(t.state, RP_STATE[t.state]) : null, ref: ref(t.id), title: t.title })); });
+    if (p.top.total > p.top.rows.length) sub.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: p.top.total - p.top.rows.length })));
+    box.appendChild(sub);
+  }
+  /** Project progress: every project by group, the group with the most open work open, the others closed with their count. */
+  function rpProjects(d, opened) {
+    var pm = RPM.projectsOf(d); if (!pm) return null;
+    var open = opened.projects === undefined ? true : !!opened.projects;
+    var ps = UI.section({ id: 'rp-projects', title: T('Project progress'), count: pm.total, summary: '', open: open, onToggle: function (o) { rpSetOpen('projects', o); } });
+    pm.groups.forEach(function (g, i) {
+      var label = g.name === '' ? T('Projects') : g.name === '-' ? T('No group') : g.name;
+      if (i === 0) { ps.body.appendChild(UI.subhead(label, g.projects.length)); g.projects.forEach(function (p) { rpProject(ps.body, p); }); return; }
+      var f = el('details', 'kw-fold'); f.appendChild(el('summary', 'kw-fold__sum', T('{label}: {n}', { label: label, n: g.projects.length })));
+      var built = false;
+      f.addEventListener('toggle', function () { if (!f.open || built) return; built = true; g.projects.forEach(function (p) { rpProject(f, p); }); });
+      ps.body.appendChild(f);
+    });
+    if (pm.total > pm.listed) ps.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: pm.total - pm.listed })));
+    return ps.el;
+  }
   function rpContext(d, opened) {
     var out = [];
-    if (d.projects) {
-      var ps = UI.section({ id: 'rp-projects', title: T('Projects'), count: d.projects.total, summary: '', open: !!opened.projects, onToggle: function (o) { rpSetOpen('projects', o); } });
-      d.projects.rows.forEach(function (p) {
-        ps.body.appendChild(UI.row({ href: '#/roadmap/' + encodeURIComponent(p.id), title: p.title, lines: [p.current ? T('Now') + ': ' + p.current.title : T('No open milestone')], side: p.milestones ? p.milestones.done + '/' + p.milestones.total : '' }));
-      });
-      out.push(ps.el);
-    }
+    var pj = rpProjects(d, opened); if (pj) out.push(pj);
     if (d.machines) {
       var ms = UI.section({ id: 'rp-machines', title: T('Machines'), count: d.machines.length, summary: '', open: !!opened.machines, onToggle: function (o) { rpSetOpen('machines', o); } });
       d.machines.forEach(function (m) {

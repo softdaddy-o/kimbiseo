@@ -213,3 +213,13 @@ describe('the owner section of progress/2', () => {
     expect(JSON.stringify(o)).not.toMatch(/approve|changes|"A"|"B"/);
   });
 });
+
+describe('project progress', () => {
+  it('takes the running and ready rows as the first tasks when the server sends no top, and keeps an old document readable', () => {
+    const pm = plain(R.projectsOf({ projects: L([{ id: 'P-1', title: 'One', milestones: { done: 0, total: 2 }, current: null, running: L([task('7', 'Run me', 'running', 5)]), candidates: L([task('3', 'Low', 'ready', 1)]) }]) }));
+    expect(pm.groups).toHaveLength(1);
+    expect(pm.groups[0].name).toBe('');
+    expect(pm.groups[0].projects[0]).toMatchObject({ id: 'P-1', counts: null, current: null, top: { rows: [{ id: '7', state: 'running' }, { id: '3', state: 'ready' }], total: 2 } });
+    expect(R.projectsOf({})).toBeNull();
+  });
+});
