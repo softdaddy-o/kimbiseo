@@ -845,28 +845,35 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
-          // The task's machine and editor needs (13.9): asked for together with `--grant`, else shown as advice. A claim never takes a grant by itself.
-          const needs = ((await b.ledger.get({ id }))?.needs ?? []) as Array<{ resource?: string; kind?: string; mode: 'exclusive' | 'shared' }>;
-          if (needs.length === 0) return done();
-          const label = needs.map((n) => `${n.resource ?? `any ${n.kind}`} (${n.mode})`).join(', ');
-          if (!o.grant) {
-            if (!o.json) io.out(`this task needs ${label}; ask with kim grant request or claim with --grant`);
-            return;
+          try {
+            // The task's machine and editor needs (13.9): asked for together with `--grant`, else shown as advice. A claim never takes a grant by itself.
+            const needs = ((await b.ledger.get({ id }))?.needs ?? []) as Array<{ resource?: string; kind?: string; mode: 'exclusive' | 'shared' }>;
+            if (needs.length === 0) return done();
+            const label = needs.map((n) => `${n.resource ?? `any ${n.kind}`} (${n.mode})`).join(', ');
+            if (!o.grant) {
+              if (!o.json) io.out(`this task needs ${label}; ask with kim grant request or claim with --grant`);
+              return;
+            }
+            const key = process.env.KIM_SESSION_ID?.toLowerCase();
+            if (!key || workerKind !== 'session') {
+              io.err('note: --grant is for a session claim with KIM_SESSION_ID set');
+              return done(null, 'not-a-session-claim');
+            }
+            const requestKey = `${key}:claim-${r.run?.id ?? Date.now()}`;
+            const g = await b.resources.request({ commandId: grantId(), requestKey, holder: { key, taskId: id, kind: 'external', runId: null }, needs, priority: 0, etaMin: 60, note: 'asked with the claim' });
+            if (g.refusal || g.errors.length > 0 || g.rejected.length > 0) {
+              io.err(`grant refused: ${g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0])}`);
+              return done(null, g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0]));
+            }
+            const status = await b.resources.requestStatus({ requestKey });
+            if (o.json) done(status);
+            else showGrant(status);
+          } catch (e) {
+            // The claim is done and its run is not lost: a JSON caller still gets the one document, with the reason.
+            done(null, `error: ${(e as Error).message}`);
+            if (!deferred) throw e;
+            process.exitCode = 3;
           }
-          const key = process.env.KIM_SESSION_ID?.toLowerCase();
-          if (!key || workerKind !== 'session') {
-            io.err('note: --grant is for a session claim with KIM_SESSION_ID set');
-            return done(null, 'not-a-session-claim');
-          }
-          const requestKey = `${key}:claim-${r.run?.id ?? Date.now()}`;
-          const g = await b.resources.request({ commandId: grantId(), requestKey, holder: { key, taskId: id, kind: 'external', runId: null }, needs, priority: 0, etaMin: 60, note: 'asked with the claim' });
-          if (g.refusal || g.errors.length > 0 || g.rejected.length > 0) {
-            io.err(`grant refused: ${g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0])}`);
-            return done(null, g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0]));
-          }
-          const status = await b.resources.requestStatus({ requestKey });
-          if (o.json) done(status);
-          else showGrant(status);
         },
         { quiet: true, json: o.json ?? false },
       );
