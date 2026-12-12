@@ -69,6 +69,19 @@ describe('the report page model', () => {
     expect(idle.status.map((p: any) => [p.msg.en, !!p.strong])).toEqual([['Nothing for you', false], ['nothing running', true], ['{n} next in line', false]]);
   });
 
+  it('takes a stored assignee when the document has one (assigneeOf), and groups the owner tasks by state when the document lists them (ownerTasks)', () => {
+    expect(plain(R.assigneeOf({ assignee: { kind: 'session', name: 'kim-dual' } }, { kind: 'kim' }))).toEqual({ kind: 'session', name: 'kim-dual' });
+    expect(plain(R.assigneeOf({}, { kind: 'kim', name: 'KimBiseo' }))).toEqual({ kind: 'kim', name: 'KimBiseo' });
+    expect(R.assigneeOf({ assignee: 'x' }, null)).toBeNull();
+    const d = doc({ owner: { submit: L([]), tasks: L([task('1', 'Look', 'review', 5), task('2', 'Decide', 'waiting', 9), task('3', 'Later', 'backlog', 1), task('4', 'Look too', 'review', 7)], 6) } });
+    const ot = plain(R.ownerTasks(d));
+    expect(ot.groups.map((g: any) => [g.key, g.total, g.rows.map((r: any) => r.id)])).toEqual([['submit', 0, []], ['state:review', 2, ['4', '1']], ['state:waiting', 1, ['2']], ['state:backlog', 1, ['3']]]);
+    expect([ot.total, ot.read]).toEqual([6, false]);
+    const m = plain(R.model(d));
+    expect(m.sections[2]).toMatchObject({ total: 6, cut: true });
+    expect(m.sections[2].groups[1].rows[0].who).toEqual({ kind: 'owner', name: 'Owner' });
+  });
+
   it('marks what could not be read instead of showing it as empty, and refuses a schema it does not know', () => {
     const m = plain(R.model(doc({ projects: undefined, owner: {} })));
     expect(m.sections.map((s: any) => s.read)).toEqual([false, false, false, false, false]);

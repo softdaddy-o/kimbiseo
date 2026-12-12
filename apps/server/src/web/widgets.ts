@@ -184,7 +184,7 @@ export const WIDGETS_SCRIPT = String.raw`
 
   /** Who has a task: a glyph for the kind and the name. kind: owner, kim, session, person. */
   function who(kind, name, glyph) {
-    return h('span', { cls: 'kw-who kw-who--' + kind, attrs: { title: name, 'aria-label': name } }, [h('span', { cls: 'kw-who__g', text: glyph || '', attrs: { 'aria-hidden': 'true' } }), h('span', { cls: 'kw-who__t', text: name })]);
+    return h('span', { cls: 'kw-who kw-who--' + kind, attrs: { title: name } }, [h('span', { cls: 'kw-who__g', text: glyph || '', attrs: { 'aria-hidden': 'true' } }), h('span', { cls: 'kw-who__t', text: name })]);
   }
 
   /** The one-line status of a page. parts: [{ text, strong }]; the strong parts are bold. */

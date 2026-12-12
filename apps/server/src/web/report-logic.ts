@@ -10,7 +10,8 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
 (function (root) {
   'use strict';
   var SECTION_KEYS = ['now', 'next', 'owner', 'blocked', 'waiting'];
-  var STATES = ['backlog', 'ready', 'running', 'review', 'waiting', 'held', 'done'];
+  var STATES = ['review', 'running', 'waiting', 'held', 'ready', 'backlog', 'done'];
+  var STATE_TITLE = { backlog: 'Backlog', ready: 'Ready', running: 'Running', review: 'In review', waiting: 'Waiting', held: 'Held', done: 'Done' };
 
   function m(en, vals) { return { en: en, vals: vals || {} }; }
   function at(iso) { return iso ? { at: iso } : null; }
@@ -22,6 +23,16 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   /** One row of a section: a task (or a CL) with its state, who has it, the lines under the title and one value on the right. */
   function taskRow(t, o) {
     return { id: String(t.id), title: t.title || '', state: stateOf(o.state || t.state), who: o.who || null, lines: o.lines || [], side: o.side || null, href: o.href || '#/item/' + encodeURIComponent(t.id) };
+  }
+
+  /**
+   * Who has a task (the swappable seam of the assignee proposal, docs of task 1965): the stored assignee { kind, name } when the document carries one
+   * (kind: owner, kim, session, person), else the fallback the section knows (a running task in progress/1 runs under KimBiseo).
+   */
+  function assigneeOf(t, fallback) {
+    var a = t && t.assignee;
+    if (a && typeof a === 'object' && a.kind) return { kind: a.kind, name: a.name || null };
+    return fallback || null;
   }
 
   /** Flattens one list of every project into one list without repeats, keeping the project title for the row. */
@@ -55,16 +66,16 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     var blocked = []; var waiting = [];
     bl.items.forEach(function (x) {
       var b = x.row; var proj = m('{p}', { p: x.project.title });
-      if (b.why === 'owner') { blockedIds[b.id] = true; blocked.push(taskRow(b, { lines: [m('Waits for the owner: {k}', { k: { kind: b.askKind } }), proj], side: null, who: { kind: 'owner', name: 'Owner' } })); }
-      else if (b.why === 'wait') waiting.push(taskRow(b, { state: 'waiting', lines: [m('Waits for {what}', { what: b.label }), proj], side: at(b.until) }));
-      else waiting.push(taskRow(b, { state: 'held', lines: [b.holdUntil ? m('Held until {t}', { t: at(b.holdUntil) }) : m('Held, no end time'), proj], side: null, who: b.heldBy ? { kind: b.heldBy.kind || 'person', name: b.heldBy.name || b.heldBy } : null }));
+      if (b.why === 'owner') { blockedIds[b.id] = true; blocked.push(taskRow(b, { lines: [m('Waits for the owner: {k}', { k: { kind: b.askKind } }), proj], side: null, who: assigneeOf(b, { kind: 'owner', name: 'Owner' }) })); }
+      else if (b.why === 'wait') waiting.push(taskRow(b, { state: 'waiting', lines: [m('Waits for {what}', { what: b.label }), proj], side: at(b.until), who: assigneeOf(b, null) }));
+      else waiting.push(taskRow(b, { state: 'held', lines: [b.holdUntil ? m('Held until {t}', { t: at(b.holdUntil) }) : m('Held, no end time'), proj], side: null, who: assigneeOf(b, b.heldBy ? { kind: b.heldBy.kind || 'person', name: b.heldBy.name || b.heldBy } : null) }));
     });
     var blRead = read && rowsOf(pr).every(function (p) { return !!p.blocked; });
     var blCut = projCut || bl.total > bl.items.length;
 
     // 1. now: the running tasks of every project; in this schema a task runs only under a run of the dispatcher, so KimBiseo has it
     var run = across(pr, 'running');
-    var now = section('now', run.items.map(function (x) { return taskRow(x.row, { who: x.row.assignee || KIM, lines: [m('{p}', { p: x.project.title })] }); }), run.total, { read: read, cut: projCut });
+    var now = section('now', run.items.map(function (x) { return taskRow(x.row, { who: assigneeOf(x.row, KIM), lines: [m('{p}', { p: x.project.title })] }); }), run.total, { read: read, cut: projCut });
 
     // 2. next: the dispatcher starts only ready tasks, the higher priority number first, and not one that waits on the owner. In this schema the
     // candidates of a project are every open task of its current milestone (backlog too) and the list is cut, so only the ready ones shown can be
@@ -77,7 +88,23 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     });
     var next = section('next', nextRows, nextRows.length, { read: read, timed: false, cut: cut });
 
-    // 3. the owner's to-do: CLs to hand in, then the questions by kind (decide, do, review); each category may be missing when it could not be read
+    // 3. the owner's to-do (ownerTasks): CLs to hand in, then the owner's tasks
+    var ot = ownerTasks(doc);
+    var groups = ot.groups; var ownerTotal = ot.total; var ownerRead = ot.read;
+    var owner = section('owner', [], ownerTotal, { groups: groups, read: groups.length > 0, cut: !ownerRead && groups.length > 0 });
+
+    var blockedS = section('blocked', blocked, blocked.length, { read: blRead, cut: blCut });
+    var waitingS = section('waiting', waiting, waiting.length, { read: blRead, cut: blCut });
+    return [now, next, owner, blockedS, waitingS];
+  }
+
+  /**
+   * The owner's to-do (the swappable seam of the state and assignee proposal): CLs to hand in first, then
+   *  - with the proposal: the tasks assigned to the owner, grouped by state in the order of STATES (doc.owner.tasks: rows with state),
+   *  - today: the open questions by kind (decide, do, check a result).
+   * Each category may be missing when it could not be read; then read is false and the count is a lower bound.
+   */
+  function ownerTasks(doc) {
     var o = doc.owner || {};
     var groups = [];
     var ownerTotal = 0;
@@ -88,6 +115,18 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
       }) });
       ownerTotal += totalOf(o.submit);
     } else ownerRead = false;
+    if (o.tasks) {
+      var byState = {};
+      rowsOf(o.tasks).forEach(function (t) { var st = stateOf(t.state) || 'backlog'; (byState[st] = byState[st] || []).push(t); });
+      STATES.forEach(function (st) {
+        var rows = byState[st]; if (!rows) return;
+        groups.push({ key: 'state:' + st, label: m(STATE_TITLE[st]), total: rows.length, rows: rows.slice().sort(prio).map(function (t) { return taskRow(t, { who: assigneeOf(t, { kind: 'owner', name: 'Owner' }), lines: t.why ? [m('{w}', { w: t.why })] : [] }); }) });
+        ownerTotal += rows.length;
+      });
+      var hidden = totalOf(o.tasks) - rowsOf(o.tasks).length;
+      if (hidden > 0) ownerRead = false; // a cut list: the count is a lower bound
+      return { groups: groups, total: ownerTotal + Math.max(0, hidden), read: ownerRead };
+    }
     [['decide', 'Decide'], ['act', 'Do'], ['review', 'Check a result']].forEach(function (k) {
       var list = o[k[0]];
       if (!list) { ownerRead = false; return; }
@@ -96,12 +135,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
         return { id: a.taskId, title: a.title, state: null, who: { kind: 'owner', name: 'Owner' }, lines: [m('{q}', { q: a.question })], side: at(a.createdAt), href: a.taskId ? '#/item/' + encodeURIComponent(a.taskId) : null, isNew: !!a.new };
       }) });
     });
-    // a category that could not be read makes the count a lower bound
-    var owner = section('owner', [], ownerTotal, { groups: groups, read: groups.length > 0, cut: !ownerRead && groups.length > 0 });
-
-    var blockedS = section('blocked', blocked, blocked.length, { read: blRead, cut: blCut });
-    var waitingS = section('waiting', waiting, waiting.length, { read: blRead, cut: blCut });
-    return [now, next, owner, blockedS, waitingS];
+    return { groups: groups, total: ownerTotal, read: ownerRead };
   }
 
   /** The sections of a report document. An unknown schema gives no sections (the view says the page does not know it). */
@@ -144,6 +178,6 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return { known: true, schema: doc.schema, at: doc.at, partial: !!doc.partial, warnings: doc.warnings || [], sections: sections, kpis: kpis(sections), status: status(sections) };
   }
 
-  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model };
+  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model, assigneeOf: assigneeOf, ownerTasks: ownerTasks };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
