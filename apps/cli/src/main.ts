@@ -510,13 +510,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   taskCmd
     .command('executor')
     .argument('<taskId>', 'task number (123 or #123)')
-    .argument('<executor>', 'kim (the dispatcher runs it), session (a local session claims it) or inherit (the project value, else kim)')
+    .argument('<executor>', 'kim (the dispatcher runs it), external (a local session, a person or the owner works it; `session` is accepted as the old name) or inherit (the project value, else kim)')
     .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)', '')
     .option('--json', 'print one JSON document')
-    .description('set who works a task: KimBiseo\'s dispatcher or a local session (owner or coordinator; refused while a run holds the task)')
+    .description('set who works a task: KimBiseo\'s dispatcher or an external worker (a local session, a person, the owner) (owner or coordinator; refused while a run holds the task)')
     .action(async (taskId: string, executorText: string, o: { reason: string; json?: boolean }) => {
-      if (executorText !== 'kim' && executorText !== 'session' && executorText !== 'inherit') {
-        io.err('error: the executor must be kim, session or inherit');
+      if (executorText !== 'kim' && executorText !== 'external' && executorText !== 'session' && executorText !== 'inherit') {
+        io.err('error: the executor must be kim, external or inherit');
         process.exitCode = 2;
         return;
       }
@@ -525,7 +525,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         process.exitCode = 2;
         return;
       }
-      const executor = executorText === 'inherit' ? null : executorText;
+      const executor = executorText === 'inherit' ? null : executorText === 'session' ? 'external' : executorText;
       await withBackend(
         io,
         async (b) => {
@@ -574,12 +574,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('add')
     .argument('<id>', 'the project id')
     .requiredOption('--title <text>', 'the title')
-    .option('--executor <executor>', 'kim or session: who works the tasks of the project that have no executor of their own')
+    .option('--executor <executor>', 'kim or external: who works the tasks of the project that have no executor of their own')
     .option('--json', 'print one JSON document')
     .description('create a project; refused when the id already exists')
     .action(async (id: string, o: { title: string; executor?: string; json?: boolean }) => {
-      if (o.executor !== undefined && o.executor !== 'kim' && o.executor !== 'session') {
-        io.err('error: --executor must be kim or session');
+      if (o.executor !== undefined && o.executor !== 'kim' && o.executor !== 'external' && o.executor !== 'session') {
+        io.err('error: --executor must be kim or external');
         process.exitCode = 2;
         return;
       }
@@ -591,7 +591,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
-          const r = await b.ledger.putProject({ commandId: newCommandId('padd'), id, title: o.title, status: 'active', goal: {}, settings: o.executor === 'kim' || o.executor === 'session' ? { executor: o.executor } : {} });
+          const r = await b.ledger.putProject({ commandId: newCommandId('padd'), id, title: o.title, status: 'active', goal: {}, settings: o.executor === 'kim' ? { executor: 'kim' as const } : o.executor === 'external' || o.executor === 'session' ? { executor: 'external' as const } : {} });
           emit(io, o.json, r, () => (r.ok ? io.out(`project ${id} created`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
         },

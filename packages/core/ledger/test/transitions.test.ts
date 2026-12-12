@@ -313,8 +313,8 @@ const scenarios: Record<string, Scenario> = {
     const t = await mk(h);
     const before = await get(h, t.id);
     expect(before.executor).toBeNull();
-    await ok(h.c.setExecutor({ commandId: h.cid(), taskId: t.id, actor: 'user', executor: 'session', reason: 'my own fix' }));
-    expect(await get(h, t.id)).toMatchObject({ executor: 'session', rev: before.rev, state: before.state });
+    await ok(h.c.setExecutor({ commandId: h.cid(), taskId: t.id, actor: 'user', executor: 'external', reason: 'my own fix' }));
+    expect(await get(h, t.id)).toMatchObject({ executor: 'external', rev: before.rev, state: before.state });
     return t.id;
   },
   V26: async (h) => {

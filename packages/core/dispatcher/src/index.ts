@@ -483,10 +483,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   }
 
   /** The settings of every project, by id, for the executor rule. */
-  async function projectsById(tasks: ReadonlyArray<{ executor?: unknown; project: string | null }>): Promise<Map<string, { settings: { executor?: 'kim' | 'session' } }>> {
+  async function projectsById(tasks: ReadonlyArray<{ executor?: unknown; project: string | null }>): Promise<Map<string, { settings: { executor?: 'kim' | 'external' } }>> {
     // Only a task with a project and no executor of its own needs the project's value.
     if (!tasks.some((t) => !t.executor && t.project)) return new Map();
-    return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { executor?: 'kim' | 'session' } }]));
+    return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { executor?: 'kim' | 'external' } }]));
   }
 
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
@@ -495,7 +495,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     const projects = await projectsById(ready);
     const due = [];
     for (const t of ready) {
-      if (effectiveExecutor(t, t.project ? projects.get(t.project) : null) === 'session') countSkip('executor-session');
+      if (effectiveExecutor(t, t.project ? projects.get(t.project) : null) !== 'kim') countSkip('executor-external');
       else due.push(t);
     }
     roundCandidates = due.length;
@@ -1006,7 +1006,7 @@ ${history.text}` : basePrompt;
       const found = await ledger.find({ states: ['ready', 'running'], limit: 500 });
       const projects = await projectsById(found);
       // A task meant for a session is not this dispatcher's to finish: leaving it in `pending` would report a stall for ever.
-      const pending = found.filter((t) => effectiveExecutor(t, t.project ? projects.get(t.project) : null) !== 'session');
+      const pending = found.filter((t) => effectiveExecutor(t, t.project ? projects.get(t.project) : null) === 'kim');
       const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
       if (pending.length === 0 && active.length === 0) {
         await batch?.idle();

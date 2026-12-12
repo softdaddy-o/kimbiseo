@@ -33,9 +33,11 @@ export type ImportOutcome = z.infer<typeof ImportOutcome>;
 export const ImportProfile = z.enum(['full', 'history']);
 export type ImportProfile = z.infer<typeof ImportProfile>;
 
-/** Who works a task: the dispatcher (`kim`) or a local session that claims it (`session`). Docs: dual-execution.md. */
-export const Executor = z.enum(['kim', 'session']);
+/** Who works a task: the dispatcher (`kim`) or any worker that is not the dispatcher: a local session, a person or the owner (`external`). Docs: dual-execution.md section 13. */
+export const Executor = z.enum(['kim', 'external']);
 export type Executor = z.infer<typeof Executor>;
+/** What a request may carry: `session` is the old name of `external` and is accepted for one release (old CLIs, stored settings); it is read as `external`. */
+export const ExecutorInput = z.union([Executor, z.literal('session').transform((): 'external' => 'external')]);
 
 /** The executor a task has: its own value, else its project's, else `kim`. The effective value is derived here and never stored. */
 export const effectiveExecutor = (task: { executor?: Executor | null }, project: { settings?: { executor?: Executor } } | null | undefined): Executor => task.executor ?? project?.settings?.executor ?? 'kim';
@@ -191,7 +193,7 @@ export const ProjectSettings = z
   .object({
     requireReview: z.boolean(),
     /** Who works the project's tasks that have no executor of their own. Absent: `kim`. */
-    executor: Executor,
+    executor: ExecutorInput,
     queuePolicy: z.enum(['gate', 'exempt']),
     /** `false`: a judgment run (an LLM) may not put a new task into this project; only an import or a person's command may. Default: allowed. */
     judgmentAssignable: z.boolean(),
@@ -453,12 +455,12 @@ export const SetPriorityReq = z.object({
   reason: z.string(),
 });
 
-/** V25: the owner sets who works a task (`kim`, `session`, or null to inherit the project's value). */
+/** V25: the owner sets who works a task (`kim`, `external`, or null to inherit the project's value). */
 export const SetExecutorReq = z.object({
   commandId: z.string(),
   taskId: z.string(),
   actor: z.string(),
-  executor: Executor.nullable(),
+  executor: ExecutorInput.nullable(),
   reason: z.string().default(''),
 });
 

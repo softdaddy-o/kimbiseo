@@ -6,7 +6,7 @@ import { boot, mk } from './helpers.js';
 describe('ledger data versions', () => {
   it('a fresh ledger is stamped with the current version', async () => {
     const h = await boot();
-    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(8);
+    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(9);
   });
 
   it('a ledger without a _schema row (data from before versions) is adopted and brought to the current version and keeps its rows', async () => {
@@ -17,7 +17,7 @@ describe('ledger data versions', () => {
       await tx.update('_schema', 'ledger', { version: 0 });
     });
     await createLedger({ storage: ns, clock: h.clock });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(8);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(9);
     const rows = await ns.transaction((tx) => tx.read('thread', 0, 10));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.v ?? null).toBeNull();
@@ -26,8 +26,26 @@ describe('ledger data versions', () => {
   it('a ledger from a newer program refuses to start and changes nothing', async () => {
     const h = await boot();
     const ns = h.storage.namespace('ledger');
-    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 9 }));
+    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 10 }));
     await expect(createLedger({ storage: ns, clock: h.clock })).rejects.toBeInstanceOf(VersionError);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(10);
+  });
+
+  it('migration 8 to 9 rewrites executor session to external on tasks and project settings', async () => {
+    const h = await boot();
+    const ns = h.storage.namespace('ledger');
+    const a = await mk(h);
+    const b = await mk(h);
+    await ns.transaction(async (tx) => {
+      await tx.update('tasks', a.id, { executor: 'session' });
+      await tx.insert('projects', { id: 'old', title: 'old', status: 'active', goal: {}, settings: { executor: 'session', requireReview: true } });
+      await tx.update('_schema', 'ledger', { version: 8 });
+    });
+    await createLedger({ storage: ns, clock: h.clock });
+    const rows = await ns.transaction(async (tx) => ({ a: await tx.get('tasks', a.id), b: await tx.get('tasks', b.id), p: await tx.get('projects', 'old') }));
+    expect(rows.a?.executor).toBe('external');
+    expect(rows.b?.executor ?? null).toBeNull();
+    expect(rows.p?.settings).toEqual({ executor: 'external', requireReview: true });
     expect(await readSchemaVersion(ns, 'ledger')).toBe(9);
   });
 

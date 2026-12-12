@@ -3,7 +3,7 @@
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
-import { OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
+import { ExecutorInput, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
 
@@ -57,7 +57,7 @@ export const ledgerSchema: CollectionSchema[] = [
     idKind: 'serial',
     fields: {
       state: { type: 'string', enum: enums.state },
-      executor: { type: 'string', enum: ['kim', 'session'], nullable: true },
+      executor: { type: 'string', enum: ['kim', 'external', 'session'], nullable: true },
       wakeAt: { type: 'timestamp', nullable: true },
       wakeEverySec: { type: 'int', nullable: true },
       wakeNote: { type: 'string', nullable: true },
@@ -462,7 +462,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   hold: z.object({ reason: z.string().min(1), until: iso.nullable().optional() }).passthrough(),
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
-  'set-executor': z.object({ executor: z.enum(['kim', 'session']).nullable(), reason: z.string().trim().max(500).default('') }),
+  'set-executor': z.object({ executor: ExecutorInput.nullable(), reason: z.string().trim().max(500).default('') }),
   'set-project': z.object({ project: z.string().trim().min(1).nullable(), reason: z.string().trim().max(500).default('') }),
   'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().min(300).max(31_536_000).optional(), note: z.string().trim().max(500).optional(), clear: z.boolean().optional() }),
   wake: z.object({ wakeAt: iso }).passthrough(),

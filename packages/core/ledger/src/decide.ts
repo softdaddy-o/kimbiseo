@@ -472,7 +472,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
     case 'set-executor': {
       // V25: an absolute set like V24. A task that a run holds keeps its executor, so the claim and the preference cannot disagree.
       if (task.state === 'running') return reject('running-task');
-      const to = ev.executor as 'kim' | 'session' | null;
+      const to = ev.executor as 'kim' | 'external' | null;
       const from = task.executor ?? null;
       if (from === to) return plan('V25', 'V25:same', task.state, {}, { bump: false });
       const p = plan('V25', 'V25', task.state, { executor: to }, { bump: false, events: [{ type: 'task.executor.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });

@@ -94,6 +94,19 @@ const MIGRATIONS = [
     name: 'task wake',
     run: async () => {},
   },
+  {
+    // Workers (dual-execution.md section 13): the executor value `session` is now `external`. The column still lists `session` for this release (the alias period), so the rows can be rewritten.
+    from: 8,
+    to: 9,
+    name: 'executor session is external',
+    run: async (tx: Tx) => {
+      for (const t of await tx.find('tasks', { where: { executor: 'session' } })) await tx.update('tasks', t.id as string, { executor: 'external' });
+      for (const p of await tx.find('projects', {})) {
+        const settings = (p.settings ?? {}) as Rec;
+        if (settings.executor === 'session') await tx.update('projects', p.id as string, { settings: { ...settings, executor: 'external' } });
+      }
+    },
+  },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -137,7 +150,7 @@ const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 /** Rows written before MG2c have no `importOutcome`: it reads as null. */
 const view = (r: Rec): TaskView =>
-  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor ?? null, wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
+  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor === 'session' ? 'external' : (r.executor ?? null), wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */

@@ -26,7 +26,7 @@ async function boot() {
     if (!r.ok) throw new Error(r.reason);
     return r.id;
   };
-  const set = (p: Principal, taskId: string, executor: 'kim' | 'session' | null, reason = '') => as(p).setExecutor({ commandId: cid(), taskId, actor: 'user', executor, reason });
+  const set = (p: Principal, taskId: string, executor: 'kim' | 'external' | 'session' | null, reason = '') => as(p).setExecutor({ commandId: cid(), taskId, actor: 'user', executor, reason });
   return { host, cid, mk, set };
 }
 
@@ -36,13 +36,13 @@ describe('V25 set-executor', () => {
     const id = await h.mk();
     const before = (await h.host.get({ id }))!;
     expect(before.executor).toBeNull();
-    expect(await h.set(USER, id, 'session', 'my own fix')).toMatchObject({ ok: true, taskId: id, state: before.state, rev: before.rev });
-    expect(await h.host.get({ id })).toMatchObject({ executor: 'session', rev: before.rev });
-    expect((await h.host.thread({ taskId: id })).map((e) => [e.by, e.kind, e.text])).toEqual([['user', 'note', 'executor inherit -> session: my own fix']]);
+    expect(await h.set(USER, id, 'external', 'my own fix')).toMatchObject({ ok: true, taskId: id, state: before.state, rev: before.rev });
+    expect(await h.host.get({ id })).toMatchObject({ executor: 'external', rev: before.rev });
+    expect((await h.host.thread({ taskId: id })).map((e) => [e.by, e.kind, e.text])).toEqual([['user', 'note', 'executor inherit -> external: my own fix']]);
     const last = (await h.host.transitions({ taskId: id })).at(-1)!;
     expect(last).toMatchObject({ rule: 'V25', event: 'set-executor', actor: 'user' });
     const events = (await h.host.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.type === 'task.executor.changed');
-    expect(events.map((e) => e.payload)).toMatchObject([{ from: null, to: 'session' }]);
+    expect(events.map((e) => e.payload)).toMatchObject([{ from: null, to: 'external' }]);
     expect(await h.set(USER, id, null)).toMatchObject({ ok: true });
     expect((await h.host.get({ id }))!.executor).toBeNull();
   });
@@ -60,8 +60,8 @@ describe('V25 set-executor', () => {
   it('a session or a declared name is refused, and so is a bad value', async () => {
     const h = await boot();
     const id = await h.mk();
-    expect(await h.set(session, id, 'session')).toMatchObject({ ok: false, reason: 'not-owner' });
-    expect(await h.set(declared, id, 'session')).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.set(session, id, 'external')).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.set(declared, id, 'external')).toMatchObject({ ok: false, reason: 'not-owner' });
     expect((await h.host.get({ id }))!.executor).toBeNull();
     await expect(h.set(USER, id, 'robot' as never)).rejects.toThrow();
   });
@@ -71,22 +71,33 @@ describe('V25 set-executor', () => {
     const id = await h.mk();
     const t = (await h.host.get({ id }))!;
     expect(await h.host.transition({ commandId: h.cid(), taskId: id, event: 'run-start', rev: t.rev, actor: 'dispatcher', evidence: { runId: 'r1' } })).toMatchObject({ ok: true });
-    expect(await h.set(USER, id, 'session')).toMatchObject({ ok: false, reason: 'running-task' });
+    expect(await h.set(USER, id, 'external')).toMatchObject({ ok: false, reason: 'running-task' });
     await expect(h.host.transition({ commandId: h.cid(), taskId: id, event: 'set-executor' as never, rev: 0, actor: 'user', evidence: {} })).rejects.toThrow();
   });
 
   it('a project carries the default and the task value wins; the effective value is derived, never stored', async () => {
     const h = await boot();
-    const put = await h.host.putProject({ commandId: h.cid(), id: 'p1', title: 'own fixes', status: 'active', goal: {}, settings: { executor: 'session' } } as never);
+    const put = await h.host.putProject({ commandId: h.cid(), id: 'p1', title: 'own fixes', status: 'active', goal: {}, settings: { executor: 'external' } } as never);
     expect(put).toMatchObject({ ok: true });
     const project = (await h.host.projects({})).find((p) => p.id === 'p1')!;
-    expect(project.settings).toMatchObject({ executor: 'session' });
+    expect(project.settings).toMatchObject({ executor: 'external' });
     const id = await h.mk('p1');
     const task = (await h.host.get({ id }))!;
     expect(task.executor).toBeNull();
-    expect(effectiveExecutor(task, project)).toBe('session');
+    expect(effectiveExecutor(task, project)).toBe('external');
     await h.set(USER, id, 'kim');
     expect(effectiveExecutor((await h.host.get({ id }))!, project)).toBe('kim');
     expect(effectiveExecutor({ executor: null }, null)).toBe('kim');
+  });
+});
+
+describe('executor `session` is the old name of `external`', () => {
+  it('a request that says session is stored as external, for a task and for a project', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    expect(await h.set(USER, id, 'session')).toMatchObject({ ok: true });
+    expect(await h.host.get({ id })).toMatchObject({ executor: 'external' });
+    await h.host.putProject({ commandId: h.cid(), id: 'old', title: 'old', status: 'active', goal: {}, settings: { executor: 'session' } } as never);
+    expect((await h.host.projects({ id: 'old' }))[0]!.settings).toMatchObject({ executor: 'external' });
   });
 });

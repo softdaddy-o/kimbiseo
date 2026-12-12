@@ -14,11 +14,11 @@ describe('kim task executor', () => {
     const h = makeHome();
     homes.push(h);
     const id = await seedTask(h, 'own fix');
-    const r = await kim(h, ['task', 'executor', id, 'session', '--reason', 'my own fix']);
+    const r = await kim(h, ['task', 'executor', id, 'external', '--reason', 'my own fix']);
     expect(r.code).toBe(0);
     expect(r.stdout.trim()).toBe(`executor of #${id}: session`);
     const shown = JSON.parse((await kim(h, ['show', id, '--json'])).stdout) as { task: { executor: string | null }; thread: Array<{ text: string }> };
-    expect(shown.task.executor).toBe('session');
+    expect(shown.task.executor).toBe('external');
     expect(shown.thread.map((e) => e.text)).toEqual(['executor inherit -> session: my own fix']);
     expect((await kim(h, ['task', 'executor', `#${id}`, 'inherit'])).code).toBe(0);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.executor).toBeNull();
@@ -43,7 +43,7 @@ describe('kim project add and kim task project', () => {
     const h = makeHome();
     homes.push(h);
     const id = await seedTask(h, 'own fix');
-    expect((await kim(h, ['project', 'add', 'P-own', '--title', 'own fixes', '--executor', 'session'])).code).toBe(0);
+    expect((await kim(h, ['project', 'add', 'P-own', '--title', 'own fixes', '--executor', 'external'])).code).toBe(0);
     expect((await kim(h, ['project', 'add', 'P-own', '--title', 'again'])).code).toBe(2);
     const moved = await kim(h, ['task', 'project', id, 'P-own', '--reason', 'group']);
     expect(moved.code).toBe(0);
