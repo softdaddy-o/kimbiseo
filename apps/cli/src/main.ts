@@ -736,9 +736,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     if (o.usage !== undefined && o.transcript !== undefined) return { error: 'give --usage or --transcript, not both' };
     if (o.usage !== undefined) {
       const u = parseUsageFlag(o.usage);
-      return u ? { usage: u } : { error: '--usage is <input>,<cached>,<output> (whole numbers)' };
+      return u ? { usage: u } : { error: '--usage is <input>,<cached>,<output> (whole numbers; a fourth number, the cost in dollars, is allowed)' };
     }
     if (o.transcript === undefined) return { usage: null };
+    // The server drops the numbers when the caller does not hold the run, so which running run gives the start time is not an authority question.
     const run = (await b.sessions.byTask({ taskId })).filter((r) => r.kind === 'external' && r.status === 'running').pop();
     const since = Date.parse(run?.startedAt ?? run?.reservedAt ?? '');
     if (!Number.isFinite(since)) {
@@ -830,7 +831,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         async (b) => {
           const id = await resolveTaskId(b, taskId);
           const r = await b.dispatcher.claim({ commandId: newCommandId('claim'), taskId: id, actor: callerName(), workerKind, workerId, ttlSec, due, provider: o.provider, model: o.model, account: null, host: process.env.COMPUTERNAME ?? '', cwd: process.cwd() });
-          emit(io, o.json, r, () => {
+          // With --json and --grant the one document is printed after the grant step: the claim answer plus `grant` (the status, or null) and `grantRefusal`.
+          const deferred = o.json === true && o.grant === true && r.ok;
+          const done = (grant: unknown = null, grantRefusal?: string): void => {
+            if (deferred) io.out(JSON.stringify({ ...r, grant, ...(grantRefusal !== undefined ? { grantRefusal } : {}) }));
+          };
+          if (!deferred)
+            emit(io, o.json, r, () => {
             if (!r.ok) return io.err(`refused: ${r.reason}`);
             io.out(`claimed ${formatTaskId(id)} as ${workerKind === 'session' ? 'a session' : (workerId ?? 'owner')}: run ${r.run?.id ?? '-'}`);
           });
@@ -840,7 +847,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           }
           // The task's machine and editor needs (13.9): asked for together with `--grant`, else shown as advice. A claim never takes a grant by itself.
           const needs = ((await b.ledger.get({ id }))?.needs ?? []) as Array<{ resource?: string; kind?: string; mode: 'exclusive' | 'shared' }>;
-          if (needs.length === 0) return;
+          if (needs.length === 0) return done();
           const label = needs.map((n) => `${n.resource ?? `any ${n.kind}`} (${n.mode})`).join(', ');
           if (!o.grant) {
             if (!o.json) io.out(`this task needs ${label}; ask with kim grant request or claim with --grant`);
@@ -849,16 +856,16 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const key = process.env.KIM_SESSION_ID?.toLowerCase();
           if (!key || workerKind !== 'session') {
             io.err('note: --grant is for a session claim with KIM_SESSION_ID set');
-            return;
+            return done(null, 'not-a-session-claim');
           }
           const requestKey = `${key}:claim-${r.run?.id ?? Date.now()}`;
           const g = await b.resources.request({ commandId: grantId(), requestKey, holder: { key, taskId: id, kind: 'external', runId: null }, needs, priority: 0, etaMin: 60, note: 'asked with the claim' });
           if (g.refusal || g.errors.length > 0 || g.rejected.length > 0) {
             io.err(`grant refused: ${g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0])}`);
-            return;
+            return done(null, g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0]));
           }
           const status = await b.resources.requestStatus({ requestKey });
-          if (o.json) io.out(JSON.stringify({ grant: status }));
+          if (o.json) done(status);
           else showGrant(status);
         },
         { quiet: true, json: o.json ?? false },

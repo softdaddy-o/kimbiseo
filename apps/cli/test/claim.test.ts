@@ -109,5 +109,27 @@ describe('grants of a claimed worker (13.9)', () => {
     expect(r.code).toBe(0);
     expect(r.stdout).toMatch(/released m1/);
   });
+
+  it('claim --grant asks for the task needs in the same call; with --json one document holds the claim and the grant', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const pluginsFile = join(h.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: unknown[] };
+    plugins.plugins.push({ id: 'fake-res', slot: 'resource', package: '@kimbiseo/resource-fake', options: { world: { m1: { present: true, available: true } } } });
+    writeFileSync(pluginsFile, JSON.stringify(plugins));
+    const dir = join(h.home, 'config', 'resources.d');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'm1.json'), JSON.stringify({ schemaVersion: 1, id: 'm1', plugin: 'fake', capacity: 1, readCapacity: 1, startWithinMin: null }));
+    const id = await seedTask(h, 'needs m1', { state: 'ready', needs: [{ resource: 'm1', mode: 'exclusive' }] });
+    expect((await kim(h, ['task', 'executor', id, 'external'])).code).toBe(0);
+    h.env.KIM_SESSION_ID = '3f8fad5b-d9cb-469f-a165-70867728950e';
+    const c = await kim(h, ['claim', id, '--grant', '--json']);
+    expect(c.code, c.stderr).toBe(0);
+    const doc = JSON.parse(c.stdout) as { ok: boolean; grant: unknown };
+    expect(doc.ok).toBe(true);
+    expect(doc.grant).toBeTruthy();
+    const leases = JSON.parse((await kim(h, ['grant', 'list', '--json'])).stdout) as Array<{ holder: string; taskId: string | null }>;
+    expect(leases[0]).toMatchObject({ holder: '3f8fad5b-d9cb-469f-a165-70867728950e', taskId: id });
+  });
 });
 
