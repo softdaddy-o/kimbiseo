@@ -1047,6 +1047,8 @@ ${history.text}` : basePrompt;
   const callerClass = (actor: string): 'user' | 'coordinator' | 'session' | 'declared' | 'unknown' | 'other' =>
     actor === 'user' ? 'user' : actor.startsWith('coordinator:') ? 'coordinator' : actor.startsWith('session:') ? 'session' : actor.startsWith('declared:') ? 'declared' : actor === 'unknown' ? 'unknown' : 'other';
   const refusedClaim = (reason: string) => ({ ok: false, reason, run: null, state: null, rev: null });
+  /** Whether `actor` may act for the run: the claimer, or the user for a person or owner run. */
+  const mayAct = (actor: string, r: RunView): boolean => r.claimedBy === actor || (callerClass(actor) === 'user' && r.workerKind !== 'session');
   /** The live external run of a task and whether `actor` may act for it (the claimer, or the user for a person or owner run); else the reason it may not. */
   async function heldRun(taskId: string, actor: string): Promise<{ run: RunView } | { reason: string }> {
     const runs = (await sessions.byTask({ taskId })).filter((r) => r.kind === 'external');
@@ -1057,7 +1059,7 @@ ${history.text}` : basePrompt;
       if (last && last.claimedBy === actor && last.status === 'cancelled') return { reason: 'claim-cancelled' };
       return { reason: 'no-claim' };
     }
-    if (live.claimedBy === actor || (callerClass(actor) === 'user' && live.workerKind !== 'session')) return { run: live };
+    if (mayAct(actor, live)) return { run: live };
     return { reason: 'not-claimer' };
   }
 
@@ -1218,11 +1220,15 @@ ${history.text}` : basePrompt;
       const found = await heldRun(task.id, actor);
       if ('reason' in found) {
         // A retry of a submit that went through: the run ended, so the answer is the same; an apply that stopped half-way is finished first.
-        const last = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external' && r.claimedBy === actor).pop();
-        if (found.reason === 'no-claim' && last && last.status === 'ended') {
-          await applyRun(last);
-          const again = (await ledger.get({ id: task.id })) as TaskView;
-          return { ok: await wasApplied(task.id, last.id), reason: 'already-ended', state: again.state, rev: again.rev };
+        const last = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external').pop();
+        if (found.reason === 'no-claim' && last && last.status === 'ended' && mayAct(actor, last)) {
+          // Only the same command (same id) is a retry: its end receipt answers "ended"; a different submit finds no receipt and stays refused.
+          const prior = await sessions.endExternal({ commandId: `submit:${last.id}:${req.commandId}`, runId: last.id, outcome: req.outcome, result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null });
+          if (prior.ended) {
+            await applyRun(last);
+            const again = (await ledger.get({ id: task.id })) as TaskView;
+            return { ok: await wasApplied(task.id, last.id), reason: 'already-ended', state: again.state, rev: again.rev };
+          }
         }
         return { ok: false, reason: found.reason, state: task.state, rev: task.rev };
       }
@@ -1247,7 +1253,7 @@ ${history.text}` : basePrompt;
           : req.outcome === 'next'
             ? { summary, text: text || summary, artifact: null, ack: 'auto' as const }
             : { reason: 'other' as const, retryable: false, detail: text || 'failed' };
-      const ended = await sessions.endExternal({ commandId: `submit:${run.id}`, runId: run.id, outcome: req.outcome, result: result as never, usage: req.usage });
+      const ended = await sessions.endExternal({ commandId: `submit:${run.id}:${req.commandId}`, runId: run.id, outcome: req.outcome, result: result as never, usage: req.usage });
       if (!ended.run) return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       if (!ended.ended && ended.run.status !== 'ended') return { ok: false, reason: ended.run.status === 'lost' ? 'claim-lapsed' : ended.run.status === 'cancelled' ? 'claim-cancelled' : `status-${ended.run.status}`, state: task.state, rev: task.rev };
       const didApply = await applyRun(ended.run);
@@ -1269,13 +1275,17 @@ ${history.text}` : basePrompt;
       const resumed = !live;
       if (!live) {
         const last = externals[externals.length - 1];
-        if (req.to === 'kim' && last && (last.claimedBy === actor || owner) && (last.status === 'ended' || last.status === 'cancelled') && (await wasApplied(task.id, last.id))) live = last;
+        const left = last && (last.status === 'ended' || last.status === 'cancelled');
+        // The end of the run was done by a handback (its end or cancel receipt exists): the retry finishes the apply and the executor step.
+        const byHandback = left && (await sessions.endExternal({ commandId: `handback:${last.id}:end`, runId: last.id, outcome: 'next', result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null })).ended;
+        if (last && left && (mayAct(actor, last) || owner) && (byHandback || last.status === 'cancelled')) live = last;
         else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       }
       const note = req.note.trim() || `released by ${actor}`;
       const holds = live.claimedBy === actor || (who === 'user' && live.workerKind !== 'session');
       if (resumed) {
-        // nothing to end again
+        // the run is already ended or cancelled: finish the apply, then the executor step below
+        await applyRun((await sessions.get({ runId: live.id })) ?? live);
       } else if (!holds) {
         if (!(req.force && owner)) return { ok: false, reason: 'not-claimer', state: task.state, rev: task.rev };
         // X8: the owner takes a run away from someone else: the run is cancelled and V10 puts the task back to `ready`.

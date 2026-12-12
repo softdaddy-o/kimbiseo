@@ -122,10 +122,11 @@ describe('submit', () => {
     const id = await h.mk();
     await h.claim(S1, id);
     expect(await h.submit(S2, id)).toMatchObject({ ok: false, reason: 'not-claimer' });
-    expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'done' });
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, state: 'done' });
     expect((await h.s.byTask({ taskId: id }))[0]).toMatchObject({ status: 'ended', outcome: 'result' });
     expect((await h.l.artifactsList({ taskId: id } as never)).length).toBe(1);
-    expect(await h.submit(S1, id)).toMatchObject({ ok: true, reason: 'already-ended' });
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, reason: 'already-ended' });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'no-claim' });
     const p = await h.mk();
     await h.claim(COORD, p, { workerKind: 'person', workerId: 'person:Mina' });
     expect(await h.submit(S1, p)).toMatchObject({ ok: false, reason: 'not-claimer' });
@@ -213,8 +214,8 @@ describe('review fixes', () => {
     const h = await boot();
     const id = await h.mk();
     await h.claim(S1, id);
-    expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'done' });
-    expect(await h.submit(S1, id)).toMatchObject({ ok: true, reason: 'already-ended', state: 'done' });
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, state: 'done' });
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, reason: 'already-ended', state: 'done' });
     const id2 = await h.mk();
     await h.claim(S1, id2);
     await h.l.transition({ commandId: 'hold2', taskId: id2, event: 'hold', rev: (await h.l.get({ id: id2 }))!.rev, actor: 'user', evidence: { reason: 'later' } });
@@ -241,4 +242,28 @@ describe('review fixes', () => {
     expect((await h.l.get({ id }))!.executor).toBe('kim');
     expect(await h.handback(COORD, id, { to: 'kim', force: true, note: 'kim can do this' })).toMatchObject({ ok: true });
   });
+
+  it('a different submit after the run ended is refused, not reported as applied; a plain handback retry is answered ok', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.submit(S1, id, { outcome: 'next', text: 'x' })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.submit(S1, id, { outcome: 'result', text: 'final' })).toMatchObject({ ok: false, reason: 'no-claim' });
+    const id2 = await h.mk();
+    await h.claim(S1, id2);
+    const first = await h.handback(S1, id2, { note: 'n' });
+    expect(first).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.handback(S1, id2, { note: 'n' })).toMatchObject({ ok: true, state: 'ready' });
+  });
+
+  it('a person run on a running task survives the rounds', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(COORD, id, { workerKind: 'person', workerId: 'person:Mina' });
+    h.clock.advance(3 * 86_400_000);
+    await h.d.handlers.tick({});
+    await h.d.handlers.tick({});
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+  });
 });
+

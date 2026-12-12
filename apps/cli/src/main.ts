@@ -680,7 +680,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   // ---- workers outside the dispatcher (dual-execution.md section 13): claim, submit, handback -------------------------------------------
   // The name the call carries: a session that declares itself (KIM_SESSION_ID) is a session, anyone else is the owner. A server replaces it with the bound principal.
-  const callerName = (): string => (process.env.KIM_SESSION_ID ? `declared:${process.env.KIM_SESSION_ID}` : 'user');
+  const callerName = (): string => (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(process.env.KIM_SESSION_ID ?? '') ? `declared:${process.env.KIM_SESSION_ID!.toLowerCase()}` : 'user');
   program
     .command('claim')
     .argument('<taskId>', 'task number (123 or #123)')
@@ -2064,7 +2064,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             await sleep(1000);
           }
         },
-        { quiet: true, json: o.json ?? false },
+        { quiet: true, json: o.json ?? false, serverOnly: true },
       );
       if (!reached) io.err('hint: start the server first (kim server start), then wait again; without a server use kim grant status <key> to look once');
     });
