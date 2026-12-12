@@ -30,6 +30,8 @@ describe('kim claim / submit / handback', () => {
     expect(none.tasks).toEqual([]);
     const sess = JSON.parse((await kim(h, ['sessions', '--by', 'elsewhere', '--json'])).stdout) as unknown[];
     expect(sess).toHaveLength(1);
+    expect((await kim(h, ['show', id])).stdout).toMatch(/by person:min \(person, due /);
+    expect((await kim(h, ['sessions', '--by', 'elsewhere'])).stdout).toMatch(/#\d+\s+running\s+.*by person:min/);
     expect((await kim(h, ['claim', id, '--for', 'person:other'])).code).toBe(2);
     const s = await kim(h, ['submit', id, '--next', 'continue later']);
     expect(s.code).toBe(0);

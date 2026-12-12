@@ -3,7 +3,7 @@ import { WAKE_MAX_SEC, WAKE_MIN_SEC, describeWake, formatEvery, formatLocal, par
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep } from '@kimbiseo/contracts';
-import type { RequestStatus, TransitionEvent } from '@kimbiseo/contracts';
+import type { RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
@@ -141,7 +141,7 @@ function renderTask(s: Snapshot, io: Io): void {
   for (const a of s.openAsks) io.out(`  open question ${a.id} (${a.kind}): ${a.question}${a.options.length > 0 ? ` [${a.options.join(' / ')}]` : ''}`);
   if (task.state === 'running' && s.openAsks.some((a) => a.kind === 'result_review')) io.out('  (a result is waiting for your acceptance; the task stays running until you answer)');
   for (const r of runs) {
-    io.out(`  run ${r.id}: ${r.status}${r.outcome ? ` / ${r.outcome}` : ''} (attempt ${r.attempt}, ${r.provider} ${r.model})`);
+    io.out(`  run ${r.id}: ${r.status}${r.outcome ? ` / ${r.outcome}` : ''} (attempt ${r.attempt}, ${r.provider} ${r.model}) ${workerText(r)}`);
     if (r.result && 'summary' in r.result) io.out(`    result: ${r.result.summary}`);
     if (r.result && 'detail' in r.result) io.out(`    failure: ${r.result.reason}: ${r.result.detail}`);
   }
@@ -238,6 +238,14 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
       return { id: t.id, state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, priority: t.priority, openQuestions: q.count, updatedAt: t.updatedAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote };
     });
   return { rows, capped };
+}
+
+/** Who works a run, for the text views: a run outside the dispatcher names its worker and says when it is expected back (the lease, or the due time, marked when past). */
+function workerText(r: RunView, now: Date = new Date()): string {
+  if (r.kind !== 'external') return 'by KimBiseo';
+  const w = workerOf(r);
+  const when = r.due ? `${r.due < now.toISOString() ? 'overdue since' : 'due'} ${r.due}` : r.leaseTtlSec === null ? 'no lease' : `lease ${Math.round(r.leaseTtlSec / 60)} min`;
+  return `by ${w.id} (${w.kind}, ${when})`;
 }
 
 async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise<boolean> {
@@ -1006,7 +1014,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const runs = await b.sessions.active(filter);
           emit(io, o.json, runs.map((x) => ({ ...x, worker: workerOf(x) })), () => {
             if (runs.length === 0) io.out('no run is active');
-            for (const r of runs) io.out(`${r.id}  ${r.taskId ? formatTaskId(r.taskId).padEnd(6) : '-'.padEnd(6)}  ${r.status.padEnd(10)}  ${r.provider}/${r.model}${r.account ? ` (${r.account})` : ''}  ${r.machine ? `on ${r.machine}${r.step ? ` [${r.step}]` : ''}` : 'local'}  started ${r.startedAt ?? r.reservedAt}  heartbeat ${r.heartbeatAt ?? '-'}${r.pendingCancel ? '  cancel pending' : ''}${r.linkState === 'unreachable' ? '  machine unreachable' : ''}`);
+            for (const r of runs) io.out(`${r.id}  ${r.taskId ? formatTaskId(r.taskId).padEnd(6) : '-'.padEnd(6)}  ${r.status.padEnd(10)}  ${r.provider}/${r.model}${r.account ? ` (${r.account})` : ''}  ${r.kind === 'external' ? workerText(r) : r.machine ? `on ${r.machine}${r.step ? ` [${r.step}]` : ''}` : 'local'}  started ${r.startedAt ?? r.reservedAt}  heartbeat ${r.heartbeatAt ?? '-'}${r.pendingCancel ? '  cancel pending' : ''}${r.linkState === 'unreachable' ? '  machine unreachable' : ''}`);
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },
