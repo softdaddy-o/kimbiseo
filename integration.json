@@ -19,6 +19,7 @@
     "apps/cli/test/task-priority.test.ts",
     "apps/cli/test/third-party-provider.test.ts",
     "apps/cli/test/tokens.test.ts",
+    "apps/cli/test/views.test.ts",
     "apps/kim-tools/test/jira-e2e.test.ts",
     "apps/kim-tools/test/jira-regress.test.ts",
     "apps/kim-tools/test/jira-regress2.test.ts",

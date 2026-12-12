@@ -384,18 +384,37 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const server = b.server ? await b.server.info({}) : null;
           const queued = listOutbox(b.home).length;
           const ds = await b.dispatcher.status({});
-          emit(io, o.json, { mode: b.mode, server, tasks: counts, queued, inconsistencies: ds.inconsistencies, oldestInconsistencyAgeSec: ds.oldestInconsistencyAgeSec }, () => {
+          emit(io, o.json, { mode: b.mode, server, tasks: counts, queued, dispatcher: { activeRuns: ds.activeRuns, ready: ds.ready, running: ds.running }, inconsistencies: ds.inconsistencies, oldestInconsistencyAgeSec: ds.oldestInconsistencyAgeSec }, () => {
             if (server) {
               io.out(`server: up (pid ${server.pid}, version ${server.version}, started ${server.startedAt})${server.draining ? ' DRAINING: no new runs' : ''}`);
               io.out(`  rounds: ${server.rounds} (${server.roundErrors} failed), last ${server.lastRoundMs ?? '-'} ms, p95 ${server.roundP95Ms ?? '-'} ms`);
               if (server.lastRoundError) io.out(`  last round error: ${server.lastRoundError}`);
             } else io.out('server: not running (commands run in this process)');
             io.out(`tasks: ${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+            io.out(`dispatcher: ${ds.activeRuns} active run(s), ${ds.ready} ready, ${ds.running} running`);
             if (queued > 0) io.out(`queued commands: ${queued}`);
             for (const i of ds.inconsistencies) io.out(`inconsistency ${i.row}: ${i.taskId ? `task ${formatTaskId(i.taskId)}` : `assignment ${i.assignmentId ?? '-'}`} run ${i.runId ?? '-'} for ${i.ageSec}s`);
           });
         },
         { quiet: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
+      );
+    });
+
+  program
+    .command('sessions')
+    .description('the runs that are active now (read-only): which task, which provider and account, where it runs, when it started and its last sign of life')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const runs = await b.sessions.active({});
+          emit(io, o.json, runs, () => {
+            if (runs.length === 0) io.out('no run is active');
+            for (const r of runs) io.out(`${r.id}  ${r.taskId ? formatTaskId(r.taskId).padEnd(6) : '-'.padEnd(6)}  ${r.status.padEnd(10)}  ${r.provider}/${r.model}${r.account ? ` (${r.account})` : ''}  ${r.machine ? `on ${r.machine}${r.step ? ` [${r.step}]` : ''}` : 'local'}  started ${r.startedAt ?? r.reservedAt}  heartbeat ${r.heartbeatAt ?? '-'}${r.pendingCancel ? '  cancel pending' : ''}${r.linkState === 'unreachable' ? '  machine unreachable' : ''}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
       );
     });
 
@@ -1458,6 +1477,31 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false, serverOnly: true },
       );
       if (!reached) io.err('hint: start the server first (kim server start), then wait again; without a server use kim grant status <key> to look once');
+    });
+  grantCmd
+    .command('directives')
+    .option('--resource <id>', 'only this resource')
+    .option('--state <state>', 'only this state (requested, acked, done, failed, expired, escalated, cancelled)')
+    .option('--json', 'print one JSON document')
+    .description('the requests to bring a resource down (release directives) and where each one stands (read-only)')
+    .action(async (o: { resource?: string; state?: string; json?: boolean }) => {
+      const states = ['requested', 'acked', 'done', 'failed', 'expired', 'escalated', 'cancelled'];
+      if (o.state !== undefined && !states.includes(o.state)) {
+        io.err(`error: --state is one of ${states.join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const list = await b.resources.directives({ ...(o.resource ? { resourceId: o.resource } : {}), ...(o.state ? { state: o.state as never } : {}) });
+          emit(io, o.json, list, () => {
+            if (list.length === 0) io.out('no directive');
+            for (const d of list) io.out(`${d.resourceId}: ${d.state} since ${d.requestedAt}  ${d.leaseId ? `lease ${d.leaseId}  ` : ''}${d.questionId ? `question ${d.questionId}  ` : ''}${d.reason}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
     });
   grantCmd
     .command('list')
