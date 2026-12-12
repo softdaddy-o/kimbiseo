@@ -84,19 +84,22 @@ export interface ProjectProgress {
 }
 /** One row of `projectProgress`: every project with where it stands, whatever its rank. */
 export interface ProjectSummary {
-  id: string;
+  /** null: the row of the tasks that belong to no project. */
+  id: string | null;
   title: string;
   status: string;
   /** `goal.group`, else the imported `goal.track`, else `-` (roadmap-view.md 1). */
   group: string;
   /** `goal.order` (smaller first); null when the owner has not ranked it. */
   rank: number | null;
+  /** The place of the group in the order of `kim roadmap` (groups by the smallest rank they hold, then name, the group `-` last); 0 is first. */
+  groupRank: number;
   milestones: { done: number; total: number };
   current: MilestoneRef | null;
   /** Tasks of the project by state; every state is present. */
   counts: Record<'backlog' | 'ready' | 'running' | 'waiting' | 'held' | 'done', number>;
-  /** The three most urgent open tasks (not done), each with the state it is in and its label. Absent when the tasks could not be read. */
-  top: Array<{ taskId: string; title: string; priority: number; state: string; stateLabel: string }>;
+  /** `total`: every task that is not done (held included); `rows`: the three most urgent of them, held last, each with the state it is in and its label. */
+  top: List<{ taskId: string; title: string; priority: number; state: string; stateLabel: string }>;
 }
 export interface SubmitRow {
   ref: string;
@@ -605,20 +608,35 @@ function buildProjectProgress(data: ProgressData): List<ProjectSummary> | undefi
     const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
     return { group: text(g.group) || text(g.track) || '-', rank: typeof g.order === 'number' && Number.isInteger(g.order) ? g.order : null };
   };
-  const rows = projects.map((p): ProjectSummary => {
-    const own = tasks.filter((t) => t.project === p.id);
+  const openTop = (own: TaskView[], notDone: number): List<ProjectSummary['top']['rows'][number]> => {
+    const open = own.filter((t) => t.state !== 'done').sort((a, b) => (a.state === 'held' ? 1 : 0) - (b.state === 'held' ? 1 : 0) || byPriorityThenId(a, b));
+    const all = list(open.map((t) => ({ taskId: t.id, title: t.title, priority: t.priority, state: t.state, stateLabel: labelOf(t) })), 3);
+    // The total is the count of the ledger (the read of the tasks is cut at a page), not the rows that were read.
+    return { total: Math.max(all.total, notDone), rows: all.rows };
+  };
+  const countsOf = (project: string | null): ProjectSummary['counts'] => {
     const counts = { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 0 };
-    for (const c of countRows) if (c.project === p.id && c.state in counts) counts[c.state as keyof typeof counts] += c.n;
+    for (const c of countRows) if (c.project === project && c.state in counts) counts[c.state as keyof typeof counts] += c.n;
+    return counts;
+  };
+  const rows = projects.map((p): ProjectSummary => {
+    const counts = countsOf(p.id);
     const ms_ = milestones.filter((m) => m.projectId === p.id && m.status !== 'dropped').sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
     const current = ms_.find((m) => m.status === 'pending' || m.status === 'active') ?? null;
-    const top = own
-      .filter((t) => t.state !== 'done')
-      .sort((a, b) => (a.state === 'held' ? 1 : 0) - (b.state === 'held' ? 1 : 0) || byPriorityThenId(a, b))
-      .slice(0, 3)
-      .map((t) => ({ taskId: t.id, title: t.title, priority: t.priority, state: t.state, stateLabel: labelOf(t) }));
-    return { id: p.id, title: p.title, status: p.status, ...attrs(p.goal as Record<string, unknown>), milestones: { done: ms_.filter((m) => m.status === 'done').length, total: ms_.length }, current: current ? milestoneRef(current) : null, counts, top };
+    return { id: p.id, title: p.title, status: p.status, ...attrs(p.goal as Record<string, unknown>), groupRank: 0, milestones: { done: ms_.filter((m) => m.status === 'done').length, total: ms_.length }, current: current ? milestoneRef(current) : null, counts, top: openTop(tasks.filter((t) => t.project === p.id), counts.backlog + counts.ready + counts.running + counts.waiting + counts.held) };
   });
-  rows.sort((a, b) => (a.rank === null ? (b.rank === null ? 0 : 1) : b.rank === null ? -1 : a.rank - b.rank) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  // Tasks of no project: one row, so nothing is invisible.
+  const loose = tasks.filter((t) => !t.project);
+  const looseCounts = countsOf(null);
+  const hasLoose = Object.values(looseCounts).some((n) => n > 0);
+  const byRank = (a: ProjectSummary, b: ProjectSummary): number => (a.rank === null ? (b.rank === null ? 0 : 1) : b.rank === null ? -1 : a.rank - b.rank) || (a.id === null || b.id === null ? 0 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  // The order of `kim roadmap`: groups by the smallest rank they hold (then name), the group `-` last; inside a group by rank then id.
+  const best = new Map<string, number>();
+  for (const r of rows) best.set(r.group, Math.min(best.get(r.group) ?? Number.MAX_SAFE_INTEGER, r.rank ?? Number.MAX_SAFE_INTEGER));
+  const groups = [...best.keys()].sort((a, b) => (a === '-' ? 1 : 0) - (b === '-' ? 1 : 0) || (best.get(a) ?? 0) - (best.get(b) ?? 0) || a.localeCompare(b));
+  rows.forEach((r) => { r.groupRank = groups.indexOf(r.group); });
+  rows.sort((a, b) => a.groupRank - b.groupRank || byRank(a, b));
+  if (hasLoose) rows.push({ id: null, title: 'Tasks of no project', status: 'none', group: '-', rank: null, groupRank: groups.includes('-') ? groups.indexOf('-') : groups.length, milestones: { done: 0, total: 0 }, current: null, counts: looseCounts, top: openTop(loose, looseCounts.backlog + looseCounts.ready + looseCounts.running + looseCounts.waiting + looseCounts.held) });
   return list(rows, rows.length);
 }
 
@@ -891,8 +909,9 @@ export function renderProgress(doc: ProgressDoc): string[] {
     out.push('', `All projects (${doc.projectProgress.total})`);
     for (const p of doc.projectProgress.rows) {
       const c = p.counts;
-      out.push(`  ${p.rank === null ? '-' : p.rank}  ${p.id} [${p.status}] ${oneLine(p.title, 60)} - ${p.group}; milestones ${p.milestones.done}/${p.milestones.total}${p.current ? `; now: ${oneLine(p.current.title, 50)}` : ''}; backlog ${c.backlog}, ready ${c.ready}, running ${c.running}, waiting ${c.waiting}, held ${c.held}, done ${c.done}`);
-      for (const t of p.top) out.push(`      ${formatTaskId(t.taskId)} ${oneLine(t.title, 70)} - ${t.stateLabel}`);
+      out.push(`  ${p.rank === null ? '-' : p.rank}  ${p.id ?? '(no project)'} [${p.status}] ${oneLine(p.title, 60)} - ${p.group}; milestones ${p.milestones.done}/${p.milestones.total}${p.current ? `; now: ${oneLine(p.current.title, 50)}` : ''}; backlog ${c.backlog}, ready ${c.ready}, running ${c.running}, waiting ${c.waiting}, held ${c.held}, done ${c.done}`);
+      for (const t of p.top.rows) out.push(`      ${formatTaskId(t.taskId)} ${oneLine(t.title, 70)} - ${t.stateLabel}`);
+      if (p.top.total > p.top.rows.length) out.push(`      and ${p.top.total - p.top.rows.length} more tasks that are not done`);
     }
   }
   out.push('', ...machineLines(doc.machines));

@@ -792,17 +792,20 @@ describe('progress: the five questions', () => {
   it('projects: every project is listed with group, rank, milestones, counts by state and its top open tasks, with the state the task is in', async () => {
     const w: Partial<World> = {
       projects: [project('pa', { goal: { group: 'Work', order: 2 } }), project('pb', { status: 'parked', goal: { track: 'team' } }), project('pc', { goal: { order: 1 } })],
-      tasks: [task('t1', { project: 'pa', state: 'running', priority: 5 }), task('t2', { project: 'pa', state: 'ready', priority: 9 }), task('t3', { project: 'pa', state: 'backlog', priority: 1 }), task('t4', { project: 'pa', state: 'held', priority: 99 }), task('t5', { project: 'pa', state: 'done' }), task('t6', { project: 'pb', state: 'backlog' })],
+      tasks: [task('t1', { project: 'pa', state: 'running', priority: 5 }), task('t2', { project: 'pa', state: 'ready', priority: 9 }), task('t3', { project: 'pa', state: 'backlog', priority: 1 }), task('t4', { project: 'pa', state: 'held', priority: 99 }), task('t5', { project: 'pa', state: 'done' }), task('t6', { project: 'pb', state: 'backlog' }), task('t7', { project: null, state: 'backlog' })],
     };
     const d = await doc({ ledger: { asks: async () => [ask('a1', { taskId: 't1', kind: 'result_review' })] } }, w);
     const rows = d.projectProgress?.rows ?? [];
-    expect(rows.map((r) => r.id)).toEqual(['pc', 'pa', 'pb']);
-    const pa = rows[1]!;
+    expect(rows.map((r) => r.id)).toEqual(['pa', 'pb', 'pc', null]);
+    expect(rows.map((r) => r.groupRank)).toEqual([0, 1, 2, 2]);
+    expect(rows[3]).toMatchObject({ status: 'none', title: 'Tasks of no project', counts: { backlog: 1 }, top: { total: 1 } });
+    const pa = rows[0]!;
     expect(pa).toMatchObject({ group: 'Work', rank: 2, counts: { backlog: 1, ready: 1, running: 1, waiting: 0, held: 1, done: 1 } });
-    expect(pa.top.map((t) => [t.taskId, t.stateLabel])).toEqual([['t2', 'Ready'], ['t1', 'In review'], ['t3', 'Backlog']]);
-    expect(rows[2]).toMatchObject({ group: 'team', rank: null });
-    expect(pa.top.some((t) => t.taskId === 't4')).toBe(false);
-    expect(renderProgress(d).join('\n')).toContain('All projects (3)');
+    expect(pa.top.rows.map((t) => [t.taskId, t.stateLabel])).toEqual([['t2', 'Ready'], ['t1', 'In review'], ['t3', 'Backlog']]);
+    expect(rows[1]).toMatchObject({ group: 'team', rank: null });
+    expect(pa.top.rows.some((t) => t.taskId === 't4')).toBe(false);
+    expect(pa.top.total).toBe(4);
+    expect(renderProgress(d).join('\n')).toContain('All projects (4)');
   });
 
   it('projects: milestones and the current one, a question of another kind, held tasks last, and the section is absent when a source it needs failed', async () => {
@@ -815,10 +818,18 @@ describe('progress: the five questions', () => {
     const pa = d.projectProgress?.rows[0]!;
     expect(pa.milestones).toEqual({ done: 1, total: 2 });
     expect(pa.current).toMatchObject({ id: 'm3', title: 'Build it' });
-    expect(pa.top.map((t) => [t.taskId, t.stateLabel])).toEqual([['r4', 'Backlog'], ['r3', 'Question open'], ['r2', 'Ready']]);
+    expect(pa.top.rows.map((t) => [t.taskId, t.stateLabel])).toEqual([['r4', 'Backlog'], ['r3', 'Question open'], ['r2', 'Ready']]);
     const failed = await doc({ ledger: { counts: async () => { throw new Error('boom'); } } }, w);
     expect(failed.projectProgress).toBeUndefined();
     expect(failed.partial).toBe(true);
+  });
+
+  it('projects: groups with the same best rank are ordered by name like kim roadmap, and a project-less row appears only when such tasks exist', async () => {
+    const w: Partial<World> = { projects: [project('pa', { goal: { group: 'team' } }), project('pb', { goal: { group: 'Work' } })], tasks: [task('t1', { project: 'pa', state: 'ready' }), task('t2', { project: 'pb', state: 'ready' })] };
+    const d = await doc({}, w);
+    const rows = d.projectProgress?.rows ?? [];
+    expect(rows.map((r) => r.group)).toEqual(['team', 'Work'].sort((x, y) => x.localeCompare(y)));
+    expect(rows.some((r) => r.id === null)).toBe(false);
   });
 
   it('1. running now: KimBiseo and external runs with who works them; none says why', async () => {
