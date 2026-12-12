@@ -409,17 +409,46 @@ const scenarios: Record<string, Scenario> = {
     const t = await mk(h);
     const before = await get(h, t.id);
     await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR), note: 'look again' }));
-    expect(await get(h, t.id)).toMatchObject({ wakeAt: h.iso(HOUR), wakeEverySec: null, wakeNote: 'look again', rev: before.rev });
+    expect(await get(h, t.id)).toMatchObject({ state: 'waiting', wakeAt: null, rev: before.rev + 1 });
+    expect((await h.c.waits({ taskId: t.id, open: true }))[0]).toMatchObject({ kind: 'time', on: { at: h.iso(HOUR), note: 'look again' } });
     return t.id;
   },
-  V27: async (h) => {
-    const t = await mk(h, { ack: 'auto' });
-    const runId = await start(h, t.id);
-    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, t.id, 'result') }));
-    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR), note: 'check again' }));
-    h.clock.advance(2 * HOUR);
-    await ok(tr(h, t.id, 'wake', 'dispatcher', { wakeAt: (await get(h, t.id)).wakeAt }));
-    expect(await get(h, t.id)).toMatchObject({ state: 'ready', wakeAt: null, nextStep: { kind: 'work', text: 'check again' } });
+  V26c: async (h) => {
+    const t = await mk(h);
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR) }));
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', clear: true }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready' });
+    expect(await h.c.waits({ taskId: t.id, open: true })).toHaveLength(0);
+    return t.id;
+  },
+  V26l: async (h) => {
+    const t = await mk(h);
+    await h.storage.namespace('ledger').transaction((tx) => tx.update('tasks', t.id, { wakeAt: h.iso(HOUR), wakeNote: 'old' }));
+    const before = await get(h, t.id);
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', clear: true }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready', wakeAt: null, wakeNote: null, rev: before.rev });
+    return t.id;
+  },
+  V34: async (h) => {
+    const a = await mk(h);
+    const t = await mk(h);
+    await ok(h.c.setWait({ commandId: h.cid(), taskId: t.id, actor: 'user', reason: 'needs the editor', kind: 'task', on: { mode: 'all' }, blockedBy: [a.id] }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'waiting', blockedBy: [a.id] });
+    return t.id;
+  },
+  V35: async (h) => {
+    const t = await mk(h);
+    await ok(h.c.setWait({ commandId: h.cid(), taskId: t.id, actor: 'user', reason: 'later', kind: 'time', on: { at: h.iso(HOUR) } }));
+    await ok(h.c.clearWait({ commandId: h.cid(), taskId: t.id, actor: 'user', reason: 'now' }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready' });
+    return t.id;
+  },
+  V35u: async (h) => {
+    const a = await mk(h);
+    const t = await mk(h);
+    await ok(h.c.setWait({ commandId: h.cid(), taskId: t.id, actor: 'user', reason: 'needs the editor', kind: 'task', on: { mode: 'all' }, blockedBy: [a.id] }));
+    await ok(h.c.clearWait({ commandId: h.cid(), taskId: t.id, actor: 'user', reason: 'not needed', clearBlockedBy: true }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready', blockedBy: [] });
     return t.id;
   },
   V28: async (h) => {

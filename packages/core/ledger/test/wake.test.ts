@@ -2,13 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createLedger } from '@kimbiseo/ledger';
-import { HOUR, MIN, T0, artifact, boot, get, mk, ok, start, toWaiting, tr } from './helpers.js';
+import { HOUR, MIN, T0, artifact, boot, get, mk, ok, start, toAsking, toWaiting, tr } from './helpers.js';
 import type { H } from './helpers.js';
 
-// V26 set-wake and V27 wake (roadmap WK): the wake is a field of the task, set by a caller and fired by the dispatcher. It keeps the task's state unless the state is `done`, `held` or `backlog`.
+// V26 set-wake (held-and-waiting.md, stage W2): a wake is a `time` wait. V12 releases it when it is due and leaves its note as the next
+// work step; V27 is retired. The task fields `wakeAt`, `wakeEverySec`, `wakeNote` are only read and cleared (old data).
 
 const setWake = (h: H, id: string, o: { at?: string; everySec?: number; note?: string; clear?: boolean }, actor = 'user') => h.c.setWake({ commandId: h.cid(), taskId: id, actor, ...o });
-const fire = async (h: H, id: string) => tr(h, id, 'wake', 'dispatcher', { wakeAt: (await get(h, id)).wakeAt });
+const openWait = async (h: H, id: string) => (await h.c.waits({ taskId: id, open: true }))[0];
+const met = async (h: H, id: string) => tr(h, id, 'wait-met', 'dispatcher', { waitId: (await openWait(h, id))!.id });
 
 async function done(h: H) {
   const t = await mk(h, { ack: 'auto' });
@@ -17,170 +19,115 @@ async function done(h: H) {
   return t.id;
 }
 
-describe('V26 set-wake', () => {
-  it('sets once and repeating wakes, with a note on the thread and an event; rev is untouched', async () => {
+describe('V26 set-wake: a wake is a time wait', () => {
+  it('from ready: waiting with a time wait, a note entry and an event; rev is raised; due, V12 sets the note as the next step', async () => {
     const h = await boot();
     const id = (await mk(h)).id;
     const rev = (await get(h, id)).rev;
-    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'look again' })).toMatchObject({ ok: true, rev });
-    expect(await get(h, id)).toMatchObject({ wakeAt: h.iso(HOUR), wakeEverySec: null, wakeNote: 'look again', rev });
-    expect(await setWake(h, id, { everySec: 3600 })).toMatchObject({ ok: true });
-    expect(await get(h, id)).toMatchObject({ wakeAt: h.iso(HOUR), wakeEverySec: 3600, wakeNote: null });
-    expect(await setWake(h, id, { at: h.iso(2 * HOUR), everySec: 86_400, note: 'daily' })).toMatchObject({ ok: true });
-    expect(await get(h, id)).toMatchObject({ wakeAt: h.iso(2 * HOUR), wakeEverySec: 86_400 });
-    const thread = (await h.c.thread({ taskId: id })).map((e) => [e.by, e.kind]);
-    expect(thread).toEqual([['user', 'note'], ['user', 'note'], ['user', 'note']]);
-    const events = (await h.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.type === 'task.wake.changed');
-    expect(events).toHaveLength(3);
+    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'look again' })).toMatchObject({ ok: true, state: 'waiting', rev: rev + 1 });
+    expect(await openWait(h, id)).toMatchObject({ kind: 'time', on: { at: h.iso(HOUR), note: 'look again' }, label: 'look again' });
+    expect(await get(h, id)).toMatchObject({ wakeAt: null, wakeEverySec: null, wakeNote: null });
+    expect((await h.c.thread({ taskId: id })).map((e) => [e.by, e.kind, e.text])).toEqual([['user', 'note', `wake ${h.iso(HOUR)}: look again`]]);
+    expect((await h.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.type === 'task.wake.changed')).toHaveLength(1);
+    expect(await met(h, id)).toMatchObject({ ok: false, reason: 'wait-not-met' });
+    h.clock.advance(HOUR);
+    expect(await met(h, id)).toMatchObject({ ok: true, state: 'ready' });
+    expect(await get(h, id)).toMatchObject({ nextStep: { kind: 'work', text: 'look again', by: 'dispatcher' } });
+    expect((await h.c.thread({ taskId: id })).at(-1)).toMatchObject({ by: 'dispatcher', kind: 'system', text: 'woken: look again' });
+    expect((await h.c.events({ afterSeq: 0, limit: 1000 })).some((e) => e.taskId === id && e.type === 'task.woken')).toBe(true);
   });
 
-  it('a time without milliseconds is stored in the one spelling with them, and the same instant spelled the other way is the same wake (wake test gap)', async () => {
+  it('a time without milliseconds is stored in the one spelling with them', async () => {
     const h = await boot();
     const t = await mk(h);
     const short = h.iso(3 * HOUR).replace(/\.\d+Z$/, 'Z');
     expect(await setWake(h, t.id, { at: short })).toMatchObject({ ok: true });
-    const stored = (await get(h, t.id)).wakeAt as string;
-    expect(stored).toBe(new Date(Date.parse(short)).toISOString());
-    const rev = (await get(h, t.id)).rev;
-    expect(await setWake(h, t.id, { at: stored })).toMatchObject({ ok: true });
-    expect(await get(h, t.id)).toMatchObject({ rev, wakeAt: stored });
-    const thread = (await h.c.thread({ taskId: t.id, limit: 20 })).filter((e) => e.text.startsWith('wake '));
-    expect(thread).toHaveLength(1);
+    expect((await openWait(h, t.id))!.on).toEqual({ at: new Date(Date.parse(short)).toISOString() });
   });
 
-  it('the same wake again writes nothing; clear removes all three fields', async () => {
-    const h = await boot();
-    const id = (await mk(h)).id;
-    await setWake(h, id, { at: h.iso(HOUR), note: 'n' });
-    await setWake(h, id, { at: h.iso(HOUR), note: 'n' });
-    expect(await h.c.thread({ taskId: id })).toHaveLength(1);
-    expect(await setWake(h, id, { clear: true })).toMatchObject({ ok: true });
-    expect(await get(h, id)).toMatchObject({ wakeAt: null, wakeEverySec: null, wakeNote: null });
-    expect((await h.c.thread({ taskId: id })).at(-1)!.text).toBe('wake cleared');
-  });
-
-  it('refuses a past time, nothing to set, a clear with a time, and an interval outside 5 minutes to 365 days', async () => {
+  it('refuses a past time, nothing to set, a clear with a time, a repeating wake, a waiting and a running task', async () => {
     const h = await boot();
     const id = (await mk(h)).id;
     expect(await setWake(h, id, { at: h.iso(-MIN) })).toMatchObject({ ok: false, reason: 'wake-in-past' });
     expect(await setWake(h, id, {})).toMatchObject({ ok: false, reason: 'evidence-invalid:at' });
     expect(await setWake(h, id, { clear: true, at: h.iso(HOUR) })).toMatchObject({ ok: false, reason: 'evidence-invalid:clear' });
-    expect(await setWake(h, id, { everySec: 60 })).toMatchObject({ ok: false, reason: 'evidence-invalid:everySec' });
-    expect(await setWake(h, id, { everySec: 31_536_001 })).toMatchObject({ ok: false });
-    expect((await get(h, id)).wakeAt).toBeNull();
+    expect(await setWake(h, id, { everySec: 3600 })).toMatchObject({ ok: false, reason: 'wake-repeat-removed' });
+    expect(await setWake(h, id, { clear: true })).toMatchObject({ ok: false, reason: 'no-wake' });
+    const w = await toWaiting(h);
+    expect(await setWake(h, w.id, { at: h.iso(HOUR) })).toMatchObject({ ok: false, reason: 'already-waiting' });
+    const r = await mk(h);
+    await start(h, r.id);
+    expect(await setWake(h, r.id, { at: h.iso(HOUR) })).toMatchObject({ ok: false, reason: 'running-task' });
   });
 
-  it('an every-only wake starts one interval from now; any state may carry one, a running task too', async () => {
+  it('from held: the V16 caller rule, and the hold ends; a held task with an open question or wait is refused', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'r', decider: 'session:s-1' }));
+    expect(await setWake(h, t.id, { at: h.iso(HOUR) }, 'session:s-2')).toMatchObject({ ok: false, reason: 'not-decider' });
+    expect(await setWake(h, t.id, { at: h.iso(HOUR) }, 'judgment')).toMatchObject({ ok: false, reason: 'not-decider' });
+    expect(await setWake(h, t.id, { at: h.iso(HOUR) }, 'session:s-1')).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await get(h, t.id)).toMatchObject({ heldAt: null });
+    const a = await toAsking(h);
+    await ok(tr(h, a.id, 'hold', 'user', { reason: 'r' }));
+    expect(await setWake(h, a.id, { at: h.iso(HOUR) })).toMatchObject({ ok: false, reason: 'open-question' });
+    const w = await toWaiting(h);
+    await ok(tr(h, w.id, 'hold', 'user', { reason: 'r' }));
+    expect(await setWake(h, w.id, { at: h.iso(HOUR) })).toMatchObject({ ok: false, reason: 'already-waiting' });
+  });
+
+  it('from done: the task reopens into the wait with the note as its work step; from backlog the gate passes first', async () => {
+    const h = await boot();
+    const id = await done(h);
+    expect(await setWake(h, id, { at: h.iso(HOUR), note: 'check the result again' })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await get(h, id)).toMatchObject({ nextStep: { kind: 'work', text: 'check the result again' } });
+    const b = await mk(h, { state: 'backlog' });
+    expect(await setWake(h, b.id, { at: h.iso(HOUR) })).toMatchObject({ ok: true, state: 'waiting' });
+  });
+
+  it('clear: the open time wait is cancelled and the task is ready (or waits for its predecessors, rule X); another wait kind is not a wake', async () => {
     const h = await boot();
     const id = (await mk(h)).id;
-    await start(h, id);
-    expect(await setWake(h, id, { everySec: 3600 })).toMatchObject({ ok: true, state: 'running' });
-    expect((await get(h, id)).wakeAt).toBe(h.iso(HOUR));
-  });
-});
-
-describe('V27 wake', () => {
-  it('done reopens with the note as the next step and a system entry; a one-shot wake is cleared', async () => {
-    const h = await boot();
-    const id = await done(h);
-    await setWake(h, id, { at: h.iso(HOUR), note: 'check the build again' });
-    h.clock.advance(HOUR);
-    expect(await fire(h, id)).toMatchObject({ ok: true, state: 'ready' });
-    const t = await get(h, id);
-    expect(t).toMatchObject({ state: 'ready', runId: null, wakeAt: null, wakeEverySec: null, wakeNote: null });
-    expect(t.nextStep).toMatchObject({ kind: 'work', text: 'check the build again', by: 'dispatcher' });
-    expect((await h.c.thread({ taskId: id })).at(-1)).toMatchObject({ by: 'dispatcher', kind: 'system', text: 'woken: check the build again' });
-    expect((await h.c.transitions({ taskId: id })).at(-1)).toMatchObject({ rule: 'V27', event: 'wake', actor: 'dispatcher' });
-  });
-
-  it('a repeating wake moves to the first slot after now (one catch-up after an outage, not one per slot) and keeps the note', async () => {
-    const h = await boot();
-    const id = await done(h);
-    await setWake(h, id, { at: h.iso(HOUR), everySec: 3600, note: 'hourly' });
-    h.clock.advance(5 * HOUR + 10 * MIN);
-    expect(await fire(h, id)).toMatchObject({ ok: true });
-    expect(await get(h, id)).toMatchObject({ state: 'ready', wakeAt: h.iso(50 * MIN), wakeEverySec: 3600, wakeNote: 'hourly' });
-  });
-
-  it('is refused before it is due, for a running task, and when the time changed after the read', async () => {
-    const h = await boot();
-    const id = await done(h);
     await setWake(h, id, { at: h.iso(HOUR) });
-    const stale = (await get(h, id)).wakeAt;
-    expect(await fire(h, id)).toMatchObject({ ok: false, reason: 'not-due' });
-    h.clock.advance(2 * HOUR);
-    await setWake(h, id, { at: h.iso(HOUR) });
-    expect(await tr(h, id, 'wake', 'dispatcher', { wakeAt: stale })).toMatchObject({ ok: false, reason: 'wake-changed' });
-    // a running task keeps its wake for the next round
-    const r = (await mk(h)).id;
-    await start(h, r);
-    await setWake(h, r, { at: h.iso(MIN) });
-    h.clock.advance(HOUR);
-    expect(await fire(h, r)).toMatchObject({ ok: false, reason: 'running-task' });
-    expect((await get(h, r)).wakeAt).not.toBeNull();
-    expect(await tr(h, id, 'wake', 'user', { wakeAt: stale })).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    expect(await setWake(h, id, { clear: true })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.c.waits({ taskId: id, open: true })).toHaveLength(0);
+    expect((await h.c.thread({ taskId: id })).at(-1)!.text).toBe('wake cleared');
+    const before = await mk(h);
+    const b = await mk(h, { blockedBy: [before.id] });
+    await setWake(h, b.id, { at: h.iso(HOUR) });
+    expect(await setWake(h, b.id, { clear: true })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await openWait(h, b.id)).toMatchObject({ kind: 'task' });
+    const w = await toWaiting(h);
+    expect(await setWake(h, w.id, { clear: true })).toMatchObject({ ok: false, reason: 'no-wake' });
   });
 
-  it('held resumes like V16; backlog is promoted; ready and waiting only get an entry', async () => {
+  it('clear of a wake written before wakes were waits (old task fields) removes the fields and keeps the state and rev', async () => {
     const h = await boot();
-    const held = (await mk(h)).id;
-    await ok(tr(h, held, 'hold', 'user', { reason: 'later' }));
-    await setWake(h, held, { at: h.iso(HOUR), note: 'resume it' });
-    const backlog = (await mk(h, { state: 'backlog' })).id;
-    await setWake(h, backlog, { at: h.iso(HOUR) });
-    const ready = (await mk(h)).id;
-    await setWake(h, ready, { at: h.iso(HOUR) });
-    h.clock.advance(2 * HOUR);
-    expect(await fire(h, held)).toMatchObject({ ok: true });
-    expect(await get(h, held)).toMatchObject({ state: 'ready', heldAt: null, wakeAt: null, nextStep: { text: 'resume it' } });
-    expect(await fire(h, backlog)).toMatchObject({ ok: true });
-    expect(await get(h, backlog)).toMatchObject({ state: 'ready', wakeAt: null });
-    const revBefore = (await get(h, ready)).rev;
-    expect(await fire(h, ready)).toMatchObject({ ok: true });
-    expect(await get(h, ready)).toMatchObject({ state: 'ready', wakeAt: null, rev: revBefore + 1, nextStep: { text: 'Woken on schedule' } });
-    // a ready task that already has a next step keeps it and its rev
-    const withStep = (await mk(h)).id;
-    const runId = await start(h, withStep);
-    await ok(tr(h, withStep, 'run-end:next', 'dispatcher', { runId, next: { text: 'own step' } }));
-    await setWake(h, withStep, { at: h.iso(MIN) });
-    h.clock.advance(HOUR);
-    const rev2 = (await get(h, withStep)).rev;
-    expect(await fire(h, withStep)).toMatchObject({ ok: true });
-    expect(await get(h, withStep)).toMatchObject({ rev: rev2, nextStep: { text: 'own step' }, wakeAt: null });
+    const id = (await mk(h)).id;
+    await h.storage.namespace('ledger').transaction((tx) => tx.update('tasks', id, { wakeAt: h.iso(HOUR), wakeNote: 'old' }));
+    const rev = (await get(h, id)).rev;
+    expect(await setWake(h, id, { clear: true })).toMatchObject({ ok: true, state: 'ready', rev });
+    expect(await get(h, id)).toMatchObject({ wakeAt: null, wakeNote: null });
   });
 
-  it('a waiting task keeps its wait and state; the wake only leaves an entry and is consumed', async () => {
+  it('a wake met while the task is held keeps the hold and leaves the note as the next step', async () => {
     const h = await boot();
-    const { id } = await toWaiting(h);
-    await setWake(h, id, { at: h.iso(MIN), note: 'peek' });
+    const id = (await mk(h)).id;
+    await ok(setWake(h, id, { at: h.iso(HOUR), note: 'check the build' }));
+    await ok(tr(h, id, 'hold', 'user', { reason: 'pause' }));
     h.clock.advance(HOUR);
-    expect(await fire(h, id)).toMatchObject({ ok: true });
-    expect(await get(h, id)).toMatchObject({ state: 'waiting', wakeAt: null });
-    expect((await h.c.thread({ taskId: id })).at(-1)).toMatchObject({ kind: 'system', text: 'woken: peek' });
+    expect(await met(h, id)).toMatchObject({ ok: true, state: 'held' });
+    expect(await get(h, id)).toMatchObject({ nextStep: { kind: 'work', text: 'check the build' } });
+    expect((await h.c.thread({ taskId: id })).at(-1)!.text).toBe('woken: check the build');
   });
 
-  it('a done task comes back with a fresh work step', async () => {
+  it('V27 is retired: a wake event is refused for every caller', async () => {
     const h = await boot();
-    const id = await done(h);
-    await setWake(h, id, { at: h.iso(MIN) });
-    h.clock.advance(HOUR);
-    expect(await fire(h, id)).toMatchObject({ ok: true });
-    expect((await get(h, id)).nextStep).toMatchObject({ kind: 'work', by: 'dispatcher', text: 'Woken on schedule' });
+    const id = (await mk(h)).id;
+    expect(await tr(h, id, 'wake', 'dispatcher', { wakeAt: h.iso() })).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
   });
 
-  it('find with wakeDue returns the due tasks earliest first', async () => {
-    const h = await boot();
-    const a = (await mk(h)).id;
-    const b = (await mk(h)).id;
-    const c = (await mk(h)).id;
-    await setWake(h, a, { at: h.iso(3 * HOUR) });
-    await setWake(h, b, { at: h.iso(HOUR) });
-    await setWake(h, c, { at: h.iso(10 * HOUR) });
-    h.clock.advance(4 * HOUR);
-    expect((await h.c.find({ wakeDue: h.iso(), limit: 10, order: 'created_asc' })).map((t) => t.id)).toEqual([b, a]);
-  });
-
-  it('a stored wake survives a restart: a new ledger over the same storage fires it', async () => {
+  it('a wake survives a restart: it is a wait row, and a new ledger over the same storage releases it', async () => {
     const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
     const clock = fixedClock(T0, 0);
     const open = async () => {
@@ -195,10 +142,131 @@ describe('V27 wake', () => {
     await c1.setWake({ commandId: 'b', taskId: made.id, actor: 'user', at: new Date(clock.now().getTime() + HOUR).toISOString(), note: 'after restart' });
     clock.advance(2 * HOUR);
     const c2 = await open();
-    const due = await c2.find({ wakeDue: clock.now().toISOString(), limit: 10, order: 'created_asc' });
-    expect(due.map((t) => t.id)).toEqual([made.id]);
-    const r = await c2.transition({ commandId: `wake:${made.id}:${due[0]!.wakeAt}`, taskId: made.id, event: 'wake', rev: due[0]!.rev, actor: 'dispatcher', evidence: { wakeAt: due[0]!.wakeAt } });
-    expect(r).toMatchObject({ ok: true });
-    expect((await c2.get({ id: made.id }))!.wakeAt).toBeNull();
+    const w = (await c2.waits({ taskId: made.id, open: true }))[0]!;
+    const t = (await c2.get({ id: made.id }))!;
+    expect(await c2.transition({ commandId: 'met', taskId: made.id, event: 'wait-met', rev: t.rev, actor: 'dispatcher', evidence: { waitId: w.id } })).toMatchObject({ ok: true, state: 'ready' });
+    // the command id makes a repeat after a crash harmless
+    expect(await c2.transition({ commandId: 'met', taskId: made.id, event: 'wait-met', rev: t.rev, actor: 'dispatcher', evidence: { waitId: w.id } })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await c2.thread({ taskId: made.id })).filter((e) => e.text === 'woken: after restart')).toHaveLength(1);
+  });
+});
+
+describe('V34 set-wait, V35 clear-wait, waitFor (held-and-waiting.md)', () => {
+  const setWait = (h: H, id: string, o: { kind: 'time' | 'task'; on: Record<string, unknown>; reason?: string; blockedBy?: string[] }, actor = 'user') => h.c.setWait({ commandId: h.cid(), taskId: id, actor, reason: o.reason ?? 'r', kind: o.kind, on: o.on, ...(o.blockedBy ? { blockedBy: o.blockedBy } : {}) });
+  const clearWait = (h: H, id: string, o: { clearBlockedBy?: boolean } = {}, actor = 'user') => h.c.clearWait({ commandId: h.cid(), taskId: id, actor, reason: 'r', ...o });
+  const waitFor = (h: H, id: string, after: string[], o: { mode?: 'all' | 'any'; clear?: boolean } = {}, actor = 'user') => h.c.waitFor({ commandId: h.cid(), taskId: id, actor, after, reason: 'needs the editor', mode: o.mode ?? 'all', clear: o.clear ?? false });
+
+  it('V34 time and task waits for the owner or a coordinator; a session is not-owner; any other kind or a finished set is refused', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const t = await mk(h);
+    expect(await setWait(h, t.id, { kind: 'task', on: { mode: 'all' }, blockedBy: [a.id] }, 'session:s-1')).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await setWait(h, t.id, { kind: 'task', on: { mode: 'all' }, blockedBy: [a.id] }, 'coordinator:c1')).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await get(h, t.id)).toMatchObject({ blockedBy: [a.id] });
+    expect((await h.c.thread({ taskId: t.id })).at(-1)!.text).toMatch(/: r$/);
+    const u = await mk(h);
+    expect(await setWait(h, u.id, { kind: 'time', on: { at: h.iso(HOUR), note: 'n' } })).toMatchObject({ ok: true, state: 'waiting' });
+    const v = await mk(h);
+    // the contract takes only time and task
+    await expect(h.c.setWait({ commandId: h.cid(), taskId: v.id, actor: 'user', reason: 'r', kind: 'lease' as never, on: {} })).rejects.toThrow(/expected one of/);
+    expect(await setWait(h, v.id, { kind: 'task', on: { mode: 'all' } })).toMatchObject({ ok: false, reason: 'nothing-to-wait-for' });
+    await ok(tr(h, a.id, 'close', 'user', { reason: 'done' }));
+    expect(await setWait(h, v.id, { kind: 'task', on: { mode: 'all' }, blockedBy: [a.id] })).toMatchObject({ ok: false, reason: 'nothing-to-wait-for' });
+    expect(await get(h, v.id)).toMatchObject({ blockedBy: [], state: 'ready' });
+    expect(await setWait(h, v.id, { kind: 'task', on: { mode: 'all' }, blockedBy: [v.id] })).toMatchObject({ ok: false, reason: 'blockedBy-self' });
+    // V34 has no done row: only a wake (V26) reopens a finished task
+    const fin = await done(h);
+    const other = await mk(h);
+    expect(await setWait(h, fin, { kind: 'task', on: { mode: 'all' }, blockedBy: [other.id] })).toMatchObject({ ok: false, reason: 'done-task' });
+    expect(await setWait(h, fin, { kind: 'time', on: { at: h.iso(HOUR) } })).toMatchObject({ ok: false, reason: 'done-task' });
+    expect(await waitFor(h, fin, [other.id])).toMatchObject({ ok: false, reason: 'done-task' });
+    expect(await get(h, fin)).toMatchObject({ state: 'done' });
+  });
+
+  it('waitFor: one transition; a running task is refused; another wait is already-waiting; a task wait gets the new ids', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const b = await mk(h);
+    const t = await mk(h);
+    const before = (await h.c.transitions({ taskId: t.id })).length;
+    expect(await waitFor(h, t.id, [a.id], {}, 'session:s-1')).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await waitFor(h, t.id, [a.id])).toMatchObject({ ok: true, state: 'waiting' });
+    const after = await h.c.transitions({ taskId: t.id });
+    expect(after).toHaveLength(before + 1);
+    expect(after.at(-1)).toMatchObject({ rule: 'V34', to: 'waiting' });
+    // the same caller rule once the task waits (the V21 route), and the mode of the open wait is kept
+    expect(await waitFor(h, t.id, [b.id], {}, 'session:s-1')).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await waitFor(h, t.id, [b.id], { mode: 'any' })).toMatchObject({ ok: false, reason: 'wait-mode-differs' });
+    expect(await waitFor(h, t.id, [b.id])).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await get(h, t.id)).toMatchObject({ blockedBy: [a.id, b.id] });
+    const w = await toWaiting(h);
+    expect(await waitFor(h, w.id, [a.id])).toMatchObject({ ok: false, reason: 'already-waiting' });
+    const r = await mk(h);
+    await start(h, r.id);
+    expect(await waitFor(h, r.id, [a.id])).toMatchObject({ ok: false, reason: 'running-task' });
+    expect(await waitFor(h, 'nope', [a.id])).toMatchObject({ ok: false, reason: 'no-such-task' });
+    // `any`: one finished predecessor releases it
+    const x = await mk(h);
+    await ok(waitFor(h, x.id, [a.id, b.id], { mode: 'any' }));
+    await ok(tr(h, a.id, 'close', 'user', { reason: 'done' }));
+    expect(await met(h, x.id)).toMatchObject({ ok: true, state: 'ready' });
+    // a refused V34 leaves blockedBy unchanged
+    const y = await mk(h);
+    expect(await waitFor(h, y.id, ['nope'])).toMatchObject({ ok: false, reason: 'blockedBy-unknown' });
+    expect(await get(h, y.id)).toMatchObject({ blockedBy: [] });
+  });
+
+  it('from held: waitFor ends the hold for the owner; the decider rule applies', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'hold', 'user', { reason: 'resume after the editor run ends' }));
+    expect(await waitFor(h, t.id, [a.id])).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await get(h, t.id)).toMatchObject({ heldAt: null, blockedBy: [a.id] });
+    expect((await h.c.stateLabels({ taskIds: [t.id] }))[0]!.key).toBe('waiting — until {task} is done');
+  });
+
+  it('V35: a cleared wait goes to ready; a task wait with an unfinished predecessor is still-blocked', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const t = await mk(h);
+    await ok(waitFor(h, t.id, [a.id]));
+    expect(await clearWait(h, t.id)).toMatchObject({ ok: false, reason: 'still-blocked' });
+    expect(await clearWait(h, t.id, {}, 'session:s-1')).toMatchObject({ ok: false, reason: 'not-owner' });
+    const u = await mk(h);
+    await setWake(h, u.id, { at: h.iso(HOUR) });
+    expect(await clearWait(h, u.id)).toMatchObject({ ok: true, state: 'ready' });
+    expect(await clearWait(h, u.id)).toMatchObject({ ok: false, reason: 'not-waiting' });
+  });
+
+  it('V35u through waitFor --clear: the precedence goes; a composite keeps its other parts with the old clock', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const t = await mk(h);
+    await ok(waitFor(h, t.id, [a.id]));
+    expect(await waitFor(h, t.id, [], { clear: true })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await get(h, t.id)).toMatchObject({ blockedBy: [] });
+    // composite all of task and time: a time wait with the cancelled wait's clock
+    const c = await mk(h, { blockedBy: [a.id] });
+    const runId = await start(h, c.id);
+    const parts = [{ kind: 'task', on: { mode: 'all' } }, { kind: 'time', on: { at: h.iso(2 * HOUR) } }];
+    await ok(tr(h, c.id, 'run-end:wait', 'dispatcher', { runId, wait: { kind: 'composite', on: { mode: 'all', parts }, until: h.iso(3 * HOUR), label: 'both' } }));
+    const old = (await openWait(h, c.id))!;
+    h.clock.advance(MIN);
+    expect(await waitFor(h, c.id, [], { clear: true })).toMatchObject({ ok: true, state: 'waiting' });
+    const kept = (await openWait(h, c.id))!;
+    expect(kept).toMatchObject({ kind: 'time', on: { at: h.iso(2 * HOUR - MIN) }, until: old.until, escalateAfter: old.escalateAfter, createdAt: old.createdAt, span: old.span });
+    expect(await get(h, c.id)).toMatchObject({ blockedBy: [] });
+    // composite any of task, external and time: a composite any of the other two
+    const d = await mk(h, { blockedBy: [a.id] });
+    const r2 = await start(h, d.id);
+    const parts2 = [{ kind: 'task', on: { mode: 'all' } }, { kind: 'external', on: { source: 'jira', key: 'k' } }, { kind: 'time', on: { at: h.iso(HOUR) } }];
+    await ok(tr(h, d.id, 'run-end:wait', 'dispatcher', { runId: r2, wait: { kind: 'composite', on: { mode: 'any', parts: parts2 }, until: h.iso(3 * HOUR), label: 'any' } }));
+    expect(await waitFor(h, d.id, [], { clear: true })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await openWait(h, d.id)).toMatchObject({ kind: 'composite', on: { mode: 'any', parts: [parts2[1], parts2[2]] } });
+    // no task wait open: --clear only empties blockedBy (V21)
+    const e = await mk(h, { blockedBy: [a.id] });
+    expect(await waitFor(h, e.id, [], { clear: true })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await get(h, e.id)).toMatchObject({ blockedBy: [] });
   });
 });

@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts, oneLine } from '@kimbiseo/contracts';
+import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -217,6 +217,41 @@ async function readyOrBlocked(env: Env, task: TaskView, rule: string, branch: st
 type HistoryRows = Parameters<typeof holdOrigin>[0];
 const historyOf = async (tx: Tx, taskId: string): Promise<HistoryRows> => (await tx.find('transitions', { where: { taskId }, orderBy: [{ field: 'seq' }] })) as unknown as HistoryRows;
 
+/**
+ * V26 and V34 (held-and-waiting.md 3.2): a task that is not running and not waiting enters a wait. `backlog` passes the V2 gate,
+ * `held` the V16 caller rule (the hold ends), `done` reopens with a work step. A held task with an open wait or question keeps it
+ * (one open wait, I1; an open question keeps the task out of `waiting`), so it is refused.
+ */
+async function enterWait(env: Env, task: TaskView, actor: string, rule: string, spec: WaitSpec, o: { patch?: Rec; note: string; event: { type: string; payload: Rec }; work?: string }): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  if (task.state === 'running') return reject('running-task');
+  if (task.state === 'waiting') return reject('already-waiting');
+  const patch: Rec = { wakeAt: null, wakeEverySec: null, wakeNote: null, runId: null, nextRunAt: null, ...(o.patch ?? {}) };
+  let events: Plan['events'] = [];
+  if (task.state === 'backlog') {
+    const g = await evaluateTaskGate(tx, env.templates, task);
+    if (g.refuse) return reject(g.refuse);
+    Object.assign(patch, g.patch ?? {});
+    events = [...g.events];
+  }
+  if (task.state === 'held') {
+    if (!(await mayResume(tx, task, actor))) return reject('not-decider');
+    if (await openWaitOf(tx, task.id)) return reject('already-waiting');
+    if (await openAskOf(tx, task.id)) return reject('open-question');
+    Object.assign(patch, { heldAt: null, holdUntil: null });
+  }
+  if (task.state === 'done') patch.nextStep = { kind: 'work', text: o.work ?? 'Woken on schedule', by: actor, at: iso(now) };
+  const view: TaskView = { ...task, ...(Array.isArray(patch.blockedBy) ? { blockedBy: patch.blockedBy as string[] } : {}) };
+  const built = await buildWait(env, view, spec, task.rev + 1);
+  if (!built.ok) return built;
+  const p = plan(rule, `${rule}:${task.state}`, 'waiting', patch, { newWait: built.row, extra: { waitId: built.row.id as string }, events: [...events, { type: o.event.type, payload: { ...o.event.payload, waitId: built.row.id } }] });
+  p.thread.push({ by: actor, kind: 'note', text: o.note });
+  return p;
+}
+
+/** The English wording of a wait for a thread entry (`stateLabel` without the leading state). */
+const waitWords = (blockedBy: readonly string[], kind: string, on: unknown): string => stateLabel({ task: { state: 'waiting', blockedBy }, openWait: { kind, on }, hold: null }).text.replace(/^waiting \u2014 /, '');
+
 /** V16 caller rule (held-and-waiting.md 1): the owner, a coordinator, or the hold's decider when it is a session principal. */
 async function mayResume(tx: Tx, task: TaskView, actor: string): Promise<boolean> {
   if (isOwnerActor(actor)) return true;
@@ -252,7 +287,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
-  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold') && !isOwnerActor(actor)) return reject('not-owner');
+  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -380,75 +415,96 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
     }
 
     case 'set-wake': {
-      // V26: an absolute set like V24 (`rev` neither compared nor raised).
-      const clear = ev.clear === true;
-      const every = (ev.everySec as number | undefined) ?? null;
-      let at = (ev.at as string | undefined) ?? null;
-      const note = ((ev.note as string | undefined) ?? '') || null;
-      if (clear && (at !== null || every !== null)) return reject('evidence-invalid:clear');
-      if (!clear && at === null && every === null) return reject('evidence-invalid:at');
-      // A wake on a held task ends the hold when it fires (V27), so setting one is a resume and needs the V16 caller rule (held-and-waiting.md V26).
-      if (!clear && task.state === 'held' && !(await mayResume(tx, task, actor))) return reject('not-decider');
-      const fields: Rec = clear ? { wakeAt: null, wakeEverySec: null, wakeNote: null } : { wakeAt: null, wakeEverySec: every, wakeNote: note };
-      if (!clear) {
-        if (at === null) at = iso(now + (every as number) * 1000);
-        else if (Date.parse(at) <= now) return reject('wake-in-past');
-        // One spelling of an instant: the ledger compares times as text.
-        fields.wakeAt = iso(Date.parse(at));
+      // V26 (held-and-waiting.md): a wake is a `time` wait; the task fields `wakeAt`, `wakeEverySec`, `wakeNote` are only cleared here (W2 drops them).
+      if (ev.everySec !== undefined) return reject('wake-repeat-removed');
+      const note = ((ev.note as string | undefined) ?? '').trim() || null;
+      if (ev.clear === true) {
+        if (ev.at !== undefined || note !== null) return reject('evidence-invalid:clear');
+        const wait = await openWaitOf(tx, task.id);
+        if (task.state === 'waiting' && wait?.kind === 'time') {
+          const p = await readyOrBlocked(env, task, 'V26', 'V26c', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: at, resolution: 'cancelled' } }], events: [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: 'time' } }] });
+          p.thread.push({ by: actor, kind: 'note', text: 'wake cleared' });
+          return p;
+        }
+        if (task.wakeAt !== null || task.wakeEverySec !== null) {
+          const p = plan('V26', 'V26l', task.state, { wakeAt: null, wakeEverySec: null, wakeNote: null }, { bump: false, events: [{ type: 'task.wake.changed', payload: { from: task.wakeAt, to: null, everySec: null } }] });
+          p.thread.push({ by: actor, kind: 'note', text: 'wake cleared' });
+          return p;
+        }
+        return reject('no-wake');
       }
-      const same = fields.wakeAt === task.wakeAt && fields.wakeEverySec === task.wakeEverySec && fields.wakeNote === task.wakeNote;
-      if (same) return plan('V26', 'V26:same', task.state, {}, { bump: false });
-      const text = clear ? 'wake cleared' : `wake ${fields.wakeAt as string}${every !== null ? ` every ${every}s` : ''}${note ? `: ${note}` : ''}`;
-      const p = plan('V26', clear ? 'V26:clear' : 'V26', task.state, fields, { bump: false, events: [{ type: 'task.wake.changed', payload: { from: task.wakeAt, to: fields.wakeAt, everySec: fields.wakeEverySec } }] });
-      p.thread.push({ by: actor, kind: 'note', text });
+      if (ev.at === undefined) return reject('evidence-invalid:at');
+      const when = iso(Date.parse(ev.at as string));
+      if (Date.parse(when) <= now) return reject('wake-in-past');
+      const on: Rec = { at: when, ...(note ? { note } : {}) };
+      return enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { note: `wake ${when}${note ? `: ${note}` : ''}`, event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
+    }
+
+    case 'set-wait': {
+      // V34: the owner or a coordinator puts the task in a `time` wait or a wait on other tasks (`blockedBy` gets the new ids in the same transition).
+      // Not from `done` (V34 has no done row; only a wake, V26, reopens a finished task).
+      if (task.state === 'done') return reject('done-task');
+      const reason = ev.reason as string;
+      const kind = ev.kind as 'time' | 'task';
+      const on = ev.on as Rec;
+      if (kind === 'time') {
+        const tp = WAIT_ON.time.safeParse(on);
+        if (!tp.success) return reject('wait-on-invalid');
+        const when = Date.parse(String(on.at));
+        if (when <= now) return reject('wake-in-past');
+        const tOn: Rec = { ...(tp.data as Rec), at: iso(when) };
+        const words = waitWords(task.blockedBy, 'time', tOn);
+        return enterWait(env, task, actor, 'V34', { kind: 'time', on: tOn, label: (tOn.note as string | undefined) ?? '' }, { note: `waits ${words}: ${reason}`, event: { type: 'task.wait.set', payload: { kind, reason } }, ...(tOn.note ? { work: tOn.note as string } : {}) });
+      }
+      if (!WAIT_ON.task.safeParse(on).success) return reject('wait-on-invalid');
+      const added = [...new Set((ev.blockedBy as string[] | undefined) ?? [])];
+      if (added.includes(task.id)) return reject('blockedBy-self');
+      for (const id of added) if (!(await tx.get('tasks', id))) return reject('blockedBy-unknown');
+      const ids = [...new Set([...task.blockedBy, ...added])];
+      if (ids.length === 0) return reject('nothing-to-wait-for');
+      let open = 0;
+      for (const id of ids) if ((await tx.get('tasks', id))?.state !== 'done') open++;
+      if (open === 0) return reject('nothing-to-wait-for');
+      const p = await enterWait(env, task, actor, 'V34', { kind: 'task', on, until: iso(now + env.cfg.waits.spanMinMs), label: '', onExpire: 'recheck_extend' }, {
+        patch: ids.length !== task.blockedBy.length ? { blockedBy: ids } : {},
+        note: `waits ${waitWords(ids, 'task', on)}: ${reason}`,
+        event: { type: 'task.wait.set', payload: { kind, reason } },
+      });
+      if (p.ok && ids.length !== task.blockedBy.length) p.events.push({ type: 'task.blockedBy.changed', payload: { blockedBy: ids, openWait: p.extra.waitId ?? null } });
       return p;
     }
 
-    case 'wake': {
-      // V27: the dispatcher fires a due wake. A task that runs keeps it for the next round; a changed wake time wins over the one the dispatcher read.
-      if (task.wakeAt === null) return reject('no-wake');
-      if (ev.wakeAt !== task.wakeAt) return reject('wake-changed');
-      if (Date.parse(task.wakeAt) > now) return reject('not-due');
-      if (task.state === 'running') return reject('running-task');
-      const every = task.wakeEverySec;
-      const next: Rec = every === null ? { wakeAt: null, wakeEverySec: null, wakeNote: null } : { wakeAt: iso(Date.parse(task.wakeAt) + (Math.floor((now - Date.parse(task.wakeAt)) / (every * 1000)) + 1) * every * 1000) };
-      const text = task.wakeNote ?? 'Woken on schedule';
-      // A closed task comes back with a plain work step (a review step of its old result is not wanted); a task that is not closed keeps the step it has.
-      const fresh = (): Rec => ({ kind: 'work', text, by: 'dispatcher', at: iso(now) });
-      const entry = (extra = ''): { by: string; kind: 'system'; text: string } => ({ by: 'dispatcher', kind: 'system', text: `woken: ${text}${extra}` });
-      let p: Plan | Reject;
-      switch (task.state) {
-        case 'done':
-          p = plan('V27', 'V27:done', 'ready', { ...next, runId: null, nextStep: fresh() });
-          break;
-        case 'held': {
-          const r = await resumeHeld(env, task);
-          if (!r.ok) return r;
-          r.patch = { ...r.patch, ...next, ...(r.to === 'ready' && !task.nextStep ? { nextStep: fresh() } : {}) };
-          r.rule = 'V27';
-          r.branch = `V27:held:${r.branch}`;
-          p = r;
-          break;
+    case 'clear-wait': {
+      // V35 and V35u: the owner or a coordinator cancels the open wait.
+      if (task.state !== 'waiting') return reject('not-waiting');
+      const wait = await openWaitOf(tx, task.id);
+      if (!wait) return reject('no-open-wait');
+      const reason = ev.reason as string;
+      const cancel = { id: wait.id, patch: { resolvedAt: at, resolution: 'cancelled' } };
+      const comp = wait.on as { mode?: string; parts?: Array<{ kind: string; on: Rec }> };
+      const hasTaskPart = wait.kind === 'task' || (wait.kind === 'composite' && (comp.parts ?? []).some((x) => x.kind === 'task'));
+      if (ev.clearBlockedBy === true) {
+        // V35u: the precedence goes; the other parts of a composite stay, with the cancelled wait's clock.
+        if (!hasTaskPart) return reject('no-task-wait');
+        const rest = wait.kind === 'composite' ? (comp.parts ?? []).filter((x) => x.kind !== 'task') : [];
+        const events = [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: wait.kind, reason } }, { type: 'task.blockedBy.changed', payload: { blockedBy: [], openWait: null } }];
+        const patch: Rec = { blockedBy: [], nextRunAt: null };
+        let p: Plan;
+        if (rest.length === 0) p = plan('V35', 'V35u', 'ready', patch, { waitUpdates: [cancel], events });
+        else {
+          const kept = rest.length === 1 ? { kind: rest[0]!.kind, on: rest[0]!.on } : { kind: 'composite', on: { mode: comp.mode ?? 'all', parts: rest } };
+          // the composite's label described the parts that are gone; the reader derives the words from `kind` and `on`
+          const row: Rec = { ...(wait as unknown as Rec), id: env.ids(), taskRev: task.rev + 1, kind: kept.kind, on: kept.on, label: '', onExpire: DEFAULT_ON_EXPIRE[kept.kind as keyof typeof DEFAULT_ON_EXPIRE] ?? wait.onExpire, resolvedAt: null, resolution: null };
+          p = plan('V35', 'V35u', 'waiting', patch, { waitUpdates: [cancel], newWait: row, extra: { waitId: row.id as string }, events });
         }
-        case 'backlog': {
-          const g = await evaluateTaskGate(tx, env.templates, task);
-          if (g.refuse) {
-            p = plan('V27', 'V27:backlog-refused', 'backlog', next, { bump: false });
-            p.thread.push(entry(` (not promoted: ${g.refuse})`));
-            p.events.push({ type: 'task.woken', payload: { wakeAt: task.wakeAt, next: next.wakeAt ?? null, refused: g.refuse } });
-            return p;
-          }
-          p = plan('V27', 'V27:backlog', 'ready', { ...next, ...(g.patch ?? {}), nextStep: fresh() }, { events: g.events });
-          break;
-        }
-        case 'ready':
-          p = plan('V27', 'V27:ready', 'ready', { ...next, ...(task.nextStep ? {} : { nextStep: fresh() }) }, { bump: !task.nextStep });
-          break;
-        default:
-          p = plan('V27', 'V27:waiting', task.state, next, { bump: false });
+        p.thread.push({ by: actor, kind: 'note', text: `precedence cleared: ${reason}` });
+        return p;
       }
-      p.thread.push(entry());
-      p.events.push({ type: 'task.woken', payload: { wakeAt: task.wakeAt, next: next.wakeAt ?? null } });
+      if (hasTaskPart) {
+        for (const id of task.blockedBy) if ((await tx.get('tasks', id))?.state !== 'done') return reject('still-blocked');
+      }
+      const p = await readyOrBlocked(env, task, 'V35', 'V35', { nextRunAt: null }, { waitUpdates: [cancel], events: [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: wait.kind, reason } }] });
+      p.thread.push({ by: actor, kind: 'note', text: `wait cleared: ${reason}` });
       return p;
     }
 
@@ -941,7 +997,20 @@ async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject
   if (wait.kind === 'judgment') return reject('judgment-wait-needs-judgment');
   if ((await isMet(tx, task, wait, now)) === false) return reject('wait-not-met');
   const close = { id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } };
-  if (task.state === 'held') return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
+  // A `time` wait with a note (a wake) leaves the note as the next work step and says so in the thread (what V27 did).
+  const note = wait.kind === 'time' && typeof (wait.on as Rec).note === 'string' ? ((wait.on as Rec).note as string) : null;
+  if (task.state === 'held') {
+    // the task stays held; the note is kept as its next step for when it is resumed
+    if (note === null) return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
+    const hp = plan('V12', 'V12:held', 'held', { nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
+    hp.thread.push({ by: 'dispatcher', kind: 'system', text: `woken: ${note}` });
+    return hp;
+  }
+  if (note !== null) {
+    const p = await readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null, nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
+    p.thread.push({ by: 'dispatcher', kind: 'system', text: `woken: ${note}` });
+    return p;
+  }
   // A wait on the predecessors (`task`, or a `composite` with a `task` part) already decided them, `any` included: rule X is for the other kinds.
   // An `any` composite can be released by a part that is not about the predecessors, so only `all` counts.
   const comp = wait.on as { mode?: string; parts?: Array<{ kind: string }> };

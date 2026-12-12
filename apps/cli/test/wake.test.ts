@@ -2,58 +2,92 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
-// `kim wake <id> [--at|--in|--every] [--note] [--clear]` (ledger V26): sets, shows and clears the wake; `kim ls` and `kim show` read the same fields.
+// `kim task wait <id> --until|--in [--note] | --clear [--reason]` and its old name `kim wake` (ledger V26, V35): a wake is a time wait.
+// `kim task after <id> <others...> [--any] | --clear` (ledger.waitFor: V21 and V34 in one transition; V35u).
 
 const homes: TestHome[] = [];
 afterEach(async () => {
   for (const h of homes.splice(0)) await h.cleanup();
 });
 
-describe('kim wake', () => {
-  it('sets a one-time and a repeating wake, shows it in wake, show and ls, and clears it', async () => {
+describe('kim task wait and kim wake', () => {
+  it('sets a wake as a time wait, shows it in wait, show and ls, and clears it', async () => {
     const h = makeHome();
     homes.push(h);
     const id = await seedTask(h, 'check the build');
-    expect((await kim(h, ['wake', id])).stdout.trim()).toBe(`wake of #${id}: none`);
-    const set = await kim(h, ['wake', id, '--in', '1d', '--note', 'check again']);
+    expect((await kim(h, ['task', 'wait', id])).stdout.trim()).toBe(`wake of #${id}: none`);
+    const set = await kim(h, ['task', 'wait', id, '--in', '1d', '--note', 'check again']);
     expect(set.code).toBe(0);
-    expect(set.stdout).toMatch(new RegExp(`^wake of #${id}: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} - check again`));
-    const body = JSON.parse((await kim(h, ['wake', id, '--json'])).stdout) as { wakeAt: string; wakeEverySec: number | null; wakeNote: string };
-    expect(body).toMatchObject({ ok: true, wakeEverySec: null, wakeNote: 'check again' });
-    expect(Math.abs(Date.parse(body.wakeAt) - (Date.now() + 86_400_000))).toBeLessThan(120_000);
-    const rep = await kim(h, ['wake', id, '--every', '2h']);
-    expect(rep.code).toBe(0);
-    expect(rep.stdout).toMatch(/ every 2h\s*$/);
-    expect((await kim(h, ['show', id])).stdout).toMatch(/wake:   \d{4}-\d{2}-\d{2} \d{2}:\d{2} every 2h/);
-    const ls = await kim(h, ['ls']);
-    expect(ls.stdout).toMatch(/wake \d{4}-\d{2}-\d{2} \d{2}:\d{2} \/2h\s+check the build/);
-    const listed = JSON.parse((await kim(h, ['ls', '--json'])).stdout) as { tasks: Array<{ id: string; wakeAt: string | null; wakeEverySec: number | null }> };
-    expect(listed.tasks.find((t) => t.id === id)).toMatchObject({ wakeEverySec: 7200 });
+    expect(set.stdout).toMatch(new RegExp(`^wake of #${id}: \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} - check again \\(waiting\\)`));
+    const body = JSON.parse((await kim(h, ['wake', id, '--json'])).stdout) as { ok: boolean; wake: { at: string; note: string; legacy: boolean } };
+    expect(body).toMatchObject({ ok: true, wake: { note: 'check again', legacy: false } });
+    expect(Math.abs(Date.parse(body.wake.at) - (Date.now() + 86_400_000))).toBeLessThan(120_000);
+    expect((await kim(h, ['show', id])).stdout).toMatch(/status: waiting — until /);
+    expect((await kim(h, ['ls'])).stdout).toMatch(/check the build\s+\[waiting — until /);
     const cleared = await kim(h, ['wake', id, '--clear']);
-    expect(cleared.stdout.trim()).toBe(`wake of #${id} cleared`);
-    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task).toMatchObject({ wakeAt: null, wakeEverySec: null, wakeNote: null });
-    expect((await kim(h, ['ls'])).stdout).not.toMatch(/wake /);
+    expect(cleared.stdout.trim()).toBe(`wake of #${id} cleared (ready)`);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task).toMatchObject({ state: 'ready' });
+    // --clear with a reason ends any open wait (V35)
+    await kim(h, ['task', 'wait', id, '--until', 'tomorrow 09:00']);
+    const ended = await kim(h, ['task', 'wait', id, '--clear', '--reason', 'not needed']);
+    expect(ended.stdout.trim()).toBe(`wait of #${id} cleared (ready)`);
   });
 
-  it('a bad time, a clash of options, a past time and a missing task exit 2 and change nothing', async () => {
+  it('a bad time, a clash of options, a repeating wake, a past time and a missing task exit 2 and change nothing', async () => {
     const h = makeHome();
     homes.push(h);
     const id = await seedTask(h, 'x');
     const cases: Array<[string[], RegExp]> = [
-      [['--at', 'next week'], /cannot read the time/],
+      [['--until', 'next week'], /cannot read the time/],
       [['--in', '5s'], /cannot read/],
-      [['--every', '1m'], /5 minutes to 365 days/],
-      [['--at', 'tomorrow', '--in', '1d'], /not both/],
+      [['--every', '1d'], /repeating wakes were removed/],
+      [['--until', 'tomorrow', '--in', '1d'], /not both/],
       [['--clear', '--in', '1d'], /cannot be combined/],
       [['--note', 'only a note'], /goes with/],
-      [['--at', '2020-01-01T09:00:00Z'], /refused: wake-in-past/],
+      [['--until', '2020-01-01T09:00:00Z'], /refused: wake-in-past/],
+      [['--clear'], /refused: no-wake/],
+      [['--in', '1h', '--reason', 'r'], /--reason goes with --clear/],
     ];
     for (const [args, msg] of cases) {
-      const r = await kim(h, ['wake', id, ...args]);
+      const r = await kim(h, ['task', 'wait', id, ...args]);
       expect(r.code, args.join(' ')).toBe(2);
       expect(r.stderr, args.join(' ')).toMatch(msg);
     }
+    expect((await kim(h, ['wake', id, '--every', '2h'])).stderr).toMatch(/repeating wakes were removed/);
     expect((await kim(h, ['wake', 'no-such-task', '--in', '1h'])).code).toBe(2);
-    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.wakeAt).toBeNull();
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('ready');
+  });
+});
+
+describe('kim task after', () => {
+  it('waits for other tasks in one transition, adds to the set, and --clear drops the precedence', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const a = await seedTask(h, 'editor run');
+    const b = await seedTask(h, 'second run');
+    const id = await seedTask(h, 'test build');
+    const r = await kim(h, ['task', 'after', id, a, '--reason', 'needs the editor']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.stdout.trim()).toBe(`#${id} waits for #${a} (waiting)`);
+    expect((await kim(h, ['task', 'after', id, `#${b}`, '--reason', 'and the second run'])).stdout.trim()).toBe(`#${id} waits for #${a}, #${b} (waiting)`);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task).toMatchObject({ state: 'waiting', blockedBy: [a, b] });
+    const cleared = await kim(h, ['task', 'after', id, '--clear', '--reason', 'not needed']);
+    expect(cleared.stdout.trim()).toBe(`#${id} no longer waits for other tasks (ready)`);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task).toMatchObject({ state: 'ready', blockedBy: [] });
+  });
+
+  it('refuses a missing reason, no tasks, --clear with tasks, itself and a waiting task with another wait', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const a = await seedTask(h, 'a');
+    const id = await seedTask(h, 'b');
+    expect((await kim(h, ['task', 'after', id, a])).code).not.toBe(0);
+    expect((await kim(h, ['task', 'after', id, '--reason', 'r'])).stderr).toMatch(/name the tasks/);
+    expect((await kim(h, ['task', 'after', id, a, '--clear', '--reason', 'r'])).stderr).toMatch(/--clear takes no other tasks/);
+    expect((await kim(h, ['task', 'after', id, id, '--reason', 'r'])).stderr).toMatch(/refused: blockedBy-self/);
+    await kim(h, ['task', 'wait', id, '--in', '1h']);
+    const r = await kim(h, ['task', 'after', id, a, '--reason', 'r']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toMatch(/refused: already-waiting/);
   });
 });

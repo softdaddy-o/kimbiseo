@@ -497,6 +497,22 @@ export const SetWakeReq = z.object({
   clear: z.boolean().optional(),
 });
 
+/** V34 (held-and-waiting.md): the owner or a coordinator puts a task in a `time` wait (`on = {at, note?}`) or a wait on other tasks (`on = {mode}`, `blockedBy` adds them). Without `rev` the current one is used. */
+export const SetWaitReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  rev: z.number().int().optional(),
+  actor: z.string(),
+  kind: z.enum(['time', 'task']),
+  on: z.record(z.string(), z.unknown()),
+  reason: z.string(),
+  blockedBy: z.array(z.string()).max(100).optional(),
+});
+/** V35 and V35u: the owner or a coordinator cancels the open wait; `clearBlockedBy` also drops the precedence (the task part of the wait and `blockedBy`). */
+export const ClearWaitReq = z.object({ commandId: z.string(), taskId: z.string(), rev: z.number().int().optional(), actor: z.string(), reason: z.string(), clearBlockedBy: z.boolean().optional() });
+/** `kim task after`: the task waits until the others are done (all, or `any`), in one transition; `clear` drops the precedence. */
+export const WaitForReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), after: z.array(z.string()).max(100).default([]), mode: z.enum(['all', 'any']).default('all'), reason: z.string(), clear: z.boolean().default(false) });
+
 export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
 
 /**
@@ -563,6 +579,9 @@ export const ledgerContract = defineContract({
     releaseImportHold: { req: ReleaseImportHoldReq, res: TransitionRes },
     /** V26: sets or clears the wake of a task; a thread note and an event record it. `rev` is neither compared nor raised. The dispatcher fires a due wake with the `wake` event (V27). */
     setWake: { req: SetWakeReq, res: TransitionRes },
+    setWait: { req: SetWaitReq, res: TransitionRes },
+    clearWait: { req: ClearWaitReq, res: TransitionRes },
+    waitFor: { req: WaitForReq, res: TransitionRes },
     /** V28: moves a task to another project (or none) for the owner or a coordinator; refused while a run holds it or while it has a milestone. `rev` is neither compared nor raised. */
     setProject: { req: SetProjectReq, res: TransitionRes },
     /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */

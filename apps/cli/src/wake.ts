@@ -1,8 +1,6 @@
 // `kim wake`: reading the time words of the command line, and showing a wake. Pure functions, so the rules are tested without a server (roadmap WK).
 
 const UNIT_SEC: Record<string, number> = { m: 60, h: 3600, d: 86_400, w: 604_800 };
-export const WAKE_MIN_SEC = 300;
-export const WAKE_MAX_SEC = 31_536_000;
 
 /** `30m`, `2h`, `1d`, `1w` as seconds, or null when the text is not one of them. */
 export function parseDuration(text: string): number | null {

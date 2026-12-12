@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
-import { WAKE_MAX_SEC, WAKE_MIN_SEC, describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
+import { migrateWakes } from './migrate-wakes.js';
+import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
@@ -510,68 +511,143 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
-  // V26: set, show or clear the wake of a task. Any caller may set it (it only says when to look again); the dispatcher fires it (V27).
-  program
-    .command('wake')
+  // V26 (held-and-waiting.md, W2): a wake is a `time` wait. `kim task wait` sets it (and clears any wait); `kim wake` is its old name.
+  type WaitOpts = { until?: string; in?: string; every?: string; note?: string; clear?: boolean; reason?: string; json?: boolean };
+  const fail = (msg: string): void => {
+    io.err(`error: ${msg}`);
+    process.exitCode = 2;
+  };
+  /** The wake time from --until/--at or --in, undefined when neither is given, or null after an error was printed. */
+  const wakeTime = (o: WaitOpts): string | undefined | null => {
+    if (o.until !== undefined && o.in !== undefined) return (fail('give one time, not both a time and --in'), null);
+    if (o.until !== undefined) {
+      const parsed = parseWhen(o.until, new Date());
+      if (parsed === null) return (fail(`cannot read the time "${o.until}" (use 2030-01-31T09:00, tomorrow 09:00, 18:30 or a full ISO time)`), null);
+      return parsed;
+    }
+    if (o.in !== undefined) {
+      const sec = parseDuration(o.in);
+      if (sec === null) return (fail(`cannot read "${o.in}" (use 30m, 2h, 1d or 1w)`), null);
+      if (sec < 60) return (fail('--in must be at least 1m'), null);
+      return new Date(Date.now() + sec * 1000).toISOString();
+    }
+    return undefined;
+  };
+  /** One line for the open time wait of a task, else its wake written before wakes were waits, else null. */
+  const wakeLine = async (b: Backend, id: string): Promise<{ at: string; note: string | null; legacy: boolean } | null> => {
+    const w = (await b.ledger.waits({ taskId: id, open: true })).find((x) => x.kind === 'time');
+    if (w) return { at: String(w.on.at), note: typeof w.on.note === 'string' ? w.on.note : null, legacy: false };
+    const t = await b.ledger.get({ id });
+    return t && t.wakeAt !== null ? { at: t.wakeAt, note: t.wakeNote, legacy: true } : null;
+  };
+  const describeLine = (l: { at: string; note: string | null; legacy: boolean }): string => `${formatLocal(l.at)}${l.note ? ` - ${l.note}` : ''}${l.legacy ? ' (old wake: it does not fire; clear it and set it again)' : ''}`;
+  const runWait = async (taskId: string, o: WaitOpts, name: 'wake' | 'task wait'): Promise<void> => {
+    if (o.every !== undefined) return fail('repeating wakes were removed: set one wake, and set the next one when the task is worked');
+    if (o.clear && (o.until !== undefined || o.in !== undefined || o.note !== undefined)) return fail('--clear cannot be combined with a time or --note');
+    if (o.note !== undefined && o.until === undefined && o.in === undefined) return fail('--note goes with a time');
+    if (o.note !== undefined && o.note.trim().length > 500) return fail('--note must be at most 500 characters');
+    if (o.reason !== undefined && !o.clear) return fail('--reason goes with --clear');
+    if (o.reason !== undefined && (o.reason.trim() === '' || o.reason.trim().length > 500)) return fail('--reason must be 1 to 500 characters');
+    const at = wakeTime(o);
+    if (at === null) return;
+    await withBackend(
+      io,
+      async (b) => {
+        const id = await resolveTaskId(b, taskId);
+        if (at === undefined && !o.clear) {
+          if (!(await b.ledger.get({ id }))) {
+            emit(io, o.json, { ok: false, reason: 'no-such-task', taskId: id }, () => io.err('refused: no-such-task'));
+            process.exitCode = 2;
+            return;
+          }
+          const l = await wakeLine(b, id);
+          emit(io, o.json, { ok: true, taskId: id, wake: l }, () => io.out(`wake of ${formatTaskId(id)}: ${l ? describeLine(l) : 'none'}`));
+          return;
+        }
+        // --clear with a reason cancels whatever wait is open (V35); without one it clears the wake only (V26c, or the old fields)
+        const r = o.clear && o.reason !== undefined
+          ? await b.ledger.clearWait({ commandId: newCommandId('wait'), taskId: id, actor: 'user', reason: o.reason.trim() })
+          : await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.clear ? { clear: true } : {}) });
+        if (!r.ok) {
+          emit(io, o.json, r, () => io.err(`refused: ${r.reason}`));
+          process.exitCode = 2;
+          return;
+        }
+        const l = o.clear ? null : await wakeLine(b, id);
+        emit(io, o.json, { ...r, wake: l }, () => io.out(l ? `wake of ${formatTaskId(id)}: ${describeLine(l)} (${r.state})` : `${name === 'wake' ? 'wake' : 'wait'} of ${formatTaskId(id)} cleared (${r.state})`));
+      },
+      { quiet: true, json: o.json ?? false },
+    );
+  };
+  const waitOptions = (c: Command, timeFlag: string): Command =>
+    c
+      .argument('<taskId>', 'task number (123 or #123)')
+      .option(`${timeFlag} <time>`, 'wake at this time: 2030-01-31T09:00 (local), 2030-01-31 (09:00), tomorrow [HH:MM], HH:MM, or a full ISO time')
+      .option('--in <duration>', 'wake after this long: 30m, 2h, 1d, 1w')
+      .option('--note <text>', 'why: it becomes the next step of the task when it wakes (at most 500 characters)')
+      .option('--every <duration>', 'removed: repeating wakes are refused')
+      .option('--clear', 'end the wait: with --reason any open wait (V35), without it only the wake')
+      .option('--reason <text>', 'why the wait is cleared (kept on the task thread)')
+      .option('--json', 'print one JSON document');
+  waitOptions(taskCmd.command('wait'), '--until')
+    .description('the task waits until a time and is then worked again (V26); without options it shows the wake')
+    .action(async (taskId: string, o: WaitOpts) => runWait(taskId, o, 'task wait'));
+  waitOptions(program.command('wake'), '--at')
+    .description('old name of `kim task wait`')
+    .action(async (taskId: string, o: WaitOpts & { at?: string }) => runWait(taskId, { ...o, until: o.at }, 'wake'));
+
+  // `kim task after` (held-and-waiting.md): blockedBy (V21) and the task wait (V34) in one transition; --clear drops the precedence (V35u, or V21).
+  taskCmd
+    .command('after')
     .argument('<taskId>', 'task number (123 or #123)')
-    .option('--at <time>', 'wake once at this time: 2030-01-31T09:00 (local), 2030-01-31 (09:00), tomorrow [HH:MM], HH:MM, or a full ISO time')
-    .option('--in <duration>', 'wake once after this long: 30m, 2h, 1d, 1w')
-    .option('--every <duration>', 'wake again and again (5 minutes to 365 days, fixed lengths: 1d is 24 hours, so a daily wake moves by an hour across a daylight-saving change); the first wake is --at, --in, or one interval from now')
-    .option('--note <text>', 'why: it becomes the next step of the task at each wake (at most 500 characters)')
-    .option('--clear', 'remove the wake')
+    .argument('[others...]', 'the tasks it waits for')
+    .option('--any', 'ready when one of them is done (default: all of them)')
+    .option('--clear', 'drop the precedence: blockedBy is emptied and the task part of the wait goes')
+    .requiredOption('--reason <text>', 'why (kept on the task thread; at most 500 characters)')
     .option('--json', 'print one JSON document')
-    .description('wake a task at a set time (once or every interval) so it is worked again; without options it shows the wake')
-    .action(async (taskId: string, o: { at?: string; in?: string; every?: string; note?: string; clear?: boolean; json?: boolean }) => {
-      const fail = (msg: string): void => {
-        io.err(`error: ${msg}`);
-        process.exitCode = 2;
-      };
-      const asking = o.at !== undefined || o.in !== undefined || o.every !== undefined || o.clear === true || o.note !== undefined;
-      if (o.clear && (o.at !== undefined || o.in !== undefined || o.every !== undefined || o.note !== undefined)) return fail('--clear cannot be combined with another option');
-      if (o.at !== undefined && o.in !== undefined) return fail('give --at or --in, not both');
-      if (o.note !== undefined && o.at === undefined && o.in === undefined && o.every === undefined) return fail('--note goes with --at, --in or --every');
-      if (o.note !== undefined && o.note.trim().length > 500) return fail('--note must be at most 500 characters');
-      let at: string | undefined;
-      if (o.at !== undefined) {
-        const parsed = parseWhen(o.at, new Date());
-        if (parsed === null) return fail(`cannot read the time "${o.at}" (use 2030-01-31T09:00, tomorrow 09:00, 18:30 or a full ISO time)`);
-        at = parsed;
-      }
-      if (o.in !== undefined) {
-        const sec = parseDuration(o.in);
-        if (sec === null) return fail(`cannot read "${o.in}" (use 30m, 2h, 1d or 1w)`);
-        if (sec < 60) return fail('--in must be at least 1m');
-        at = new Date(Date.now() + sec * 1000).toISOString();
-      }
-      let everySec: number | undefined;
-      if (o.every !== undefined) {
-        const sec = parseDuration(o.every);
-        if (sec === null) return fail(`cannot read "${o.every}" (use 30m, 2h, 1d or 1w)`);
-        if (sec < WAKE_MIN_SEC || sec > WAKE_MAX_SEC) return fail('--every must be from 5 minutes to 365 days');
-        everySec = sec;
-      }
+    .description('the task waits until other tasks are done')
+    .action(async (taskId: string, others: string[], o: { any?: boolean; clear?: boolean; reason: string; json?: boolean }) => {
+      const reason = o.reason.trim();
+      if (reason === '' || reason.length > 500) return fail('--reason must be 1 to 500 characters');
+      if (o.clear && (others.length > 0 || o.any)) return fail('--clear takes no other tasks and no --any');
+      if (!o.clear && others.length === 0) return fail('name the tasks it waits for, or give --clear');
       await withBackend(
         io,
         async (b) => {
           const id = await resolveTaskId(b, taskId);
-          if (!asking) {
-            const t = await b.ledger.get({ id });
-            if (!t) {
-              emit(io, o.json, { ok: false, reason: 'no-such-task', taskId: id }, () => io.err(`refused: no-such-task`));
-              process.exitCode = 2;
-              return;
-            }
-            emit(io, o.json, { ok: true, taskId: id, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote }, () => io.out(`wake of ${formatTaskId(id)}: ${describeWake(t) ?? 'none'}`));
-            return;
-          }
-          const r = await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(everySec !== undefined ? { everySec } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.clear ? { clear: true } : {}) });
+          const after: string[] = [];
+          for (const x of others) after.push(await resolveTaskId(b, x));
+          const r = await b.ledger.waitFor({ commandId: newCommandId('after'), taskId: id, actor: 'user', after, mode: o.any ? 'any' : 'all', reason, clear: o.clear ?? false });
           if (!r.ok) {
             emit(io, o.json, r, () => io.err(`refused: ${r.reason}`));
             process.exitCode = 2;
             return;
           }
           const t = await b.ledger.get({ id });
-          emit(io, o.json, { ...r, wakeAt: t?.wakeAt ?? null, wakeEverySec: t?.wakeEverySec ?? null, wakeNote: t?.wakeNote ?? null }, () => io.out(t && t.wakeAt !== null ? `wake of ${formatTaskId(id)}: ${describeWake(t)}` : `wake of ${formatTaskId(id)} cleared`));
+          emit(io, o.json, { ...r, blockedBy: t?.blockedBy ?? [] }, () => io.out(o.clear ? `${formatTaskId(id)} no longer waits for other tasks (${r.state})` : `${formatTaskId(id)} waits for ${(t?.blockedBy ?? after).map((x) => formatTaskId(x)).join(', ')} (${r.state})`));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
+  // W2 deploy step: see migrate-wakes.ts.
+  taskCmd
+    .command('migrate-wakes')
+    .option('--apply', 'write the changes (default: only report them)')
+    .option('--json', 'print one JSON document')
+    .description('turn wakes kept in the old task fields into time waits')
+    .action(async (o: { apply?: boolean; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const base = newCommandId('migrate-wake');
+          const rows = await migrateWakes(b.ledger, { apply: o.apply ?? false, nowMs: Date.now(), commandId: (n) => `${base}:${n}` });
+          emit(io, o.json, { ok: true, applied: o.apply ?? false, rows }, () => {
+            if (rows.length === 0) io.out('no wakes in the old task fields');
+            for (const r of rows) io.out(`${formatTaskId(r.taskId).padEnd(6)}  ${r.state.padEnd(8)}  wake ${formatLocal(r.wakeAt)}  ${r.action}${r.at ? ` ${formatLocal(r.at)}` : ''}${r.reason ? ` (${r.reason})` : ''}`);
+            if (!o.apply && rows.some((r) => r.action === 'would-wait')) io.out('dry run: add --apply to write');
+          });
+          if (rows.some((r) => r.action === 'refused')) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },
       );

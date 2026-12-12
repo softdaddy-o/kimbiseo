@@ -773,6 +773,42 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     setPriority: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-priority', rev: 0, actor: req.actor, evidence: { priority: req.priority, reason: req.reason } }) as never,
 
+    async setWait(req) {
+      const rev = req.rev ?? ((await storage.transaction((tx) => tx.get('tasks', req.taskId)))?.rev as number | undefined) ?? 0;
+      return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wait', rev, actor: req.actor, evidence: { kind: req.kind, on: req.on, reason: req.reason, ...(req.blockedBy ? { blockedBy: req.blockedBy } : {}) } }) as never;
+    },
+    async clearWait(req) {
+      const rev = req.rev ?? ((await storage.transaction((tx) => tx.get('tasks', req.taskId)))?.rev as number | undefined) ?? 0;
+      return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'clear-wait', rev, actor: req.actor, evidence: { reason: req.reason, ...(req.clearBlockedBy ? { clearBlockedBy: true } : {}) } }) as never;
+    },
+    async waitFor(req) {
+      // One transition per call: V34 (wait plus the new predecessors), V21 on a task that already waits on tasks, V35u or V21 for --clear.
+      const read = await storage.transaction(async (tx) => {
+        const t = await tx.get('tasks', req.taskId);
+        const w = t ? (await tx.find('waits', { where: { taskId: req.taskId, resolvedAt: { isNull: true } }, limit: 5 }))[0] : undefined;
+        return { t, w };
+      });
+      const t = read.t;
+      if (!t) return { ok: false, reason: 'no-such-task' } as never;
+      // V34 and V35 are the owner's: the V21 routes below must not let other callers in
+      if (!isOwnerActor(req.actor)) return { ok: false, reason: 'not-owner' } as never;
+      const w = read.w as { kind: string; on: { mode?: string; parts?: Array<{ kind: string }> } } | undefined;
+      const onTasks = !!w && (w.kind === 'task' || (w.kind === 'composite' && (w.on.parts ?? []).some((x) => x.kind === 'task')));
+      const rev = t.rev as number;
+      const blocked = (t.blockedBy as string[] | undefined) ?? [];
+      if (req.clear) {
+        if (onTasks) return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'clear-wait', rev, actor: req.actor, evidence: { reason: req.reason, clearBlockedBy: true } }) as never;
+        return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev, actor: req.actor, evidence: { blockedBy: [] } }) as never;
+      }
+      if (req.after.length === 0) return { ok: false, reason: 'nothing-to-wait-for' } as never;
+      if (t.state === 'running') return { ok: false, reason: 'running-task' } as never;
+      if (t.state === 'waiting') {
+        if (!onTasks) return { ok: false, reason: 'already-waiting' } as never;
+        if (w!.kind === 'task' && (w!.on.mode ?? 'all') !== req.mode) return { ok: false, reason: 'wait-mode-differs' } as never;
+        return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev, actor: req.actor, evidence: { blockedBy: [...new Set([...blocked, ...req.after])] } }) as never;
+      }
+      return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wait', rev, actor: req.actor, evidence: { kind: 'task', on: { mode: req.mode }, reason: req.reason, blockedBy: req.after } }) as never;
+    },
     setWake: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wake', rev: 0, actor: req.actor, evidence: { ...(req.at !== undefined ? { at: req.at } : {}), ...(req.everySec !== undefined ? { everySec: req.everySec } : {}), ...(req.note !== undefined ? { note: req.note } : {}), ...(req.clear !== undefined ? { clear: req.clear } : {}) } }) as never,
 
     setProject: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-project', rev: 0, actor: req.actor, evidence: { project: req.project, reason: req.reason } }) as never,

@@ -726,31 +726,11 @@ describe('executor: a task meant for a local session is never started (dual-exec
   });
 });
 
-describe('wake: a due wake is fired by the round (V27, roadmap WK)', () => {
-  const due = (over: Partial<TaskView> = {}) => task({ id: 'w1', state: 'done', wakeAt: '2020-01-01T00:00:00.000Z', wakeEverySec: null, wakeNote: 'again', ...over } as Partial<TaskView>);
-  const traces = async (d: Awaited<ReturnType<typeof build>>, name: string) => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 })).filter((e) => e.name === name);
-
-  it('sends the wake with a command id that names the wake time, and records it; a wake in the future is left alone', async () => {
-    const w = world({ tasks: [due(), due({ id: 'w2', wakeAt: '2099-01-01T00:00:00.000Z' } as Partial<TaskView>)], runs: [] });
+describe('wake: V27 is retired (held-and-waiting.md)', () => {
+  it('the round sends no wake, even for a task that still carries an old wake time: a wake is a time wait that the wait step releases', async () => {
+    const w = world({ tasks: [task({ id: 'w1', state: 'done', wakeAt: '2020-01-01T00:00:00.000Z', wakeEverySec: null, wakeNote: 'again' } as Partial<TaskView>)], runs: [] });
     const d = await build(w);
     await d.tick();
-    expect(w.calls.filter((c) => c.startsWith('transition wake'))).toEqual(['transition wake wake:w1:2020-01-01T00:00:00.000Z']);
-    const fired = await traces(d, 'dispatcher.wake.fired');
-    expect(fired).toHaveLength(1);
-    expect(fired[0]).toMatchObject({ taskId: 'w1', reason: 'wake-due', inputs: { wakeAt: '2020-01-01T00:00:00.000Z', from: 'done' } });
-  });
-
-  it('a refusal for a running task is quiet and tried again; another refusal is told once however many rounds follow', async () => {
-    const w = world({ tasks: [due()], runs: [] });
-    w.refuseEvent = { event: 'wake', reason: 'running-task' };
-    const d = await build(w);
-    await d.tick();
-    await d.tick();
-    expect(w.calls.filter((c) => c.startsWith('transition wake'))).toHaveLength(2);
-    expect(await traces(d, 'dispatcher.wake.refused')).toHaveLength(0);
-    w.refuseEvent = { event: 'wake', reason: 'something-odd' };
-    await d.tick();
-    await d.tick();
-    expect(await traces(d, 'dispatcher.wake.refused')).toHaveLength(1);
+    expect(w.calls.filter((c) => c.startsWith('transition wake'))).toEqual([]);
   });
 });

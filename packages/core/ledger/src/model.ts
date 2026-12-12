@@ -278,7 +278,7 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier' | 'release-import-hold';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier' | 'release-import-hold' | 'set-wait' | 'clear-wait';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
@@ -339,8 +339,12 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V21', rule: 'V21', event: 'set-blocked-by', from: ['backlog', 'ready', 'waiting', 'held', 'running'], to: 'same', summary: 'replace blockedBy; rev unchanged' },
   { id: 'V22', rule: 'V22', event: 'sync-update', from: OPEN.concat('done'), to: 'same', summary: 'tracker updates title, body or priority; rev unchanged' },
   { id: 'V28', rule: 'V28', event: 'set-project', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator moves the task to another project (or none); not while a run holds it, not with a milestone; rev unchanged' },
-  { id: 'V26', rule: 'V26', event: 'set-wake', from: OPEN.concat('done'), to: 'same', summary: 'set or clear the scheduled wake (once or every interval); rev unchanged' },
-  { id: 'V27', rule: 'V27', event: 'wake', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: ['ready', 'waiting', 'running', 'backlog'], summary: 'a due wake: done reopens, held resumes, backlog is promoted through the gate, active states only get a note; then the next wake or clear' },
+  { id: 'V26', rule: 'V26', event: 'set-wake', from: ['backlog', 'ready', 'held', 'done'], to: ['waiting'], summary: 'a wake is a time wait (held-and-waiting.md): backlog through the V2 gate, held by the V16 caller rule (the hold ends), done reopens; a repeating wake is refused' },
+  { id: 'V26c', rule: 'V26', event: 'set-wake', from: ['waiting'], to: ['ready', 'waiting'], summary: 'clear a wake: the open time wait is cancelled; ready through rule X' },
+  { id: 'V26l', rule: 'V26', event: 'set-wake', from: OPEN.concat('done'), to: 'same', summary: 'clear a wake written before wakes were waits (the task fields); rev unchanged' },
+  { id: 'V34', rule: 'V34', event: 'set-wait', from: ['backlog', 'ready', 'held'], to: ['waiting'], summary: 'the owner or a coordinator puts the task in a time wait or a wait on other tasks (adding them to blockedBy in the same transition)' },
+  { id: 'V35', rule: 'V35', event: 'clear-wait', from: ['waiting'], to: ['ready', 'waiting'], summary: 'the owner or a coordinator cancels the open wait; ready through rule X; a task wait with unfinished predecessors is refused still-blocked' },
+  { id: 'V35u', rule: 'V35', event: 'clear-wait', from: ['waiting'], to: ['ready', 'waiting'], summary: 'clear the precedence: blockedBy emptied, the task part of the wait dropped; the other parts stay with the old clock' },
   { id: 'V25', rule: 'V25', event: 'set-executor', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets who works the task (kim, external or inherit); not while a run holds it; rev unchanged' },
   { id: 'V32', rule: 'V32', event: 'set-tier', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets the tier (small or large); not while a run holds it; rev unchanged' },
   { id: 'V33', rule: 'V33', event: 'release-import-hold', from: ['held'], to: ['backlog'], summary: 'the owner or a coordinator moves a task that the Song import held and nobody has handled since (its history is only import rows) from held to backlog; rev raised (a client that read the held task has a stale rev, and the import sync sees a handled task)' },
@@ -419,9 +423,13 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'set-tier': ['user'],
   // V33: same as V24; `decide` also requires an untouched import history.
   'release-import-hold': ['user'],
-  // V26: any caller of the user class and a judgment run may set a wake (it only says when to look again, and `--clear` undoes it); V27 is the dispatcher's.
+  // V26: any caller of the user class and a judgment run may set a wake (a `time` wait); from `held` the V16 caller rule applies, so a judgment run cannot.
   'set-wake': ['user', 'judgment'],
-  wake: ['dispatcher'],
+  // V27 is retired (held-and-waiting.md): a wake is a `time` wait that V12 releases. The name stays for stored rows.
+  wake: [],
+  // V34, V35: the classes that map to `user` pass here and `decide` requires `isOwnerActor` (a session parks its own task through V8).
+  'set-wait': ['user'],
+  'clear-wait': ['user'],
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -429,7 +437,7 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
 
 const iso = z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/, 'ISO UTC timestamp');
 
-const timeOn = z.object({ at: iso }).strict();
+const timeOn = z.object({ at: iso, note: z.string().trim().min(1).max(500).optional() }).strict();
 const taskOn = z.object({ mode: z.enum(['all', 'any']) }).strict();
 const leaseOn = z.object({ leaseIds: z.array(z.string().min(1)).min(1) }).strict();
 const fileOn = z.object({ path: z.string().min(1), after: iso }).strict();
@@ -528,7 +536,9 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   'release-import-hold': z.object({ reason: z.string().trim().max(500).default('') }),
   'set-tier': z.object({ tier: z.enum(['small', 'large']), reason: z.string().trim().max(500).default('') }),
   'set-project': z.object({ project: z.string().trim().min(1).nullable(), reason: z.string().trim().max(500).default('') }),
-  'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().min(300).max(31_536_000).optional(), note: z.string().trim().max(500).optional(), clear: z.boolean().optional() }),
+  'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().optional(), note: z.string().trim().max(500).optional(), clear: z.boolean().optional() }),
+  'set-wait': z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), reason: z.string().trim().min(1).max(500), blockedBy: z.array(z.string().min(1)).max(100).optional() }),
+  'clear-wait': z.object({ reason: z.string().trim().min(1).max(500), clearBlockedBy: z.boolean().optional() }),
   wake: z.object({ wakeAt: iso }).passthrough(),
   'set-priority': z.object({ priority: z.number().int().min(0).max(1000), reason: z.string().trim().min(1).max(500) }),
 };

@@ -92,17 +92,13 @@ describe('the gate at creation as ready and at promote (SV9)', () => {
     expect(await tr(h, noGoal.id as string, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-missing:goal' });
   });
 
-  it('a wake on a backlog task that the gate refuses leaves it in backlog, consumes the wake and records task.woken with the refusal (wake test gap)', async () => {
+  it('a wake on a backlog task passes the V2 gate when it is set: a refused gate leaves the task in backlog with no wait', async () => {
     const h = await world();
     const noGoal = await ok(create(h, { title: 'no goal', milestone: 'm1' }));
     const id = noGoal.id as string;
-    expect(await h.c.setWake({ commandId: h.cid(), taskId: id, actor: 'user', at: h.iso(60 * 60_000) })).toMatchObject({ ok: true });
-    h.clock.advance(2 * 60 * 60_000);
-    expect(await tr(h, id, 'wake', 'dispatcher', { wakeAt: (await get(h, id)).wakeAt })).toMatchObject({ ok: true, state: 'backlog' });
-    expect(await get(h, id)).toMatchObject({ state: 'backlog', wakeAt: null });
-    const woken = (await h.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.type === 'task.woken');
-    expect(woken).toHaveLength(1);
-    expect(woken[0]!.payload).toMatchObject({ refused: 'spec-missing:goal' });
+    expect(await h.c.setWake({ commandId: h.cid(), taskId: id, actor: 'user', at: h.iso(60 * 60_000) })).toMatchObject({ ok: false, reason: 'spec-missing:goal' });
+    expect(await get(h, id)).toMatchObject({ state: 'backlog' });
+    expect(await h.c.waits({ taskId: id, open: true })).toHaveLength(0);
   });
 
   it('specGate=warn lets a failing light task through with one decision event, off lets it through with none', async () => {
