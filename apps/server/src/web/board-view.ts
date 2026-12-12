@@ -131,7 +131,7 @@ export const BOARD_VIEW_SCRIPT = `
       }
       box.appendChild(sec);
     });
-    if (fk) { var again = Array.prototype.filter.call(box.querySelectorAll('[data-fk]'), function (n) { return n.getAttribute('data-fk') === fk; })[0]; if (again) again.focus(); }
+    if (fk) { var again = Array.prototype.filter.call(box.querySelectorAll('[data-fk]'), function (n) { return n.getAttribute('data-fk') === fk; })[0]; if (!again && fk.charAt(0) === 'm') again = Array.prototype.filter.call(box.querySelectorAll('[data-fk]'), function (n) { return n.getAttribute('data-fk') === 'h:' + fk.slice(2); })[0]; if (again) again.focus({ preventScroll: true }); }
   }
 
   function renderBoard(tasks) {
