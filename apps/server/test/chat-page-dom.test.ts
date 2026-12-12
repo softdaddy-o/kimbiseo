@@ -244,6 +244,43 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('item-title-form')!.textContent).toContain('Refused: not-owner');
   });
 
+  it('a rename form left open ends when another task is shown, so coming back shows the task again', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    expect(d.getElementById('item-title-form')).not.toBeNull();
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('Second task');
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBeNull();
+    expect(d.querySelector('#item-head h2')!.textContent).toContain('First task');
+    expect(d.getElementById('item')!.textContent).toContain('State: ');
+  });
+
+  it('while the rename form is open the rest of the task page still updates', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    const form = d.getElementById('item-title-form');
+    expect(d.getElementById('item')!.textContent).not.toContain('priority 640');
+    fake.tasks['t1'] = { ...fake.tasks['t1'], priority: 640 };
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBe(form);
+    expect(d.getElementById('item')!.textContent).toContain('priority 640');
+    expect(d.querySelectorAll('#item-head').length).toBe(1);
+  });
+
   it('a rename that the ledger accepts closes the form and shows the new title', async () => {
     const fake = fresh();
     const dom = boot(fake);

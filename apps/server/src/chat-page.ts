@@ -393,17 +393,24 @@ ${PAGES_VIEW_SCRIPT}
     return form;
   }
   function renderItem(box, d, asks) {
-    box.textContent = '';
+    // an open rename form stays in place (its focus, typed text, pending call and refusal); everything around it is drawn again
+    var kept = d.task && titleEdit === d.task.id ? $('item-head') : null;
+    if (kept && kept.parentNode === box && kept.querySelector('#item-title-form')) {
+      while (kept.previousSibling) box.removeChild(kept.previousSibling);
+      while (kept.nextSibling) box.removeChild(kept.nextSibling);
+    } else { kept = null; box.textContent = ''; }
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
     var review = asks.some(function (a) { return a.kind === 'result_review'; });
-    var head = el('div', 'item-head'); head.id = 'item-head';
-    if (titleEdit === t.id) head.appendChild(titleForm(t));
-    else {
-      head.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
-      head.appendChild(UI.button({ variant: 'ghost', label: T('Rename'), onClick: function () { titleEdit = t.id; titleDraft = null; renderItem(box, d, asks); var i = $('item-title-input'); if (i) { i.focus(); i.select(); } } }));
+    if (!kept) {
+      var head = el('div', 'item-head'); head.id = 'item-head';
+      if (titleEdit === t.id) head.appendChild(titleForm(t));
+      else {
+        head.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
+        head.appendChild(UI.button({ variant: 'ghost', label: T('Rename'), onClick: function () { titleEdit = t.id; titleDraft = null; renderItem(box, d, asks); var i = $('item-title-input'); if (i) { i.focus(); i.select(); } } }));
+      }
+      box.appendChild(head);
     }
-    box.appendChild(head);
     var wakeLine = wakeText(t, true);
     if (wakeLine) box.appendChild(el('p', 'meta', T('Wake: ') + wakeLine));
     box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
@@ -468,6 +475,7 @@ ${PAGES_VIEW_SCRIPT}
     showView(r);
     if (r.name === 'item' && shownItem !== r.id) {
       shownItem = r.id;
+      titleEdit = null; titleDraft = null; // another task is shown: a rename form left open on the last one ends
       $('item').textContent = '';
       $('comment-text').value = '';
       $('comment-note').textContent = '';
@@ -489,8 +497,8 @@ ${PAGES_VIEW_SCRIPT}
       } else if (r.name === 'page') {
         renderPage(r.key, res[2], r.arg);
       } else if (r.name === 'item') {
-        // the open rename form is not redrawn (its pending call and its refusal stay where the person looks); Save, Cancel and Escape end it
-        if (!typingIn('item-asks') && titleEdit !== r.id) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
+        // renderItem keeps an open rename form in place and redraws the rest; Save, Cancel, Escape or showing another task end the form
+        if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
       } else {
         renderConversation(state);
       }
