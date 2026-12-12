@@ -1148,6 +1148,8 @@ ${history.text}` : basePrompt;
       cwd: req.cwd,
     });
     if (opened.refused) return refusedClaim(opened.refused);
+    // A receipt answers by command id only: a command id used before for another task must neither start nor cancel anything here.
+    if (opened.run.taskId !== task.id) return refusedClaim('command-id-reused');
     const run = opened.run;
     // V4 (also again for a repeat while the task is still `ready`, which repairs a claim that stopped between the two steps). The evidence names the claimer.
     const fresh = (await ledger.get({ id: task.id })) as TaskView;
@@ -1342,7 +1344,11 @@ ${history.text}` : basePrompt;
       const newClaim = (t: TaskView) => claimCore(t, actor, { commandId: claimId, workerKind: toOwner ? 'owner' : 'person', workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
       const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
       const live = externals.find((r) => r.status === 'running');
-      const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text})` : '';
+      // What step 2 would refuse is checked before step 1, so a refusal never costs the claimer its run.
+      const projects = await projectsById([task]);
+      if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
+      if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? null : req.to))) return refusedClaim('self-review');
+      const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text.split('\n')[0]!.slice(0, 300)})` : '';
       const note = `handed over to ${req.to}${req.note.trim() ? `: ${req.note.trim()}` : ''}${prevText}`;
       const endIt = (r: RunView) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage: null });
       // Step 1 ends the old run. Its receipt is keyed by the command (and the caller), so a repeat gets the old answer and never touches a newer run.
@@ -1351,14 +1357,15 @@ ${history.text}` : basePrompt;
         if (!holds && !owner) return refusedClaim('not-claimer');
         if (toOwner && who !== 'user' && !holds) return refusedClaim('not-owner');
         const ended = await endIt(live);
-        if (!ended.run) return refusedClaim('no-claim');
+        if (!ended.run || ended.run.taskId !== task.id) return refusedClaim(ended.run ? 'command-id-reused' : 'no-claim');
         if (!ended.ended) return refusedClaim(`status-${ended.run.status}`);
         if (ended.run.status === 'ended') await applyRun(ended.run);
       } else {
         // No live run: a repeat after step 1 (the receipt exists), or the owner delegating a task that is ready.
         const last = externals[externals.length - 1];
         const probe = last ? await endIt(last) : null;
-        const retry = probe?.ended === true; // the stored answer of step 1: this is a repeat of the same handover
+        // The stored answer of step 1 is a repeat of the same handover only when it is about this task and the run that is still the last one.
+        const retry = probe?.ended === true && probe.run?.taskId === task.id && probe.run.id === last?.id;
         if (retry && probe?.run?.status === 'ended') await applyRun(probe.run);
         if (!retry && !owner) return refusedClaim('no-claim');
         if (!retry && toOwner && who !== 'user') return refusedClaim('not-owner');

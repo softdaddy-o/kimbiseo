@@ -357,5 +357,32 @@ describe('handover (X12)', () => {
     await h.handover(S1, id, { to: 'person:Mina', note: 'needs the editor' });
     expect((await h.l.get({ id }))!.nextStep).toMatchObject({ text: expect.stringContaining('do the parser first') });
   });
+
+  it('a retry after step 1 only finishes the handover; a command id of another task, or a stale owner repeat, changes nothing', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const r1 = await h.claim(S1, id);
+    // step 1 done by an earlier call that then crashed
+    await h.s.endExternal({ commandId: `handover:${SN1}:ho5:end`, runId: r1.run!.id, outcome: 'next', result: { summary: 'x', text: 'handed over to person:Bob', artifact: null, ack: 'auto' } as never, usage: null });
+    await h.l.transition({ commandId: 'sync', taskId: id, event: 'run-end:next', rev: (await h.l.get({ id }))!.rev, actor: 'dispatcher', evidence: { runId: r1.run!.id, attempt: 1, next: { text: 'handed over to person:Bob' } } });
+    expect(await h.handover(S1, id, { commandId: 'ho5', to: 'person:Bob' })).toMatchObject({ ok: true, run: { workerId: 'person:Bob' } });
+    // the same command id for another task starts nothing and cancels nothing
+    const other = await h.mk();
+    await h.claim(S1, other);
+    const reused = await h.handover(S1, other, { commandId: 'ho5', to: 'person:Bob' });
+    expect(reused.ok).toBe(false);
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')).toHaveLength(1);
+    expect((await h.s.byTask({ taskId: other })).filter((x) => x.status === 'running')).toHaveLength(1);
+  });
+
+  it('a handover that step 2 would refuse is refused before the claimer loses its run', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    await h.l.putProject({ commandId: 'pj', id: 'core', title: 'core', status: 'active', goal: {}, settings: { executor: 'kim' } } as never);
+    const r = await h.handover(S1, id, { to: 'person:Bob' });
+    expect(r).toMatchObject({ ok: false, reason: 'not-external-task' });
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')).toHaveLength(1);
+  });
 });
 
