@@ -3,6 +3,7 @@ import { FORMAT_VERSIONS } from './version.js';
 import type { PluginContext } from './provider.js';
 import { LinkError } from './machine-link.js';
 import type { MachineLink } from './machine-link.js';
+import { MachineId } from './modules/runner-v2.js';
 
 // The workspace slot (core 4.15.1): where a run does its work. A workspace is a property of a machine, so the one
 // source of truth is `machines.json`, keyed by (machine id, project id). Tasks and projects have no folder field.
@@ -136,7 +137,7 @@ export const MachinesFileSchema = z
   .superRefine((f, ctx) => {
     // A runner credential is issued for a machine id of this form (credentials.ts); an entry under another key could never get one.
     for (const [id, m] of Object.entries(f.machines)) {
-      if (m.runner && !/^[a-z0-9-]{1,40}$/.test(id)) ctx.addIssue({ code: 'custom', path: ['machines', id, 'runner'], message: 'a machine with a runner needs an id of 1 to 40 characters from a-z, 0-9 and -' });
+      if (m.runner && !MachineId.safeParse(id).success) ctx.addIssue({ code: 'custom', path: ['machines', id, 'runner'], message: 'a machine with a runner needs an id of 1 to 40 characters from a-z, 0-9 and -' });
     }
   });
 export type MachinesFile = z.infer<typeof MachinesFileSchema>;

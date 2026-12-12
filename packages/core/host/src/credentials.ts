@@ -22,7 +22,7 @@ export const CredentialRow = z.object({
 });
 export type CredentialRow = z.infer<typeof CredentialRow>;
 
-// Version 2 is written only while a `runner` credential exists, so a program that does not know the kind refuses the file by its version instead of failing on every lookup.
+// Version 2 is written only while a `runner` credential exists. A program that does not know the kind fails to read the file either way (unknown kind); the version tells the operator why.
 const FileSchema = z.object({ schemaVersion: z.union([z.literal(1), z.literal(2)]), credentials: z.array(CredentialRow) });
 
 export const credentialsPath = (home: string): string => join(home, 'state', 'credentials.json');
