@@ -182,10 +182,10 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       } catch (e) {
         // a since text the server refuses is not asked again every refresh: the page goes back to the last-input window and says why, until the next try
         if (tab !== 'away' || !asked) throw e;
-        reportNotice = e.message; reportSince = ''; reportCache = { key: '', at: 0, doc: null };
+        if (gen === cacheGen) { reportNotice = e.message; reportSince = ''; reportCache = { key: '', at: 0, doc: null }; } // a refusal that comes after a sign-out is not left for the next account
         doc = await call('server', 'reportAway', {});
         if (gen === cacheGen) reportCache = { key: 'away:', at: Date.now(), doc: doc };
-        return { tab: tab, since: '', doc: doc, notice: reportNotice, refused: asked };
+        return { tab: tab, since: '', doc: doc, notice: gen === cacheGen ? reportNotice : '', refused: asked };
       }
       if (gen === cacheGen) reportCache = { key: rk, at: Date.now(), doc: doc };
       return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
