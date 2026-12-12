@@ -1,5 +1,6 @@
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterEach, describe, expect, it } from 'vitest';
+import { machineLines } from '@kimbiseo/reports';
 import { chatPageHtml } from '../src/chat-page.js';
 
 // The module pages in a DOM with a fake server: routes, the nav, the "Same in the CLI" line, and one table per page.
@@ -302,6 +303,30 @@ describe('module pages in a DOM', () => {
     expect(mt).toMatch(/until \d{1,2}:\d{2}/);
     expect(mt).toContain('and 2 more');
     expect(d.getElementById('rp-now')!.querySelector('.kw-sec__empty')!.textContent).toBe('None.');
+  });
+
+  it('report: machines and the no-project row print what the CLI text prints', async () => {
+    const L = (rows: unknown[], total = rows.length) => ({ total, rows });
+    const later = new Date(Date.now() + 3 * 3600e3).toISOString();
+    const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
+      now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) }, owner: { submit: L([]), review: L([]), decide: L([]), act: L([]) },
+      projectProgress: L([{ id: null, title: 'Tasks of no project', status: 'none', group: '-', groupRank: 1, rank: null, milestones: { done: 0, total: 0 }, current: null, counts: { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 2 }, top: L([]) }]),
+      machines: [
+        { id: 'pc', resources: L([{ id: 'editor', kind: 'editor', present: true, available: false, busyReason: 'baking', observedAt: '2026-12-12T00:00:00.000Z' }, { id: 'gpu', kind: 'gpu', present: false, available: null, busyReason: null, observedAt: null }]),
+          held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, overdue: false, worker: { kind: 'session', id: 's-1' } }], 3),
+          queued: L([{ leaseId: 'l2', resourceId: 'editor', holder: 'task:9', taskId: '9', title: 'Next bake', requestedAt: '2026-12-12T00:00:00.000Z', blockedReason: 'editor busy', etaMin: 20 }]) },
+        { id: 'mac', resources: L([]), held: L([]), queued: L([]) },
+      ] };
+    const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
+    const items = [...d.getElementById('rp-machines')!.querySelectorAll('h4, li')].map((x) => x.textContent!);
+    // every line the CLI prints for the machines is a line of the page, up to the time (the page shows a clock or an age where the CLI prints the ISO time)
+    const cli = machineLines(P2.machines as any).slice(1).map((l: string) => l.trim().replace(/ (until|since|asked) \d{4}-\S+?(,|$)/, ' $1 TIME$2').replace(/OVERDUE since \S+/, 'OVERDUE since TIME'));
+    const page = items.map((l) => l.replace(/ (until|asked) (\d{1,2}\/\d{1,2} )?(\d{1,2}:\d{2}|[^,]+? ago|just now)(,|$)/, ' $1 TIME$4'));
+    expect(page).toEqual(cli);
+    const row = d.getElementById('rp-projects')!.querySelector('a.kw-row, div.kw-row')!;
+    expect(row.textContent).toContain('Tasks of no project');
+    expect(row.textContent).toContain('-  (no project) - -');
+    expect(row.textContent).toContain('none');
   });
 
   it('report: a failing query shows its reason under the title', async () => {

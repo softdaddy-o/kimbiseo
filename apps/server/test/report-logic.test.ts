@@ -191,3 +191,64 @@ describe('the page against the CLI text', () => {
   it('matches kim report progress for a full document', () => check(doc2()));
   it('matches kim report progress when parts were not read or are empty', () => check(doc2({ now: { runs: L([]), empty: null }, blocked: undefined, owner: { submit: L([]) }, held: { total: 0, groups: [], rows: L([]) }, next: { wakes: L([]) } })));
 });
+
+describe('the page against the CLI text: Projects and All projects', () => {
+  const t = (id: string, state: string) => ({ id, title: 'Task ' + id, state, priority: 5 });
+  const ms = (id: string, title: string) => ({ id, order: 1, title, status: 'active' });
+  const full = doc2({
+    projects: L([
+      { id: 'P-1', title: 'One', milestones: { done: 1, total: 3 }, current: ms('P-1/M1', 'First'), next: ms('P-1/M2', 'Second'), running: L([t('7', 'running')]), candidates: L([t('3', 'ready'), t('4', 'backlog')], 4),
+        blocked: L([{ ...t('8', 'waiting'), why: 'owner', askId: 'a', askKind: 'decision' }, { ...t('9', 'held'), why: 'held', heldFrom: 'ready', holdUntil: null }]) },
+      { id: 'P-2', title: 'Two', running: L([]), candidates: L([]), blocked: L([]), recent: L([{ taskId: '11', title: 'Task 11', at: '2026-12-12T09:00:00.000Z', by: 'kim', kind: 'note', text: 'did a thing' }]) },
+    ], 5),
+    projectProgress: L([
+      { id: 'P-w', title: 'Work one', status: 'active', group: 'Work', groupRank: 0, rank: 1, milestones: { done: 1, total: 4 }, current: ms('P-w/M2', 'Now one'), counts: { backlog: 3, ready: 1, running: 1, waiting: 0, held: 1, done: 7 },
+        top: L([{ taskId: '21', title: 'Top a', priority: 9, state: 'running', stateLabel: 'Running' }, { taskId: '22', title: 'Top b', priority: 8, state: 'waiting', stateLabel: 'In review' }], 6) },
+      { id: null, title: 'Tasks of no project', status: 'none', group: '-', groupRank: 1, rank: null, milestones: { done: 0, total: 0 }, current: null, counts: { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 2 }, top: L([]) },
+    ]),
+  });
+  it('matches Projects: n of total, the milestones, now and next, and the four lists of each project', () => {
+    const lines: string[] = renderProgress(full as any).flatMap((l: string) => l.split('\n'));
+    const pm = plain(R.projectsOf(full));
+    expect(lines).toContain(`Projects (${pm.rows.length} of ${pm.total})`);
+    expect(lines).toContain(`  and ${pm.total - pm.rows.length} more projects`);
+    pm.rows.forEach((p: any) => {
+      const i = lines.findIndex((l) => l.startsWith(`  ${p.id} ${p.title}`));
+      expect(i, p.id).toBeGreaterThan(0);
+      if (p.milestones) expect(lines[i]).toContain(`milestones ${p.milestones.done}/${p.milestones.total}`);
+      const block: string[] = []; for (let j = i + 1; j < lines.length && lines[j].startsWith('    '); j++) block.push(lines[j]);
+      expect(block.some((l) => l.startsWith('    now: ')), p.id).toBe(p.now !== null);
+      if (p.now) expect(block).toContain(`    now: ${p.now.vals.id} ${p.now.vals.title} (${p.now.vals.status})`);
+      if (p.next) expect(block).toContain(p.next.en === 'none' ? '    next: none' : `    next: ${p.next.vals.id} ${p.next.vals.title} (${p.next.vals.status})`);
+      p.parts.forEach((x: any) => {
+        const label = x.key;
+        const k = block.findIndex((l) => new RegExp(`^ {4}${label}( \\(| ?:)`).test(l));
+        expect(k, p.id + ' ' + label).toBeGreaterThanOrEqual(0);
+        if (!x.list) { expect(block[k]).toBe(`    ${label}: not read (see warnings)`); return; }
+        if (x.list.total === 0) { expect(block[k]).toBe(`    ${label}: none`); return; }
+        expect(block[k]).toBe(`    ${label} (${x.list.total}):`);
+        const rows: string[] = []; for (let j = k + 1; j < block.length && block[j].startsWith('      '); j++) if (!/^ {6}and \d+ more$/.test(block[j])) rows.push(block[j]);
+        expect(rows.length, p.id + ' ' + label).toBe(x.list.rows.length);
+        rows.forEach((r, n) => expect(r).toContain(label === 'recent' ? x.list.rows[n].title : x.list.rows[n].title));
+      });
+    });
+  });
+  it('matches All projects: the order, rank, id, status, group, milestones, now, the six counts and the top tasks', () => {
+    const lines: string[] = renderProgress(full as any).flatMap((l: string) => l.split('\n'));
+    const pm = plain(R.allProjectsOf(full));
+    const start = lines.indexOf(`All projects (${pm.total})`);
+    expect(start).toBeGreaterThan(0);
+    const heads = lines.map((l, i) => [l, i] as const).filter(([l, i]) => i > start && /^ {2}\S/.test(l) && !/^ {2}and /.test(l));
+    pm.rows.forEach((p: any, n: number) => {
+      const [l, i] = heads[n];
+      const c = p.counts;
+      expect(l).toBe(`  ${p.rank === null ? '-' : p.rank}  ${p.id ?? '(no project)'} [${p.status}] ${p.title} - ${p.group}; milestones ${p.milestones.done}/${p.milestones.total}${p.current ? `; now: ${p.current}` : ''}; backlog ${c.backlog}, ready ${c.ready}, running ${c.running}, waiting ${c.waiting}, held ${c.held}, done ${c.done}`);
+      const sub: string[] = []; for (let j = i + 1; j < lines.length && lines[j].startsWith('      '); j++) sub.push(lines[j]);
+      const rows = sub.filter((s) => !/^ {6}and \d+ more tasks that are not done$/.test(s));
+      expect(rows.length).toBe(p.top.rows.length);
+      rows.forEach((r, k) => expect(r).toBe(`      #${p.top.rows[k].id} ${p.top.rows[k].title} - ${p.top.rows[k].label}`));
+      const more = p.top.total - p.top.rows.length;
+      expect(sub.includes(`      and ${more} more tasks that are not done`)).toBe(more > 0);
+    });
+  });
+});

@@ -362,10 +362,10 @@ export const PAGES_VIEW_SCRIPT = `
   /** One project of All projects: its row (to its roadmap) with the CLI's fields, then its first open tasks with the server's label. */
   var RP_PSTATUS = { active: T('Active'), planned: T('Planned'), parked: T('Parked'), done: T('Done') };
   function rpProject(box, p) {
-    var lines = [(p.rank !== null ? T('Rank {n}', { n: p.rank }) + '  ' : '') + (p.id || T('No project')) + ' - ' + (p.group === '-' ? T('No group') : p.group)];
+    var lines = [(p.rank === null ? '-' : T('Rank {n}', { n: p.rank })) + '  ' + (p.id || '(no project)') + ' - ' + p.group];
     if (p.current) lines.push(T('Now: {m}', { m: p.current }));
     if (p.counts) lines.push(T('Backlog {a}, ready {b}, running {c}, waiting {d}, held {e}, done {f}', { a: p.counts.backlog, b: p.counts.ready, c: p.counts.running, d: p.counts.waiting, e: p.counts.held, f: p.counts.done }));
-    box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.id ? p.title : T('No project'), mark: p.id && p.status ? RP_PSTATUS[p.status] || p.status : '', lines: lines, side: p.milestones ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
+    box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.title, mark: p.status ? RP_PSTATUS[p.status] || p.status : '', lines: lines, side: p.milestones ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
     if (!p.top.rows.length) return; // no open task: no empty box
     var sub = el('div', 'kw-subrows');
     // the server's label says more than the state when a question is open (In review, Question open)
