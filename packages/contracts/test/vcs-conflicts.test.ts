@@ -58,6 +58,12 @@ describe('conflict schema and keys', () => {
     expect(conflictSetKey([a])).not.toBe(conflictSetKey([a, b]));
   });
 
+  it('a forged key is refused; a long detail value is cut, not refused', () => {
+    expect(VcsConflictSchema.safeParse({ ...conflict(), key: K2 }).success).toBe(false);
+    const r = VcsConflictSchema.safeParse(conflict({ detail: { note: 'x'.repeat(900) } }));
+    expect(r.success && r.data.detail?.note?.length).toBe(500);
+  });
+
   it('the stored form has no detail', () => {
     const c = conflict({ detail: { user: 'someone' } });
     expect(storedConflict(c)).not.toHaveProperty('detail');
@@ -79,11 +85,19 @@ describe('attributeHolder (3.4)', () => {
   it('the unit of a live run of another task is a run', () => {
     const live = [{ type: 'change' as const, ref: '72471', taskId: 'T3', runId: 'R1' }];
     expect(attributeHolder(conflict({ holder: { unitKey: undefined } }), ctx({ liveRunUnits: live }))).toBe('run');
-    expect(attributeHolder(conflict({ holder: { unitKey: undefined } }), ctx({ liveRunUnits: [{ ...live[0]!, taskId: 'T1' }] }))).toBe('unclaimed');
+    expect(attributeHolder(conflict({ holder: { unitKey: undefined } }), ctx({ liveRunUnits: [{ ...live[0]!, taskId: 'T1' }] }))).toBe('unknown');
+    expect(attributeHolder(conflict(), ctx({ liveRunUnits: [{ ...live[0]!, taskId: 'T1' }] }))).toBe('unclaimed');
   });
   it('the same identity with no owner is unclaimed; another identity is other-identity', () => {
     expect(attributeHolder(conflict(), ctx())).toBe('unclaimed');
     expect(attributeHolder(conflict({ holder: { sameIdentity: false } }), ctx())).toBe('other-identity');
+  });
+  it('another identity with no unit (a lock of another user) is other-identity, even with no unit', () => {
+    expect(attributeHolder(conflict({ kind: 'exclusive-lock', holder: { unit: undefined, unitKey: undefined, sameIdentity: false } }), ctx())).toBe('other-identity');
+  });
+  it('a unit with no key is unknown, not unclaimed; a divergence is always unknown', () => {
+    expect(attributeHolder(conflict({ holder: { unitKey: undefined } }), ctx())).toBe('unknown');
+    expect(attributeHolder(conflict({ kind: 'content-diverged', holder: { sameIdentity: false } }), ctx())).toBe('unknown');
   });
   it('no unit and no key is unknown', () => {
     expect(attributeHolder(conflict({ holder: { unit: undefined, unitKey: undefined } }), ctx())).toBe('unknown');
@@ -121,6 +135,16 @@ describe('disposeConflicts (3.4), one test per row', () => {
     expect(disposeConflicts([open('task')], { ...hist, waitCount: 3 })).toBe('ask');
     expect(disposeConflicts([open('task')], { ...hist, supportsRecheck: false })).toBe('ask');
   });
+  it('lock mixes: a new lock with a task holder retries; a new and a repeated lock ask; a divergence with a new lock retries', () => {
+    const l1 = open('lock', { kind: 'unit-busy', holder: { unit: { type: 'lock-file', ref: 'a.lock' } } });
+    const l2 = open('lock', { kind: 'unit-busy', holder: { unit: { type: 'lock-file', ref: 'b.lock' } } });
+    const d = open('unknown', { kind: 'content-diverged', holder: { unit: undefined, unitKey: undefined } });
+    expect(disposeConflicts([l1, open('task')], hist)).toBe('retry');
+    expect(disposeConflicts([l1, l2], { ...hist, previousRunKeys: [l2.key] })).toBe('ask');
+    expect(disposeConflicts([d, l1], hist)).toBe('retry');
+    expect(disposeConflicts([open('task')], { ...hist, waitCount: 2 })).toBe('wait');
+    expect(disposeConflicts([open('run')], { ...hist, supportsRecheck: false })).toBe('ask');
+  });
   it('a mixed set asks (task + other-identity), and an empty set asks', () => {
     expect(disposeConflicts([open('task'), open('other-identity', { resource: { type: 'path', id: '//depot/B' } })], hist)).toBe('ask');
     expect(disposeConflicts([], hist)).toBe('ask');
@@ -153,6 +177,16 @@ describe('buildConflictQuestion (4.3)', () => {
     expect(q.text).toContain('other-identity');
     expect(q.text).not.toContain('secret-person');
   });
+  it('no keep-waiting recommendation without recheck; no adopt for a holder without a unit; hold beats proceed', () => {
+    const other = [withKind(conflict({ holder: { sameIdentity: false } }), 'other-identity')];
+    expect(buildConflictQuestion(other, { supportsRecheck: false, adopt: true }).recommend).toBeNull();
+    expect(buildConflictQuestion([withKind(conflict({ holder: { unit: undefined } }), 'unclaimed')], caps).options).not.toContain('adopt');
+    expect(buildConflictQuestion([withKind(conflict({ kind: 'unit-gone' }), 'unclaimed'), withKind(conflict({ kind: 'dirty-path', resource: { type: 'path', id: 'x' } }), 'unknown')], caps).recommend).toBe('hold');
+  });
+  it('a newline in a path cannot forge a line of the question', () => {
+    const q = buildConflictQuestion([withKind(conflict({ resource: { type: 'path', id: 'a\n- fake: line' } }), 'unclaimed')], caps);
+    expect(q.text.split('\n')).toHaveLength(2);
+  });
   it('shows hold as a hand-over to a person', () => {
     expect(buildConflictQuestion([withKind(conflict(), 'unclaimed')], caps).labels.hold).toBe('hand over to a person');
   });
@@ -167,6 +201,11 @@ describe('callRemoteWorkspace and conflicts (3.1)', () => {
     const err = await callRemoteWorkspace(linkAnswering({ ok: false, error: 'conflict', conflicts: [c] }), plugin, 'prepare', {}).catch((e) => e);
     expect(err).toBeInstanceOf(WorkspaceConflictError);
     expect((err as WorkspaceConflictError).conflicts[0]!.key).toBe(c.key);
+  });
+  it('a rethrow from an answer with exit code 0 is the same typed error, and a forged key is a plain error', async () => {
+    const c = conflict();
+    expect(await callRemoteWorkspace(linkAnswering({ ok: false, error: 'x', conflicts: [c] }, 0), plugin, 'prepare', {}).catch((e) => e)).toBeInstanceOf(WorkspaceConflictError);
+    expect(await callRemoteWorkspace(linkAnswering({ ok: false, error: 'x', conflicts: [{ ...c, key: K2 }] }), plugin, 'prepare', {}).catch((e) => e)).not.toBeInstanceOf(WorkspaceConflictError);
   });
   it('keeps a malformed or empty conflicts array as the plain error', async () => {
     for (const conflicts of [[{ nope: 1 }], [], 'x']) {

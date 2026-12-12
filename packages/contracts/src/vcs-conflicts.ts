@@ -31,7 +31,7 @@ export const VcsConflictSchema = z
     /** What is held. `path`: a depot path or a repository-relative path, never a local absolute path. `unit`: a change, branch, worktree or working copy. */
     resource: z.object({ type: z.enum(['path', 'unit']), id: z.string().min(1).max(1000) }),
     holder: z.object({
-      unit: z.object({ type: UnitType, ref: z.string().min(1) }).optional(),
+      unit: z.object({ type: UnitType, ref: z.string().min(1).max(200) }).optional(),
       /** The holder unit's stable key, when the plugin can compute it. Holder attribution reads this, never `ref`. */
       unitKey: Hex16.optional(),
       /** The holder is the same VCS identity as this workspace (p4: same user and client; git, svn, hg: same repository on the same machine; LFS and svn locks: same user). */
@@ -40,9 +40,13 @@ export const VcsConflictSchema = z
     phase: z.enum(['prepare', 'run', 'verify', 'recheck']),
     at: z.string(),
     /** The plugin's raw facts for people (redacted, at most 500 characters per value). Kept only in a run's result; `storedConflict` strips it. */
-    detail: z.record(z.string(), z.string().max(500)).optional(),
+    detail: z.record(z.string(), z.string().transform((v) => v.slice(0, 500))).optional(),
   })
-  .strict();
+  .strict()
+  // The key is derived here, never trusted: the wait cap, the re-plan cap, the lock retry and the question number all count by it.
+  .superRefine((c, ctx) => {
+    if (c.key !== conflictKey(c)) ctx.addIssue({ code: 'custom', path: ['key'], message: 'the key is not the one derived from the conflict' });
+  });
 export type VcsConflict = z.infer<typeof VcsConflictSchema>;
 
 /** What a plugin gives for a unit the task owns (section 5). */
@@ -84,12 +88,14 @@ export interface HolderContext {
   taskId: string;
   /** unitKey -> the task that owns it now (latest `change` registration in an owned state), for every task including this one. */
   ownedUnits: ReadonlyMap<string, string>;
-  /** The units of live runs (`sessions.active` with the `ref` of their workspace record). An external run has no workspace record and adds none. */
+  /** The units of live runs (`sessions.active` with the `ref` of their workspace record), already limited by the caller to the machine and project of the conflict (a ref like `main` means nothing across repositories). An external run has no workspace record and adds none. */
   liveRunUnits: ReadonlyArray<{ type: UnitType; ref: string; taskId: string; runId: string }>;
 }
 
 /** The relation of the holder to the ledger. First match wins; a unit this task owns is never a holder (the table starts after it). */
 export function attributeHolder(c: VcsConflict, ctx: HolderContext): HolderKind {
+  // A divergence has no holder, whatever a plugin filled in.
+  if (c.kind === 'content-diverged') return 'unknown';
   const { unit, unitKey, sameIdentity } = c.holder;
   if (unit?.type === 'lock-file') return 'lock';
   if (unitKey !== undefined) {
@@ -97,10 +103,9 @@ export function attributeHolder(c: VcsConflict, ctx: HolderContext): HolderKind 
     if (owner !== undefined && owner !== ctx.taskId) return 'task';
   }
   if (unit && ctx.liveRunUnits.some((u) => u.type === unit.type && u.ref === unit.ref && u.taskId !== ctx.taskId)) return 'run';
-  if (unit === undefined && unitKey === undefined) return 'unknown';
   if (!sameIdentity) return 'other-identity';
-  const ownedByAnyone = unitKey !== undefined && ctx.ownedUnits.has(unitKey);
-  return ownedByAnyone ? 'unknown' : 'unclaimed';
+  // Ownership is read by key, never by ref: without a key nobody can say that no task owns the unit.
+  return unitKey !== undefined && !ctx.ownedUnits.has(unitKey) ? 'unclaimed' : 'unknown';
 }
 
 // ---- disposition (3.4) ---------------------------------------------------------------------------
@@ -154,11 +159,14 @@ const OPTION_LABELS: Record<string, string> = {
   close: 'close the task',
 };
 
+/** One line of at most 200 characters: a newline in a path or a ref must not forge a line of the question. */
+const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 200);
+
 /** Built by code from typed fields only: never a `detail` value, a worker name or a principal. */
 export function buildConflictQuestion(conflicts: ReadonlyArray<ConflictWithHolder>, caps: { supportsRecheck: boolean; adopt: boolean }): ConflictQuestion {
   const lines = conflicts.slice(0, 10).map((c) => {
-    const unit = c.holder.unit ? `${c.holder.unit.type} ${c.holder.unit.ref}` : 'no unit known';
-    return `- ${c.kind}: ${c.resource.type} ${c.resource.id}; holder ${unit} (${c.holderKind})`;
+    const unit = c.holder.unit ? `${c.holder.unit.type} ${oneLine(c.holder.unit.ref)}` : 'no unit known';
+    return `- ${c.kind}: ${c.resource.type} ${oneLine(c.resource.id)}; holder ${unit} (${c.holderKind})`;
   });
   const more = conflicts.length > 10 ? [`- and ${conflicts.length - 10} more`] : [];
   const text = ['The work meets a version-control conflict that code cannot settle. What should happen with this task?', ...lines, ...more].join('\n');
