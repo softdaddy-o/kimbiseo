@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { WAKE_MAX_SEC, WAKE_MIN_SEC, describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { CREDENTIAL_SESSION, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep } from '@kimbiseo/contracts';
@@ -132,6 +133,8 @@ function renderTask(s: Snapshot, io: Io): void {
   io.out(`  title:  ${task.title}`);
   io.out(`  state:  ${task.state} (rev ${task.rev}, lane ${task.lane})`);
   if (task.nextRunAt) io.out(`  next run at: ${task.nextRunAt}`);
+  const wake = describeWake(task);
+  if (wake) io.out(`  wake:   ${wake}`);
   if (task.heldFrom) io.out(`  held from ${task.heldFrom} at ${task.heldAt}`);
   for (const a of s.openAsks) io.out(`  open question ${a.id} (${a.kind}): ${a.question}${a.options.length > 0 ? ` [${a.options.join(' / ')}]` : ''}`);
   if (task.state === 'running' && s.openAsks.some((a) => a.kind === 'result_review')) io.out('  (a result is waiting for your acceptance; the task stays running until you answer)');
@@ -230,7 +233,7 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
     .slice(0, o.limit)
     .map((t) => {
       const q = open.get(t.id) ?? { count: 0, review: false };
-      return { id: t.id, state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, priority: t.priority, openQuestions: q.count, updatedAt: t.updatedAt };
+      return { id: t.id, state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, priority: t.priority, openQuestions: q.count, updatedAt: t.updatedAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote };
     });
   return { rows, capped };
 }
@@ -367,7 +370,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           if (r.capped.length > 0) io.err(`note: ${r.capped.join(', ')} hold${r.capped.length === 1 ? 's' : ''} more than 1000 tasks; only the 1000 most recently changed were searched`);
           emit(io, o.json, { ok: true, tasks: r.rows }, () => {
             if (r.rows.length === 0) io.out('no tasks');
-            for (const t of r.rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${oneLine(t.title, 80)}`);
+            // The wake column is there only when a listed task has a wake, so a list without wakes reads as before.
+            const wakes = r.rows.some((t) => t.wakeAt !== null);
+            for (const t of r.rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${wakes ? `${t.wakeAt !== null ? `wake ${formatLocal(t.wakeAt)}${t.wakeEverySec !== null ? ` /${formatEvery(t.wakeEverySec)}` : ''}` : ''}`.padEnd(26) + '  ' : ''}${oneLine(t.title, 80)}`);
             if (r.rows.length > 0) io.out('(kim show <n> shows one task; the number is the one printed here)');
           });
         },
@@ -433,6 +438,72 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  // V26: set, show or clear the wake of a task. Any caller may set it (it only says when to look again); the dispatcher fires it (V27).
+  program
+    .command('wake')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .option('--at <time>', 'wake once at this time: 2030-01-31T09:00 (local), 2030-01-31 (09:00), tomorrow [HH:MM], HH:MM, or a full ISO time')
+    .option('--in <duration>', 'wake once after this long: 30m, 2h, 1d, 1w')
+    .option('--every <duration>', 'wake again and again (5 minutes to 365 days); the first wake is --at, --in, or one interval from now')
+    .option('--note <text>', 'why: it becomes the next step of the task at each wake (at most 500 characters)')
+    .option('--clear', 'remove the wake')
+    .option('--json', 'print one JSON document')
+    .description('wake a task at a set time (once or every interval) so it is worked again; without options it shows the wake')
+    .action(async (taskId: string, o: { at?: string; in?: string; every?: string; note?: string; clear?: boolean; json?: boolean }) => {
+      const fail = (msg: string): void => {
+        io.err(`error: ${msg}`);
+        process.exitCode = 2;
+      };
+      const asking = o.at !== undefined || o.in !== undefined || o.every !== undefined || o.clear === true || o.note !== undefined;
+      if (o.clear && (o.at !== undefined || o.in !== undefined || o.every !== undefined || o.note !== undefined)) return fail('--clear cannot be combined with another option');
+      if (o.at !== undefined && o.in !== undefined) return fail('give --at or --in, not both');
+      if (o.note !== undefined && o.at === undefined && o.in === undefined && o.every === undefined) return fail('--note goes with --at, --in or --every');
+      if (o.note !== undefined && o.note.trim().length > 500) return fail('--note must be at most 500 characters');
+      let at: string | undefined;
+      if (o.at !== undefined) {
+        const parsed = parseWhen(o.at, new Date());
+        if (parsed === null) return fail(`cannot read the time "${o.at}" (use 2030-01-31T09:00, tomorrow 09:00, 18:30 or a full ISO time)`);
+        at = parsed;
+      }
+      if (o.in !== undefined) {
+        const sec = parseDuration(o.in);
+        if (sec === null || sec < 60) return fail(`cannot read "${o.in}" (use 30m, 2h, 1d or 1w)`);
+        at = new Date(Date.now() + sec * 1000).toISOString();
+      }
+      let everySec: number | undefined;
+      if (o.every !== undefined) {
+        const sec = parseDuration(o.every);
+        if (sec === null) return fail(`cannot read "${o.every}" (use 30m, 2h, 1d or 1w)`);
+        if (sec < WAKE_MIN_SEC || sec > WAKE_MAX_SEC) return fail('--every must be from 5 minutes to 365 days');
+        everySec = sec;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          if (!asking) {
+            const t = await b.ledger.get({ id });
+            if (!t) {
+              emit(io, o.json, { ok: false, reason: 'no-such-task', taskId: id }, () => io.err(`refused: no-such-task`));
+              process.exitCode = 2;
+              return;
+            }
+            emit(io, o.json, { ok: true, taskId: id, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote }, () => io.out(`wake of ${formatTaskId(id)}: ${describeWake(t) ?? 'none'}`));
+            return;
+          }
+          const r = await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(everySec !== undefined ? { everySec } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.clear ? { clear: true } : {}) });
+          if (!r.ok) {
+            emit(io, o.json, r, () => io.err(`refused: ${r.reason}`));
+            process.exitCode = 2;
+            return;
+          }
+          const t = await b.ledger.get({ id });
+          emit(io, o.json, { ...r, wakeAt: t?.wakeAt ?? null, wakeEverySec: t?.wakeEverySec ?? null, wakeNote: t?.wakeNote ?? null }, () => io.out(t && t.wakeAt !== null ? `wake of ${formatTaskId(id)}: ${describeWake(t)}` : `wake of ${formatTaskId(id)} cleared`));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
   // V25: the owner (or a coordinator) sets who works a task. `inherit` clears the task's own value, so its project's value (else `kim`) applies.
   taskCmd
     .command('executor')
