@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import type { PluginContext, WorkspaceInstance, WorkspaceOutcome, WorkspacePlugin } from '@kimbiseo/contracts';
+import type { PendingChange, PluginContext, WorkspaceInstance, WorkspaceOutcome, WorkspacePlugin } from '@kimbiseo/contracts';
 
 const run = promisify(execFile);
 
@@ -29,6 +29,10 @@ export interface P4Options {
    * A submit is never allowed either way.
    */
   allowOpenedInOwnChange?: boolean;
+  /** Only for `pending`: list the pending change lists whose description starts with this text (default: all of the user's). */
+  descriptionPrefix?: string;
+  /** Only for `pending`: where the owner submits a change list; `{change}` is replaced by its number. */
+  submitLink?: string;
   /** Where the record of each run's change list lives. Default `<home>/.kimbiseo/work/workspace-p4`. */
   stateDir?: string;
 }
@@ -139,6 +143,31 @@ export function create(ctx: PluginContext): WorkspaceInstance {
         out.push(`the integrity check could not run: ${(e as Error).message}`);
       }
       return out;
+    },
+    async pending() {
+      const i = await info();
+      const user = o.user ?? i.userName;
+      const client = o.client ?? i.clientName;
+      if (!user || !client) return [];
+      const listed = tagged(await p4(['-ztag', 'changes', '-s', 'pending', '-u', user, '-c', client, '-l']));
+      const out: PendingChange[] = [];
+      for (const c of listed) {
+        const change = c.change ?? '';
+        const text = (c.desc ?? '').trim();
+        if (!/^[1-9][0-9]*$/.test(change) || (o.descriptionPrefix && !text.startsWith(o.descriptionPrefix))) continue;
+        const notReady: string[] = [];
+        let files = 0;
+        try {
+          files = tagged(await p4(['-ztag', 'opened', '-c', change])).length;
+          if (files === 0) notReady.push('no-files');
+          if (tagged(await p4(['-ztag', 'fstat', '-Rs', '-e', change, '//...'])).length > 0) notReady.push('shelved');
+          if (tagged(await p4(['-ztag', 'fstat', '-Ru', '-e', change, '//...'])).length > 0) notReady.push('unresolved');
+        } catch {
+          notReady.push('check-failed');
+        }
+        out.push({ change, description: text.split(/\r?\n/)[0] ?? '', files, ready: notReady.length === 0, notReady, link: o.submitLink ? o.submitLink.replace('{change}', change) : null });
+      }
+      return out.sort((a, b) => Number(b.change) - Number(a.change));
     },
     async finalize(ref, outcome) {
       const { change } = ref as { change: string };

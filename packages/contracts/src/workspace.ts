@@ -19,6 +19,20 @@ export interface RunRef {
 
 export type WorkspaceOutcome = 'done' | 'next' | 'wait' | 'fail';
 
+/** A pending change list of the owner's workspace, as a read-only listing shows it (the owner submits it; nothing here writes). */
+export interface PendingChange {
+  change: string;
+  /** The first line of the description. */
+  description: string;
+  files: number;
+  /** Opened files, no shelved copy and nothing left to resolve. */
+  ready: boolean;
+  /** Why it is not ready: `no-files`, `shelved`, `unresolved`, or `check-failed` when a p4 call failed. */
+  notReady: string[];
+  /** Where the owner submits it, from the plugin option `submitLink` (`{change}` is replaced); null without the option. */
+  link: string | null;
+}
+
 export interface WorkspaceInstance {
   /**
    * Before a run: prepare a folder (a worktree, a change list) and return where the run starts. `ref` is kept as it is for `finalize`.
@@ -35,6 +49,11 @@ export interface WorkspaceInstance {
    * a check that cannot run counts as a violation, because an isolated worker that may have escaped must not be taken as clean.
    */
   verify?(ref: unknown): Promise<string[]>;
+  /**
+   * Optional and read-only: the pending change lists of the owner in this workspace whose description starts with the plugin option `descriptionPrefix`
+   * (all when the option is absent), each with its readiness. Never opens, shelves, resolves or submits anything.
+   */
+  pending?(): Promise<PendingChange[]>;
   /** Classifies leftover workspaces. A person confirms before anything is deleted. */
   classify(): Promise<Array<{ ref: unknown; state: 'active' | 'idle' | 'orphan' }>>;
 }

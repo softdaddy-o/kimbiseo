@@ -15,9 +15,12 @@ const empty: ReportSource = {
     thread: async () => [],
     threadSince: async () => [],
     inbox: async () => [],
+    holds: async () => ({ total: 0, rows: [] }),
+    artifactsList: async () => [],
   },
+  sessions: { active: async () => [] },
   resources: { machines: async () => [] },
-  dispatcher: { status: async () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: [], oldestInconsistencyAgeSec: null }) as never },
+  dispatcher: { queue: async () => ({ total: 0, rows: [] }), pendingChanges: async () => ({ available: true, error: null, rows: [] }), status: async () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: [], oldestInconsistencyAgeSec: null }) as never },
 } as never;
 
 describe('the report queries of the server module', () => {
@@ -27,7 +30,7 @@ describe('the report queries of the server module', () => {
 
   it('answer the documents of kim report, at the time asked for or now', async () => {
     const a = (await h.reportProgress({}, ctx)) as Record<string, unknown>;
-    expect(a).toMatchObject({ schema: 'kim.report.progress/1', at: NOW.toISOString(), partial: false });
+    expect(a).toMatchObject({ schema: 'kim.report.progress/2', at: NOW.toISOString(), partial: false });
     const b = (await h.reportAway({ at: '2029-06-10T13:00:00Z', since: '2029-06-10T08:00:00Z' }, ctx)) as Record<string, unknown>;
     expect(b).toMatchObject({ schema: 'kim.report.away/1', at: '2029-06-10T13:00:00.000Z', since: { at: '2029-06-10T08:00:00.000Z', basis: 'option' } });
   });

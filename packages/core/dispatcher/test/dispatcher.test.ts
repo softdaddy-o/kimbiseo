@@ -330,6 +330,26 @@ describe('dispatcher placement (machines.json)', () => {
     machines: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, { workspaces: Object.fromEntries(Object.entries(v).map(([p, e]) => [p, { plugin: e.plugin, options: e.options ?? {} }])) }])),
   });
 
+  it('queue lists ready tasks in dispatch order with the reason the last round passed one over, and external ones last', async () => {
+    const w = world({ tasks: [task({ id: 'a', project: 'p1', priority: 5 } as Partial<TaskView>), task({ id: 'b', priority: 9, executor: 'external' } as Partial<TaskView>), task({ id: 'c', priority: 1 } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ other: { p1: { plugin: 'workspace-none' } } }) } });
+    const before = await d.handlers.queue({ limit: 10 }, undefined as never);
+    expect(before.rows.map((r) => [r.taskId, r.status])).toEqual([['a', 'next'], ['c', 'next'], ['b', 'external']]);
+    await d.tick();
+    const after = await d.handlers.queue({ limit: 10 }, undefined as never);
+    expect(after.rows[0]).toMatchObject({ taskId: 'a', status: 'skipped', reason: 'workspace-unmapped' });
+    expect(after.rows.at(-1)).toMatchObject({ taskId: 'b', status: 'external', reason: null });
+  });
+
+  it('pendingChanges lists what the workspace plugin lists and says when no workspace can', async () => {
+    const w = world({ tasks: [], runs: [] });
+    const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4' } } }) } });
+    expect(await none.handlers.pendingChanges({}, undefined as never)).toEqual({ available: false, error: null, rows: [] });
+    const workspaces = { open: async () => ({ pending: async () => [{ change: '5', description: 'one', files: 2, ready: true, notReady: [], link: 'x/5' }] }) };
+    const d = await build(w, 3, { workspaces, placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4' }, 'docs-code': { plugin: 'workspace-git-clone' } } }) } });
+    expect(await d.handlers.pendingChanges({}, undefined as never)).toEqual({ available: true, error: null, rows: [{ workspace: 'p4-read', change: '5', description: 'one', files: 2, ready: true, notReady: [], link: 'x/5' }] });
+  });
+
   it('does not start a task whose project has no workspace on this machine, and says so once per change', async () => {
     const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
     const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ other: { p1: { plugin: 'workspace-none' } } }) } });

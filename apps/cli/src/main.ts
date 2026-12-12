@@ -1116,7 +1116,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   reportCmd
     .command('progress')
     .description('where each roadmap stands, what waits on the owner and what each machine is doing')
-    .option('--json', 'print one JSON document (schema kim.report.progress/1)')
+    .option('--json', 'print one JSON document (schema kim.report.progress/2)')
     .option('--http <url>', 'read through the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
     .option('--limit <n>', 'rows shown per list (default 2 for the lists of a project, 5 for the others)')
     .option('--projects <n>', 'projects shown (default 5)')

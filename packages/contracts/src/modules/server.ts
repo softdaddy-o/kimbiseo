@@ -59,7 +59,7 @@ export const serverContract = defineContract({
     whoami: { req: z.object({}).default({}), res: z.object({ principal: z.string(), kind: PrincipalKind, proven: z.boolean() }) },
     /**
      * The owner reports of `kim report` (docs/architecture/reports.md), built by the server with the same code the command runs: the answer is the document of
-     * `kim report progress --json` (schema `kim.report.progress/1`). `limit` and `projects` are the options of the command.
+     * `kim report progress --json` (schema `kim.report.progress/2`). `limit` and `projects` are the options of the command.
      */
     reportProgress: { req: z.object({ at: ReportAt, limit: z.number().int().min(1).max(9999).optional(), projects: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
     /** The document of `kim report away --json` (schema `kim.report.away/1`). `since` is the text of `--since` (an ISO time with a zone, a date, or a time of day); without it the window starts at the last input of the owner. */

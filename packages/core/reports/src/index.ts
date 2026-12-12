@@ -1,5 +1,8 @@
 import { compareTaskIds, formatTaskId } from '@kimbiseo/contracts';
-import type { dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
+import type { dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
+import { buildOverview, overviewLines } from './overview.js';
+import type { HoldView, Overview, OverviewData, PendingView, QueueView } from './overview.js';
+export type * from './overview.js';
 import type { AskView, ContractClient, HealthReport, HealthScoreSignal, MachineView, MilestoneView, ProjectView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 
 /**
@@ -19,9 +22,10 @@ import type { AskView, ContractClient, HealthReport, HealthScoreSignal, MachineV
 type LedgerClient = ContractClient<typeof ledgerContract>;
 
 export interface ReportSource {
-  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox'>;
+  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList'>;
+  sessions: Pick<ContractClient<typeof sessionsContract>, 'active'>;
   resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
-  dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status'>;
+  dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue' | 'pendingChanges'>;
   /** Only with a server: the health report is measured by the running server. */
   health?: Pick<ContractClient<typeof healthContract>, 'report'>;
 }
@@ -111,10 +115,13 @@ interface DocCommon {
   partial: boolean;
   warnings: Warning[];
 }
-export interface ProgressDoc extends DocCommon {
-  schema: 'kim.report.progress/1';
+/**
+ * The progress document answers five questions in this order (docs/architecture/reports.md, section 6): `now` (what runs, and who runs it), `next` (the ready queue,
+ * wakes and waits), `owner` (what waits on the owner), `blocked` (what is stuck, why, since when), `held` (who held what). `projects` and `machines` follow.
+ */
+export interface ProgressDoc extends DocCommon, Overview {
+  schema: 'kim.report.progress/2';
   projects?: List<ProjectProgress>;
-  owner: OwnerTurn;
   machines?: MachineState[];
 }
 
@@ -176,7 +183,7 @@ interface BaseData {
   /** Resources, granted and waiting leases by machine: the one grouping the resource module makes (`resources.machines`). */
   machines?: MachineView[];
 }
-export interface ProgressData extends BaseData {
+export interface ProgressData extends BaseData, OverviewData {
   /** Thread entries of the last 24 hours. */
   thread?: ThreadView[];
 }
@@ -278,10 +285,41 @@ async function collectBase(src: ReportSource, failures: Warning[]): Promise<Omit
 
 export async function collectProgress(src: ReportSource, opts: { at: string }): Promise<ProgressData> {
   const failures: Warning[] = [];
+  const notes: Warning[] = [];
   const { doneCutAt, ...base } = await collectBase(src, failures);
   void doneCutAt; // only the away window needs it
   const thread = await readThread(src, failures, iso(ms(opts.at) - DAY));
-  return { ...base, failures, notes: [], ...(thread ? { thread } : {}) };
+  const runs = await attempt(failures, 'sessions.active', () => src.sessions.active({}));
+  const queue = (await attempt(failures, 'dispatcher.queue', () => src.dispatcher.queue({ limit: 500 }))) as QueueView | undefined;
+  const holds = (await attempt(failures, 'ledger.holds', () => src.ledger.holds({ limit: 100000 }))) as HoldView | undefined;
+  const pendingRaw = await attempt(failures, 'dispatcher.pendingChanges', () => src.dispatcher.pendingChanges({}));
+  const pending = pendingRaw as PendingView | undefined;
+  if (pending && pending.error) failures.push({ source: 'dispatcher.pendingChanges', message: pending.error });
+  if (pending && !pending.available && !pending.error) notes.push({ source: 'dispatcher.pendingChanges', message: 'no workspace of this machine can list change lists, so the change lists to submit are not shown' });
+  // Every change list that was ever registered, to tell the ones made outside KimBiseo.
+  const registered = await attempt(failures, 'ledger.changes', async () => {
+    const rows = await src.ledger.artifactsList({ kind: 'change', limit: 1000 });
+    const m = new Map<string, string | null>();
+    for (const r of rows) {
+      const ref = (r.meta as { ref?: unknown } | null)?.ref;
+      if (typeof ref === 'string') m.set(ref, r.taskId ?? null);
+    }
+    return m;
+  });
+  // The newest result line of each task that waits for a result review (the question names the task; the result is a thread entry).
+  const resultLines = await attempt(failures, 'ledger.results', async () => {
+    const m = new Map<string, string>();
+    for (const a of base.asks ?? []) {
+      if (a.status !== 'open' || a.kind !== 'result_review' || !a.taskId) continue;
+      const entries = await src.ledger.thread({ taskId: a.taskId, order: 'desc', limit: 20 });
+      const r = entries.find((e) => e.kind === 'result');
+      if (r) m.set(a.taskId, r.text.split(/\r?\n/).find((l) => l.trim() !== '') ?? '');
+    }
+    return m;
+  });
+  const projectSettings = new Map<string, { settings: { executor?: 'kim' | 'external' } }>();
+  for (const p of base.projects ?? []) projectSettings.set(p.id, { settings: (p as unknown as { settings?: { executor?: 'kim' | 'external' } }).settings ?? {} });
+  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(pending ? { pending } : {}), ...(registered ? { registered } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
 }
 
 /** The newest input of the owner in the last 7 days: an inbox entry, a thread entry or an answered question, by `user` only. */
@@ -513,12 +551,12 @@ export function buildProgress(data: ProgressData, opts: ProgressOpts): ProgressD
   const projects = buildProjects(data, opts.at, opts.projects ?? 5, pl);
   const machines = buildMachines(data, opts.at, ol);
   return {
-    schema: 'kim.report.progress/1',
+    schema: 'kim.report.progress/2',
     at: opts.at,
     partial: data.failures.length > 0,
     warnings: warnings(data),
+    ...buildOverview(data, { ...(data.tasks ? { tasks: data.tasks } : {}), ...(data.waits ? { waits: data.waits } : {}), asks: buildOwner(data, opts.limit ?? 8, null) }, opts.limit ?? 8),
     ...(projects ? { projects } : {}),
-    owner: buildOwner(data, ol, null),
     ...(machines ? { machines } : {}),
   };
 }
@@ -747,7 +785,7 @@ export function machineLines(machines: MachineState[] | undefined): string[] {
 
 export function renderProgress(doc: ProgressDoc): string[] {
   const out = head(doc, 'Progress report');
-  out.push('');
+  out.push('', ...overviewLines(doc), '');
   if (!doc.projects) out.push('Projects: not read (see warnings)');
   else {
     out.push(`Projects (${doc.projects.rows.length} of ${doc.projects.total})`);
@@ -770,7 +808,7 @@ export function renderProgress(doc: ProgressDoc): string[] {
     }
     if (doc.projects.total > doc.projects.rows.length) out.push(`  and ${doc.projects.total - doc.projects.rows.length} more projects`);
   }
-  out.push('', ...ownerLines(doc.owner), '', ...machineLines(doc.machines));
+  out.push('', ...machineLines(doc.machines));
   return out;
 }
 

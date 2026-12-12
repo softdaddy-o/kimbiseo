@@ -311,6 +311,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       profiles: loaded.profiles as Record<string, Profile>,
       workDir,
       placement: { machineId: localMachineId, machines: loaded.machines, ...(probeCache ? { linked: probeCache } : {}) },
+      workspaces: registry.workspaces,
       clock,
       logger,
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),

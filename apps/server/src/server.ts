@@ -413,7 +413,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         draining: !accepting,
       };
     },
-    ...reportHandlers(() => guardSource({ ledger: host.ledger, resources: host.resources, dispatcher: host.dispatcher, health: { report: () => health.report() } } as never, (what, cause) => host.logger.warn('report read failed', { event: 'server.report_read_failed', source: what, error: (cause as Error).message }))),
+    ...reportHandlers(() => guardSource({ ledger: host.ledger, sessions: host.sessions, resources: host.resources, dispatcher: host.dispatcher, health: { report: () => health.report() } } as never, (what, cause) => host.logger.warn('report read failed', { event: 'server.report_read_failed', source: what, error: (cause as Error).message }))),
     async issueCredential(req, ctx) {
       const r = credentials.issue(ctx.principal, principalString(ctx.principal), { kind: req.kind, ...(req.subject !== undefined ? { subject: req.subject } : {}), ttlMin: req.ttlMin });
       if ('refusal' in r) {

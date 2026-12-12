@@ -65,7 +65,10 @@ function fake(w: Partial<World> = {}): ReportSource {
       thread: async ({ taskId, limit }: Any) => q('thread', () => world.thread.filter((e) => e.taskId === taskId).sort((a, b) => b.seq - a.seq).slice(0, limit))(),
       threadSince: async ({ since, afterSeq, limit }: Any) => q('threadSince', () => world.thread.filter((e) => e.at >= since && e.seq > (afterSeq ?? 0)).sort((a, b) => a.seq - b.seq).slice(0, limit))(),
       inbox: q('inbox', () => world.inbox),
+      holds: q('holds', () => ({ total: 0, rows: [] })),
+      artifactsList: q('artifactsList', () => []),
     },
+    sessions: { active: q('sessionsActive', () => []) },
     resources: {
       // what the resources module answers (its own tests cover the grouping); this fake groups in the simplest way so the report has rows to print
       machines: q('machines', () => {
@@ -81,7 +84,11 @@ function fake(w: Partial<World> = {}): ReportSource {
         }));
       }),
     },
-    dispatcher: { status: q('status', () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: world.inconsistencies, oldestInconsistencyAgeSec: null })) },
+    dispatcher: {
+      queue: q('queue', () => ({ total: 0, rows: [] })),
+      pendingChanges: q('pendingChanges', () => ({ available: true, error: null, rows: [] })),
+      status: q('status', () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: world.inconsistencies, oldestInconsistencyAgeSec: null })),
+    },
   };
   if (world.health) source.health = { report: q('health', () => world.health) };
   return source as ReportSource;
@@ -233,11 +240,12 @@ describe('owner turn', () => {
   it('groups by category and orders by task priority, a milestone question by its best task, then oldest first', async () => {
     const doc = await progress(world(), { limit: 10 });
     expect(doc.owner.decide?.rows.map((r) => r.askId)).toEqual(['a2', 'a3', 'a6', 'a1']);
-    expect(doc.owner.decide?.rows[1]).toMatchObject({ title: 'Ship v1', ownerKind: 'milestone', ownerId: 'm1', taskId: null });
+    expect(doc.owner.decide?.rows[1]).toMatchObject({ title: 'Ship v1', taskId: null, kind: 'spec_gap' });
     expect(doc.owner.act?.rows.map((r) => r.askId)).toEqual(['a4']);
     expect(doc.owner.review?.rows.map((r) => r.askId)).toEqual(['a5']);
-    expect(doc.owner.submit?.rows.map((r) => r.ref)).toEqual(['CL2', 'CL1']);
-    expect(doc.owner.decide?.rows[0]).toEqual({ askId: 'a2', taskId: 't2', ownerKind: 'task', ownerId: 't1', title: 'Task t2', kind: 'decision', question: 'Question a2', options: [], createdAt: h(50) });
+    // the ledger's own change lists show even when no workspace could list change lists
+    expect(doc.owner.submit?.rows.map((r) => r.change)).toEqual(['CL2', 'CL1']);
+    expect(doc.owner.submit?.rows[0]).toMatchObject({ registered: true, taskId: 't2', files: null });
   });
 
   it('keeps the full size of a cut list and says "and N more" in the text', async () => {
@@ -246,7 +254,8 @@ describe('owner turn', () => {
     expect(doc.owner.decide?.rows).toHaveLength(1);
     const text = renderProgress(doc).join('\n');
     expect(text).toContain('and 3 more');
-    expect(text).toContain('a2');
+    expect(text).toContain('decisions to approve');
+    expect(text).toContain('results to review');
   });
 });
 
@@ -636,8 +645,8 @@ describe('a failing source', () => {
 
 describe('sources', () => {
   it('sourceFromBackend carries only the read queries, and the health when given', () => {
-    const b = { ledger: {}, resources: {}, dispatcher: {} } as never;
-    expect(Object.keys(sourceFromBackend(b)).sort()).toEqual(['dispatcher', 'ledger', 'resources']);
+    const b = { ledger: {}, sessions: {}, resources: {}, dispatcher: {} } as never;
+    expect(Object.keys(sourceFromBackend(b)).sort()).toEqual(['dispatcher', 'ledger', 'resources', 'sessions']);
     const health = { report: async () => ({}) } as never;
     expect(sourceFromBackend(b, health).health).toBe(health);
   });
@@ -680,7 +689,7 @@ describe('text and --json', () => {
     const text = renderProgress(doc).join('\n');
     expect(text).toContain('PARTIAL');
     expect(text).toContain('warning: ledger.asks: asks is down');
-    expect(text).toContain('to decide: not read');
+    expect(text).toContain('decisions to approve: not read');
     const a = renderAway(await away({}, h(24))).join('\n');
     expect(a).toContain('Window starts');
     expect(a).toContain('not available without a server');
@@ -688,7 +697,7 @@ describe('text and --json', () => {
 
   const backendFor = (w: Partial<World>, mode: 'local' | 'server' = 'local') => {
     const src = fake(w) as Any;
-    return { mode, home: 'unused', ledger: src.ledger, resources: src.resources, dispatcher: src.dispatcher, flushOutbox: async () => ({ sent: 0, refused: [], warnings: [] }), close: async () => undefined };
+    return { mode, home: 'unused', ledger: src.ledger, sessions: src.sessions, resources: src.resources, dispatcher: src.dispatcher, flushOutbox: async () => ({ sent: 0, refused: [], warnings: [] }), close: async () => undefined };
   };
   const run = async (argv: string[], w: Partial<World>): Promise<{ lines: string[]; code: number | undefined; opened: Any }> => {
     const saved = process.exitCode;
@@ -712,7 +721,7 @@ describe('text and --json', () => {
   it('kim report progress --json prints one document with the schema, opens read-only, exit 0 when complete', async () => {
     const r = await run(['report', 'progress', '--json', '--limit', '1'], { projects: [project('p1')], tasks: [task('t1')] });
     expect(r.lines).toHaveLength(1);
-    expect(JSON.parse(r.lines[0] as string)).toMatchObject({ schema: 'kim.report.progress/1', partial: false, projects: { total: 1 } });
+    expect(JSON.parse(r.lines[0] as string)).toMatchObject({ schema: 'kim.report.progress/2', partial: false, projects: { total: 1 } });
     expect(r.opened.readOnly).toBe(true);
     expect(r.code ?? 0).toBe(0);
   });
@@ -756,5 +765,63 @@ describe('text and --json', () => {
     expect(r.code).toBe(1);
     const l = await run(['report', 'progress', '--limit', '0'], {});
     expect(l.code).toBe(1);
+  });
+});
+
+describe('progress: the five questions', () => {
+  const run = (over: Any = {}): Any => ({ id: 'run1', taskId: 't1', kind: 'work', status: 'running', claimedBy: null, workerKind: null, workerId: null, due: null, machine: null, reservedAt: h(2), startedAt: h(2), ...over });
+  const doc = async (extra: Any, w: Partial<World> = {}): Promise<ProgressDoc> => {
+    const src = fake({ tasks: [task('t1', { title: 'Bake' })], ...w }) as Any;
+    for (const [mod, fns] of Object.entries(extra)) src[mod] = { ...src[mod], ...(fns as Any) };
+    return buildProgress(await collectProgress(src, { at: AT }), { at: AT, limit: 10 });
+  };
+
+  it('1. running now: KimBiseo and external runs with who works them; none says why', async () => {
+    const d = await doc({ sessions: { active: async () => [run(), run({ id: 'run2', kind: 'external', claimedBy: 'session:abc', workerKind: 'session' }), run({ id: 'run3', kind: 'external', workerKind: 'owner', workerId: 'owner', due: '2000-01-01T00:00:00Z' })] } });
+    expect(d.now?.runs.rows.map((r) => [r.worker.kind, r.overdue])).toEqual([['kimbiseo', false], ['session', false], ['owner', true]]);
+    expect(d.now?.empty).toBeNull();
+    const none = await doc({});
+    expect(none.now).toMatchObject({ runs: { total: 0 }, empty: 'no-live-run' });
+    expect(renderProgress(none).join('\n')).toContain('1. Running now');
+  });
+
+  it('2. next: the ready queue with the pass-over reason, wakes with their effect, waits with what happens at until', async () => {
+    const d = await doc(
+      { dispatcher: { queue: async () => ({ total: 2, rows: [{ taskId: 't1', title: 'Bake', project: 'p', priority: 5, executor: 'kim', notBefore: null, status: 'skipped', reason: 'workspace-unmapped', detail: 'x', since: h(1) }, { taskId: 't2', title: 'Own', project: null, priority: 1, executor: 'external', notBefore: null, status: 'external', reason: null, detail: null, since: null }] }) } },
+      { tasks: [task('t1', { wakeAt: h(-1), state: 'held' }), task('t2')], waits: [wait('w1', 't1', { kind: 'judgment', onExpire: 'judgment', until: h(-2) })] },
+    );
+    expect(d.next.queue?.rows.map((r) => [r.taskId, r.status, r.reason])).toEqual([['t1', 'skipped', 'workspace-unmapped'], ['t2', 'external', null]]);
+    expect(d.next.wakes?.rows[0]).toMatchObject({ taskId: 't1', effect: 'resume', external: false });
+    expect(d.next.waits?.rows[0]).toMatchObject({ taskId: 't1', onExpire: 'judgment' });
+    expect(d.blocked?.rows.map((b) => [b.kind, b.taskId])).toEqual(expect.arrayContaining([['judgment-wait', 't1'], ['passed-over', 't1']]));
+  });
+
+  it('3. owner: change lists made outside KimBiseo are marked, a result is a review and a decision is an approval', async () => {
+    const d = await doc(
+      { dispatcher: { pendingChanges: async () => ({ available: true, error: null, rows: [{ workspace: 'p4-read', change: '9', description: 'mine', files: 2, ready: true, notReady: [], link: 'http://x/9' }, { workspace: 'p4-read', change: '8', description: 'old', files: 0, ready: false, notReady: ['no-files'], link: null }] }) } },
+      { asks: [ask('r1', { taskId: 't1', kind: 'result_review' }), ask('d1', { taskId: 't1', kind: 'decision' })] },
+    );
+    expect(d.owner.submit?.rows).toEqual([{ change: '9', description: 'mine', files: 2, link: 'http://x/9', registered: false, taskId: null, workspace: 'p4-read' }]);
+    expect(d.owner.notReady?.rows[0]).toMatchObject({ change: '8', notReady: ['no-files'] });
+    expect(d.owner.review?.rows.map((r) => r.askId)).toEqual(['r1']);
+    expect(d.owner.decide?.rows.map((r) => r.askId)).toEqual(['d1']);
+    const text = renderProgress(d).join('\n');
+    expect(text).toContain('made outside KimBiseo, not registered');
+    expect(text).toContain('results to review');
+    expect(text).toContain('decisions to approve');
+  });
+
+  it('5. held: counts by who held; the import bulk hold is one group and is not listed', async () => {
+    const hold = (taskId: string, heldBy: string) => ({ taskId, title: taskId, project: null, priority: 1, heldBy, by: '', reason: '', heldAt: h(1), untouched: heldBy === 'import' });
+    const d = await doc({ ledger: { holds: async () => ({ total: 3, rows: [hold('a', 'import'), hold('b', 'import'), hold('c', 'coordinator')] }) } });
+    expect(d.held).toMatchObject({ total: 3, groups: [{ heldBy: 'import', count: 2 }, { heldBy: 'coordinator', count: 1 }], rows: { total: 1 } });
+    expect(renderProgress(d).join('\n')).toContain('2 imported from Song, not sorted yet');
+  });
+
+  it('a source that fails leaves its section out and says so', async () => {
+    const d = await doc({ dispatcher: { queue: async () => { throw new Error('down'); } } });
+    expect(d.next.queue).toBeUndefined();
+    expect(d.partial).toBe(true);
+    expect(d.warnings.map((x) => x.source)).toContain('dispatcher.queue');
   });
 });

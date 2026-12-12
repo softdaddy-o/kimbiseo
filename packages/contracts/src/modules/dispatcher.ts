@@ -15,7 +15,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.5.0',
+  version: '1.6.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -99,6 +99,43 @@ export const dispatcherContract = defineContract({
         /** `taskId` is null for an unfinished chat assignment (S5): no task exists yet, and `assignmentId` names its intent row (1.1). */
         inconsistencies: z.array(z.object({ row: z.string(), taskId: z.string().nullable(), runId: z.string().nullable(), ageSec: z.number(), assignmentId: z.string().nullable().default(null) })).default([]),
         oldestInconsistencyAgeSec: z.number().nullable().default(null),
+      }),
+    },
+    /**
+     * The ready tasks in the order the dispatcher takes them, each with what the last round did with it. `executor` is the effective executor; `external`
+     * is never started here. `skipped` is the reason code the round recorded when it passed the task over (`since` is when); `next` is a task no round has passed over.
+     */
+    queue: {
+      req: z.object({ limit: z.number().int().min(1).max(500).default(100) }).default({ limit: 100 }),
+      res: z.object({
+        rows: z.array(
+          z.object({
+            taskId: z.string(),
+            title: z.string(),
+            project: z.string().nullable(),
+            priority: z.number().int(),
+            executor: z.enum(['kim', 'external']),
+            /** Not due yet (`nextRunAt` in the future). */
+            notBefore: z.string().nullable(),
+            status: z.enum(['next', 'skipped', 'external', 'not-due']),
+            reason: z.string().nullable(),
+            detail: z.string().nullable(),
+            since: z.string().nullable(),
+          }),
+        ),
+        total: z.number().int(),
+      }),
+    },
+    /**
+     * The owner's pending change lists in the workspaces of this machine whose plugin lists them (read-only, kept 60 seconds). `available` is false when no workspace
+     * of this machine can list change lists. `workspace` is the key of the machines file.
+     */
+    pendingChanges: {
+      req: z.object({}).default({}),
+      res: z.object({
+        available: z.boolean(),
+        error: z.string().nullable().default(null),
+        rows: z.array(z.object({ workspace: z.string(), change: z.string(), description: z.string(), files: z.number().int(), ready: z.boolean(), notReady: z.array(z.string()), link: z.string().nullable() })),
       }),
     },
     ...traceOutboxOps.queries,

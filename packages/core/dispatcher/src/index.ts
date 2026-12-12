@@ -4,7 +4,7 @@ import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, syste
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import { ACTIVE_RUN_STATUSES, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, workerOf } from '@kimbiseo/contracts';
-import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
+import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
 import type { TaskContextMeta } from './run-context.js';
@@ -91,6 +91,8 @@ export interface DispatcherOptions {
      */
     linked?: { ready(machineId: string): Promise<boolean> };
   };
+  /** Opens a workspace plugin by id; only `pendingChanges` uses it (read-only listing of the owner's change lists). */
+  workspaces?: WorkspaceLookup;
   clock?: Clock;
   logger?: Logger;
   pollIntervalMs?: number;
@@ -196,6 +198,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   /** Counts one skipped candidate in the open window. Every skip is counted, also the ones whose trace event is written once per key. */
   const countSkip = (reason: string): void => {
     if (roundWindow) roundWindow.skipped[reason] = (roundWindow.skipped[reason] ?? 0) + 1;
+  };
+
+  /** What the last round that reached a ready task did with it when it did not start it: the reason code, the sentence and the time (`queue` reads it; never stored). */
+  const passedOver = new Map<string, { reason: string; detail: string; at: string }>();
+  const passOver = (taskId: string, reason: string, detail: string): void => {
+    passedOver.set(taskId, { reason, detail, at: iso(clock.now()) });
   };
 
   const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => {
@@ -500,6 +508,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { executor?: 'kim' | 'external' } }]));
   }
 
+  let changesCache: { at: number; value: { available: boolean; error: string | null; rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> } } | null = null;
+
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
     // A task meant for an external worker (a local session, a person, the owner) (its own executor, else its project's) is never started here (docs/architecture/dual-execution.md).
     const ready = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
@@ -533,6 +543,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         countSkip('no-profile');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-profile', inputs: { profile: profileName, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = `no profile ${profileName}`;
+        passOver(task.id, 'no-profile', stalled);
         continue;
       }
       const { fit: providers, dropped } = pickProvider(profile);
@@ -540,6 +551,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         countSkip('no-provider-with-required-capabilities');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName, dropped, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = 'no provider declares the capabilities this profile requires';
+        passOver(task.id, 'no-provider-with-required-capabilities', stalled);
         continue;
       }
 
@@ -564,6 +576,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         if (machine === null && localFull && res.kind !== 'unmapped') {
           countSkip('machine-full');
           stalled = `machine ${opts.placement.machineId} is at its maxRuns`;
+          passOver(task.id, 'machine-full', stalled);
           continue;
         }
         if (machine === null && res.kind === 'unmapped') {
@@ -574,6 +587,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
             await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'workspace-unmapped', inputs: { project: res.project, machineId: res.machineId, waitedMs: readyMs(task) }, outcome: 'skipped' });
           }
           stalled = `no workspace for project ${res.project} on machine ${res.machineId}`;
+          passOver(task.id, 'workspace-unmapped', stalled);
           continue;
         }
         if (machine === null && res.kind === 'mapped') workspace = { plugin: res.entry.plugin, options: res.entry.options, project: task.project ?? null };
@@ -585,6 +599,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const runKey = `${task.id}:${task.rev}:${sameRev.length}`;
       const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled')).length;
       let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
+      let lastBudgetReason = 'budget';
       for (const provider of providersToTry) {
         const r = await tokens.reserve({
           commandId: `reserve:${runKey}:${provider.id}`,
@@ -599,10 +614,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           break;
         }
         countSkip(r.reasonCode ?? 'unknown');
+        lastBudgetReason = r.reasonCode ?? 'unknown';
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: r.reasonCode, inputs: { provider: provider.id, waitedMs: readyMs(task), limit: 'budget' }, outcome: 'denied' });
       }
       if (!reservation) {
         stalled = 'no provider could reserve budget';
+        passOver(task.id, lastBudgetReason, stalled);
         continue;
       }
 
@@ -657,6 +674,7 @@ ${history.text}` : basePrompt;
         countSkip('task-has-live-run');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, runId: reserved.run.id, reason: 'task-has-live-run', inputs: { liveStatus: reserved.run.status, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = 'the task already has a live run';
+        passOver(task.id, 'task-has-live-run', stalled);
         continue;
       }
       const run = reserved.run;
@@ -678,6 +696,7 @@ ${history.text}` : basePrompt;
           }
         }
         stalled = `start failed: ${started.reason ?? 'unknown'}`;
+        passOver(task.id, 'start-failed', stalled);
         continue;
       }
 
@@ -694,9 +713,11 @@ ${history.text}` : basePrompt;
         await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
         stalled = `task changed while starting (${v4.reason})`;
+        passOver(task.id, 'task-changed', stalled);
         continue;
       }
       startedHere.add(run.id);
+      passedOver.delete(task.id);
       return { started: true, stalled: null, applied };
     }
     return { started: false, stalled, applied };
@@ -1079,6 +1100,58 @@ ${history.text}` : basePrompt;
     async tick() {
       const r = await tick();
       return { applied: r.applied, started: r.started, stalled: r.stalled };
+    },
+    async queue({ limit }) {
+      const ready = await ledger.find({ states: ['ready'], limit: 500 });
+      const projects = await projectsById(ready);
+      const nowIso = iso(clock.now());
+      const rows = ready.map((t) => {
+        const executor = effectiveExecutor(t, t.project ? projects.get(t.project) : null);
+        const notBefore = t.nextRunAt !== null && t.nextRunAt > nowIso ? t.nextRunAt : null;
+        const passed = passedOver.get(t.id);
+        const status = executor !== 'kim' ? ('external' as const) : notBefore ? ('not-due' as const) : passed ? ('skipped' as const) : ('next' as const);
+        return { t, executor, notBefore, passed, status };
+      });
+      rows.sort((a, b) => (a.status === 'external' ? 1 : 0) - (b.status === 'external' ? 1 : 0) || (a.t.lane === b.t.lane ? 0 : a.t.lane === 'fast' ? -1 : 1) || b.t.priority - a.t.priority || a.t.createdAt.localeCompare(b.t.createdAt));
+      return {
+        total: rows.length,
+        rows: rows.slice(0, limit).map(({ t, executor, notBefore, passed, status }) => ({
+          taskId: t.id,
+          title: t.title,
+          project: t.project,
+          priority: t.priority,
+          executor,
+          notBefore,
+          status,
+          reason: status === 'skipped' ? (passed?.reason ?? null) : null,
+          detail: status === 'skipped' ? (passed?.detail ?? null) : null,
+          since: status === 'skipped' ? (passed?.at ?? null) : null,
+        })),
+      };
+    },
+    async pendingChanges() {
+      if (!opts.workspaces || !opts.placement) return { available: false, error: null, rows: [] };
+      const now = clock.now().getTime();
+      if (changesCache && now - changesCache.at < 60_000) return changesCache.value;
+      const machine = opts.placement.machines.machines[opts.placement.machineId];
+      const rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> = [];
+      let available = false;
+      let error: string | null = null;
+      for (const [key, entry] of Object.entries(machine?.workspaces ?? {})) {
+        if (entry.plugin !== 'workspace-p4') continue;
+        try {
+          const inst = await opts.workspaces.open(entry.plugin, entry.options ?? {});
+          if (!inst?.pending) continue;
+          available = true;
+          for (const c of await inst.pending()) rows.push({ workspace: key, change: c.change, description: c.description, files: c.files, ready: c.ready, notReady: c.notReady, link: c.link });
+        } catch (e) {
+          error = 'the change list read failed';
+          logger.warn('pending changes read failed', { event: 'dispatcher.pending_changes_failed', workspace: key, error: (e as Error).message });
+        }
+      }
+      const value = { available, error, rows };
+      if (error === null) changesCache = { at: now, value };
+      return value;
     },
     async status() {
       const [ready, running, active] = await Promise.all([
