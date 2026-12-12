@@ -444,7 +444,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .argument('<taskId>', 'task number (123 or #123)')
     .option('--at <time>', 'wake once at this time: 2030-01-31T09:00 (local), 2030-01-31 (09:00), tomorrow [HH:MM], HH:MM, or a full ISO time')
     .option('--in <duration>', 'wake once after this long: 30m, 2h, 1d, 1w')
-    .option('--every <duration>', 'wake again and again (5 minutes to 365 days); the first wake is --at, --in, or one interval from now')
+    .option('--every <duration>', 'wake again and again (5 minutes to 365 days, fixed lengths: 1d is 24 hours, so a daily wake moves by an hour across a daylight-saving change); the first wake is --at, --in, or one interval from now')
     .option('--note <text>', 'why: it becomes the next step of the task at each wake (at most 500 characters)')
     .option('--clear', 'remove the wake')
     .option('--json', 'print one JSON document')
@@ -467,7 +467,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       }
       if (o.in !== undefined) {
         const sec = parseDuration(o.in);
-        if (sec === null || sec < 60) return fail(`cannot read "${o.in}" (use 30m, 2h, 1d or 1w)`);
+        if (sec === null) return fail(`cannot read "${o.in}" (use 30m, 2h, 1d or 1w)`);
+        if (sec < 60) return fail('--in must be at least 1m');
         at = new Date(Date.now() + sec * 1000).toISOString();
       }
       let everySec: number | undefined;

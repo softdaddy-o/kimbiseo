@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createLedger } from '@kimbiseo/ledger';
-import { HOUR, MIN, T0, artifact, boot, get, mk, ok, start, tr } from './helpers.js';
+import { HOUR, MIN, T0, artifact, boot, get, mk, ok, start, toWaiting, tr } from './helpers.js';
 import type { H } from './helpers.js';
 
 // V26 set-wake and V27 wake (roadmap WK): the wake is a field of the task, set by a caller and fired by the dispatcher. It keeps the task's state unless the state is `done`, `held` or `backlog`.
@@ -133,6 +133,25 @@ describe('V27 wake', () => {
     const rev2 = (await get(h, withStep)).rev;
     expect(await fire(h, withStep)).toMatchObject({ ok: true });
     expect(await get(h, withStep)).toMatchObject({ rev: rev2, nextStep: { text: 'own step' }, wakeAt: null });
+  });
+
+  it('a waiting task keeps its wait and state; the wake only leaves an entry and is consumed', async () => {
+    const h = await boot();
+    const { id } = await toWaiting(h);
+    await setWake(h, id, { at: h.iso(MIN), note: 'peek' });
+    h.clock.advance(HOUR);
+    expect(await fire(h, id)).toMatchObject({ ok: true });
+    expect(await get(h, id)).toMatchObject({ state: 'waiting', wakeAt: null });
+    expect((await h.c.thread({ taskId: id })).at(-1)).toMatchObject({ kind: 'system', text: 'woken: peek' });
+  });
+
+  it('a done task comes back with a fresh work step', async () => {
+    const h = await boot();
+    const id = await done(h);
+    await setWake(h, id, { at: h.iso(MIN) });
+    h.clock.advance(HOUR);
+    expect(await fire(h, id)).toMatchObject({ ok: true });
+    expect((await get(h, id)).nextStep).toMatchObject({ kind: 'work', by: 'dispatcher', text: 'Woken on schedule' });
   });
 
   it('find with wakeDue returns the due tasks earliest first', async () => {

@@ -328,7 +328,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V21', rule: 'V21', event: 'set-blocked-by', from: ['backlog', 'ready', 'waiting', 'held', 'running'], to: 'same', summary: 'replace blockedBy; rev unchanged' },
   { id: 'V22', rule: 'V22', event: 'sync-update', from: OPEN.concat('done'), to: 'same', summary: 'tracker updates title, body or priority; rev unchanged' },
   { id: 'V26', rule: 'V26', event: 'set-wake', from: OPEN.concat('done'), to: 'same', summary: 'set or clear the scheduled wake (once or every interval); rev unchanged' },
-  { id: 'V27', rule: 'V27', event: 'wake', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: ['ready', 'waiting', 'running', 'backlog', 'held', 'done'], summary: 'a due wake: done reopens, held resumes, backlog is promoted through the gate, active states only get a note; then the next wake or clear' },
+  { id: 'V27', rule: 'V27', event: 'wake', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: ['ready', 'waiting', 'running', 'backlog'], summary: 'a due wake: done reopens, held resumes, backlog is promoted through the gate, active states only get a note; then the next wake or clear' },
   { id: 'V25', rule: 'V25', event: 'set-executor', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets who works the task (kim, session or inherit); not while a run holds it; rev unchanged' },
   { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
 ];

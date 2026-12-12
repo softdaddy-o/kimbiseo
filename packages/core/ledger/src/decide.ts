@@ -339,7 +339,8 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (!clear) {
         if (at === null) at = iso(now + (every as number) * 1000);
         else if (Date.parse(at) <= now) return reject('wake-in-past');
-        fields.wakeAt = at;
+        // One spelling of an instant: the ledger compares times as text.
+        fields.wakeAt = iso(Date.parse(at));
       }
       const same = fields.wakeAt === task.wakeAt && fields.wakeEverySec === task.wakeEverySec && fields.wakeNote === task.wakeNote;
       if (same) return plan('V26', 'V26:same', task.state, {}, { bump: false });
@@ -358,17 +359,19 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const every = task.wakeEverySec;
       const next: Rec = every === null ? { wakeAt: null, wakeEverySec: null, wakeNote: null } : { wakeAt: iso(Date.parse(task.wakeAt) + (Math.floor((now - Date.parse(task.wakeAt)) / (every * 1000)) + 1) * every * 1000) };
       const text = task.wakeNote ?? 'Woken on schedule';
-      const step = (): Rec => nextStepAfter(task, text, 'dispatcher', now);
+      // A closed task comes back with a plain work step (a review step of its old result is not wanted); a task that is not closed keeps the step it has.
+      const fresh = (): Rec => ({ kind: 'work', text, by: 'dispatcher', at: iso(now) });
+      const step = (): Rec => (task.nextStep ? (task.nextStep as unknown as Rec) : fresh());
       const entry = (extra = ''): { by: string; kind: 'system'; text: string } => ({ by: 'dispatcher', kind: 'system', text: `woken: ${text}${extra}` });
       let p: Plan | Reject;
       switch (task.state) {
         case 'done':
-          p = plan('V27', 'V27:done', 'ready', { ...next, runId: null, nextStep: step() });
+          p = plan('V27', 'V27:done', 'ready', { ...next, runId: null, nextStep: fresh() });
           break;
         case 'held': {
           const r = await resumeHeld(env, task);
           if (!r.ok) return r;
-          r.patch = { ...r.patch, ...next, ...(r.to === 'ready' ? { nextStep: step() } : {}) };
+          r.patch = { ...r.patch, ...next, ...(r.to === 'ready' && !task.nextStep ? { nextStep: fresh() } : {}) };
           r.rule = 'V27';
           r.branch = `V27:held:${r.branch}`;
           p = r;
@@ -379,13 +382,14 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
           if (g.refuse) {
             p = plan('V27', 'V27:backlog-refused', 'backlog', next, { bump: false });
             p.thread.push(entry(` (not promoted: ${g.refuse})`));
+            p.events.push({ type: 'task.woken', payload: { wakeAt: task.wakeAt, next: next.wakeAt ?? null, refused: g.refuse } });
             return p;
           }
-          p = plan('V27', 'V27:backlog', 'ready', { ...next, ...(g.patch ?? {}), nextStep: step() }, { events: g.events });
+          p = plan('V27', 'V27:backlog', 'ready', { ...next, ...(g.patch ?? {}), nextStep: fresh() }, { events: g.events });
           break;
         }
         case 'ready':
-          p = plan('V27', 'V27:ready', 'ready', { ...next, ...(task.nextStep ? {} : { nextStep: step() }) }, { bump: !task.nextStep });
+          p = plan('V27', 'V27:ready', 'ready', { ...next, ...(task.nextStep ? {} : { nextStep: fresh() }) }, { bump: !task.nextStep });
           break;
         default:
           p = plan('V27', 'V27:waiting', task.state, next, { bump: false });

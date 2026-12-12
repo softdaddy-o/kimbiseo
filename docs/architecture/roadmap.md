@@ -1044,19 +1044,19 @@ Transitions (the rows are V26 and V27 of core-schema; both keep `rev`, like V24;
 | Row | Event | When | Who | Conditions | Result |
 |---|---|---|---|---|---|
 | V26 set | `set-wake` | `kim wake <id> --at/--in/--every [--note]` or `--clear` | any caller of the user class (owner, coordinator, session, declared) and a judgment run: a wake only says when to look again and `--clear` undoes it, so there is no owner check; the dispatcher acts only through V27 | any state; `wakeAt` is later than now (else `wake-in-past`); `everySec` in range (else `evidence-invalid:everySec`); an interval without a time means now + interval | the three fields are set or all cleared; one thread `note` (`wake <time>[ every <interval>]: <note>` or `wake cleared`), event `task.wake.changed` |
-| V27 fire | `wake` | the dispatcher round finds `wakeAt <= now` | dispatcher only | task is not `running` (else `not-due`; it is tried again each round, so a wake never fires inside a run); `wakeAt` still equals the value in the evidence (a change in between wins) | by state, below; then the next wake or clear, in the same transaction |
+| V27 fire | `wake` | the dispatcher round finds `wakeAt <= now` | dispatcher only | task is not `running` (else `running-task`; it is tried again each round, so a wake never fires inside a run); `wakeAt` still equals the value in the evidence (a change in between wins) | by state, below; then the next wake or clear, in the same transaction |
 
 V27 by state (one transaction, one thread `system` entry `woken: <note>`):
 
 | State | Change |
 |---|---|
-| `done` | to `ready` like V18 (reopen), `nextStep` = `{kind: work, text: <note or "Woken on schedule">}` |
+| `done` | to `ready` like V18 (reopen), `nextStep` = `{kind: work, text: <note or "Woken on schedule">}` (always a work step, whatever step the closed task had) |
 | `held` | as V16 (resume), then the same `nextStep` when the result is `ready` |
 | `backlog` | to `ready` through the specification gate of V2 (the gate's own patch and events apply); a refusal leaves `backlog`, writes the refusal in the entry, and the wake is still consumed (a repeating one moves to its next time) |
 | `ready` | `nextStep` is set when it is empty, otherwise only the entry is written |
 | `waiting` | only the entry is written; the wait and its question go on |
 
-After the change: `wakeEverySec` null: all three fields cleared. `wakeEverySec` set: `wakeAt` = the first `wakeAt + k * interval` (k at least 1) later than now (a long outage fires once, not once per missed slot, "catch up one"), `wakeNote` kept. A closed (`done`, V17) task keeps a repeating wake: it is reopened at each wake until the owner clears it. Reopening and `close` do not touch the fields.
+The portable task file does not carry the wake or the executor (they belong to this ledger, as the priority of an imported task does not leave it). After the change: `wakeEverySec` null: all three fields cleared. `wakeEverySec` set: `wakeAt` = the first `wakeAt + k * interval` (k at least 1) later than now (a long outage fires once, not once per missed slot, "catch up one"), `wakeNote` kept. A closed (`done`, V17) task keeps a repeating wake: it is reopened at each wake until the owner clears it. Reopening and `close` do not touch the fields.
 
 The dispatcher reads due wakes with a new filter of `ledger.find` (`wakeDue: <time>`), at most 50 per round, in the first step of the round (`settle`, next to the waits); it adds no round step. A failure never stops the round. Command id `wake:<taskId>:<wakeAt>` makes a repeat harmless.
 

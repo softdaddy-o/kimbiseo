@@ -367,11 +367,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     let fired = 0;
     try {
       const nowIso = iso(clock.now());
-      for (const t of await ledger.find({ wakeDue: nowIso, limit: 50 })) {
+      for (const t of await ledger.find({ wakeDue: nowIso, states: ['backlog', 'ready', 'waiting', 'held', 'done'], limit: 50 })) {
         if (!t.wakeAt || t.wakeAt > nowIso) continue;
         const r = await ledger.transition({ commandId: `wake:${t.id}:${t.wakeAt}`, taskId: t.id, event: 'wake', rev: t.rev, actor: ACTOR, evidence: { wakeAt: t.wakeAt } });
         if (r.ok) {
           fired++;
+          for (const k of [...reportedWakeRefusals]) if (k.startsWith(`${t.id}:`)) reportedWakeRefusals.delete(k);
           await trace({ kind: 'action', name: 'dispatcher.wake.fired', taskId: t.id, reason: 'wake-due', inputs: { wakeAt: t.wakeAt, from: t.state, to: r.state, lateMs: Math.max(0, clock.now().getTime() - Date.parse(t.wakeAt)), every: t.wakeEverySec ?? null }, outcome: r.state });
           say(`task ${t.id} woken (${t.state} -> ${r.state})`);
         } else if (!QUIET_WAKE_REFUSALS.has(r.reason)) {
