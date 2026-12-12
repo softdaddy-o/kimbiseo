@@ -101,7 +101,7 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
   function apply(tasks, view) {
     var v = normalize(view);
     var kept = tasks.filter(function (t) { return matches(t, v); }).sort(compareBy(v));
-    var byKey = {};
+    var byKey = Object.create(null); // no inherited names: a project called constructor is a project
     kept.forEach(function (t) { var k = keyOf(t, v.groupBy); (byKey[k] || (byKey[k] = [])).push(t); });
     var keys = Object.keys(byKey);
     if (v.groupBy === 'state' && !isFiltered(v)) STATE_KEYS.forEach(function (k) { if (k !== 'backlog' && keys.indexOf(k) < 0) keys.push(k); });
@@ -111,7 +111,7 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
 
   /** What the controls offer: the projects and priorities that exist, and how many tasks stand in each state column (before any narrowing). */
   function facets(tasks) {
-    var projects = {}; var priorities = {}; var states = {};
+    var projects = Object.create(null); var priorities = Object.create(null); var states = Object.create(null);
     STATE_KEYS.forEach(function (k) { states[k] = 0; });
     tasks.forEach(function (t) {
       projects[t.project || NO_PROJECT] = true;

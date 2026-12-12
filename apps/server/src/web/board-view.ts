@@ -10,7 +10,7 @@ export const BOARD_VIEW_SCRIPT = `
   var BD = root.KimBoard;
   var PAGE = 40; // cards drawn in a group before "Show more"
   var VIEW_KEY = 'kim.boardView';
-  var view = (function () { try { return BD.normalize(JSON.parse(store.get(VIEW_KEY) || 'null')); } catch (e) { return BD.defaults(); } })();
+  var view = (function () { try { var v = BD.normalize(JSON.parse(store.get(VIEW_KEY) || 'null')); v.q = ''; v.states = []; v.project = null; v.minPriority = null; return v; } catch (e) { return BD.defaults(); } })();
   var boardUi = { collapsed: {}, shown: {}, filtersOpen: false, built: null, lastTasks: [], optionKeys: {} };
 
   var GROUP_LABEL = { mine: T('For you'), ready: T('Next'), running: T('Running'), waiting: T('Waiting'), held: T('Held'), backlog: T('Backlog'), done: T('Done (recent)') };
@@ -22,7 +22,8 @@ export const BOARD_VIEW_SCRIPT = `
   }
   function stateTone(t) { return 'state-' + (BD.stateKey(t) === 'mine' ? 'mine' : t.state); }
   function stateName(t) { var k = BD.stateKey(t); return GROUP_LABEL[k] || t.state; }
-  function saveView() { store.set(VIEW_KEY, JSON.stringify(view)); }
+  // Only the way the board is shown is kept (layout, grouping, sort). A search or filter is not: a link from a notice must never open a board that hides its task.
+  function saveView() { store.set(VIEW_KEY, JSON.stringify({ layout: view.layout, groupBy: view.groupBy, sortBy: view.sortBy, dir: view.dir })); }
   function changed(patch) {
     Object.keys(patch).forEach(function (k) { view[k] = patch[k]; });
     view = BD.normalize(view);
@@ -84,6 +85,7 @@ export const BOARD_VIEW_SCRIPT = `
   function taskCard(t, withState) {
     var a = el('a', 'card link kw-task kw-task--' + stateTone(t).slice(6));
     a.href = '#/item/' + encodeURIComponent(t.id);
+    a.setAttribute('data-fk', 'c:' + t.id);
     a.appendChild(el('span', 'ct', ref(t.id) + ' ' + t.title));
     var bits = [];
     if (t.project) bits.push(t.project);
@@ -102,16 +104,19 @@ export const BOARD_VIEW_SCRIPT = `
     var box = $('board');
     var b = boardUi.built;
     var res = BD.apply(boardUi.lastTasks, view);
+    // the board is redrawn every few seconds: what had the focus (a group header, "Show more", a card) gets it back on its new node
+    var fk = document.activeElement && box.contains(document.activeElement) ? document.activeElement.getAttribute('data-fk') : null;
     box.textContent = '';
     box.className = 'kw-board kw-board--' + view.layout;
-    b.count.textContent = BD.isFiltered(view) ? T('Showing {shown} of {total} tasks', { shown: res.shown, total: res.total }) : T('{total} tasks', { total: res.total });
+    var countText = BD.isFiltered(view) ? T('Showing {shown} of {total} tasks', { shown: res.shown, total: res.total }) : T('{total} tasks', { total: res.total });
+    if (b.count.textContent !== countText) b.count.textContent = countText; // an unchanged text is not written again (a screen reader would repeat it)
     if (res.total === 0) { box.appendChild(UI.emptyState(T('No tasks yet'), T('Send a request in Chat and it appears here.'))); return; }
     if (res.shown === 0) { box.appendChild(UI.emptyState(T('No task matches'), T('Change the search or clear the filters.'))); return; }
     res.groups.forEach(function (g) {
       var id = view.groupBy + ':' + g.key;
       var open = !boardUi.collapsed[id];
       var sec = el('section', 'kw-group kw-group--' + view.groupBy + (view.groupBy === 'state' && g.key === 'mine' ? ' mine' : ''));
-      var head = UI.h('button', { cls: 'kw-group__head', attrs: { type: 'button', 'aria-expanded': open ? 'true' : 'false' } }, [UI.icon(open ? 'down' : 'up'), UI.h('span', { cls: 'kw-group__name', text: groupLabel(g.key) }), UI.h('span', { cls: 'kw-group__n', text: String(g.tasks.length) })]);
+      var head = UI.h('button', { cls: 'kw-group__head', attrs: { type: 'button', 'aria-expanded': open ? 'true' : 'false', 'data-fk': 'h:' + id } }, [UI.icon(open ? 'chevdown' : 'right'), UI.h('span', { cls: 'kw-group__name', text: groupLabel(g.key) }), UI.h('span', { cls: 'kw-group__n', text: String(g.tasks.length) })]);
       head.addEventListener('click', function () { boardUi.collapsed[id] = open; drawBoard(); });
       sec.appendChild(head);
       if (open) {
@@ -120,12 +125,13 @@ export const BOARD_VIEW_SCRIPT = `
         g.tasks.slice(0, limit).forEach(function (t) { sec.appendChild(taskCard(t, view.groupBy !== 'state' || view.layout === 'list')); });
         if (g.tasks.length > limit) {
           var more = UI.button({ label: T('Show {n} more', { n: Math.min(PAGE, g.tasks.length - limit) }), onClick: function () { boardUi.shown[id] = limit + PAGE; drawBoard(); } });
-          more.classList.add('kw-group__more');
+          more.classList.add('kw-group__more'); more.setAttribute('data-fk', 'm:' + id);
           sec.appendChild(more);
         }
       }
       box.appendChild(sec);
     });
+    if (fk) { var again = Array.prototype.filter.call(box.querySelectorAll('[data-fk]'), function (n) { return n.getAttribute('data-fk') === fk; })[0]; if (again) again.focus(); }
   }
 
   function renderBoard(tasks) {

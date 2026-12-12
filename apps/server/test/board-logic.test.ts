@@ -141,6 +141,17 @@ describe('board logic: search and filters', () => {
   });
 });
 
+describe('board logic: odd project names', () => {
+  it('treats a project called like an inherited object member as a project', () => {
+    for (const name of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+      const t = [row('1', 'a', { project: name }), row('2', 'b', { project: 'x' })];
+      const r = B.apply(t, { ...B.defaults(), groupBy: 'project' });
+      expect(r.groups.map((g) => g.key).sort()).toEqual([name, 'x'].sort());
+      expect(B.facets(t).projects).toContain(name);
+    }
+  });
+});
+
 describe('the page parts', () => {
   it('build no markup from text: no innerHTML, outerHTML, insertAdjacentHTML, eval or document.write in any part', () => {
     for (const part of [WIDGETS_SCRIPT, BOARD_LOGIC_SCRIPT, BOARD_VIEW_SCRIPT]) expect(part).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);

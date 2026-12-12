@@ -87,7 +87,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; overflow-x: auto; wh
 .kw-label { font-size: .78rem; font-weight: 600; color: var(--muted); }
 .kw-select { min-height: 44px; padding: 0 var(--sp-3); border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); cursor: pointer; width: 100%; }
 .kw-seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 8px; overflow: hidden; background: var(--surface); }
-.kw-seg__btn { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 0; min-height: 42px; padding: 0 var(--sp-3); background: transparent; flex: 1; justify-content: center; white-space: nowrap; }
+.kw-seg__btn { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 0; min-height: 44px; padding: 0 var(--sp-3); background: transparent; flex: 1; justify-content: center; white-space: nowrap; }
 .kw-seg__btn + .kw-seg__btn { border-left: 1px solid var(--line-strong); }
 .kw-seg__btn[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
 .kw-seg__btn[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent); }
@@ -99,7 +99,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; overflow-x: auto; wh
 .kw-search { display: flex; align-items: center; gap: 6px; min-height: 44px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); padding: 0 var(--sp-1) 0 var(--sp-3); color: var(--muted); }
 .kw-search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .kw-search__input { flex: 1; min-width: 0; border: 0; background: transparent; outline: 0; min-height: 40px; color: var(--fg); }
-.kw-search__clear { min-height: 40px; width: 40px; padding: 0; }
+.kw-search__clear { min-height: 44px; width: 44px; padding: 0; }
 .kw-empty { text-align: center; padding: 32px var(--sp-4); border: 1px dashed var(--line-strong); border-radius: var(--r); color: var(--muted); }
 .kw-empty__title { font-weight: 600; color: var(--fg); }
 

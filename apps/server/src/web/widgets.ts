@@ -37,6 +37,8 @@ export const WIDGETS_SCRIPT = String.raw`
     columns: ['M4 5h4v14H4z', 'M10 5h4v14h-4z', 'M16 5h4v14h-4z'],
     list: ['M8 6h12', 'M8 12h12', 'M8 18h12', 'M4 6h.01', 'M4 12h.01', 'M4 18h.01'],
     up: ['M12 19V5', 'M6 11l6-6 6 6'],
+    right: ['M9 6l6 6-6 6'],
+    chevdown: ['M6 9l6 6 6-6'],
     down: ['M12 5v14', 'M6 13l6 6 6-6'],
     reset: ['M4 12a8 8 0 1 0 3-6.2', 'M4 4v5h5']
   };
@@ -112,10 +114,11 @@ export const WIDGETS_SCRIPT = String.raw`
         var on = values.indexOf(x.value) >= 0;
         chips[x.value].setAttribute('aria-pressed', on ? 'true' : 'false');
         chips[x.value].lastChild.textContent = counts[x.value] === undefined ? '' : String(counts[x.value]);
+        chips[x.value].setAttribute('aria-label', x.label + (counts[x.value] === undefined ? '' : ', ' + counts[x.value]));
       });
     }
     o.options.forEach(function (x) {
-      var c = h('button', { cls: 'kw-chip' + (x.tone ? ' kw-chip--' + x.tone : ''), attrs: { type: 'button', 'aria-pressed': 'false' } }, [h('span', { text: x.label }), h('span', { cls: 'kw-chip__n' })]);
+      var c = h('button', { cls: 'kw-chip' + (x.tone ? ' kw-chip--' + x.tone : ''), attrs: { type: 'button', 'aria-pressed': 'false' } }, [h('span', { text: x.label }), h('span', { cls: 'kw-chip__n', attrs: { 'aria-hidden': 'true' } })]);
       c.addEventListener('click', function () {
         var i = values.indexOf(x.value);
         values = i >= 0 ? values.filter(function (v) { return v !== x.value; }) : values.concat([x.value]);
@@ -136,7 +139,7 @@ export const WIDGETS_SCRIPT = String.raw`
   /** A search box with a clear button. o: { label, placeholder, value, onInput(text) }. Returns { el, input, set(text) }. */
   function searchBox(o) {
     var id = 'kw-search-' + (++uid);
-    var input = h('input', { cls: 'kw-search__input', attrs: { id: id, type: 'search', placeholder: o.placeholder, autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search' } });
+    var input = h('input', { cls: 'kw-search__input', attrs: { id: id, type: 'search', placeholder: o.placeholder, autocomplete: 'off', spellcheck: 'false', enterkeyhint: 'search', maxlength: '200' } });
     var clear = button({ icon: 'close', ariaLabel: o.clearLabel || 'Clear search', variant: 'ghost', onClick: function () { input.value = ''; sync(); input.focus(); if (o.onInput) o.onInput(''); } });
     clear.classList.add('kw-search__clear');
     function sync() { clear.hidden = input.value === ''; }

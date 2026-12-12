@@ -123,11 +123,11 @@ describe('the board screen', () => {
     change(dom, select(d, 'Group by'), 'project');
     typeInto(dom, d.querySelector('input[type=search]')!, 'docs');
     const saved = JSON.parse(dom.window.localStorage.getItem('kim.boardView')!);
-    expect(saved).toMatchObject({ groupBy: 'project', q: 'docs' });
-    const again = boot(TASKS, saved);
+    expect(saved).toEqual({ layout: 'columns', groupBy: 'project', sortBy: 'updated', dir: 'desc' }); // filters and search are not kept
+    const again = boot(TASKS, { ...saved, q: 'docs', project: 'docs', states: ['done'] }); // even an old stored filter is ignored
     await signIn(again);
-    expect(groups(again.window.document)).toEqual(['docs']);
-    expect((again.window.document.querySelector('input[type=search]') as HTMLInputElement).value).toBe('docs');
+    expect(groups(again.window.document)).toEqual(['docs', 'web', 'No project']);
+    expect((again.window.document.querySelector('input[type=search]') as HTMLInputElement).value).toBe('');
     const broken = boot(TASKS, { groupBy: 42, states: 'x' });
     await signIn(broken);
     expect(groups(broken.window.document)[0]).toBe('For you');
@@ -147,6 +147,30 @@ describe('the board screen', () => {
     expect(d.activeElement).toBe(box);
     expect(box.value).toBe('deploy');
     expect(cards(d)).toEqual(['#5 Deploy docs', '#3 Deploy server']);
+  });
+
+  it('a refresh keeps the focus on a group header and does not write an unchanged count again', async () => {
+    const dom = boot();
+    await signIn(dom);
+    const d = dom.window.document;
+    const head = d.querySelector('.kw-group__head') as HTMLButtonElement;
+    head.focus();
+    const key = head.getAttribute('data-fk');
+    let writes = 0;
+    new dom.window.MutationObserver(() => writes++).observe(d.querySelector('.kw-count')!, { childList: true, characterData: true, subtree: true });
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.activeElement).not.toBe(head);
+    expect(d.activeElement!.getAttribute('data-fk')).toBe(key);
+    expect(writes).toBe(0);
+  });
+
+  it('chips are named with their count and the search box takes at most 200 characters', async () => {
+    const dom = boot();
+    await signIn(dom);
+    const d = dom.window.document;
+    expect([...d.querySelectorAll('.kw-chip')].map((c) => c.getAttribute('aria-label'))).toContain('Running, 1');
+    expect(d.querySelector('input[type=search]')!.getAttribute('maxlength')).toBe('200');
   });
 
   it('has a list layout, collapses a group on its header and offers "show more" past a page of cards', async () => {
