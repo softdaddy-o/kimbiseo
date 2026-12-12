@@ -61,6 +61,17 @@ export const CHAT_SCRIPT = `
       if (!major) return Promise.reject(new Error('this server does not offer the ' + name + ' module'));
       return callMod(name, major, op, req);
     }
+    /** The live runs, for the worker of each running task. */
+    async function activeRuns() {
+      if (!env.sessionsMajor) return [];
+      return mod('sessions', 'active', {});
+    }
+    /** Who works a run: a person or the owner by name, a session by the start of its id, the dispatcher as KimBiseo. */
+    function workerLabel(r) {
+      if (r.kind !== 'external') return 'KimBiseo';
+      if (r.workerKind === 'person' || r.workerKind === 'owner') return r.workerId || r.workerKind;
+      { var g = String(r.claimedBy || '').replace(/^[a-z]+:/, ''); return 'session ' + g.slice(0, 8); }
+    }
     /** The runs of a task (the result summary lives there). The page works without it when the sessions major is not given. */
     async function runsOf(taskId) {
       if (!env.sessionsMajor) return [];
@@ -154,7 +165,10 @@ export const CHAT_SCRIPT = `
         call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], summary: true, limit: 1000 }),
         call('find', { states: ['done'], summary: true, order: 'updated_desc', limit: 20 }),
         call('submitRequests', { limit: 50 }).catch(function () { return []; }), // a server without the query shows none
+        activeRuns().catch(function () { return []; }), // who works each running task (the page works without it)
       ]);
+      var workers = {};
+      (Array.isArray(results[6]) ? results[6] : []).forEach(function (r) { if (r.taskId) workers[r.taskId] = workerLabel(r); });
       var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
       var review = {}; var asked = {};
@@ -164,7 +178,7 @@ export const CHAT_SCRIPT = `
       var list = [];
       results[3].concat(results[4]).forEach(function (t) {
         var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
-        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote };
+        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote, worker: t.state === 'running' ? workers[t.id] || null : null };
         (groups[g] || (groups[g] = [])).push(row);
         list.push(row);
       });

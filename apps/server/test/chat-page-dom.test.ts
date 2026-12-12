@@ -11,6 +11,7 @@ interface Fake {
   delay: Record<string, Promise<void>>; // by task id: a detail that waits for this before it answers
   failOps: Set<string>;
   handIn?: any[];
+  runs?: any[];
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
@@ -48,6 +49,7 @@ function boot(fake: Fake, hash = '') {
           if (fake.delay[req.id]) await fake.delay[req.id];
           res = fake.tasks[req.id] ?? null;
         } else if (op === 'submitRequests') res = fake.handIn ?? [];
+        else if (op === 'active') res = fake.runs ?? [];
         else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
@@ -75,6 +77,22 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('nav-badge')!.textContent).toBe('1');
     expect(d.getElementById('questions')!.textContent).toContain('First task');
     expect(d.getElementById('board')!.textContent).toContain('Second task');
+  });
+
+  it('a running task shows who works it: a session, a person, or KimBiseo', async () => {
+    const fake = fresh();
+    fake.tasks.t3 = task('t3', 'Third task');
+    fake.runs = [
+      { id: 'r1', taskId: 't1', kind: 'external', claimedBy: 'declared:0f8fad5b-d9cb-469f-a165-70867728950e', workerKind: 'session', workerId: null },
+      { id: 'r2', taskId: 't2', kind: 'external', claimedBy: 'coordinator:x', workerKind: 'person', workerId: 'person:Mina' },
+      { id: 'r3', taskId: 't3', kind: 'local', claimedBy: null, workerKind: null, workerId: null },
+    ];
+    const dom = boot(fake);
+    await signIn(dom);
+    const text = dom.window.document.getElementById('board')!.textContent ?? '';
+    expect(text).toContain('by session 0f8fad5b');
+    expect(text).toContain('by person:Mina');
+    expect(text).toContain('by KimBiseo');
   });
 
   it('lists only what the ledger gives as ready to hand in, and none when the query is missing', async () => {
