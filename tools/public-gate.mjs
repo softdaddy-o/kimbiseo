@@ -10,7 +10,9 @@
 // KIM_DENYLIST_FILE (path), or `git config kimbiseo.denylistFile`. The deny-list
 // itself is never stored in the repository and matches are reported by index only.
 // In CI (the CI variable is set) an empty deny-list fails the gate: publishing cannot be undone, so the
-// gate must not pass just because the secret is missing. Locally it only warns.
+// gate must not pass just because the secret is missing. Locally it fails too when a remote is on a public
+// code host (github.com, gitlab.com, bitbucket.org, codeberg.org), unless `git config kimbiseo.denylistOptional
+// true` says this clone never publishes; with no such remote it only warns.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 
@@ -121,9 +123,29 @@ if (mode === '--tree') {
   process.exit(2);
 }
 
+/**
+ * The first remote whose URL is on a public code host, or null. One local `git remote -v`, no network:
+ * the host decides, because whether a repository there is public cannot be known offline.
+ */
+function publicRemote() {
+  let out = '';
+  try { out = git(['remote', '-v']); } catch { return null; }
+  const m = /^(\S+)\s+\S*(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)\S*\s/im.exec(out);
+  return m ? `${m[1]} (${m[2]})` : null;
+}
+
+function denylistOptional() {
+  try { return git(['config', '--get', '--bool', 'kimbiseo.denylistOptional']).trim() === 'true'; } catch { return false; }
+}
+
 if (deny.length === 0) {
   if (process.env.CI) findings.push('private deny-list is empty in CI (set the KIM_DENYLIST secret); refusing to pass without it');
-  else console.warn('warning: no private deny-list loaded; only the general rules were applied');
+  else {
+    // A clone or worktree without the list passed this check and pushed private terms to a public remote (2026-12-12).
+    const remote = denylistOptional() ? null : publicRemote();
+    if (remote) findings.push(`private deny-list is not loaded and the remote ${remote} is a public host; set \`git config kimbiseo.denylistFile <path>\` (or KIM_DENYLIST_FILE), or \`git config kimbiseo.denylistOptional true\` in a clone that never publishes`);
+    else console.warn('warning: no private deny-list loaded; only the general rules were applied');
+  }
 }
 
 if (findings.length) {

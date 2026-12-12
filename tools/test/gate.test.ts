@@ -63,6 +63,34 @@ describe('public gate', () => {
     }
   });
 
+  it('fails locally without a deny-list when a remote is on a public host, unless the clone says it never publishes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-gate-'));
+    try {
+      git(dir, ['init', '-q']);
+      writeFileSync(join(dir, 'a.txt'), 'hello\n');
+      git(dir, ['add', '.']);
+      git(dir, ['commit', '-q', '-m', 'A clean start']);
+      const none = { CI: '', KIM_DENYLIST_FILE: join(dir, 'nope.txt'), KIM_DENYLIST: '' };
+      git(dir, ['remote', 'add', 'mirror', join(dir, 'elsewhere.git')]);
+      expect(run(dir, ['--tree'], none).code).toBe(0);
+      git(dir, ['remote', 'add', 'origin', 'https://github.com/example/repo.git']);
+      for (const args of [['--tree'], ['--commits', 'HEAD'], ['--history', 'HEAD']]) {
+        const r = run(dir, args, none);
+        expect(r.code).toBe(1);
+        expect(r.out).toContain('remote origin (github.com) is a public host');
+      }
+      git(dir, ['remote', 'set-url', 'origin', ['git', 'gitlab.com:example/repo.git'].join(String.fromCharCode(64))]);
+      expect(run(dir, ['--tree'], none).code).toBe(1);
+      expect(run(dir, ['--tree'], { ...none, KIM_DENYLIST_FILE: denyFile('zzz-private-term\n') }).code).toBe(0);
+      git(dir, ['config', 'kimbiseo.denylistOptional', 'true']);
+      const optional = run(dir, ['--tree'], none);
+      expect(optional.code).toBe(0);
+      expect(optional.out).toContain('0 private entries loaded');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('catches a planted forbidden string in a file, in a commit message and in history, and an author email that is not a noreply address', () => {
     const dir = mkdtempSync(join(tmpdir(), 'kb-gate-'));
     try {
