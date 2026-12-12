@@ -201,7 +201,7 @@ export function readLines(path: string): string[] {
  * Puts one task into the ledger of a throwaway home through the ledger's own JSON input (the same request a script or an adapter
  * sends), without any user command. It works with or without a resident server (the backend finds out which).
  */
-export async function seedTask(home: TestHome, text: string, over: { state?: 'backlog' | 'ready'; needs?: Array<{ resource: string; mode: 'exclusive' | 'shared' }> } = {}): Promise<string> {
+export async function seedTask(home: TestHome, text: string, over: { state?: 'backlog' | 'ready'; needs?: Array<{ resource: string; mode: 'exclusive' | 'shared' }>; ack?: 'auto' | 'user' } = {}): Promise<string> {
   const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
   if (!opened.ok) throw new Error(`could not open the ledger: ${opened.reason}`);
   const b = opened.backend;
@@ -214,7 +214,7 @@ export async function seedTask(home: TestHome, text: string, over: { state?: 'ba
       ...(over.state ? { state: over.state } : {}),
       ...(over.needs ? { needs: over.needs } : {}),
       actor: 'user',
-      ack: 'auto',
+      ack: over.ack ?? 'auto',
     });
     if (!created.ok) throw new Error(`could not create the task: ${created.reason}`);
     return created.id;

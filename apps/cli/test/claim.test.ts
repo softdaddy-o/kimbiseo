@@ -40,6 +40,23 @@ describe('kim claim / submit / handback', () => {
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).not.toBe('running');
   });
 
+  it('a submitted result that waits for the owner says so, not "the task is now running"; a result taken at once names the new state', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'outside work for review', { state: 'ready', ack: 'user' });
+    expect((await kim(h, ['task', 'executor', id, 'external'])).code).toBe(0);
+    expect((await kim(h, ['claim', id, '--for', 'person:min'])).code).toBe(0);
+    const file = join(h.home, 'result.md');
+    writeFileSync(file, 'what landed');
+    const s = await kim(h, ['submit', id, '--result', file]);
+    expect(s.code).toBe(0);
+    expect(s.stdout).toContain(`submitted #${id}: the result waits for the owner's review`);
+    expect((JSON.parse((await kim(h, ['show', id, '--json'])).stdout).openAsks as Array<{ kind: string }>).map((a) => a.kind)).toEqual(['result_review']);
+    const auto = await externalReady(h, 'outside work taken at once');
+    expect((await kim(h, ['claim', auto, '--for', 'person:min'])).code).toBe(0);
+    expect((await kim(h, ['submit', auto, '--result', file])).stdout).toContain(`submitted #${auto}: the task is now done`);
+  });
+
   it('handback ends the claim; claiming a task the dispatcher owns is refused', async () => {
     const h = makeHome();
     homes.push(h);

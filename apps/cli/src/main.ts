@@ -1079,7 +1079,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             return;
           }
           const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
-          emit(io, o.json, r, () => (r.ok ? io.out(`submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
+          // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
+          const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => a.kind === 'result_review'); // only the wording depends on it: a failed read must not fail an accepted submit
+          emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
           else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
         },
