@@ -149,7 +149,7 @@ export const PAGES_VIEW_SCRIPT = `
         m.resources.map(function (r) { return [r.id, r.kind, yesNo(r.present), yesNo(r.available), r.busyReason || '-', timeCell(r.observedAt)]; }), T('none')));
       p.appendChild(el('h4', '', T('Held leases')));
       p.appendChild(UI.table([{ label: T('Resource') }, { label: T('Holder') }, { label: T('Task') }, { label: T('Granted') }, { label: T('Expires') }],
-        m.held.map(function (l) { var exp = el('span', '', l.expiresAt ? when(l.expiresAt) : '-'); if (l.expiresAt) exp.title = l.expiresAt; if (PG.overdue(l, now)) exp.appendChild(UI.badge(T('overdue'), 'bad')); return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.grantedAt), exp]; }), T('none')));
+        m.held.map(function (l) { var exp = el('span', '', l.expiresAt ? rpTime(l.expiresAt) : '-'); if (l.expiresAt) exp.title = l.expiresAt; if (PG.overdue(l, now)) exp.appendChild(UI.badge(T('overdue'), 'bad')); return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.grantedAt), exp]; }), T('none')));
       p.appendChild(el('h4', '', T('Waiting requests')));
       p.appendChild(UI.table([{ label: T('Resource') }, { label: T('Holder') }, { label: T('Task') }, { label: T('Asked') }, { label: T('Blocked because') }, { label: T('Estimate') }],
         m.queued.map(function (l) { return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.requestedAt), l.blockedReason || '-', l.etaMin === null || l.etaMin === undefined ? '-' : T('{n} min', { n: l.etaMin })]; }), T('none')));
@@ -250,15 +250,21 @@ export const PAGES_VIEW_SCRIPT = `
     box.appendChild(rpList(T('Do'), o.act, rpAsk));
     box.appendChild(rpList(T('Review'), o.review, rpAsk));
   }
-  /** One machine as kim report prints it: each resource, then the held and the queued leases. */
+  /** One machine as kim report prints it (machineLines): each resource, then the held leases and the queued ones, each list with its count. */
   function rpMachineLines(m) {
     var h = el('h4', '', m.id || '-');
     var ul = el('ul', 'kw-rplist');
     m.resources.rows.forEach(function (r) { ul.appendChild(el('li', '', r.id + ' (' + r.kind + '): ' + (r.present === false ? T('absent') : r.observedAt === null ? T('not observed') : r.available === null ? T('unknown') : r.available ? T('free') : T('busy') + (r.busyReason ? ': ' + r.busyReason : '')))); });
+    if (m.resources.total > m.resources.rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: m.resources.total - m.resources.rows.length })));
     function workerText(w) { return w ? ' - ' + T('worked by') + ' ' + (w.kind === 'kimbiseo' ? T('KimBiseo') : w.kind + ' ' + w.id) : ''; }
-    m.held.rows.forEach(function (x) { ul.appendChild(el('li', '', T('held') + ' ' + x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + workerText(x.worker) + (x.overdue ? ' ' + T('OVERDUE since') + ' ' + when(x.expiresAt) : x.expiresAt ? ' ' + T('until') + ' ' + when(x.expiresAt) : ''))); });
-    m.queued.rows.forEach(function (x) { ul.appendChild(el('li', '', T('queued') + ' ' + x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + ', ' + T('asked') + ' ' + when(x.requestedAt) + (x.blockedReason ? ', ' + x.blockedReason : '') + (x.etaMin !== null ? ', ' + T('eta {n} min', { n: x.etaMin }) : '') + ' (' + T('not approved') + ')')); });
-    [['resources', m.resources], ['held', m.held], ['queued', m.queued]].forEach(function (c) { if (c[1].total > c[1].rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: c[1].total - c[1].rows.length }) + ' (' + c[0] + ')')); });
+    function list(label, l, text) {
+      if (l.total === 0) { ul.appendChild(el('li', 'meta', T('{label}: none', { label: label }))); return; }
+      ul.appendChild(el('li', 'meta', T('{label} ({n}):', { label: label, n: l.total })));
+      l.rows.forEach(function (x) { ul.appendChild(el('li', '', text(x))); });
+      if (l.total > l.rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: l.total - l.rows.length })));
+    }
+    list(T('held'), m.held, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + workerText(x.worker) + (x.overdue ? ' ' + T('OVERDUE since') + ' ' + rpTime(x.expiresAt) : x.expiresAt ? ' ' + T('until') + ' ' + rpTime(x.expiresAt) : ''); });
+    list(T('queued'), m.queued, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + ', ' + T('asked') + ' ' + rpTime(x.requestedAt) + (x.blockedReason ? ', ' + x.blockedReason : '') + (x.etaMin !== null ? ', ' + T('eta {n} min', { n: x.etaMin }) : '') + ' (' + T('not approved') + ')'; });
     return [h, ul];
   }
   function rpMachines(box, machines) {
@@ -282,10 +288,12 @@ export const PAGES_VIEW_SCRIPT = `
     var n = new Date(); var hm = String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
     return t.toDateString() === n.toDateString() ? hm : (t.getMonth() + 1) + '/' + t.getDate() + ' ' + hm;
   }
+  /** A time of the document: a clock when it is still to come, an age when it is past. */
+  function rpTime(iso) { return !iso ? '' : Date.parse(iso) > Date.now() ? clock(iso) : when(iso); }
   /** A message of the model in the reader's language; a value { at } is a time (a clock in the future, an age in the past), a value { en } a message, { by } who held. */
   function rpMsg(msg) {
     if (!msg) return '';
-    if (msg.at) return Date.parse(msg.at) > Date.now() ? clock(msg.at) : when(msg.at);
+    if (msg.at) return rpTime(msg.at);
     var vals = {};
     Object.keys(msg.vals || {}).forEach(function (k) {
       var v = msg.vals[k];
@@ -294,18 +302,16 @@ export const PAGES_VIEW_SCRIPT = `
     return T(msg.en, vals);
   }
   function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.fixed ? T(w.name) : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
-  function rpRow(r, noPill) {
-    return UI.row({ href: r.href || undefined, lead: r.state && !noPill ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
+  function rpRow(r) {
+    return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
   }
   /** A list shows at most RP_SHOW rows; the rest open in place with one button. Rows the server did not send are counted only (and N more). */
   var RP_SHOW = 5;
   function rpRows(box, rows, total) {
-    // when every row of a list has the same state, its title already says it: the pill would only repeat it
-    var same = rows.length > 1 && rows.every(function (r) { return r.state === rows[0].state; });
-    rows.slice(0, RP_SHOW).forEach(function (r) { box.appendChild(rpRow(r, same)); });
+    rows.slice(0, RP_SHOW).forEach(function (r) { box.appendChild(rpRow(r)); });
     if (rows.length > RP_SHOW) {
       var rest = rows.slice(RP_SHOW); var more = el('div', 'kw-more');
-      more.appendChild(UI.button({ variant: 'ghost', label: T('Show {n} more', { n: rest.length }), onClick: function () { rest.forEach(function (r) { box.insertBefore(rpRow(r, same), more); }); box.removeChild(more); } }));
+      more.appendChild(UI.button({ variant: 'ghost', label: T('Show {n} more', { n: rest.length }), onClick: function () { rest.forEach(function (r) { box.insertBefore(rpRow(r), more); }); box.removeChild(more); } }));
       box.appendChild(more);
     }
     if (total > rows.length) box.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: total - rows.length })));
@@ -345,7 +351,7 @@ export const PAGES_VIEW_SCRIPT = `
     if (!pm) { ps.body.appendChild(el('p', 'kw-sec__empty', T('Not read (see warnings)'))); return ps.el; }
     if (pm.total === 0) ps.body.appendChild(el('p', 'kw-sec__empty', T('None active')));
     pm.rows.forEach(function (p) {
-      var lines = p.now ? [T('Now: {m}', { m: rpMsg(p.now) }), T('Next: {m}', { m: rpMsg(p.next) })] : [];
+      var lines = [p.id].concat(p.now ? [T('Now: {m}', { m: rpMsg(p.now) }), T('Next: {m}', { m: rpMsg(p.next) })] : []);
       ps.body.appendChild(UI.row({ href: '#/roadmap/' + encodeURIComponent(p.id), title: p.title, lines: lines, side: p.milestones ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
       var text = p.parts.map(function (x) { return rpMsg(x.label) + ' ' + (x.list ? x.list.total : '?'); }).join(', ');
       ps.body.appendChild(rpFoldWith(text, 'pb:' + p.id, opened, function (f) { p.parts.forEach(function (x) { rpPart(f, x); }); }));
@@ -356,11 +362,10 @@ export const PAGES_VIEW_SCRIPT = `
   /** One project of All projects: its row (to its roadmap) with the CLI's fields, then its first open tasks with the server's label. */
   var RP_PSTATUS = { active: T('Active'), planned: T('Planned'), parked: T('Parked'), done: T('Done') };
   function rpProject(box, p) {
-    var lines = [];
-    if (p.rank !== null) lines.push(T('Rank {n}', { n: p.rank }));
+    var lines = [(p.rank !== null ? T('Rank {n}', { n: p.rank }) + '  ' : '') + (p.id || T('No project')) + ' - ' + (p.group === '-' ? T('No group') : p.group)];
     if (p.current) lines.push(T('Now: {m}', { m: p.current }));
     if (p.counts) lines.push(T('Backlog {a}, ready {b}, running {c}, waiting {d}, held {e}, done {f}', { a: p.counts.backlog, b: p.counts.ready, c: p.counts.running, d: p.counts.waiting, e: p.counts.held, f: p.counts.done }));
-    box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.id ? p.title : T('No project'), mark: p.status ? RP_PSTATUS[p.status] || p.status : '', lines: lines, side: p.milestones ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
+    box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.id ? p.title : T('No project'), mark: p.id && p.status ? RP_PSTATUS[p.status] || p.status : '', lines: lines, side: p.milestones ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
     if (!p.top.rows.length) return; // no open task: no empty box
     var sub = el('div', 'kw-subrows');
     // the server's label says more than the state when a question is open (In review, Question open)
@@ -368,17 +373,17 @@ export const PAGES_VIEW_SCRIPT = `
     if (p.top.total > p.top.rows.length) sub.appendChild(el('p', 'kw-sec__empty', T('and {n} more tasks that are not done', { n: p.top.total - p.top.rows.length })));
     box.appendChild(sub);
   }
-  /** All projects in the server's order; rows of one group come together, so each group is one block: the first open, the others closed. */
+  /** All projects as the CLI prints them: one row per project in the document's order (group first), its group on the row; ten rows, then the rest in place. */
+  var RP_ALL_SHOW = 10;
   function rpAll(d, opened) {
     var pm = RPM.allProjectsOf(d); if (!pm) return null;
-    var groups = [];
-    pm.rows.forEach(function (p) { var g = groups[groups.length - 1]; if (!g || g.name !== p.group) groups.push(g = { name: p.group, rows: [] }); g.rows.push(p); });
     var ps = UI.section({ id: 'rp-projects', title: T('All projects'), count: pm.total, summary: '', open: opened.projects === undefined ? true : !!opened.projects, onToggle: function (o) { rpSetOpen('projects', o); } });
-    groups.forEach(function (g, i) {
-      var label = g.name === '-' ? T('No group') : g.name;
-      if (i === 0) { ps.body.appendChild(UI.subhead(label, g.rows.length)); g.rows.forEach(function (p) { rpProject(ps.body, p); }); return; }
-      ps.body.appendChild(rpFoldWith(T('{label}: {n}', { label: label, n: g.rows.length }), 'pg:' + g.name, opened, function (f) { g.rows.forEach(function (p) { rpProject(f, p); }); }));
-    });
+    pm.rows.slice(0, RP_ALL_SHOW).forEach(function (p) { rpProject(ps.body, p); });
+    if (pm.rows.length > RP_ALL_SHOW) {
+      var rest = pm.rows.slice(RP_ALL_SHOW); var more = el('div', 'kw-more');
+      more.appendChild(UI.button({ variant: 'ghost', label: T('Show {n} more', { n: rest.length }), onClick: function () { var f = document.createDocumentFragment(); rest.forEach(function (p) { rpProject(f, p); }); ps.body.insertBefore(f, more); ps.body.removeChild(more); } }));
+      ps.body.appendChild(more);
+    }
     return ps.el;
   }
   function rpMachineSection(d, opened) {

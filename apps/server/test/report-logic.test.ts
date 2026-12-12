@@ -1,6 +1,7 @@
 import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { renderProgress } from '@kimbiseo/reports';
 import { REPORT_LOGIC_SCRIPT } from '../src/web/report-logic.js';
 
 // The report page model alone: what `kim report progress` prints, section by section, from its JSON document (task 1965). The page adds no count or rule.
@@ -26,7 +27,7 @@ const doc2 = (over: object = {}) => ({
     wakes: L([{ taskId: '189', title: 'Night build', state: 'held', wakeAt: '2026-12-12T18:00:00.000Z', everySec: 86400, note: 'run it', effect: 'resume', external: true }]),
     waits: L([{ taskId: '9', title: 'Timer', kind: 'build', label: 'a build', until: '2026-12-12T12:00:00.000Z', onExpire: 'escalate_user', escalateAfter: '2026-12-12T13:00:00.000Z' }]),
   },
-  owner: { submit: L([{ change: 'CL 73620', description: 'streaming fix', taskId: '8', link: 'https://swarm/73620' }, { change: 'CL 2', description: '', taskId: null }]),
+  owner: { submit: L([{ change: 'CL 73620', description: 'streaming fix', taskId: '8' }, { change: 'CL 2', description: '', taskId: null }]),
     review: L([{ askId: 'a1', taskId: '3', title: 'Check it', state: 'waiting', summary: 'built it', since: '2026-12-12T11:01:38.489Z', options: ['approve', 'changes'] }]),
     decide: L([{ askId: 'b', taskId: '7', title: 'Pick', state: 'held', kind: 'decision', question: 'Which way?', options: ['A', 'B'], since: '2026-12-12T09:00:00.000Z' }]), act: L([]) },
   blocked: L([{ taskId: '30', title: 'Stuck', kind: 'judgment-wait', reason: 'two runs failed', since: '2026-12-12T08:00:00.000Z', next: { code: 'judgment-at', at: '2026-12-12T13:00:00.000Z' } },
@@ -89,10 +90,10 @@ describe('the report page: the CLI sections of kim report progress', () => {
     expect(nx.parts[2].list.rows[0].lines).toEqual([{ en: '{kind} wait: {label}', vals: { kind: 'build', label: 'a build' } }, { en: 'The owner is asked at {t}.', vals: { t: { at: '2026-12-12T13:00:00.000Z' } } }]);
   });
 
-  it('prints a change list as change, description and task, with its link when the document has one, and an ask with its state but never its options', () => {
+  it('prints a change list as change, description and task, and an ask with its state but never its options', () => {
     const o = bySection(plain(R.model(doc2()))).owner;
     expect(o.parts[0].list.rows.map((r: any) => [r.title, r.href, r.lines])).toEqual([
-      ['CL 73620 streaming fix', 'https://swarm/73620', [{ en: '#{id}', vals: { id: '8' } }]],
+      ['CL 73620 streaming fix', '#/item/8', [{ en: '#{id}', vals: { id: '8' } }]],
       ['CL 2', null, []],
     ]);
     expect(o.parts[1].list.rows[0]).toMatchObject({ state: 'waiting', lines: [{ en: '{q}', vals: { q: 'built it' } }, { en: 'waiting since {t}' }] });
@@ -157,4 +158,36 @@ describe('Projects and All projects', () => {
     expect(pm.rows[0]).toMatchObject({ group: 'Work', rank: 2, current: 'Now', counts: { backlog: 4, ready: 1, running: 0, waiting: 0, held: 1, done: 3 }, top: { total: 6, rows: [{ id: '1', title: 'a', state: 'held', label: 'Held' }] } });
     expect(R.allProjectsOf({})).toBeNull();
   });
+});
+
+describe('the page against the CLI text', () => {
+  // every list the CLI prints ("label (n):", "label: none", "label: not read") is a list of the page with the same total, and every row the CLI prints is a row of it
+  const LABEL: Record<string, string> = { 'ready queue': 'queue', 'scheduled wakes': 'wakes', waits: 'waits', 'change lists registered as ready': 'submit', 'results waiting for the owner': 'review',
+    'questions waiting for the owner': 'decide', 'things only the owner can do': 'act', stuck: 'stuck', 'held on purpose': 'rows' };
+  function check(d: any) {
+    const lines: string[] = renderProgress(d);
+    const m = plain(R.model(d));
+    const partsByKey: Record<string, any> = {}; m.sections.forEach((s: any) => s.parts.forEach((p: any) => { partsByKey[p.key] = p; }));
+    let seen = 0;
+    lines.forEach((l, i) => {
+      const x = /^ {2}([a-z ]+?)(?: \((\d+)\):|: (none|not read \(see warnings\)))$/.exec(l);
+      if (!x || !LABEL[x[1]]) return;
+      seen++;
+      const p = partsByKey[LABEL[x[1]]];
+      if (x[3] === 'none') { expect(p.list.total, x[1]).toBe(0); return; }
+      if (x[3]) { expect(p.list, x[1]).toBeNull(); return; }
+      expect(p.list.total, x[1]).toBe(Number(x[2]));
+      const rows = []; for (let j = i + 1; j < lines.length && lines[j].startsWith('    '); j++) if (!/^ {4}and \d+ more$/.test(lines[j])) rows.push(lines[j]);
+      expect(rows.length, x[1]).toBe(p.list.rows.length);
+      rows.forEach((r, k) => expect(r, x[1]).toContain(p.list.rows[k].title.slice(0, 40)));
+    });
+    expect(seen).toBe(9);
+    const run = lines.slice(lines.indexOf('1. Running now') + 1, lines.indexOf('2. Next') - 1);
+    const now = m.sections[0].parts[0].list;
+    if (now) run.filter((l) => !/^ {2}(and \d+ more|none\.)/.test(l)).forEach((l, k) => expect(l).toContain(now.rows[k].title));
+    const held = lines.find((l) => /^ {2}\d+ held: /.test(l));
+    if (held) expect(held).toMatch(new RegExp('^  ' + m.sections[4].lead.total + ' held: ' + (m.sections[4].lead.by.length ? '' : 'none')));
+  }
+  it('matches kim report progress for a full document', () => check(doc2()));
+  it('matches kim report progress when parts were not read or are empty', () => check(doc2({ now: { runs: L([]), empty: null }, blocked: undefined, owner: { submit: L([]) }, held: { total: 0, groups: [], rows: L([]) }, next: { wakes: L([]) } })));
 });

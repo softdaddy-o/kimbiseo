@@ -30,7 +30,8 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   /** What each pass-over code of the dispatcher means (a copy of PASS_OVER in overview.ts, so the texts the server writes are known and translated). */
   var PASS_OVER = { 'workspace-unmapped': 'The project has no workspace on this machine (machines file).', 'machine-full': 'The machine is at its limit of live runs.', 'no-profile': 'No worker profile exists for the tier of the task.', 'no-provider-with-required-capabilities': 'No provider offers what the profile needs.', 'provider-at-limit': 'Every fitting provider is at its limit of live runs (machines file).', 'task-has-live-run': 'The task already has a live run.', 'start-failed': 'The run did not start.', 'task-changed': 'The task changed while the run was starting.' };
   /** A text of the server: a known English text is a message to translate, any other text is shown as it is. */
-  function known(text) { var k = Object.keys(PASS_OVER).some(function (c) { return PASS_OVER[c] === text; }); return k ? m(text) : m('{r}', { r: text || '' }); }
+  var SERVER_TEXT = ['Held by the system.', 'The round passed the task over.'];
+  function known(text) { var k = SERVER_TEXT.indexOf(text) >= 0 || Object.keys(PASS_OVER).some(function (c) { return PASS_OVER[c] === text; }); return k ? m(text) : m('{r}', { r: text || '' }); }
 
   var WORKER = { kimbiseo: 'kim', session: 'session', person: 'person', owner: 'owner' };
   var HELD_BY = { owner: { kind: 'owner', name: 'Owner' }, coordinator: { kind: 'session', name: 'Coordinator', fixed: true }, session: { kind: 'session', name: 'Session', fixed: true }, system: { kind: 'kim', name: 'KimBiseo' }, import: { kind: 'person', name: 'Import', fixed: true } };
@@ -80,11 +81,10 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   // 3. Waiting on the owner: the change lists registered as ready, the results, the questions, the things only the owner can do
   function ownerSection(doc) {
     var o = doc.owner || {};
-    var OWNER = { kind: 'owner', name: 'Owner' };
-    function change(c) { return row(c.taskId, c.change + (c.description ? ' ' + oneLine(c.description, 80) : ''), { href: c.link || itemHref(c.taskId), cl: c.change, lines: c.taskId ? [m('#{id}', { id: c.taskId })] : [] }); }
+    function change(c) { return row(c.taskId, c.change + (c.description ? ' ' + oneLine(c.description, 80) : ''), { cl: c.change, lines: c.taskId ? [m('#{id}', { id: c.taskId })] : [] }); }
     // a question shows the state its task is in (a field of the document) and the line the CLI prints; never its options
-    function review(a) { var lines = a.summary ? [m('{q}', { q: oneLine(a.summary, 100) })] : []; lines.push(m('waiting since {t}', { t: at(a.since) })); return row(a.taskId, a.title, { state: a.state, who: OWNER, lines: lines }); }
-    function question(a) { return row(a.taskId, a.title, { state: a.state, who: OWNER, lines: [m('{q}', { q: oneLine(a.question, 100) })] }); }
+    function review(a) { var lines = a.summary ? [m('{q}', { q: oneLine(a.summary, 100) })] : []; lines.push(m('waiting since {t}', { t: at(a.since) })); return row(a.taskId, a.title, { state: a.state, lines: lines }); }
+    function question(a) { return row(a.taskId, a.title, { state: a.state, lines: [m('{q}', { q: oneLine(a.question, 100) })] }); }
     return sec('owner', 'Waiting on the owner', [
       part('submit', 'Change lists registered as ready', mapList(o.submit, change)),
       part('review', 'Results waiting for the owner', mapList(o.review, review)),
@@ -144,7 +144,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
       var why = b.why === 'owner' ? m('waits on the owner ({k})', { k: b.askKind }) : b.why === 'wait' ? m('waits for {what} until {t}', { what: oneLine(b.label, 50), t: at(b.until) }) : b.holdUntil ? m('held until {t}', { t: at(b.holdUntil) }) : m('held');
       return row(b.id, b.title, { state: b.state, lines: [m('priority {p}', { p: b.priority }), why] });
     }
-    function recent(e) { return row(e.taskId, e.title, { lines: [m('{kind} by {by}: {text}', { kind: e.kind, by: e.by, text: oneLine(e.text, 80) })], side: at(e.at) }); }
+    function recent(e) { return row(e.taskId, oneLine(e.text, 80), { lines: [m('{kind} by {by}', { kind: e.kind, by: e.by })], side: at(e.at) }); }
     function ms(x) { return x ? m('{id} {title} ({status})', { id: x.id, title: oneLine(x.title, 60), status: x.status }) : m('none'); }
     return { total: totalOf(pr), rows: rowsOf(pr).map(function (p) {
       return { id: p.id, title: p.title, milestones: p.milestones || null, now: p.current !== undefined ? ms(p.current) : null, next: p.current !== undefined ? ms(p.next) : null,

@@ -253,7 +253,7 @@ describe('module pages in a DOM', () => {
     expect(d.getElementById('rp-machines')!.textContent).toContain('Not read (see warnings)');
   });
 
-  it('report: all projects in the order of the document, by group, each with the CLI fields and first open tasks', async () => {
+  it('report: all projects in the order of the document, one row each with the CLI fields and first open tasks', async () => {
     const L = (rows: unknown[], total = rows.length) => ({ total, rows });
     const proj = (id: string, group: string, status: string, rank: number, counts: object, top: unknown[], topTotal = top.length) => ({ id, title: 'Title ' + id, group, groupRank: group === 'Work' ? 0 : 1, status, rank, milestones: { done: 1, total: 4 }, current: { id: id + '/M2', order: 2, title: 'Milestone of ' + id, status: 'active' }, counts: { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 0, ...counts }, top: L(top, topTotal) });
     const t = (taskId: string, state: string, stateLabel: string) => ({ taskId, title: 'Task ' + taskId, state, priority: 500, stateLabel });
@@ -270,28 +270,38 @@ describe('module pages in a DOM', () => {
     const { dom, d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const sec = d.getElementById('rp-projects')!;
     expect(sec.querySelector('.kw-sec__n')!.textContent).toBe('4');
-    expect(sec.querySelector('.kw-sub')!.textContent).toBe('Work2');
-    expect([...sec.querySelectorAll('.kw-sec__body > a.kw-row')].map((r) => r.getAttribute('href'))).toEqual(['#/roadmap/P-parked', '#/roadmap/P-busy']); // the document's order
+    // one flat list in the document's order, the group on each row, as the CLI prints it
+    expect(sec.querySelector('.kw-sub')).toBeNull();
+    expect([...sec.querySelectorAll('.kw-sec__body > a.kw-row')].map((r) => r.getAttribute('href'))).toEqual(['#/roadmap/P-parked', '#/roadmap/P-busy', '#/roadmap/P-small', '#/roadmap/P-empty']);
     const busy = sec.querySelectorAll('.kw-sec__body > a.kw-row')[1];
-    for (const s of ['Active', 'Rank 2', 'Now: Milestone of P-busy', 'Backlog 12, ready 0, running 1, waiting 0, held 4, done 0', 'Milestones 1/4']) expect(busy.textContent).toContain(s);
+    for (const s of ['Active', 'Rank 2  P-busy - Work', 'Now: Milestone of P-busy', 'Backlog 12, ready 0, running 1, waiting 0, held 4, done 0', 'Milestones 1/4']) expect(busy.textContent).toContain(s);
     expect(sec.querySelectorAll('.kw-sec__body > a.kw-row')[0].textContent).toContain('Parked');
     const subs = sec.querySelectorAll('.kw-sec__body > .kw-subrows')[1];
     expect([...subs.querySelectorAll('a.kw-row')].map((r) => r.getAttribute('href'))).toEqual(['#/item/7', '#/item/8', '#/item/9']);
     expect(subs.textContent).toContain('In review');
     expect(subs.textContent).toContain('and 14 more tasks that are not done');
-    // the other groups are closed, with their count, and built when opened
-    const fold = sec.querySelector('details.kw-fold') as HTMLDetailsElement;
-    expect(fold.open).toBe(false);
-    expect(fold.querySelector('summary')!.textContent).toBe('Home: 2');
-    fold.open = true; fold.dispatchEvent(new d.defaultView!.Event('toggle'));
-    expect(fold.querySelector('a.kw-row')!.getAttribute('href')).toBe('#/roadmap/P-small');
-    expect(fold.querySelectorAll('.kw-subrows')).toHaveLength(1); // a project with no open task gets no empty task box
-    expect(JSON.parse(dom.window.localStorage.getItem('kim.reportOpen')!)['pg:Home']).toBe(true); // kept, so a redraw opens it again
+    expect(sec.querySelectorAll('.kw-subrows')).toHaveLength(3); // a project with no open task gets no empty task box
+    expect(dom.window.localStorage.getItem('kim.reportOpen')).toBeNull();
     // Projects: the busiest ones as the CLI prints them, each with its lists in a disclosure
     const busySec = d.getElementById('rp-busy')!;
     expect(busySec.querySelector('.kw-sec__n')!.textContent).toBe('1 of 4');
     expect(busySec.querySelector('details.kw-fold summary')!.textContent).toBe('Running 1, Candidates 0, Blocked 0, Recent 0');
     expect(busySec.textContent).toContain('and 3 more projects');
+  });
+
+  it('report: machines print each list as the CLI does, and a lease time still to come is a clock, never an age', async () => {
+    const L = (rows: unknown[], total = rows.length) => ({ total, rows });
+    const later = new Date(Date.now() + 3 * 3600e3).toISOString();
+    const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
+      now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) }, owner: { submit: L([]), review: L([]), decide: L([]), act: L([]) },
+      machines: [{ id: 'pc', resources: L([]), held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, overdue: false, worker: null }], 3), queued: L([]) }] };
+    const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
+    const mt = d.getElementById('rp-machines')!.textContent!;
+    expect(mt).toContain('held (3):');
+    expect(mt).toContain('queued: none');
+    expect(mt).toMatch(/until \d{1,2}:\d{2}/);
+    expect(mt).toContain('and 2 more');
+    expect(d.getElementById('rp-now')!.querySelector('.kw-sec__empty')!.textContent).toBe('None.');
   });
 
   it('report: a failing query shows its reason under the title', async () => {
