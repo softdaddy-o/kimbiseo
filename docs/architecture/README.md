@@ -12,5 +12,6 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [grant-decisions.md](grant-decisions.md) | The grant design (unit RG1a): invariants, typed properties, rules with case tables, lease-table changes, a map from reported problem types to rules, and import notes |
 | [resource-cases.md](resource-cases.md) | Field cases, requirements and a gap table for the resource manager design (input to the RS milestone) |
 | [portable-task.md](portable-task.md) | The versioned task file that the one-way import reads, and what an adapter maps before writing it |
+| [resident-runner.md](resident-runner.md) | Design proposal: a resident runner on each target machine that pulls commands from the server (replaces machine-transport.md) |
 
 Section numbers (for example 4.13 or 5.3) are continuous across the three core files.

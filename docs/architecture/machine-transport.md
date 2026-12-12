@@ -1,5 +1,7 @@
 # Machine link: running work on another machine with nothing installed there
 
+> Status 2026-12-12: superseded as the way to reach other machines by [resident-runner.md](resident-runner.md) (proposal). Section 5 (states of a remote run) stays in force. The first real ssh test found two defects: 61237e9 (ProgramData) is fixed; `--run-dir` is not and will not be fixed.
+
 ## Executive Summary
 
 - Goal: the server on the owner's machine runs sessions on other machines by reaching them over a connection (ssh first). Nothing is installed on a target: no resident runner, no scheduled task, no package, no service.
