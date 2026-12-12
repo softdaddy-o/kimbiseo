@@ -216,6 +216,9 @@ describe('board logic: the owner number of the head', () => {
     const none = JSON.parse(JSON.stringify((B as any).summary([row('2', 'b', { state: 'review', group: 'review' })], null)));
     expect(none.kpis[0]).toEqual({ key: 'mine', label: 'For you', n: '?', tone: null });
     expect(none.status[0]).toEqual({ en: 'your to-do could not be read', vals: {}, strong: true });
+    const unread = JSON.parse(JSON.stringify((B as any).summary([], { n: null, more: false }))); // an unknown schema or an owner section not read
+    expect(unread.kpis[0].n).toBe('?');
+    expect(unread.status[0]).toEqual({ en: 'your to-do could not be read', vals: {}, strong: true });
     const part = JSON.parse(JSON.stringify((B as any).summary([], { n: 5, more: true })));
     expect(part.kpis[0].n).toBe('5+');
     expect(part.status[0]).toEqual({ en: '{n} for you', vals: { n: '5+' }, strong: true });

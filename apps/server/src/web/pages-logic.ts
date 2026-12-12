@@ -127,7 +127,9 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var reportCache = { key: '', at: 0, doc: null };
   var reportNotice = '';
   function setReportSince(v) { reportSince = String(v || '').trim(); reportNotice = ''; reportCache = { key: '', at: 0, doc: null }; }
-  function resetRoadmapCache() { reportCache = { key: '', at: 0, doc: null }; reportSince = ''; roadmapCache = { key: '', at: 0, rows: null }; }
+  // bumped at sign-out: an answer asked before it (still on its way) is not written into the caches after it
+  var cacheGen = 0;
+  function resetRoadmapCache() { cacheGen++; reportCache = { key: '', at: 0, doc: null }; reportSince = ''; roadmapCache = { key: '', at: 0, rows: null }; }
   var FIND_LIMIT = 1000;
   var roadmapCache = { key: '', at: 0, rows: null };
 
@@ -142,6 +144,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
 
   /** Reads what a page shows. call(module, op, request) answers like a contract query. A part that cannot be read is null, so one failing query does not blank the page. */
   async function load(key, call, arg) {
+    var gen = cacheGen;
     function soft(p) { return p.then(function (v) { return v; }, function () { return null; }); }
     if (key === 'roadmap') {
       // the same three queries as kim roadmap show; the roadmap changes rarely, so an answer is reused for 15 seconds (one refresh costs a query pair per project)
@@ -155,7 +158,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
         var lm = {};
         lr[0].forEach(function (m) { (lm[m.projectId] = lm[m.projectId] || []).push(m); });
         var list = buildList(projects, lm, lr[1].rows);
-        roadmapCache = { key: ck, at: Date.now(), rows: list };
+        if (gen === cacheGen) roadmapCache = { key: ck, at: Date.now(), rows: list };
         return { project: null, list: list };
       }
       if (arg && projects.length === 0) throw new Error('no project ' + arg);
@@ -164,7 +167,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
         return Promise.all([call('ledger', 'milestones', { projectId: p.id }), call('ledger', 'find', { states: TASK_STATES, project: p.id, order: 'updated_desc', limit: FIND_LIMIT })]).then(function (r) { ms[p.id] = r[0]; ts[p.id] = r[1]; });
       }));
       var rows = buildRoadmap(projects, ms, ts);
-      roadmapCache = { key: ck, at: Date.now(), rows: rows };
+      if (gen === cacheGen) roadmapCache = { key: ck, at: Date.now(), rows: rows };
       return { project: arg || null, projects: rows };
     }
     if (key === 'report') {
@@ -181,10 +184,10 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
         if (tab !== 'away' || !asked) throw e;
         reportNotice = e.message; reportSince = ''; reportCache = { key: '', at: 0, doc: null };
         doc = await call('server', 'reportAway', {});
-        reportCache = { key: 'away:', at: Date.now(), doc: doc };
+        if (gen === cacheGen) reportCache = { key: 'away:', at: Date.now(), doc: doc };
         return { tab: tab, since: '', doc: doc, notice: reportNotice, refused: asked };
       }
-      reportCache = { key: rk, at: Date.now(), doc: doc };
+      if (gen === cacheGen) reportCache = { key: rk, at: Date.now(), doc: doc };
       return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
     }
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };
@@ -209,8 +212,9 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
    * owner's number has one source and the server builds it once per 20 seconds. */
   async function progressDoc(call) {
     if (reportCache.key.indexOf('progress:') === 0 && Date.now() - reportCache.at < 20000) return reportCache.doc;
+    var gen = cacheGen;
     var doc = await call('server', 'reportProgress', REPORT_PROGRESS_OPTS);
-    reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
+    if (gen === cacheGen) reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
     return doc;
   }
   root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };

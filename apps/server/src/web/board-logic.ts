@@ -132,7 +132,7 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
    * The one-glance head of the board, from every task loaded (a search or filter does not change it): the key numbers by state column and a status
    * line that says first what waits for the user. Texts are message keys ({ en, vals }) for the page's T. The same words as the report page.
    * owner: the owner's number from the progress report ({ n, more }; the same number as the report page). undefined: still loading, the number is '?' and the
-   * status line does not speak for the owner yet; null: it failed, '?' and the line says so. The board never shows a smaller count of its own.
+   * status line does not speak for the owner yet; null or { n: null } (failed, or the report could not give it): '?' and the line says so. The board never shows a smaller count of its own.
    */
   var HEAD_KEYS = [['mine', 'For you', 'accent'], ['running', 'Running', null], ['ready', 'Next', null], ['waiting', 'Waiting', 'warn'], ['held', 'Held', 'warn']];
   function summary(tasks, owner) {
@@ -141,8 +141,8 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
     var ownerText = on === null ? '?' : owner.more ? on + '+' : on;
     var kpis = HEAD_KEYS.map(function (k) { return k[0] === 'mine' ? { key: 'mine', label: k[1], n: ownerText, tone: on ? k[2] : null } : { key: k[0], label: k[1], n: s[k[0]], tone: s[k[0]] ? k[2] : null }; });
     var status = [];
-    if (owner === null) status.push({ en: 'your to-do could not be read', vals: {}, strong: true });
-    else if (on === null) { /* still loading: nothing said for the owner yet */ }
+    if (owner === undefined) { /* still loading: nothing said for the owner yet */ }
+    else if (on === null) status.push({ en: 'your to-do could not be read', vals: {}, strong: true }); // failed, or the report could not give the number
     else status.push(on ? { en: '{n} for you', vals: { n: ownerText }, strong: true } : { en: 'Nothing for you', vals: {} });
     status.push(s.running ? { en: '{n} running', vals: { n: s.running } } : { en: 'nothing running', vals: {}, strong: s.ready > 0 });
     if (s.ready) status.push({ en: '{n} next in line', vals: { n: s.ready } });

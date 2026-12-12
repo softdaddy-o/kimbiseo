@@ -178,3 +178,23 @@ describe('module pages: rows', () => {
     expect(PAGES_VIEW_SCRIPT).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
   });
 });
+
+describe('the report cache across a sign-out', () => {
+  it('does not keep an answer that was asked before the sign-out and came after it', async () => {
+    const c: Record<string, any> = {};
+    runInNewContext(PAGES_LOGIC_SCRIPT, { window: c, globalThis: c });
+    const P = c.KimPages;
+    let release: (v: unknown) => void = () => {};
+    let asked = 0;
+    const slow = () => { asked++; return new Promise((r) => { release = r; }); };
+    const pending = P.progressDoc(slow);
+    P.resetRoadmapCache(); // sign-out while the answer is on its way
+    release({ schema: 'kim.report.progress/2', who: 'old account' });
+    await pending;
+    const fresh = await P.progressDoc(async () => { asked++; return { schema: 'kim.report.progress/2', who: 'new account' }; });
+    expect(fresh.who).toBe('new account');
+    expect(asked).toBe(2);
+    const page = await P.load('report', async () => { asked++; return { schema: 'kim.report.progress/2', who: 'never' }; }, '');
+    expect(page.doc.who).toBe('new account'); // the new answer is cached and shared with the report page
+  });
+});
