@@ -125,6 +125,32 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
     };
   }
 
-  root.KimBoard = { STATE_KEYS: STATE_KEYS, GROUP_BY: GROUP_BY, SORT_BY: SORT_BY, LAYOUTS: LAYOUTS, NO_PROJECT: NO_PROJECT, defaults: defaults, normalize: normalize, stateKey: stateKey, matches: matches, isFiltered: isFiltered, apply: apply, facets: facets };
+  /** Quotes a value for the command line only when it needs it. */
+  function arg(v) { return /^[A-Za-z0-9_.:#@\/-]+$/.test(v) ? v : '"' + v.replace(/(["\\])/g, '\\$1') + '"'; }
+
+  /**
+   * The command line that lists the same tasks: kim ls with the view's filters and order. Grouping and layout only change how the list is drawn, so they
+   * are not in it. The "For you" column is --asked; chosen together with other states it is a second command (the filters are OR in the board, AND on the line).
+   */
+  function cliCommands(view) {
+    var v = normalize(view);
+    var base = [];
+    var plain = v.states.filter(function (s) { return s !== 'mine'; });
+    var mine = v.states.indexOf('mine') >= 0;
+    var tail = [];
+    // the board can ask for the tasks without a project; the command line cannot, so that choice has no flag
+    if (v.project !== null && v.project !== NO_PROJECT) tail.push('--project ' + arg(v.project));
+    if (v.q.trim() !== '') tail.push('--search ' + arg(v.q.trim()));
+    if (v.minPriority !== null) tail.push('--min-priority ' + v.minPriority);
+    if (v.sortBy !== 'updated') tail.push('--sort ' + v.sortBy);
+    if (v.dir === 'asc') tail.push('--asc');
+    function line(extra) { return ['kim ls'].concat(extra, tail).join(' '); }
+    if (plain.length > 0) base.push(line(['--state ' + plain.join(',')]));
+    if (mine) base.push(line(['--state all', '--asked']));
+    if (base.length === 0) base.push(line(['--state all']));
+    return base;
+  }
+
+  root.KimBoard = { cliCommands: cliCommands, STATE_KEYS: STATE_KEYS, GROUP_BY: GROUP_BY, SORT_BY: SORT_BY, LAYOUTS: LAYOUTS, NO_PROJECT: NO_PROJECT, defaults: defaults, normalize: normalize, stateKey: stateKey, matches: matches, isFiltered: isFiltered, apply: apply, facets: facets };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

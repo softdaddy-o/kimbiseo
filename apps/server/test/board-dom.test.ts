@@ -66,6 +66,16 @@ describe('the board screen', () => {
     expect(d.getElementById('board')!.className).toContain('kw-board--columns');
   });
 
+  it('shows the kim ls command of the current view', async () => {
+    const dom = boot();
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.querySelector('.kw-toolbar .kw-cli')!.textContent).toBe('Same in the CLI: kim ls --state all');
+    typeInto(dom, d.querySelector('input[type=search]')!, 'web');
+    change(dom, select(d, 'Sort by'), 'priority');
+    expect(d.querySelector('.kw-toolbar .kw-cli')!.textContent).toBe('Same in the CLI: kim ls --state all --search web --sort priority');
+  });
+
   it('searches by number, title or project while typing, and says how many match; clearing brings everything back', async () => {
     const dom = boot();
     await signIn(dom);

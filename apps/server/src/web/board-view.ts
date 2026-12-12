@@ -44,13 +44,14 @@ export const BOARD_VIEW_SCRIPT = `
     b.prio = UI.select({ label: T('Priority at least'), value: '', options: [{ value: '', label: T('Any priority') }], onChange: function (v) { changed({ minPriority: v === '' ? null : Number(v) }); } });
     b.states = UI.chipGroup({ label: T('States'), values: view.states, options: BD.STATE_KEYS.map(function (k) { return { value: k, label: GROUP_LABEL[k], tone: 'state-' + k }; }), onChange: function (v) { changed({ states: v }); } });
     b.count = UI.h('p', { cls: 'kw-count', attrs: { role: 'status', 'aria-live': 'polite' } });
+    b.cli = UI.h('div', { cls: 'kw-cliwrap' });
     b.reset = UI.button({ label: T('Clear filters'), icon: 'reset', variant: 'ghost', onClick: function () { changed({ q: '', states: [], project: null, minPriority: null }); b.search.input.focus(); } });
     b.more = UI.button({ label: T('Filters'), icon: 'filter', onClick: function () { boardUi.filtersOpen = !boardUi.filtersOpen; syncToolbar(); } });
     b.more.classList.add('kw-toolbar__toggle');
     var advanced = UI.h('div', { cls: 'kw-toolbar__more', attrs: { id: 'board-filters' } }, [b.group.el, b.sort.el, b.dir.el, b.project.el, b.prio.el, b.states.el]);
     var top = UI.h('div', { cls: 'kw-toolbar__top' }, [b.search.el, b.layout.el, b.more]);
     var foot = UI.h('div', { cls: 'kw-toolbar__foot' }, [b.count, b.reset]);
-    b.root = UI.h('div', { cls: 'kw-toolbar', attrs: { role: 'search', 'aria-label': T('Task board controls') } }, [top, advanced, foot]);
+    b.root = UI.h('div', { cls: 'kw-toolbar', attrs: { role: 'search', 'aria-label': T('Task board controls') } }, [top, advanced, foot, b.cli]);
     b.more.setAttribute('aria-controls', 'board-filters');
     return b;
   }
@@ -109,6 +110,8 @@ export const BOARD_VIEW_SCRIPT = `
     box.textContent = '';
     box.className = 'kw-board kw-board--' + view.layout;
     var countText = BD.isFiltered(view) ? T('Showing {shown} of {total} tasks', { shown: res.shown, total: res.total }) : T('{total} tasks', { total: res.total });
+    var cliKey = BD.cliCommands(view).join('|');
+    if (b.cliKey !== cliKey) { b.cliKey = cliKey; b.cli.textContent = ''; b.cli.appendChild(UI.cliLine(T('Same in the CLI:'), BD.cliCommands(view))); }
     if (b.count.textContent !== countText) b.count.textContent = countText; // an unchanged text is not written again (a screen reader would repeat it)
     if (res.total === 0) { box.appendChild(UI.emptyState(T('No tasks yet'), T('Send a request in Chat and it appears here.'))); return; }
     if (res.shown === 0) { box.appendChild(UI.emptyState(T('No task matches'), T('Change the search or clear the filters.'))); return; }

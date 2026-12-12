@@ -172,14 +172,25 @@ async function resolveTaskId(_b: Backend | null, given: string): Promise<string>
 
 
 /** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
-async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number }) {
+export const LIST_SORTS = ['updated', 'priority', 'id', 'title'] as const;
+
+/** Every word must be in `#<id> <id> <title> <project>` (case ignored). The same rule as the search box of the web board. */
+function matchesSearch(t: { id: string; title: string; project: string | null }, search: string): boolean {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = `#${t.id} ${t.id} ${t.title} ${t.project ?? ''}`.toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
+
+async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number; search?: string; minPriority?: number; sort?: (typeof LIST_SORTS)[number]; asc?: boolean; asked?: boolean }) {
   const wanted = o.state === undefined ? [...OPEN_STATES] : o.state === 'all' ? [...LIST_STATES] : o.state.split(',').map((x) => x.trim()).filter(Boolean);
   const bad = wanted.filter((x) => !(LIST_STATES as readonly string[]).includes(x));
   if (bad.length > 0) return { error: `unknown state: ${bad.join(', ')} (use ${LIST_STATES.join(', ')}, or all)` };
   // One query per state, the most recently changed first, so a state with many tasks never hides the newest of another one (and the
   // list never reads "the oldest 1000"). A project filter is applied by the ledger, so the limit counts matching tasks only.
+  // A filter or an order that the ledger does not apply needs every task of the state (the ledger cuts by last change), so it reads the full page then.
+  const wide = o.search !== undefined || o.minPriority !== undefined || o.asked === true || (o.sort !== undefined && o.sort !== 'updated');
   const [found, asks] = await Promise.all([
-    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: Math.min(1000, o.limit), ...(o.project !== undefined ? { project: o.project } : {}) }))),
+    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: wide ? 1000 : Math.min(1000, o.limit), ...(o.project !== undefined ? { project: o.project } : {}) }))),
     b.ledger.asks({ status: 'open', limit: 1000 }),
   ]);
   const tasks = found.flat();
@@ -189,13 +200,32 @@ async function listTasks(b: Backend, o: { state?: string; project?: string; limi
     const cur = open.get(a.taskId) ?? { count: 0, review: false };
     open.set(a.taskId, { count: cur.count + 1, review: cur.review || a.kind === 'result_review' });
   }
+  const sort = o.sort ?? 'updated';
+  const sign = o.asc ? 1 : -1;
+  const idNum = (id: string): number | null => (/^[0-9]+$/.test(id) ? Number(id) : null);
+  const byId = (x: { id: string }, y: { id: string }): number => {
+    const a = idNum(x.id);
+    const c = idNum(y.id);
+    return a !== null && c !== null ? a - c : x.id.localeCompare(y.id);
+  };
+  const compare = (x: (typeof tasks)[number], y: (typeof tasks)[number]): number => {
+    const c =
+      sort === 'updated' ? (Date.parse(x.updatedAt) || 0) - (Date.parse(y.updatedAt) || 0)
+      : sort === 'priority' ? x.priority - y.priority
+      : sort === 'title' ? x.title.localeCompare(y.title, undefined, { sensitivity: 'base', numeric: true })
+      : byId(x, y);
+    return c !== 0 ? c * sign : byId(x, y); // equal: the oldest number first, whatever the direction
+  };
   const rows = tasks
     .filter((t) => o.project === undefined || t.project === o.project)
-    .sort((x, y) => (x.updatedAt < y.updatedAt ? 1 : x.updatedAt > y.updatedAt ? -1 : 0))
+    .filter((t) => o.minPriority === undefined || t.priority >= o.minPriority)
+    .filter((t) => o.search === undefined || matchesSearch(t, o.search))
+    .filter((t) => !o.asked || (open.get(t.id)?.count ?? 0) > 0)
+    .sort(compare)
     .slice(0, o.limit)
     .map((t) => {
       const q = open.get(t.id) ?? { count: 0, review: false };
-      return { id: t.id, state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, openQuestions: q.count, updatedAt: t.updatedAt };
+      return { id: t.id, state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, priority: t.priority, openQuestions: q.count, updatedAt: t.updatedAt };
     });
   return { rows };
 }
@@ -281,10 +311,26 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .description('list tasks, newest change first (default: the open ones); a task that waits for your word on its result shows as "review"')
     .option('--state <states>', 'comma list of backlog, ready, running, waiting, held, done, or all (the ledger reads the oldest 1000 tasks of the chosen states)')
     .option('--project <id>', 'only this project')
+    .option('--search <text>', 'only tasks whose number, title or project holds every word (case ignored)')
+    .option('--min-priority <n>', 'only tasks with this priority number or a higher one (a higher number is more urgent)')
+    .option('--asked', 'only tasks that wait for your word: an open question or a result to check')
+    .option('--sort <key>', `order by ${LIST_SORTS.join(', ')} (default updated; highest or newest first, --asc turns it round)`)
+    .option('--asc', 'with --sort: the other way round')
     .option('--limit <n>', 'at most this many tasks', '100')
     .option('--json', 'print one JSON document')
-    .action(async (o: { state?: string; project?: string; limit: string; json?: boolean }) => {
+        .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; sort?: string; asc?: boolean }) => {
       const limit = Number.parseInt(o.limit, 10);
+      const minPriority = o.minPriority === undefined ? undefined : Number(o.minPriority);
+      if (minPriority !== undefined && !Number.isInteger(minPriority)) {
+        io.err('error: --min-priority needs a whole number');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.sort !== undefined && !(LIST_SORTS as readonly string[]).includes(o.sort)) {
+        io.err(`error: --sort is one of ${LIST_SORTS.join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
       if (!Number.isInteger(limit) || limit < 1) {
         io.err('error: --limit needs a number of 1 or more');
         process.exitCode = 2;
@@ -293,7 +339,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit });
+          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit, ...(o.search !== undefined ? { search: o.search } : {}), ...(minPriority !== undefined ? { minPriority } : {}), ...(o.sort !== undefined ? { sort: o.sort as (typeof LIST_SORTS)[number] } : {}), ...(o.asc ? { asc: true } : {}), ...(o.asked ? { asked: true } : {}) });
           if ('error' in r) {
             io.err(`error: ${r.error}`);
             process.exitCode = 2;

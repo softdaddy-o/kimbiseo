@@ -44,6 +44,9 @@ describe('kim list', () => {
     expect(json.tasks.map((x: { id: string }) => x.id).sort()).toEqual([a, b].sort());
     expect(json.tasks.find((x: { id: string }) => x.id === b)).toMatchObject({ state: 'running', shown: 'review', openQuestions: 1 });
 
+    // --asked: the tasks that wait for the user (an open question or a result to check): what the web board calls "For you"
+    expect(JSON.parse((await kim(h, ['ls', '--json', '--asked'])).stdout).tasks.map((x: { id: string }) => x.id)).toEqual([b]);
+
     const onlyDone = await kim(h, ['task', 'list', '--state', 'done']);
     expect(onlyDone.stdout).toMatch(/no tasks/);
     const bad = await kim(h, ['ls', '--state', 'nonsense']);
@@ -64,5 +67,39 @@ describe('kim list', () => {
     expect(newest.tasks.map((x: { id: string }) => x.id)).toEqual([b]);
     expect(shown.stdout).toMatch(/open question .*\(result_review\).*\[approve \/ changes\]/);
     expect(shown.stdout).toMatch(/waiting for your acceptance/);
+  });
+});
+
+describe('kim ls: search, priority, order and the asked filter', () => {
+  it('narrows and orders like the board of the web does (same rules, same fixture)', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const ids: Record<string, string> = {};
+    const opened = await openBackend({ home: h.home, env: h.env, graceMs: 3000 });
+    if (!opened.ok) throw new Error(opened.reason);
+    try {
+      for (const [key, title, project, priority] of [['a', 'Fix login page', 'web', 5], ['b', 'Write the Docs', 'docs', 9], ['c', 'Deploy server', 'web', 5], ['d', 'Loose idea', null, 0]] as const) {
+        const r = await opened.backend.ledger.create({ commandId: `ls-${key}`, title, body: { prompt: title }, lane: 'fast', actor: 'user', ack: 'user', priority, project });
+        if (!r.ok) throw new Error(r.reason);
+        ids[key] = r.id;
+      }
+    } finally {
+      await opened.backend.close();
+    }
+    const list = async (...args: string[]) => (JSON.parse((await kim(h, ['ls', '--json', ...args])).stdout).tasks as Array<{ id: string; priority: number }>).map((t) => t.id);
+    const { a, b, c, d } = ids as Record<'a' | 'b' | 'c' | 'd', string>;
+    expect((await list('--search', 'LOGIN')).sort()).toEqual([a]);
+    expect((await list('--search', 'web deploy')).sort()).toEqual([c]);
+    expect((await list('--search', `#${b}`)).sort()).toEqual([b]);
+    expect((await list('--search', 'docs')).sort()).toEqual([b]);
+    expect((await list('--min-priority', '5')).sort()).toEqual([a, b, c].sort());
+    expect(await list('--sort', 'priority')).toEqual([b, a, c, d]);
+    expect(await list('--sort', 'priority', '--asc')).toEqual([d, a, c, b]);
+    expect(await list('--sort', 'id', '--asc')).toEqual([a, b, c, d]);
+    expect(await list('--sort', 'title', '--asc')).toEqual([c, a, d, b]);
+    expect(await list('--asked')).toEqual([]);
+    expect(JSON.parse((await kim(h, ['ls', '--json'])).stdout).tasks[0]).toHaveProperty('priority');
+    expect((await kim(h, ['ls', '--sort', 'luck'])).code).toBe(2);
+    expect((await kim(h, ['ls', '--min-priority', 'x'])).code).toBe(2);
   });
 });

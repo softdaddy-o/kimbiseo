@@ -164,3 +164,16 @@ describe('the page parts', () => {
     expect(PAGE_STYLE).toMatch(/:focus-visible/);
   });
 });
+
+describe('board logic: the command line of a view', () => {
+  const cli = (v: object) => (B as any).cliCommands({ ...B.defaults(), ...v });
+  it('names kim ls with the same filters and order; grouping and layout are not in it', () => {
+    expect(cli({})).toEqual(['kim ls --state all']);
+    expect(cli({ groupBy: 'project', layout: 'list' })).toEqual(['kim ls --state all']);
+    expect(cli({ q: 'login page', project: 'web', minPriority: 5, sortBy: 'priority', dir: 'asc', states: ['running', 'ready'] })).toEqual(['kim ls --state running,ready --project web --search "login page" --min-priority 5 --sort priority --asc']);
+    expect(cli({ states: ['mine'] })).toEqual(['kim ls --state all --asked']);
+    expect(cli({ states: ['mine', 'done'] })).toEqual(['kim ls --state done', 'kim ls --state all --asked']);
+    expect(cli({ q: 'say "hi"' })).toEqual(['kim ls --state all --search "say \\"hi\\""']);
+    expect(cli({ project: '' })).toEqual(['kim ls --state all']);
+  });
+});
