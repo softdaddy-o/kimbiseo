@@ -45,7 +45,7 @@ export const CONFIG_MIGRATIONS: ReadonlyArray<MigrationStep> = [
 
 /**
  * `machines.json` has its own version (`FORMAT_VERSIONS.machines`). Version 0 (no version) and 1 put `project -> workspace` directly under each machine;
- * version 2 puts it under `workspaces` next to `link`, `maxRuns` and `providers`. Done in memory, like every configuration upgrade: the file on disk is
+ * version 2 puts it under `workspaces` next to `link`, `maxRuns` and `providers`; version 3 adds `runner` and changes nothing else, so a version 2 file only gets the new number. Done in memory, like every configuration upgrade: the file on disk is
  * rewritten (after a copy) only by `kim config migrate`. A file that is newer than this program is refused, so an older program never misreads it.
  */
 export function upgradeMachinesDoc(file: string, raw: unknown): { doc: unknown; migrated: boolean } {
@@ -58,6 +58,7 @@ export function upgradeMachinesDoc(file: string, raw: unknown): { doc: unknown; 
   }
   if (check.status === 'current') return { doc: raw, migrated: false };
   const doc = raw as Record<string, unknown>;
+  if (found === FORMAT_VERSIONS.machines - 1) return { doc: { ...doc, schemaVersion: FORMAT_VERSIONS.machines }, migrated: true };
   const machines = doc.machines;
   if (machines !== undefined && (typeof machines !== 'object' || machines === null || Array.isArray(machines))) return { doc: raw, migrated: false };
   const upgraded: Record<string, unknown> = {};

@@ -76,7 +76,7 @@ describe('structured result check', () => {
 
 describe('machines.json resolution', () => {
   const file = MachinesFileSchema.parse({
-    schemaVersion: 2,
+    schemaVersion: 3,
     machines: {
       m1: { workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/a' } }, '*': { plugin: 'workspace-none', options: { dir: '/d' } } } },
       m2: { workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/b' } } } },
@@ -101,15 +101,15 @@ describe('machines.json resolution', () => {
 
   it('is a versioned file that refuses extra keys', () => {
     expect(MachinesFileSchema.safeParse({ machines: {} }).success).toBe(false);
-    expect(MachinesFileSchema.safeParse({ schemaVersion: 2, machines: { m: { workspaces: { p: { plugin: 'x', folder: '/no' } } } } }).success).toBe(false);
-    expect(MachinesFileSchema.safeParse({ schemaVersion: 2, machines: { m: { folder: '/no' } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { workspaces: { p: { plugin: 'x', folder: '/no' } } } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { folder: '/no' } } }).success).toBe(false);
     // The old shape is not read as version 2: it must go through the upgrade.
     expect(MachinesFileSchema.safeParse({ schemaVersion: 1, machines: {} }).success).toBe(false);
   });
 
   it('takes a link, a cap and per-machine provider executables; keeps the machine order of the file', () => {
     const f = MachinesFileSchema.parse({
-      schemaVersion: 2,
+      schemaVersion: 3,
       machines: {
         zed: { link: { plugin: 'link-ssh', options: { host: 'h' } }, maxRuns: 2, workspaces: {}, providers: { claude: { executable: '/opt/claude' } } },
         alpha: { link: { plugin: 'link-ssh' } },
@@ -118,8 +118,8 @@ describe('machines.json resolution', () => {
     expect(Object.keys(f.machines)).toEqual(['zed', 'alpha']);
     expect(f.machines.zed).toMatchObject({ maxRuns: 2, providers: { claude: { executable: '/opt/claude' } } });
     expect(f.machines.alpha).toEqual({ link: { plugin: 'link-ssh', options: {} }, workspaces: {} });
-    expect(MachinesFileSchema.safeParse({ schemaVersion: 2, machines: { m: { maxRuns: 0 } } }).success).toBe(false);
-    expect(MachinesFileSchema.safeParse({ schemaVersion: 2, machines: { m: { providers: { claude: { executable: '/x', args: [] } } } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { maxRuns: 0 } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { providers: { claude: { executable: '/x', args: [] } } } } }).success).toBe(false);
   });
 });
 
@@ -139,9 +139,9 @@ describe('machines.json upgrade', () => {
   });
 
   it('leaves a current file alone, refuses a newer one by name, and leaves a non-object for the schema', () => {
-    const cur = { schemaVersion: 2, machines: {} };
+    const cur = { schemaVersion: 3, machines: {} };
     expect(upgradeMachinesDoc('f', cur)).toEqual({ doc: cur, migrated: false });
-    expect(() => upgradeMachinesDoc('machines.json', { schemaVersion: 3, machines: {} })).toThrow(/machines\.json.*newer version/s);
+    expect(() => upgradeMachinesDoc('machines.json', { schemaVersion: 4, machines: {} })).toThrow(/machines\.json.*newer version/s);
     expect(() => upgradeMachinesDoc('f', { schemaVersion: 'x' })).toThrow(/whole number/);
     expect(upgradeMachinesDoc('f', [1])).toEqual({ doc: [1], migrated: false });
   });
@@ -161,5 +161,20 @@ describe('profile placement', () => {
     expect(ProfileBodySchema.parse(base).placement).toBeUndefined();
     expect(ProfileBodySchema.parse({ ...base, placement: 'any' }).placement).toBe('any');
     expect(ProfileBodySchema.safeParse({ ...base, placement: 'remote' }).success).toBe(false);
+  });
+});
+
+describe('machines.json version 3 (resident runner)', () => {
+  it('accepts a runner entry, refuses a machine with both link and runner, and an unknown runner option', () => {
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { mac: { runner: {}, workspaces: {} } } }).success).toBe(true);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { mac: { runner: {}, link: { plugin: 'link-ssh' }, workspaces: {} } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { mac: { runner: { host: 'x' }, workspaces: {} } } }).success).toBe(false);
+  });
+
+  it('upgrades a version 2 file by the number only, and a version 1 file through the workspace step', () => {
+    const v2 = { schemaVersion: 2, machines: { b2: { link: { plugin: 'link-ssh' }, workspaces: {} } } };
+    expect(upgradeMachinesDoc('f', v2)).toEqual({ doc: { schemaVersion: 3, machines: v2.machines }, migrated: true });
+    const v1 = { schemaVersion: 1, machines: { m: { p: { plugin: 'x' } } } };
+    expect(upgradeMachinesDoc('f', v1)).toEqual({ doc: { schemaVersion: 3, machines: { m: { workspaces: { p: { plugin: 'x' } } } } }, migrated: true });
   });
 });

@@ -28,6 +28,8 @@ export const credentialsPath = (home: string): string => join(home, 'state', 'cr
 
 const hashOf = (token: string): string => createHash('sha256').update(token, 'utf8').digest('hex');
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The machine id of a `runner` credential: the key of its entry in machines.json. */
+const MACHINE_ID = /^[a-z0-9-]{1,40}$/;
 
 export type IssueRefusal = 'not-allowed' | 'bad-subject';
 
@@ -41,6 +43,8 @@ export function mayIssue(issuer: Principal, kind: CredentialKind): boolean {
       return issuer.kind === 'user' || issuer.kind === 'coordinator';
     case 'worker':
       return issuer.kind === 'system';
+    case 'runner':
+      return issuer.kind === 'user';
   }
 }
 
@@ -115,7 +119,7 @@ export function openCredentialStore(home: string, now: () => Date = () => new Da
     issue(issuer, issuedBy, o) {
       if (!mayIssue(issuer, o.kind)) return { refusal: 'not-allowed' };
       const subject = o.kind === 'user' ? 'owner' : (o.subject ?? '');
-      if (subject === '' || ((o.kind === 'coordinator' || o.kind === 'session') && !GUID.test(subject))) return { refusal: 'bad-subject' };
+      if (subject === '' || ((o.kind === 'coordinator' || o.kind === 'session') && !GUID.test(subject)) || (o.kind === 'runner' && !MACHINE_ID.test(subject))) return { refusal: 'bad-subject' };
       const at = now();
       const token = randomBytes(32).toString('hex');
       const row: CredentialRow = {

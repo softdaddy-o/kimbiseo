@@ -158,7 +158,7 @@ Recommendation: (a). It needs no exception, keeps decision 6 true, and a machine
 
 | Part | Change |
 |---|---|
-| `packages/contracts` | `machines.json` format 3: a machine entry has `runner: { maxRuns, providers, workspaces }`, no `link` (an old `link` entry is refused with a message and moved by `kim config migrate`); module contract `runner@2` (section 4) replaces `runnerContract` 1.0; credential kind `runner`. |
+| `packages/contracts` | `machines.json` format 3 (built in step 1): a machine entry may have `runner: {}` next to `maxRuns`, `providers` and `workspaces`; `link` and `runner` exclude each other, and `link` is accepted until `link-ssh` is removed (step 7), when format 4 drops it. A version 2 file gets the new number by `kim config migrate`; module contract `runner@2` (section 4) replaces `runnerContract` 1.0; credential kind `runner`. |
 | `packages/core/runner` (new) | the two tables of section 3 and the HTTP routes. |
 | `packages/plugins/machine-link/runner` (new) | `link-runner`: `MachineLink` over the queue; `status` reads the last report; `get` reads blobs and output. |
 | `packages/core/sessions`, `host` | the status poll of linked runs reads reports; the probe timer is replaced by runner state; `requireValidMachines` checks the `runner` entry. |

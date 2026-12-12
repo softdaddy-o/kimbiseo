@@ -12,7 +12,7 @@ const manifests: Record<string, Manifest> = {
   'provider-claude': { slot: 'provider' } as never,
 };
 const plugins = { manifestOf: (id: string) => manifests[id] };
-const file = (machines: Record<string, unknown>) => MachinesFileSchema.parse({ schemaVersion: 2, machines });
+const file = (machines: Record<string, unknown>) => MachinesFileSchema.parse({ schemaVersion: 3, machines });
 
 describe('machines.json against the loaded plugins', () => {
   it('accepts a linked machine whose link reaches other machines and whose workspaces can work through it', () => {

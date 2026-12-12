@@ -3,16 +3,16 @@ import { z } from 'zod';
 // Caller identity (docs/architecture/caller-identity.md). A principal is computed by a transport from the credential of a
 // connection, never taken from a request body. Handlers read it from the call context.
 
-export const PrincipalKind = z.enum(['user', 'coordinator', 'session', 'declared', 'worker', 'unknown', 'system']);
+export const PrincipalKind = z.enum(['user', 'coordinator', 'session', 'declared', 'worker', 'runner', 'unknown', 'system']);
 export type PrincipalKind = z.infer<typeof PrincipalKind>;
 
 /** A credential that the host issued. `system`, `declared` and `unknown` principals have none. */
-export const CredentialKind = z.enum(['user', 'coordinator', 'session', 'worker']);
+export const CredentialKind = z.enum(['user', 'coordinator', 'session', 'worker', 'runner']);
 export type CredentialKind = z.infer<typeof CredentialKind>;
 
 export interface Principal {
   kind: PrincipalKind;
-  /** `owner` for `user`; a session GUID for `coordinator`, `session`, `declared`; a run id for `worker`; a system name for `system`; null for `unknown`. */
+  /** `owner` for `user`; a session GUID for `coordinator`, `session`, `declared`; a run id for `worker`; a machine id for `runner`; a system name for `system`; null for `unknown`. */
   id: string | null;
   /** The credential row the principal came from, or null. */
   credentialId: string | null;
@@ -84,4 +84,4 @@ export const CREDENTIAL_SESSION = 'from-credential';
 export const isHumanActor = (actor: string): boolean => actor === 'user' || actor === 'unknown' || /^(coordinator|session|declared|worker):./.test(actor);
 
 /** True for a principal whose identity a credential proves (permission decisions accept only these). */
-export const isProven = (p: Principal): boolean => p.kind === 'user' || p.kind === 'coordinator' || p.kind === 'session' || p.kind === 'worker' || p.kind === 'system';
+export const isProven = (p: Principal): boolean => p.kind === 'user' || p.kind === 'coordinator' || p.kind === 'session' || p.kind === 'worker' || p.kind === 'runner' || p.kind === 'system';

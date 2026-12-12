@@ -36,5 +36,6 @@ export * from './portable-task.js';
 export * from './spec.js';
 export * from './grant-review.js';
 export * from './modules/runner.js';
+export * from './modules/runner-v2.js';
 export * from './bind-address.js';
 export * from './command-guard.js';

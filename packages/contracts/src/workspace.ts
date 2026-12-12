@@ -105,9 +105,15 @@ export type MachineLinkEntry = z.infer<typeof MachineLinkEntrySchema>;
 /** Per-machine provider settings. Only the executable is accepted in this version: where the provider program is on that machine. */
 export const MachineProviderSettingSchema = z.object({ executable: z.string().min(1) }).strict();
 
+/** The machine runs work through a resident runner that pulls from the server (resident-runner.md). No options yet: the token is a credential of kind `runner` for this machine id. */
+export const MachineRunnerEntrySchema = z.object({}).strict();
+export type MachineRunnerEntry = z.infer<typeof MachineRunnerEntrySchema>;
+
 export const MachineEntrySchema = z
   .object({
     link: MachineLinkEntrySchema.optional(),
+    /** A machine reached by a resident runner. Exclusive with `link`; `link` is accepted until `link-ssh` is removed. */
+    runner: MachineRunnerEntrySchema.optional(),
     /** The most runs live on this machine at once. Absent: no cap on the local machine, 1 on a linked machine. */
     maxRuns: z.number().int().min(1).optional(),
     /** Project id (or `*` for tasks without a project) -> the default workspace there. */
@@ -115,10 +121,11 @@ export const MachineEntrySchema = z
     /** Provider plugin id -> its settings on this machine. */
     providers: z.record(z.string().min(1), MachineProviderSettingSchema).optional(),
   })
-  .strict();
+  .strict()
+  .refine((m) => !(m.link && m.runner), { message: 'a machine has either `link` or `runner`, not both', path: ['runner'] });
 export type MachineEntry = z.infer<typeof MachineEntrySchema>;
 
-/** `machines.json` version 2: machine id (in file order) -> the machine. Version 1 had `project -> workspace` directly under the machine; `upgradeMachinesDoc` reads it. */
+/** `machines.json` version 3: machine id (in file order) -> the machine. Version 1 had `project -> workspace` directly under the machine; `upgradeMachinesDoc` reads it. */
 export const MachinesFileSchema = z
   .object({
     /** Format version of this file (09 4.18): its own number, `FORMAT_VERSIONS.machines`. */

@@ -486,15 +486,21 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
     );
   authCmd
     .command('issue')
-    .requiredOption('--kind <kind>', 'user, coordinator or session')
+    .requiredOption('--kind <kind>', 'user, coordinator, session or runner')
     .option('--session <guid>', 'the session the credential is for (coordinator and session)')
+    .option('--machine <id>', 'the machine id the credential is for (runner): the key of its entry in machines.json')
     .option('--ttl <minutes>', 'expire after this many minutes')
     .option('--http <url>', 'call the web entrance with KIM_HTTP_TOKEN (the owner)')
     .option('--json', 'print one JSON document')
     .description('issue a credential; the token is printed once: give it to the caller as KIM_TOKEN')
-    .action(async (o: { kind: string; session?: string; ttl?: string; http?: string; json?: boolean }) => {
-      if (!['user', 'coordinator', 'session'].includes(o.kind)) {
-        io.err('error: --kind is user, coordinator or session');
+    .action(async (o: { kind: string; session?: string; machine?: string; ttl?: string; http?: string; json?: boolean }) => {
+      if (!['user', 'coordinator', 'session', 'runner'].includes(o.kind)) {
+        io.err('error: --kind is user, coordinator, session or runner');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.kind === 'runner' && !o.machine) {
+        io.err('error: --kind runner needs --machine <id>');
         process.exitCode = 2;
         return;
       }
@@ -505,7 +511,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
         return;
       }
       await withSrv(o, async (srv) => {
-        const r = await srv.issueCredential({ commandId: authId(), kind: o.kind as 'user', ...(o.session ? { subject: o.session } : {}), ttlMin: ttl });
+        const r = await srv.issueCredential({ commandId: authId(), kind: o.kind as 'user', ...(o.kind === 'runner' ? { subject: o.machine as string } : o.session ? { subject: o.session } : {}), ttlMin: ttl });
         if (!r.ok) process.exitCode = 1;
         d.emit(io, o.json, r, () => {
           if (!r.ok) io.err('refused: ' + r.refusal);

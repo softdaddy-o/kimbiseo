@@ -317,7 +317,7 @@ describe('dispatcher: runs on linked machines (start contract)', () => {
 
 describe('dispatcher placement (machines.json)', () => {
   const machines = (m: Record<string, Record<string, { plugin: string; options?: Record<string, unknown> }>>) => ({
-    schemaVersion: 2 as const,
+    schemaVersion: 3 as const,
     machines: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, { workspaces: Object.fromEntries(Object.entries(v).map(([p, e]) => [p, { plugin: e.plugin, options: e.options ?? {} }])) }])),
   });
 
@@ -351,7 +351,7 @@ describe('dispatcher without links or maxRuns', () => {
   it('a stuck reserved run never makes the next candidate skip as machine-full, and sessions.active is not read per candidate', async () => {
     const w = world({ tasks: [task({ id: 't1' }), task({ id: 't2', createdAt: '2030-01-01T00:00:01.000Z' } as Partial<TaskView>)], runs: [] });
     w.startResult = { ok: false, reason: 'weird', run: run({ id: 'new-1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null }) };
-    const machines = { schemaVersion: 2 as const, machines: { m1: { workspaces: { '*': { plugin: 'workspace-none', options: {} } } } } };
+    const machines = { schemaVersion: 3 as const, machines: { m1: { workspaces: { '*': { plugin: 'workspace-none', options: {} } } } } };
     const d = await build(w, 3, { placement: { machineId: 'm1', machines } });
     const r = await d.tick();
     expect(r.stalled ?? '').not.toMatch(/maxRuns/);
@@ -364,7 +364,7 @@ describe('dispatcher without links or maxRuns', () => {
 describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', () => {
   type Entry = { link?: { plugin: string }; maxRuns?: number; workspaces?: Record<string, { plugin: string; options?: Record<string, unknown> }> };
   const file = (m: Record<string, Entry>) => ({
-    schemaVersion: 2 as const,
+    schemaVersion: 3 as const,
     machines: Object.fromEntries(
       Object.entries(m).map(([k, v]) => [
         k,

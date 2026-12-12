@@ -41,6 +41,22 @@ describe('caller identity: credential store', () => {
     expect(mayIssue(SYSTEM('sessions'), 'worker')).toBe(true);
   });
 
+  it('issues a runner credential only to the user and only for a machine id; its principal is runner:<machine>', async () => {
+    const store = openCredentialStore(home(), () => new Date('2026-12-12T00:00:00Z'));
+    const coord: Principal = { kind: 'coordinator', id: GUID, credentialId: 'c' };
+    expect(mayIssue(USER, 'runner')).toBe(true);
+    expect(mayIssue(coord, 'runner')).toBe(false);
+    expect(mayIssue(SYSTEM('sessions'), 'runner')).toBe(false);
+    expect(store.issue(coord, 'coordinator:x', { kind: 'runner', subject: 'mac' })).toEqual({ refusal: 'not-allowed' });
+    for (const bad of ['', 'Mac', 'a b', 'x'.repeat(41), GUID + '/']) expect(store.issue(USER, 'user', { kind: 'runner', subject: bad })).toEqual({ refusal: 'bad-subject' });
+    const r = store.issue(USER, 'user', { kind: 'runner', subject: 'build-2' });
+    if ('refusal' in r) throw new Error(r.refusal);
+    const p = (await store.lookup(r.token)) as Principal;
+    expect(p).toEqual({ kind: 'runner', id: 'build-2', credentialId: r.row.id });
+    expect(principalString(p)).toBe('runner:build-2');
+    expect(isProven(p)).toBe(true);
+  });
+
   it('issues a token once, keeps only its hash, looks it up, and stops it at revoke and at expiry', async () => {
     const h = home();
     let now = new Date('2026-12-11T00:00:00Z');

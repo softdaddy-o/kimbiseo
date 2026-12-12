@@ -107,7 +107,7 @@ describe('machines.json', () => {
     expect(c.machines.machines.b2).toMatchObject({ link: { plugin: 'link-ssh' }, maxRuns: 2, providers: { claude: { executable: '/opt/claude' } } });
   });
 
-  it('kim config migrate rewrites a version 1 file to version 2 after a copy, and leaves the other files and a current file alone', () => {
+  it('kim config migrate rewrites a version 1 file to the current version after a copy, and leaves the other files and a current file alone', () => {
     const h = home({ 'kimbiseo.json': { schemaVersion: 1 }, 'machines.json': { schemaVersion: 1, ...body } });
     const dir = join(h, 'config');
     const dry = migrateConfigFiles({ home: h, dryRun: true });
@@ -117,16 +117,16 @@ describe('machines.json', () => {
     expect(r.migrated).toEqual([join(dir, 'machines.json')]);
     expect(JSON.parse(readFileSync(join(r.backupDir as string, 'machines.json'), 'utf8'))).toEqual({ schemaVersion: 1, ...body });
     const after = JSON.parse(readFileSync(join(dir, 'machines.json'), 'utf8'));
-    expect(after).toEqual({ schemaVersion: 2, machines: { m1: { workspaces: body.machines.m1 } } });
+    expect(after).toEqual({ schemaVersion: 3, machines: { m1: { workspaces: body.machines.m1 } } });
     expect(loadConfig({ home: h }).machines.machines.m1?.workspaces.p1).toBeDefined();
     expect(migrateConfigFiles({ home: h }).migrated).toEqual([]);
   });
 
-  it('a version 2 file does not stop the migration of the other files, and an older program would refuse it as newer', () => {
+  it('a version 2 file gets the new number by migrate and does not stop the migration of the other files', () => {
     const h = home({ 'kimbiseo.json': {}, 'machines.json': { schemaVersion: 2, machines: {} } });
     const r = migrateConfigFiles({ home: h, dryRun: true });
     expect(r.problems).toEqual([]);
-    expect(r.migrated).toEqual([join(h, 'config', 'kimbiseo.json')]);
+    expect(r.migrated).toEqual([join(h, 'config', 'kimbiseo.json'), join(h, 'config', 'machines.json')]);
   });
 });
 

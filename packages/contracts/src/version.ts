@@ -7,8 +7,8 @@ import type { Storage, Tx } from './storage.js';
 export const FORMAT_VERSIONS = {
   /** `schemaVersion` of kimbiseo.json, profiles/*.json, resources.d/*.json, plugins.json, kimbiseo.topology.json. */
   config: 1,
-  /** `schemaVersion` of machines.json. It left the shared `config` number in version 2, where a machine entry became `{ link?, maxRuns?, workspaces, providers? }`. */
-  machines: 2,
+  /** `schemaVersion` of machines.json. It left the shared `config` number in version 2, where a machine entry became `{ link?, maxRuns?, workspaces, providers? }`. Version 3 adds `runner` (resident-runner.md); `link` is accepted until `link-ssh` is removed. */
+  machines: 3,
   /** `formatVersion` of the run folder files spec.json, receipt.json, exit.json, result.json. */
   runFile: 1,
   /** `formatVersion` of the remote runner's state file (runs whose result the server has not confirmed). */
