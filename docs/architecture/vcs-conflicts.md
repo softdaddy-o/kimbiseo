@@ -21,6 +21,7 @@ Design for task #1972. Status: proposal, no code yet. It extends the workspace s
 8. **Prepare-time conflicts are settled at the start site.** At `prepare` the task is still `ready` and `applyRunEnd` ignores tasks that are not `running`. The dispatcher therefore applies V29 where it handles `sessions.start` today, from `ready`, before the start-failure counter. Otherwise a missing owned change would be counted as a start failure and end as a hold with no reason a person can act on.
 9. **Concurrent non-exclusive opens are not conflicts.** In Perforce two clients can open the same non-exclusive file; the collision appears at submit or resolve, which is a person's step. `inspect` reports it as a note, not a conflict.
 10. **A busy lock file is retried, not waited on.** `index.lock`, an SVN working-copy lock and an Hg `wlock` are usually held for seconds or are stale. The first one is a retryable failure; the same lock seen again on the next attempt is a stale lock, and a person decides (removing it is not KimBiseo's call).
+11. **A unit records its task, never a worker** (core NOD 28, dual-execution.md 13.6). The ownership record says "task 1966 owns CL 73620" and nothing else about who. Who is acting in that unit right now is derived when it is read: the worker (`workerOf`) of the task's live run, from `sessions.byTask`; with no live run the unit has no acting worker. No conflict, wait, question or `change` meta stores a worker name, a person's label or a principal as the holder. The holder of a conflict is either a task id, a run id, or a VCS fact (unit, identity), and the screens join the worker in.
 
 ## 1. Where conflicts appear today (trigger case)
 
@@ -69,7 +70,7 @@ export const VcsConflictSchema = z.object({
 export type VcsConflict = z.infer<typeof VcsConflictSchema>;
 
 /** Derived by the core (3.4). Never written by a plugin, never stored as its own fact. */
-export type HolderKind = 'task' | 'run' | 'unowned' | 'person' | 'lock' | 'unknown';
+export type HolderKind = 'task' | 'run' | 'unclaimed' | 'other-identity' | 'lock' | 'unknown';
 ```
 
 - `resource.id` for Perforce is the depot path; for Git, SVN and Hg a repository-relative path. A local absolute path differs per machine and leaks folder names.
@@ -166,15 +167,19 @@ export interface WorkspaceInstance {
 
 ### 3.4 Holder attribution and disposition (pure, `contracts`)
 
-`attributeHolder(conflict, ctx)`. `ctx` holds: this task's owned unit keys; the owned units of other tasks (`unitKey -> taskId`, from the latest `change` registrations); the units of live runs (`sessions` run rows in `reserved`, `launching`, `running`, `unknown`, with the `ref` of their `workspace.json`).
+`attributeHolder(conflict, ctx)`. `ctx` holds: this task's owned unit keys; the owned units of other tasks (`unitKey -> taskId`, from the latest `change` registrations); the units of live runs (the live runs from `sessions.active`, with the `ref` of their `workspace.json`; an `external` run has no workspace record and adds no unit here).
+
+- The holder kinds name the relation of the holder unit to the ledger, not a worker. `task` means another task owns the unit, whoever (if anyone) works that task now. `other-identity` means another VCS user or client, which may be a person or another machine; it is not the worker kind `person` of dual-execution.md 13.1. `unclaimed` means no task owns the unit; it is not the "unowned" display of a task with no live run.
+- The acting worker of a `task` holder is shown, never stored: the question text and the thread entry print `task <id>` and, at render time, `by <workerOf(live run)>` or `no live run`.
+- A holder task whose live run is `external` (a session, a person or the owner works it) is still `task`: the file is held by work in progress, and waiting is right. A holder task with no live run is also `task`: its unit is pending (for example waiting for a person's submit), and the `vcs` wait's escalation clock reaches the owner if that never happens.
 
 | Condition (first match) | `holderKind` |
 |---|---|
 | `holder.unit.type = lock-file` | `lock` |
 | `holder.unitKey` is owned by another task | `task` |
 | `holder.unit` is the unit of a live run of another task | `run` |
-| `holder.sameIdentity` and no task owns the unit | `unowned` |
-| `holder.sameIdentity = false` | `person` |
+| `holder.sameIdentity` and no task owns the unit | `unclaimed` |
+| `holder.sameIdentity = false` | `other-identity` |
 | otherwise (no unit, no key) | `unknown` |
 
 A unit the task itself owns is never a holder: `inspect` accepts files in owned units, so no conflict names one.
@@ -184,7 +189,7 @@ A unit the task itself owns is never a holder: `inspect` accepts files in owned 
 | Rule (first match) | Disposition |
 |---|---|
 | any kind `unit-gone`, `unit-owned-by-other` or `dirty-path` | `ask` |
-| any `holderKind` in `unowned`, `person`, `unknown` | `ask` |
+| any `holderKind` in `unclaimed`, `other-identity`, `unknown` | `ask` |
 | any `holderKind = lock`, and the previous run of the task did not end with a conflict of the same `key` | `retry` |
 | any `holderKind = lock` (the same lock again: suspected stale) | `ask` |
 | every kind is `content-diverged`, and fewer than 2 earlier V29r rows have the same `setKey` | `replan` |
@@ -218,7 +223,7 @@ All V29 rows require `task.rev == run.taskRev` and a confirmed conflict set. "Fr
 | V29c | `running` (1 open `vcs-conflict:` question) | `conflict-cleared` | `recheck` answers `cleared` for every key of `fromWait.on.conflicts` before an answer | `ready`; the question becomes `cancelled` with `answer={cleared: true}` | dispatcher | one `system` thread entry `conflict cleared before an answer` |
 | V14 (extended) | `running` (1 open question) | `answer` | the subject starts with `vcs-conflict:`. `keep-waiting`, `hold`, `close` and `proceed` behave as for an escalation question (5.2): a new wait from `fromWait`, `held`, `done`, `ready`. `hold` is labelled "hand over to a person", with reason `vcs-handover:<setKey>`; the person resumes it with V16 | as 5.2 | user, judgment run relaying a user entry | as V14 |
 | V30 | `running` (1 open `vcs-conflict:` question) | `answer` (`adopt`) | `adopt` was offered (4.3). Before the transaction, the dispatcher calls `describeUnit` for each holder unit; each is `exists`, `state=pending`, `sameIdentity`. I13 holds after the claim | `ready`; one `change` registration per adopted unit (section 5) in the same transaction; `nextStep.text = "adopted <units>"` | user, judgment run relaying a user entry | evidence `{askId, units, describe results}`. A failed `describeUnit` refuses the answer; the question stays open with one `system` thread entry saying why |
-| V31 | any state but `running` | `claim-unit`, `release-unit` | `ledger.claimUnit`, `ledger.releaseUnit` (CLI `kim task own <id> --unit <ref> [--machine <m>]`, `kim task disown <id> --unit <ref>`). Actor `user` or `coordinator:<guid>`, else `not-owner`. Claim: the caller passes a `describeUnit` result taken just before (the CLI or web calls the plugin); `exists`, `state=pending`, `sameIdentity`, I13 | state unchanged; `rev` neither raised nor compared (as V24) | user, coordinator | one `note` entry `unit <ref> claimed` or `released`, a `task.unit.changed` event |
+| V31 | any state (a live run of the task may be the caller; the units are read again only at the next S1) | `claim-unit`, `release-unit` | `ledger.claimUnit`, `ledger.releaseUnit` (CLI `kim task own <id> --unit <ref> [--machine <m>]`, `kim task disown <id> --unit <ref>`). Actor `user`, `coordinator:<guid>`, or the principal `claimedBy` of the task's live `external` run (dual-execution.md 13.2), else `not-owner`. Claim: the caller passes a `describeUnit` result taken just before (the CLI or web calls the plugin); `exists`, `state=pending`, `sameIdentity`, I13 | state unchanged; `rev` neither raised nor compared (as V24) | user, coordinator, the claimer of a live `external` run | one `note` entry `unit <ref> claimed` or `released`, a `task.unit.changed` event |
 
 - V29a never reuses an earlier answer. A set that recurs after `keep-waiting` waits again (V29w) until 3 waits for the same `setKey`, then gets a new question (`<n>` + 1). An answered `hold` or `close` is never replayed, because each question has its own subject.
 - V29 is applied only by the dispatcher from a run result or a typed prepare error, like V5 to V11. A judgment run cannot request V29, V30 or V31; it relays a user's answer through V14, which can become V30.
@@ -228,10 +233,10 @@ All V29 rows require `task.rev == run.taskRev` and a confirmed conflict set. "Fr
 
 | Option | Offered when | Recommended when |
 |---|---|---|
-| `keep-waiting` (wait for the holder) | the plugin on that machine supports `recheck` | every `holderKind` is `person` and every kind is `exclusive-lock` or `opened-in-other-unit` |
-| `adopt` (take the holder's whole unit into this task) | the plugin declares `adopt`, and every holder is `unowned` (same identity, no owner task) | never (Open question 2) |
+| `keep-waiting` (wait for the holder) | the plugin on that machine supports `recheck` | every `holderKind` is `other-identity` and every kind is `exclusive-lock` or `opened-in-other-unit` |
+| `adopt` (take the holder's whole unit into this task) | the plugin declares `adopt`, and every holder is `unclaimed` (same identity, no owner task) | never (Open question 2) |
 | `hold` (hand over to a person) | always | `unit-owned-by-other`, `dirty-path`, `holderKind` `lock` or `unknown` |
-| `proceed` (re-plan without these resources) | always | `unit-gone`, or any `unowned` holder |
+| `proceed` (re-plan without these resources) | always | `unit-gone`, or any `unclaimed` holder |
 | `close` | always | never |
 
 The question text is built by code from typed fields: resource, kind, holder unit type and ref, holder kind. It contains no `detail`. No model writes it.
@@ -257,8 +262,10 @@ The question text is built by code from typed fields: resource, kind, holder uni
 
 - **Record.** A `change` registration (4.15.11) whose meta carries `unitKey`, `machine` and `project` besides `vcs`, `ref` and `state`. The latest registration per `ref` is the state, as today. Owned states: `opened`, `shelved`, `submit_ready`. The new terminal state `released` means "no task owns it any more; the change itself is untouched". Reopening a `released` change follows the existing rule for `submitted` and `withdrawn` (only the user or a coordinator).
 - **I13.** Among the latest registrations per `unitKey`, at most one task holds an owned state. Checked at the end of the write transaction, like I1 to I12. A claim of a unit another task owns is refused `unit-owned`.
-- **Who registers.** V31 (owner or coordinator), V30 (the owner's `adopt` answer), and `sessions` for a run's own new change: on **every** outcome, a run change with at least one opened file is registered `opened` for the run's task (an empty one is not). So the next run of the same task works in it instead of colliding with its own leftover as `unowned`.
+- **What is recorded about who.** Only the task (`artifacts.taskId`). The existing `by` meta of a p4 registration stays what it is today, the principal that made that registration (the self-review rule of `submit_ready` reads it); it is not an owner and is never read as one. The acting worker of the unit is derived: the worker (`workerOf`) of the task's live run from `sessions.byTask`, or none when the task has no live run (core NOD 28). A handover or reassign of the task (dual-execution.md X11, X12) therefore moves the acting worker of all its units without writing anything here.
+- **Who registers.** V31 (owner or coordinator, or the principal `claimedBy` of the task's live `external` run, so a session that claimed the task can declare the change it works in), V30 (the owner's `adopt` answer), and `sessions` for a run's own new change: on **every** outcome, a run change with at least one opened file is registered `opened` for the run's task (an empty one is not). So the next run of the same task works in it instead of colliding with its own leftover as `unclaimed`.
 - **Leaving ownership.** An `external` signal or a `describeUnit` that says `submitted` registers `submitted`; `gone` registers `withdrawn`; V31 release registers `released`. A done task keeps an `opened` or `shelved` change until it is submitted: the person submits, KimBiseo does not. Empty leftover changes are reported by `classify` and removed only by a person (4.15.1, unchanged).
+- **External runs.** An `external` run (dual-execution.md 13.1) has no process and no `prepare`, so nothing inspects it: a session, person or owner working an owned unit is trusted as today, and the ledger only knows that the task owns the unit. When such a task is handed back to KimBiseo (X11 `--to kim`), the next dispatcher run gets the unit in `TaskRef.units` and works in it.
 - **Use.** At S1 the dispatcher reads the task's `change` artifacts, keeps the latest registration per `ref` in an owned state whose `machine` and `project` match the placement, and passes them as `TaskRef.units`. Placement prefers the machine that holds an owned unit (a Perforce client is one machine's folder).
 - **Task 1966.** `kim task own 1966 --unit 73620 --machine <the machine of that client>`. The CLI calls `describeUnit({type: change, ref: 73620})` through the project's workspace entry on that machine, gets `pending` and `sameIdentity=true`, and V31 registers it. The next run's `prepare` works in 73620 and `inspect` accepts files opened there. If task 1851 owns 72471, a run that needs `ElpisLoadingController.cpp` ends `conflict` with holder kind `task`, and 1966 waits (`vcs`) until the file leaves 72471, then resumes: the decision made by hand on 2026-12-12, now decided by code. If no task owns 72471, the owner gets the question.
 
@@ -268,7 +275,7 @@ The question text is built by code from typed fields: resource, kind, holder uni
 
 - `VcsConflictSchema`: valid and invalid samples; `key` and `setKey` are stable under reordering; `detail` is stripped by the ledger-storage projection.
 - `attributeHolder`: one test per row of 3.4, and first-match precedence.
-- `disposeConflicts`: one test per row; mixed sets (`task` + `person` gives `ask`); the `replan` cap at 2; the `wait` cap at 3; `lock` first time `retry`, same key again `ask`; no `recheck` support gives `ask`.
+- `disposeConflicts`: one test per row; mixed sets (`task` + `other-identity` gives `ask`); the `replan` cap at 2; the `wait` cap at 3; `lock` first time `retry`, same key again `ask`; no `recheck` support gives `ask`.
 - Question builder: options and recommendation per 4.3 row; the text contains no `detail` value.
 
 ### 6.2 `workspace-p4` with the fake (`packages/plugins/workspace/p4/test/fake-p4.mjs`)
@@ -319,4 +326,4 @@ P1 to P4 are in one Git repository and run in order. P2 changes nothing for a ta
 
 1. **When the holder is a person (another user or client), ask at once or wait first?** Recommendation: ask once (V29a) with `keep-waiting` recommended. A silent wait could last up to `escalateAfter` (24 hours) while the person may not know someone needs their file. After `keep-waiting`, the same set waits without asking again, up to 3 times.
 2. **Should `adopt` be offered in the conflict question, or only through an explicit `kim task own`?** Recommendation: offer it in the question but never recommend it and never apply it automatically. In Perforce, "same identity" also covers changes a person made by hand in that client, so the owner must look at the change before taking it.
-3. **May KimBiseo ever move files out of an unowned change of the same identity into the task's change (`p4 reopen`), or only adopt whole changes and wait?** Recommendation: never move; moving files between changes is always a violation (NOD 6), and a person splits changes. For 1966 this means: adopt 73620, wait for the files in 72471 (or for its submit), as decided by hand on 2026-12-12.
+3. **May KimBiseo ever move files out of an unclaimed change of the same identity into the task's change (`p4 reopen`), or only adopt whole changes and wait?** Recommendation: never move; moving files between changes is always a violation (NOD 6), and a person splits changes. For 1966 this means: adopt 73620, wait for the files in 72471 (or for its submit), as decided by hand on 2026-12-12.
