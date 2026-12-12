@@ -374,16 +374,20 @@ describe('review fixes for V30/V31/I13', () => {
 
 describe('unitKey carry is not a guess', () => {
   const reg = (h: H, taskId: string, meta: Record<string, unknown>) => h.c.registerArtifact({ commandId: h.cid(), taskId, kind: 'change', path: 'c', meta });
-  it('the same branch name in two repositories is two units; a p4 ref keeps its one key', async () => {
+  const keyOf = async (h: H, id: string) => ((await h.c.artifactsList({ taskId: id, kind: 'change' })) as Array<{ meta: Record<string, unknown> }>)[0]!.meta.unitKey;
+  it('git never carries a key by branch name; a p4 number carries only one agreed key', async () => {
     const h = await boot();
     const a = await mk(h);
     const b = await mk(h);
     const c = await mk(h);
     await reg(h, a.id, { vcs: 'git', ref: 'main', state: 'opened', unitKey: 'aaaaaaaaaaaaaaaa' });
-    await reg(h, b.id, { vcs: 'git', ref: 'main', state: 'opened', unitKey: 'bbbbbbbbbbbbbbbb' });
-    expect(await reg(h, c.id, { vcs: 'git', ref: 'main', state: 'opened' })).toMatchObject({ ok: true });
-    expect(((await h.c.artifactsList({ taskId: c.id, kind: 'change' })) as Array<{ meta: Record<string, unknown> }>)[0]!.meta.unitKey).toBeUndefined();
-    await ok(tr(h, a.id, 'claim-unit', 'dispatcher', unitClaim('user')));
-    expect(await reg(h, b.id, { vcs: 'p4', ref: '73620', state: 'opened', unitKey: 'cccccccccccccccc' })).toMatchObject({ ok: false, reason: 'unit-key-mismatch' });
+    expect(await reg(h, b.id, { vcs: 'git', ref: 'main', state: 'opened' })).toMatchObject({ ok: true });
+    expect(await keyOf(h, b.id)).toBeUndefined();
+    await reg(h, a.id, { vcs: 'p4', ref: '500', state: 'opened', unitKey: 'cccccccccccccccc' });
+    expect(await reg(h, c.id, { vcs: 'p4', ref: '500', state: 'opened' })).toMatchObject({ ok: false, reason: 'unit-owned' });
+    // a second key for the same number (another server) makes a keyless owned-state registration ambiguous
+    await reg(h, b.id, { vcs: 'p4', ref: '500', state: 'withdrawn', unitKey: 'dddddddddddddddd' });
+    expect(await reg(h, c.id, { vcs: 'p4', ref: '500', state: 'opened' })).toMatchObject({ ok: false, reason: 'unit-key-required' });
+    expect(await reg(h, c.id, { vcs: 'p4', ref: '500', state: 'opened', unitKey: 'eeeeeeeeeeeeeeee' })).not.toMatchObject({ reason: 'unit-key-required' });
   });
 });

@@ -975,13 +975,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (req.kind === 'change') {
           const rows = await tx.find('artifacts', { where: { kind: 'change' } });
           const same = rows.filter((r) => (r.meta as Rec).vcs === meta.vcs && (r.meta as Rec).ref === meta.ref);
-          // Carried only when every registration of the ref agrees on one key: the same branch name in two repositories is two units, and a guess would hand one the other's owner.
-          const known = [...new Set(same.map((r) => (r.meta as Rec).unitKey).filter((k): k is string => typeof k === 'string'))];
-          if (typeof meta.unitKey !== 'string') {
+          // A p4 change number is carried to a keyless registration only when every registration of it agrees on one key (two servers can share a number). The same branch name in two
+          // repositories is two units, so git never carries: a keyless git row has no unit (the design reads it as `unknown`).
+          if (typeof meta.unitKey !== 'string' && meta.vcs === 'p4') {
+            const known = [...new Set(same.map((r) => (r.meta as Rec).unitKey).filter((k): k is string => typeof k === 'string'))];
             if (known.length === 1) stored = { ...meta, unitKey: known[0] };
-          } else if (meta.vcs === 'p4' && known.length === 1 && known[0] !== meta.unitKey) {
-            // A change number is one unit on one server; another key for it would skip I13.
-            return { ok: false as const, reason: 'unit-key-mismatch', state: null, rev: null };
+            else if (known.length > 1 && OWNED_UNIT_STATES.includes(String(meta.state))) return { ok: false as const, reason: 'unit-key-required', state: null, rev: null };
           }
           // I13: a registration that keeps or takes a unit (`unitKey`) is refused when another task owns it.
           if (typeof stored.unitKey === 'string' && OWNED_UNIT_STATES.includes(String(meta.state))) {
