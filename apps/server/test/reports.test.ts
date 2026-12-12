@@ -17,6 +17,7 @@ const empty: ReportSource = {
     inbox: async () => [],
     holds: async () => ({ total: 0, rows: [] }),
     artifactsList: async () => [],
+    counts: async () => ({ rows: [] }),
   },
   sessions: { active: async () => [] },
   resources: { machines: async () => [] },

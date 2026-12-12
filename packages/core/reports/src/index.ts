@@ -22,7 +22,7 @@ import type { AskView, ContractClient, HealthReport, HealthScoreSignal, MachineV
 type LedgerClient = ContractClient<typeof ledgerContract>;
 
 export interface ReportSource {
-  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList'>;
+  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList' | 'counts'>;
   sessions: Pick<ContractClient<typeof sessionsContract>, 'active'>;
   resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
   dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue' | 'pendingChanges'>;
@@ -76,6 +76,22 @@ export interface ProjectProgress {
   /** Absent when the thread could not be read. */
   recent?: List<ThreadRow>;
 }
+/** One row of `projectProgress`: every project with where it stands, whatever its rank. */
+export interface ProjectSummary {
+  id: string;
+  title: string;
+  status: string;
+  /** `goal.group`, else the imported `goal.track`, else `-` (roadmap-view.md 1). */
+  group: string;
+  /** `goal.order` (smaller first); null when the owner has not ranked it. */
+  rank: number | null;
+  milestones: { done: number; total: number };
+  current: MilestoneRef | null;
+  /** Tasks of the project by state; every state is present. */
+  counts: Record<'backlog' | 'ready' | 'running' | 'waiting' | 'held' | 'done', number>;
+  /** The three most urgent open tasks (not done), each with the state it is in and its label. Absent when the tasks could not be read. */
+  top: Array<{ taskId: string; title: string; priority: number; state: string; stateLabel: string }>;
+}
 export interface SubmitRow {
   ref: string;
   description: string;
@@ -122,6 +138,8 @@ interface DocCommon {
 export interface ProgressDoc extends DocCommon, Overview {
   schema: 'kim.report.progress/2';
   projects?: List<ProjectProgress>;
+  /** Every project (not only the busiest), with its group, rank, milestones, current milestone, task counts by state and its top open tasks. */
+  projectProgress?: List<ProjectSummary>;
   machines?: MachineState[];
 }
 
@@ -186,6 +204,8 @@ interface BaseData {
 export interface ProgressData extends BaseData, OverviewData {
   /** Thread entries of the last 24 hours. */
   thread?: ThreadView[];
+  /** Tasks per project and state (`ledger.counts`). */
+  counts?: Array<{ project: string | null; state: string; n: number }>;
 }
 export interface AwayData extends BaseData {
   /** Thread entries since the start of the window or the last 7 days, whichever is earlier. */
@@ -291,6 +311,8 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   const thread = await readThread(src, failures, iso(ms(opts.at) - DAY));
   const runs = await attempt(failures, 'sessions.active', () => src.sessions.active({}));
   const queue = (await attempt(failures, 'dispatcher.queue', () => src.dispatcher.queue({ limit: 500 }))) as QueueView | undefined;
+  // Counts per project and state come from the ledger itself: a read of the tasks is cut at a page and would undercount a long list (done above all).
+  const counts = await attempt(failures, 'ledger.counts', async () => (await src.ledger.counts({})).rows);
   const holds = (await attempt(failures, 'ledger.holds', () => src.ledger.holds({ limit: 100000 }))) as HoldView | undefined;
   const pendingRaw = await attempt(failures, 'dispatcher.pendingChanges', () => src.dispatcher.pendingChanges({}));
   const pending = pendingRaw as PendingView | undefined;
@@ -320,7 +342,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   });
   const projectSettings = new Map<string, { settings: { executor?: 'kim' | 'external' } }>();
   for (const p of base.projects ?? []) projectSettings.set(p.id, { settings: (p as unknown as { settings?: { executor?: 'kim' | 'external' } }).settings ?? {} });
-  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(pending ? { pending } : {}), ...(registered ? { registered } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
+  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(counts ? { counts } : {}), ...(pending ? { pending } : {}), ...(registered ? { registered } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
 }
 
 /** The newest input of the owner in the last 7 days: an inbox entry, a thread entry or an answered question, by `user` only. */
@@ -553,11 +575,47 @@ function buildProjects(data: ProgressData, at: string, shown: number, limit: num
   return { total: ranked.length, rows };
 }
 
+const STATE_LABEL: Record<string, string> = { backlog: 'Backlog', ready: 'Ready', running: 'Running', waiting: 'Waiting', held: 'Held', done: 'Done' };
+
+/** Every project, one row each: the state of a task is the state it is in, except that an open question on it names what waits (a result to look at, or a question). */
+function buildProjectProgress(data: ProgressData): List<ProjectSummary> | undefined {
+  const { tasks, projects, milestones } = data;
+  // Without the questions a task that waits on the owner would show its plain state, so the section is left out rather than wrong.
+  if (!tasks || !projects || !milestones || !data.asks || !data.counts) return undefined;
+  const countRows = data.counts;
+  const openAsk = new Map<string, AskView>();
+  for (const a of data.asks ?? []) if (a.status === 'open' && a.taskId && !openAsk.has(a.taskId)) openAsk.set(a.taskId, a);
+  const labelOf = (t: TaskView): string => {
+    const a = openAsk.get(t.id);
+    return a ? (a.kind === 'result_review' ? 'In review' : 'Question open') : (STATE_LABEL[t.state] ?? t.state);
+  };
+  const attrs = (g: Record<string, unknown>): { group: string; rank: number | null } => {
+    const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+    return { group: text(g.group) || text(g.track) || '-', rank: typeof g.order === 'number' && Number.isInteger(g.order) ? g.order : null };
+  };
+  const rows = projects.map((p): ProjectSummary => {
+    const own = tasks.filter((t) => t.project === p.id);
+    const counts = { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 0 };
+    for (const c of countRows) if (c.project === p.id && c.state in counts) counts[c.state as keyof typeof counts] += c.n;
+    const ms_ = milestones.filter((m) => m.projectId === p.id && m.status !== 'dropped').sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+    const current = ms_.find((m) => m.status === 'pending' || m.status === 'active') ?? null;
+    const top = own
+      .filter((t) => t.state !== 'done')
+      .sort((a, b) => (a.state === 'held' ? 1 : 0) - (b.state === 'held' ? 1 : 0) || byPriorityThenId(a, b))
+      .slice(0, 3)
+      .map((t) => ({ taskId: t.id, title: t.title, priority: t.priority, state: t.state, stateLabel: labelOf(t) }));
+    return { id: p.id, title: p.title, status: p.status, ...attrs(p.goal as Record<string, unknown>), milestones: { done: ms_.filter((m) => m.status === 'done').length, total: ms_.length }, current: current ? milestoneRef(current) : null, counts, top };
+  });
+  rows.sort((a, b) => (a.rank === null ? (b.rank === null ? 0 : 1) : b.rank === null ? -1 : a.rank - b.rank) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return list(rows, rows.length);
+}
+
 export function buildProgress(data: ProgressData, opts: ProgressOpts): ProgressDoc {
   const pl = opts.limit ?? 2;
   const ol = opts.limit ?? 5;
   const projects = buildProjects(data, opts.at, opts.projects ?? 5, pl);
   const machines = buildMachines(data, opts.at, ol);
+  const projectProgress = buildProjectProgress(data);
   return {
     schema: 'kim.report.progress/2',
     at: opts.at,
@@ -565,6 +623,7 @@ export function buildProgress(data: ProgressData, opts: ProgressOpts): ProgressD
     warnings: warnings(data),
     ...buildOverview({ ...data, at: opts.at }, { ...(data.tasks ? { tasks: data.tasks } : {}), ...(data.waits ? { waits: data.waits } : {}), asks: buildOwner(data, opts.limit ?? 8, null) }, opts.limit ?? 8),
     ...(projects ? { projects } : {}),
+    ...(projectProgress ? { projectProgress } : {}),
     ...(machines ? { machines } : {}),
   };
 }
@@ -815,6 +874,14 @@ export function renderProgress(doc: ProgressDoc): string[] {
       out.push(...listLines('recent', p.recent, (e) => `${e.at} ${e.kind} by ${e.by} on ${formatTaskId(e.taskId)}: ${oneLine(e.text, 80)}`, '    '));
     }
     if (doc.projects.total > doc.projects.rows.length) out.push(`  and ${doc.projects.total - doc.projects.rows.length} more projects`);
+  }
+  if (doc.projectProgress) {
+    out.push('', `All projects (${doc.projectProgress.total})`);
+    for (const p of doc.projectProgress.rows) {
+      const c = p.counts;
+      out.push(`  ${p.rank === null ? '-' : p.rank}  ${p.id} [${p.status}] ${oneLine(p.title, 60)} - ${p.group}; milestones ${p.milestones.done}/${p.milestones.total}${p.current ? `; now: ${oneLine(p.current.title, 50)}` : ''}; backlog ${c.backlog}, ready ${c.ready}, running ${c.running}, waiting ${c.waiting}, held ${c.held}, done ${c.done}`);
+      for (const t of p.top) out.push(`      ${formatTaskId(t.taskId)} ${oneLine(t.title, 70)} - ${t.stateLabel}`);
+    }
   }
   out.push('', ...machineLines(doc.machines));
   return out;

@@ -66,6 +66,11 @@ function fake(w: Partial<World> = {}): ReportSource {
       threadSince: async ({ since, afterSeq, limit }: Any) => q('threadSince', () => world.thread.filter((e) => e.at >= since && e.seq > (afterSeq ?? 0)).sort((a, b) => a.seq - b.seq).slice(0, limit))(),
       inbox: q('inbox', () => world.inbox),
       holds: q('holds', () => ({ total: 0, rows: [] })),
+      counts: q('counts', () => {
+        const m = new Map<string, { project: string | null; state: string; n: number }>();
+        for (const t of world.tasks) { const k = `${t.project ?? ''}|${t.state}`; const e = m.get(k); if (e) e.n++; else m.set(k, { project: t.project ?? null, state: t.state, n: 1 }); }
+        return { rows: [...m.values()] };
+      }),
       artifactsList: q('artifactsList', () => []),
     },
     sessions: { active: q('sessionsActive', () => []) },
@@ -781,6 +786,38 @@ describe('progress: the five questions', () => {
     const d = await doc({ sessions: { active: async () => [run({ id: 'run9', kind: 'external', claimedBy: 'declared:abc', workerKind: 'session' })] } }, w);
     expect(d.machines?.find((m) => m.id === 'ue')?.held.rows[0]?.worker).toEqual({ kind: 'session', id: 'declared:abc' });
     expect(renderProgress(d).join('\n')).toContain('worked by session declared:abc');
+  });
+
+  it('projects: every project is listed with group, rank, milestones, counts by state and its top open tasks, with the state the task is in', async () => {
+    const w: Partial<World> = {
+      projects: [project('pa', { goal: { group: 'Work', order: 2 } }), project('pb', { status: 'parked', goal: { track: 'team' } }), project('pc', { goal: { order: 1 } })],
+      tasks: [task('t1', { project: 'pa', state: 'running', priority: 5 }), task('t2', { project: 'pa', state: 'ready', priority: 9 }), task('t3', { project: 'pa', state: 'backlog', priority: 1 }), task('t4', { project: 'pa', state: 'held', priority: 99 }), task('t5', { project: 'pa', state: 'done' }), task('t6', { project: 'pb', state: 'backlog' })],
+    };
+    const d = await doc({ ledger: { asks: async () => [ask('a1', { taskId: 't1', kind: 'result_review' })] } }, w);
+    const rows = d.projectProgress?.rows ?? [];
+    expect(rows.map((r) => r.id)).toEqual(['pc', 'pa', 'pb']);
+    const pa = rows[1]!;
+    expect(pa).toMatchObject({ group: 'Work', rank: 2, counts: { backlog: 1, ready: 1, running: 1, waiting: 0, held: 1, done: 1 } });
+    expect(pa.top.map((t) => [t.taskId, t.stateLabel])).toEqual([['t2', 'Ready'], ['t1', 'In review'], ['t3', 'Backlog']]);
+    expect(rows[2]).toMatchObject({ group: 'team', rank: null });
+    expect(pa.top.some((t) => t.taskId === 't4')).toBe(false);
+    expect(renderProgress(d).join('\n')).toContain('All projects (3)');
+  });
+
+  it('projects: milestones and the current one, a question of another kind, held tasks last, and the section is absent when a source it needs failed', async () => {
+    const w: Partial<World> = {
+      projects: [project('pa', { goal: { order: 1 } })],
+      milestones: [milestone('m1', { projectId: 'pa', order: 1, status: 'done' }), milestone('m2', { projectId: 'pa', order: 2, status: 'dropped' }), milestone('m3', { projectId: 'pa', order: 3, status: 'active', goal: { title: 'Build it' } })],
+      tasks: [task('h1', { project: 'pa', state: 'held', priority: 99 }), task('r1', { project: 'pa', state: 'ready', priority: 1 }), task('r2', { project: 'pa', state: 'ready', priority: 2 }), task('r3', { project: 'pa', state: 'ready', priority: 3 }), task('r4', { project: 'pa', state: 'backlog', priority: 4 })],
+    };
+    const d = await doc({ ledger: { asks: async () => [ask('a1', { taskId: 'r3', kind: 'direction' })] } }, w);
+    const pa = d.projectProgress?.rows[0]!;
+    expect(pa.milestones).toEqual({ done: 1, total: 2 });
+    expect(pa.current).toMatchObject({ id: 'm3', title: 'Build it' });
+    expect(pa.top.map((t) => [t.taskId, t.stateLabel])).toEqual([['r4', 'Backlog'], ['r3', 'Question open'], ['r2', 'Ready']]);
+    const failed = await doc({ ledger: { counts: async () => { throw new Error('boom'); } } }, w);
+    expect(failed.projectProgress).toBeUndefined();
+    expect(failed.partial).toBe(true);
   });
 
   it('1. running now: KimBiseo and external runs with who works them; none says why', async () => {

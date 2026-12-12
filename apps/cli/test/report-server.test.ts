@@ -81,6 +81,7 @@ describe('the report documents: the command and the server say the same', { time
       const viaServer = await server.reportProgress({ at: cliDoc.at });
       expect(viaServer).toEqual(cliDoc);
       expect(viaServer.projects.rows.map((p: { id: string }) => p.id)).toContain('P-rep');
+      expect(viaServer.projectProgress.rows.map((p: { id: string }) => p.id)).toContain('P-rep');
       const awayServer = (await server.reportAway({ at: awayDoc.at, since: '2020-01-01T00:00:00Z' })) as Record<string, unknown>;
       // the health signals are measured at the moment of each call; every other field must be equal
       const strip = (d: Record<string, unknown>) => ({ ...d, problems: ((d.problems as { rows: Array<{ id: string; level: string }> } | null | undefined)?.rows ?? []).map((p) => `${p.id}:${p.level}`) });
