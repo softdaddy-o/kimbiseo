@@ -358,7 +358,7 @@ describe('handover (X12)', () => {
     expect((await h.l.get({ id }))!.nextStep).toMatchObject({ text: expect.stringContaining('do the parser first') });
   });
 
-  it('a retry after step 1 only finishes the handover; a command id of another task, or a stale owner repeat, changes nothing', async () => {
+  it('a retry after step 1 only finishes the handover; a command id of another task changes nothing', async () => {
     const h = await boot();
     const id = await h.mk();
     const r1 = await h.claim(S1, id);
