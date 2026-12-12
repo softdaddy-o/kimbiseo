@@ -1,6 +1,6 @@
 # Dual execution: a task is worked by KimBiseo or by a local session
 
-Status: design proposal for task #1964 (nothing here is built). The owner asked for it on 2026-12-12 (thread entry 14531 of #1964): "put work in the ledger, and either KimBiseo does it, or only the ledger is used and a local session does it; KimBiseo's own fixes are done in the session, everything else by KimBiseo".
+Status: design proposal for task #1964 (unit 1, the executor field, is built and live; the rest is not). Section 13 (2026-12-12, workers) extends the design to persons and the owner and wins where it differs. The owner asked for it on 2026-12-12 (thread entry 14531 of #1964): "put work in the ledger, and either KimBiseo does it, or only the ledger is used and a local session does it; KimBiseo's own fixes are done in the session, everything else by KimBiseo".
 
 ## Executive Summary
 
@@ -195,3 +195,87 @@ Not in scope: per-session credentials (section 6), `ask` and `wait` outcomes for
 1. **Time-to-live and the fallback.** Is 60 minutes the right default before an unseen session loses its claim, and may a lapsed task ever be started by KimBiseo itself? Recommended: 60 minutes, never automatic (decision 3).
 2. **Which projects start as `session`?** Recommended: only the project of KimBiseo's own fixes; everything else keeps `kim`. The default for a new project stays `kim`.
 3. **Proven identity now or later?** Recommended: accept `declared` for claims now (nothing gets worse than today) and issue session credentials when the launcher can do it. If the owner wants proof first, add a step before unit 4 for the launcher.
+
+## 13. Workers: who works a task, wherever it is worked (extension of 2026-12-12, thread entry of #1964)
+
+The owner asked (quote on #1964): any task that is worked shows as `running`, with **who** works it; the who may be a session KimBiseo started, a local session, an outside person, or the owner. Listings, reports and the web show all of them, filterable; work done outside goes through the same states and can be handed back to KimBiseo. This section generalises sections 3 to 11. Where it differs from them, **this section wins**; sections 3 to 11 stay as the base.
+
+### 13.1 Decision (core.md NOD 28)
+
+- `item.state` stays the one source of truth. A task is `running` exactly when a live run holds it (V4, as today). Who works it is **a property of that run**, never of the task and never a second state.
+- A **worker** is a pair `(kind, id)`: kinds `kimbiseo` (a run the dispatcher started; the id is the run id; derived, not stored), `session` (a local interactive session; the id is its principal string), `person` (a named outside person), `owner` (the chair). One word for all four; the screens print `kind:id`.
+- The run kind `session` of section 3.3 becomes **`external`** (a run with no process, kept alive by a lease or by nobody). Run kinds: `work`, `judgment`, `external`.
+
+### 13.2 Schema diff (against section 3)
+
+| Place | Before (section 3) | Now |
+|---|---|---|
+| `runs.kind` | adds `session` | adds `external` (nothing is built, so no migration) |
+| `runs.claimedBy` | the claimer and the holder | **kept** as the principal string that opened the run and may submit, renew and hand back (the *actor* of the run) |
+| `runs.workerKind` (new, text, nullable) | none | `session`, `person` or `owner` for kind `external`; null for `work` and `judgment` (worker kind `kimbiseo` is derived from the run kind, never stored) |
+| `runs.workerId` (new, text, nullable) | none | for `session`: equal to `claimedBy`; for `person`: `person:<name>` (1 to 64 characters, no spaces); for `owner`: `owner`. The single source of "who works it". Null for `work` and `judgment` |
+| `runs.spec` | `{ leaseTtlSec, host, cwd }` | `{ leaseTtlSec \| null, due \| null, host, cwd }`: `leaseTtlSec` null means "no lease" (a person or the owner); `due` is an optional time shown in reports, never acted on |
+| `tasks.executor` | `kim` or `session` | `kim` or **`external`** (any worker that is not the dispatcher). Migration: ledger schema 9 rewrites `session` to `external` in `tasks.executor` and in `projects.settings.executor` (one row of settings exists today: `P-kimbiseo-core`). See question 1 |
+| `ProjectSettings.executor` | `kim`, `session` | `kim`, `external` |
+| `effectiveExecutor` | unchanged | unchanged (the helper, not the value, is the contract) |
+
+The task has no `worker` field. "Who works task T" is `sessions.byTask(T)` filtered to live runs, read at display time (derived, as the expiry time is).
+
+### 13.3 Transition diff (against section 4)
+
+The rows not listed are unchanged (X3 and X7 only get the condition "run has a lease").
+
+| Row | Task state | Run | When | Who | Conditions (in code) | Result |
+|---|---|---|---|---|---|---|
+| X1 `set-executor` | as before | none | `kim task executor <id> kim\|external\|inherit` | owner | as before | value set |
+| X2 `claim` | `ready` -> `running` (V4) | new `external` run, workerKind `session` | `kim claim <id>` | session, declared | as before; `workerId` = `claimedBy`; lease from `--ttl` (default 3600) | as before |
+| X2d `delegate` (new) | `ready` -> `running` (V4) | new `external` run, workerKind `person` or `owner` | `kim claim <id> --for person:<name>` or `--for owner` | owner or coordinator (class `user` / `coordinator`) | task is `ready`; executor effective value is `external` (else `not-external-task`); no live run; `--due <time>` optional; `leaseTtlSec` null, so no renewal and no lapse, which is why a `user`/`coordinator` caller is safe here (section 6 refused them only because of renewal) | `claimedBy` = the caller's principal, `workerId` = the `--for` value; trace `sessions.run.opened` carries both. Same saga as X2 |
+| X3 `renew` | none | `running` | as before | code | **run has a lease** (`leaseTtlSec` not null) and `claimedBy` equals the caller | `heartbeatAt` |
+| X7 `lapse` | `running` -> `ready` (V10) | `lost` | as before | code | **run has a lease** | as before. A person or owner run never lapses |
+| X7d `overdue` (read only) | none | `running` | a report or a listing is read after `spec.due` | none | derived: `due` not null and `now > due` | no write; the screens print `overdue` next to the worker |
+| X4 to X6 `submit-*` | as before (a result moves the task to review through V5/V6/V7r/V7c) | `ended` | `kim submit <id> ...` | the actor `claimedBy`, or the owner for a person or owner run | caller equals `claimedBy`, or caller is owner and `workerKind` is `person` or `owner` (an outside person submits through the owner who records it) | as before. `self-review` compares `workerId` (a review of a result must have a different `workerId` than the run that wrote it) |
+| X11 `handback` (new) | `running` -> `ready` (V7) | `ended`, outcome `next` | `kim handback <id> [--to kim] [--note <text>]` | the actor `claimedBy`, or owner | as X5; with `--to kim` the saga then sets `executor` to `kim` (X1; the task is `ready`, no run) so the dispatcher takes it; if X1 is refused the task stays `ready` and `external`, and the answer says so | `nextStep` = the note. Without `--to kim` this is X5 (`unclaim`), kept as an alias |
+| X12 `reassign` (new) | `running` -> `ready` -> `running` | old run `ended` (`next`), new `external` run | `kim claim <id> --reassign --for <worker>` (owner), or `kim handover <id> --to <worker>` (the actor `claimedBy`) | owner, or the actor of the old run | one saga: end the old run (X5), then X2d or X2 for the new worker; the dispatcher skips the task between the two steps because its executor is `external`; if the second step fails the task stays `ready`, `external` | thread note `handed over: <old> -> <new>` |
+| X8 `force-release` | as before | `cancelled` | `kim unclaim <id> --force` | owner | now also for `person` and `owner` runs | as before |
+| X13 `delegate-to-kim` (new, a name for X11 by the owner) | `running` -> `ready` -> `running` | old run ended, dispatcher run later | `kim handback <id> --to kim` by the owner while a person works it | owner | as X11 | the task is started by the dispatcher in the next round |
+
+Idempotency: every saga uses `claim:<taskId>:<rev>:<workerId>` / `handback:<runId>` / `handover:<runId>:<workerId>` as command id.
+
+### 13.4 Expiry rules by worker kind
+
+| Worker kind | Lease | When it ends without a submit | Why |
+|---|---|---|---|
+| `session` | yes (default 3600 s, renewed by any call of the principal) | lapses to `ready` (X7), executor stays `external` | a silent session is probably dead |
+| `person` | none | never; `kim sessions` and reports show the age and `overdue` when `--due` is given; the owner may `kim unclaim --force` or reassign | a person is slow, not dead; silence is normal and a lapse would hide the delegation |
+| `owner` | none | same as `person` | the owner is the owner |
+| `kimbiseo` | the existing run supervision | the existing rules | unchanged |
+
+A reminder for a silent person is a **wake** (V26): `kim wake <id> --in 3d` puts the task into the owner's attention. The wake does not touch a running task (V27 refuses `running-task` and tries again), so for a delegated task it only becomes visible once the run ends; the report line (`overdue`) is the reminder while it runs. This is stated so nobody builds a second reminder.
+
+### 13.5 Listing, filters, reports, web (all read-only, derived)
+
+- `kim ls --state running` (and any listing) prints the worker next to a running task: `by kimbiseo` / `by session:<id8>` / `by person:<name>` / `by owner`. The CLI reads the tasks, then `sessions.active` once for the live runs, and joins by task id (a derived display; nothing is stored on the task).
+- Filters: `--by kim` (the dispatcher's runs), `--by elsewhere` (every `external` run), `--by <workerId>` (a person or a session). They apply to `kim ls --state running`, `kim sessions` and `kim claims`. `kim claims` is kept as the shorthand for `kim sessions --by elsewhere`.
+- `kim sessions` lists **every** live run, with a worker column (today it already lists the dispatcher's runs; `external` runs have no provider process, so the machine column says `external` and the heartbeat column says `no lease` for a person).
+- `kim report away` and `kim report progress` (reports.md) list running work with the worker, split into KimBiseo and elsewhere; `overdue` is marked. The web board card shows the same text next to the state. These screens call the same two reads; no screen has its own logic (NOD 25).
+- New contract field: `sessions.active({ kinds?, workerKind?, workerId? })` filters in the module; `RunView` gains `workerKind` and `workerId` (null for `work` and `judgment`). The helper `workerOf(run)` in contracts returns `{kind, id}` for every run, giving `kimbiseo` for the two process kinds, so no screen special-cases a kind.
+
+### 13.6 Consistency with other designs
+
+- **Resource grants (later, stage 5).** The holder of a grant is a principal id (`kim grant`, ID1c). A worker asks the resource manager with its own principal; for a `person` or `owner` run the owner records the grant request with `--for <workerId>` and the holder is `workerId`. The claim and the grant stay separate rows with separate expiries (section 8). Not built in this stage; the `workerId` format is chosen so it can be a holder id.
+- **VCS conflicts (#1972, kim-vcs).** Ownership of a change list must not be a second owner field. The owner of a CL is the `workerId` of the live run of the task that owns the CL, read through `sessions.byTask` (derived). If the CL's task has no live run, the CL has no worker; the VCS design shows "unowned" and does not keep its own holder. Anything the VCS design stores about "who" must be a reference to a task id, never a copy of a worker name.
+- **Wake (V26/V27).** See 13.4.
+- **Caller identity (caller-identity.md).** A person does not get a credential in this stage. Their work is recorded by the owner or a coordinator (`--for person:<name>`) and submitted by them. See question 2.
+
+### 13.7 Order of work (replaces section 11 for units 2 to 5)
+
+2. **Worker on the run** (2 days): run kind `external`, `workerKind`/`workerId`/`spec` columns, `openSession` with workers, `touch`/lapse only with a lease, `sessions.active` filters, `workerOf`, executor rename migration (ledger schema 9).
+3. **Sagas** (2 days): `dispatcher.claim` (X2, X2d), `submit`, `handback` (X11, X13), `handover` (X12), reconcile X10, `applyRun` `next` branch, tests for each failure case of section 9 and 13.3.
+4. **CLI and screens** (1.5 days): `kim claim [--for]`, `submit`, `unclaim`, `handback`, `handover`, `ping`, `kim ls --by`, `kim sessions --by`, `kim claims`, worker text in `kim show`, reports and the web board.
+5. **Usage and hook** (1 day, unchanged), then grants for workers (stage 5, separate task).
+Also in stage 2: the open items of the unit 1 review (`ledger.find` stops at 200 so kim tasks can hide behind many `external` tasks; `status().ready` counts tasks the dispatcher will not start; the export file does not carry `executor`) and three wake test gaps (ISO normalisation of `at`, the `task.woken` event on a refused backlog wake, a due wake on a running task skipped by `fireWakes`).
+
+### 13.8 Questions for the owner (at most two; recommendations given)
+
+1. **Rename the executor value `session` to `external` now?** The value now covers persons and the owner, so `session` would mislead. Cost now: one migration over one project setting and the few tasks that have a value (about half a day with tests); later the same change would also touch every board, report and habit. Recommended: **rename now**.
+2. **Do outside persons get their own credentials?** Recommended: **no, not in this stage.** The owner or a coordinator records the person's claim and submit (`--for person:<name>`); the person is a label, not a login. If persons must act in the ledger themselves later, `kim auth issue --kind session` per person is the existing way and needs no change to the schema above (`workerId` stays the label, `claimedBy` becomes their principal).
