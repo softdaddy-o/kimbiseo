@@ -57,7 +57,7 @@ describe('module pages in a DOM', () => {
     ...ANSWERS,
     'ledger.projects': [
       { id: 'P-1', title: 'One', status: 'active', goal: { text: 'goal: x', group: 'Work', tags: ['a'], order: 2 }, settings: {} },
-      { id: 'P-2', title: 'Two', status: 'retired', goal: { track: 'elpis' }, settings: {} },
+      { id: 'P-2', title: 'Two', status: 'retired', goal: { track: 'team' }, settings: {} },
       { id: 'P-3', title: 'Three', status: 'planned', goal: { track: 'personal', order: 1 }, settings: {} },
     ],
     'ledger.find': ROADMAP_FIND,

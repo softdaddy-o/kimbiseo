@@ -60,7 +60,7 @@ describe('module pages: what each reads', () => {
 describe('module pages: roadmap', () => {
   const PROJECTS = [
     { id: 'P-1', title: 'One', status: 'active', goal: { text: 'goal: x', group: 'Work', tags: ['a'], order: 2 }, settings: {} },
-    { id: 'P-2', title: 'Two', status: 'done', goal: { track: 'elpis' }, settings: {} },
+    { id: 'P-2', title: 'Two', status: 'done', goal: { track: 'team' }, settings: {} },
     { id: 'P-3', title: 'Three', status: 'planned', goal: { track: 'personal', order: 1 }, settings: {} },
   ];
   const MS: Record<string, any[]> = {
@@ -105,7 +105,7 @@ describe('module pages: roadmap', () => {
     const { list } = await P.load('roadmap', fake([]), '');
     expect(list.map((r: any) => [r.id, r.group, r.tags, r.rank, `${r.done}/${r.total}`, r.current, r.openTasks])).toEqual([
       ['P-1', 'Work', ['a'], 2, '1/2', 'Second', 1],
-      ['P-2', 'elpis', [], null, '0/0', null, 0],
+      ['P-2', 'team', [], null, '0/0', null, 0],
       ['P-3', 'personal', [], 1, '0/1', 'P-3/M1', 1],
     ]);
   });
@@ -117,7 +117,7 @@ describe('module pages: roadmap', () => {
     const a = P.arrangeList(list, def);
     expect(a.groups.map((g: any) => g.name)).toEqual(['personal', 'Work']);
     expect(a.hidden).toBe(1);
-    expect(P.arrangeList(list, { ...def, status: ['active', 'planned', 'parked', 'retired', 'done'] }).groups.map((g: any) => g.name)).toEqual(['personal', 'Work', 'elpis']);
+    expect(P.arrangeList(list, { ...def, status: ['active', 'planned', 'parked', 'retired', 'done'] }).groups.map((g: any) => g.name)).toEqual(['personal', 'Work', 'team']);
     expect(P.arrangeList(list, { ...def, groupBy: 'tag' }).groups.map((g: any) => g.name)).toEqual(['a', '-']);
     expect(P.arrangeList(list, { ...def, group: 'Work' }).shown).toBe(1);
     expect(P.arrangeList(list, { ...def, q: 'second' }).shown).toBe(1);

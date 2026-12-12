@@ -9,7 +9,7 @@
 
 ## Non-Obvious Decisions
 
-- **No new field in the ledger.** A project's `goal` is free JSON that already carries `text`, `order` (the owner's priority list, smaller first) and `track` (`personal` or `elpis`). The new keys sit beside them. A separate column would need a migration for three display attributes and would give two places for the order.
+- **No new field in the ledger.** A project's `goal` is free JSON that already carries `text`, `order` (the owner's priority list, smaller first) and `track` (`personal` or `team`). The new keys sit beside them. A separate column would need a migration for three display attributes and would give two places for the order.
 - **`rank` is `order`.** The order between roadmaps already exists as `goal.order`; `kim project set --rank` writes that key. There is no second key.
 - **`group` is one value, `tags` are many.** One value gives a clean grouped list (every project in exactly one group); tags cross-cut (a project may be `p4` and `ue5`). A list groups by `group` by default; `--group-by tag` repeats a project under each of its tags.
 - **The workspace is not a grouping key.** Where work happens is a property of the machine (placement.md); the project does not know it, so it cannot group by it.
@@ -22,7 +22,7 @@
 | `group` | non-empty string, at most 40 characters, not `-` | the category the list groups by | `track`, else `-` (ungrouped) |
 | `tags` | array of at most 10 strings, each 1 to 30 characters, no blank | cross-cutting labels | none |
 | `order` | integer | the position among roadmaps, smaller first (the key the roadmap import already writes); shown as `rank` | none: sorts after every ranked project, then by id |
-| `track` | `personal` or `elpis` (existing, set by the import) | the coarse origin; read only | none |
+| `track` | `personal` or `team` (existing, set by the import) | the coarse origin; read only | none |
 
 All four are read by one function; the list shows the effective group and the tags.
 

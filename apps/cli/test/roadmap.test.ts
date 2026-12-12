@@ -54,7 +54,7 @@ describe('the list (roadmap-view.md)', () => {
   const rows = buildList(
     [
       proj('a', 'active', { group: 'Work', tags: ['x', 'y'], order: 5 }),
-      proj('b', 'planned', { track: 'elpis', order: 2 }),
+      proj('b', 'planned', { track: 'team', order: 2 }),
       proj('c', 'active', { track: 'personal' }),
       proj('d', 'retired', { group: 'Work', order: 1 }),
       proj('e', 'active', { group: ' ', tags: ['x', 3, ''], order: 'no' }),
@@ -65,14 +65,14 @@ describe('the list (roadmap-view.md)', () => {
   const opt = (o: Partial<ListOptions> = {}): ListOptions => ({ groupBy: 'group', sort: 'rank', status: [], all: false, ...o });
 
   it('builds a row: effective group (group, else track, else -), tags that are text, rank, progress without dropped, current milestone, open tasks', () => {
-    expect(rows.map((r) => [r.id, r.group, r.rank, r.tags])).toEqual([['a', 'Work', 5, ['x', 'y']], ['b', 'elpis', 2, []], ['c', 'personal', null, []], ['d', 'Work', 1, []], ['e', '-', null, ['x']]]);
+    expect(rows.map((r) => [r.id, r.group, r.rank, r.tags])).toEqual([['a', 'Work', 5, ['x', 'y']], ['b', 'team', 2, []], ['c', 'personal', null, []], ['d', 'Work', 1, []], ['e', '-', null, ['x']]]);
     expect(rows[0]).toMatchObject({ done: 1, total: 3, current: 'Two', openTasks: 2 });
     expect(rows[1]).toMatchObject({ done: 0, total: 0, current: null, openTasks: 0 });
   });
 
   it('hides ended projects unless all or named, orders groups by their best rank with - last, and ties by id', () => {
     const a = arrangeList(rows, opt());
-    expect(a.groups.map((g) => g.name)).toEqual(['elpis', 'Work', 'personal', '-']);
+    expect(a.groups.map((g) => g.name)).toEqual(['team', 'Work', 'personal', '-']);
     expect(a.hidden).toBe(1);
     expect(a.shown).toBe(4);
     expect(arrangeList(rows, opt({ all: true })).groups.find((g) => g.name === 'Work')!.rows.map((r) => r.id)).toEqual(['d', 'a']);
@@ -98,7 +98,7 @@ describe('the list (roadmap-view.md)', () => {
 
   it('lines: a heading per group, one line per project, and a hint about hidden ones', () => {
     const lines = listLines(arrangeList(rows, opt()), opt());
-    expect(lines[0]).toBe('elpis (1)');
+    expect(lines[0]).toBe('team (1)');
     expect(lines).toContain('   5  a  [active]  T a  1/3  now: Two  2 open  #x #y');
     expect(lines.at(-1)).toBe('4 project(s), 1 ended hidden (--all shows them); kim roadmap show <id> opens one');
     expect(listLines(arrangeList([], opt()), opt())).toEqual(['no project']);
@@ -107,9 +107,9 @@ describe('the list (roadmap-view.md)', () => {
 
 describe('applyGoalChange', () => {
   it('changes only the three keys, keeps the rest, and refuses values that break the table', () => {
-    const g = { text: 'goal', track: 'elpis', order: 3 };
-    expect(applyGoalChange(g, { group: 'G', addTags: ['a', 'a', 'b'], rank: 1 })).toEqual({ goal: { text: 'goal', track: 'elpis', order: 1, group: 'G', tags: ['a', 'b'] } });
-    expect(applyGoalChange({ ...g, group: 'G', tags: ['a', 'b'] }, { group: null, removeTags: ['a', 'b'], rank: null })).toEqual({ goal: { text: 'goal', track: 'elpis' } });
+    const g = { text: 'goal', track: 'team', order: 3 };
+    expect(applyGoalChange(g, { group: 'G', addTags: ['a', 'a', 'b'], rank: 1 })).toEqual({ goal: { text: 'goal', track: 'team', order: 1, group: 'G', tags: ['a', 'b'] } });
+    expect(applyGoalChange({ ...g, group: 'G', tags: ['a', 'b'] }, { group: null, removeTags: ['a', 'b'], rank: null })).toEqual({ goal: { text: 'goal', track: 'team' } });
     expect(applyGoalChange(g, { group: '  ' })).toHaveProperty('error');
     expect(applyGoalChange(g, { group: 'x'.repeat(41) })).toHaveProperty('error');
     expect(applyGoalChange(g, { addTags: ['x'.repeat(31)] })).toHaveProperty('error');
@@ -119,6 +119,6 @@ describe('applyGoalChange', () => {
     expect(applyGoalChange(g, { addTags: [' - '] })).toHaveProperty('error');
     expect(applyGoalChange(g, { group: ' Work ' })).toEqual({ goal: { ...g, group: 'Work' } });
     expect(applyGoalChange({ ...g, tags: ['x'] }, { addTags: ['x'], removeTags: [' x '] })).toEqual({ goal: g });
-    expect(g).toEqual({ text: 'goal', track: 'elpis', order: 3 });
+    expect(g).toEqual({ text: 'goal', track: 'team', order: 3 });
   });
 });

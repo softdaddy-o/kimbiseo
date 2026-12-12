@@ -83,7 +83,7 @@ describe('kim roadmap and kim roadmap show', () => {
           format: 'song-roadmap-export/1',
           projects: [
             { legacyId: 'alpha', order: 5, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha', track: 'personal' }, settings: {} },
-            { legacyId: 'beta', order: 2, title: 'Beta', status: 'planned', legacyStatus: 'planned', goal: { text: 'Beta', track: 'elpis' }, settings: {} },
+            { legacyId: 'beta', order: 2, title: 'Beta', status: 'planned', legacyStatus: 'planned', goal: { text: 'Beta', track: 'team' }, settings: {} },
             { legacyId: 'gone', order: 1, title: 'Gone', status: 'retired', legacyStatus: 'retired', goal: { text: 'Gone' }, settings: {} },
           ],
           milestones: [
@@ -111,9 +111,9 @@ describe('kim roadmap and kim roadmap show', () => {
     // the list: groups by the imported track, ordered by rank; the ended project is hidden until --all
     const list = await kim(home, ['roadmap']);
     expect(list.code, list.stderr).toBe(0);
-    expect(list.stdout).toContain('elpis (1)');
+    expect(list.stdout).toContain('team (1)');
     expect(list.stdout).toContain('personal (1)');
-    expect(list.stdout.indexOf('elpis (1)')).toBeLessThan(list.stdout.indexOf('personal (1)'));
+    expect(list.stdout.indexOf('team (1)')).toBeLessThan(list.stdout.indexOf('personal (1)'));
     expect(list.stdout).toMatch(/alpha {2}\[active\] {2}Alpha {2}1\/2 {2}now: Second/);
     expect(list.stdout).toContain('1 ended hidden');
     expect((await kim(home, ['roadmap', '--all'])).stdout).toContain('gone');
@@ -121,7 +121,7 @@ describe('kim roadmap and kim roadmap show', () => {
     const set = await kim(home, ['project', 'set', 'alpha', '--group', 'Products', '--tag', 'web', '--tag', 'ai', '--rank', '1']);
     expect(set.code, set.stderr).toBe(0);
     const grouped = JSON.parse((await kim(home, ['roadmap', '--json'])).stdout);
-    expect(grouped.groups.map((g: { name: string }) => g.name)).toEqual(['Products', 'elpis']);
+    expect(grouped.groups.map((g: { name: string }) => g.name)).toEqual(['Products', 'team']);
     expect(grouped.groups[0].rows[0]).toMatchObject({ id: 'alpha', group: 'Products', tags: ['web', 'ai'], rank: 1 });
     expect((await kim(home, ['roadmap', '--group-by', 'tag'])).stdout).toContain('ai (1)');
     expect((await kim(home, ['roadmap', '--tag', 'web', '--group-by', 'none'])).stdout).toMatch(/^ ?1 {2}alpha/);
