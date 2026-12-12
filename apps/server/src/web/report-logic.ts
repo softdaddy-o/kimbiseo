@@ -242,15 +242,14 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return [now, next, owner, blocked, waiting];
   }
 
-  /** One task, one section: a task shows only in the most urgent section it is in (owner, blocked, now, next, waiting), and the counts drop
+  /** One task, one row: a task shows only in the most urgent section it is in (owner, blocked, now, next, waiting), once (its first group), and the counts drop
    * the rows taken out. TEMPORARY: the server should apply this rule in progress/2; remove this when it does. Only listed rows can be matched. */
   function oneSectionEach(order) {
     var seen = {};
-    function keep(rows) { var out = rows.filter(function (x) { return !x.id || !seen[x.id]; }); return { rows: out, dropped: rows.length - out.length }; }
+    function keep(rows) { var out = rows.filter(function (x) { if (!x.id) return true; if (seen[x.id]) return false; seen[x.id] = true; return true; }); return { rows: out, dropped: rows.length - out.length }; }
     order.forEach(function (sec) {
       if (sec.groups) sec.groups.forEach(function (g) { var k = keep(g.rows); g.rows = k.rows; g.total -= k.dropped; g.listed -= k.dropped; sec.total -= k.dropped; });
       else { var k = keep(sec.rows); sec.rows = k.rows; sec.total -= k.dropped; }
-      (sec.groups ? sec.groups.reduce(function (a, g) { return a.concat(g.rows); }, []) : sec.rows).forEach(function (x) { if (x.id) seen[x.id] = true; });
     });
   }
 

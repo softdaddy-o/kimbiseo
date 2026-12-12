@@ -174,3 +174,20 @@ describe('the progress/2 adapter rules', () => {
     for (const [code, text] of server) expect(R.passOverText(code), code).toBe(text);
   });
 });
+
+describe('one row per task', () => {
+  it('keeps a task once inside a section too: its first group wins and the counts drop the repeat', () => {
+    const m = plain(R.model({ schema: 'kim.report.progress/2', at: '2026-12-12T11:00:00.000Z', partial: false, warnings: [], machines: [],
+      now: { runs: L([]), empty: null },
+      next: { queue: L([{ taskId: '9', title: 'Held', priority: 1, project: null, executor: 'kim', status: 'next', reason: null, detail: null, since: null, notBefore: null }]), wakes: L([{ taskId: '9', title: 'Held', state: 'held', wakeAt: '2026-12-12T18:00:00.000Z', everySec: null, note: null, effect: 'resume', external: false }]), waits: L([{ taskId: '5', title: 'W', kind: 'build', label: 'b', until: null, onExpire: 'judgment', escalateAfter: null }]) },
+      owner: { submit: L([{ change: 'CL 1', description: '', files: 1, link: null, registered: null, taskId: '8', workspace: '' }]), outside: L([]), review: L([{ askId: 'a', taskId: '8', title: 'Check', summary: null, since: null, options: [] }]), decide: L([]), act: L([]) },
+      blocked: L([]),
+      held: { total: 1, groups: [{ heldBy: 'owner', count: 1 }], rows: L([{ taskId: '5', title: 'W', priority: 1, heldBy: 'owner', by: 'user', reason: 'user', heldAt: null }]) },
+    }));
+    const by: Record<string, any> = {}; m.sections.forEach((s: any) => { by[s.key] = s; });
+    expect(by.owner.groups.map((g: any) => [g.key, g.total])).toEqual([['submit', 1], ['review', 0], ['decide', 0], ['act', 0], ['outside', 0]]);
+    expect([by.owner.total, by.next.total, by.waiting.total]).toEqual([1, 1, 1]);
+    expect(by.next.groups.map((g: any) => g.rows.length)).toEqual([1, 0]);
+    expect(by.waiting.groups.map((g: any) => g.rows.length)).toEqual([1, 0]);
+  });
+});
