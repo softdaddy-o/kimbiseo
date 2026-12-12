@@ -275,7 +275,7 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
@@ -331,6 +331,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V26', rule: 'V26', event: 'set-wake', from: OPEN.concat('done'), to: 'same', summary: 'set or clear the scheduled wake (once or every interval); rev unchanged' },
   { id: 'V27', rule: 'V27', event: 'wake', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: ['ready', 'waiting', 'running', 'backlog'], summary: 'a due wake: done reopens, held resumes, backlog is promoted through the gate, active states only get a note; then the next wake or clear' },
   { id: 'V25', rule: 'V25', event: 'set-executor', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets who works the task (kim, external or inherit); not while a run holds it; rev unchanged' },
+  { id: 'V32', rule: 'V32', event: 'set-tier', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets the tier (small or large); not while a run holds it; rev unchanged' },
   { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
 ];
 
@@ -367,6 +368,8 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'set-executor': ['user'],
   // V28: same as V24 and V25.
   'set-project': ['user'],
+  // V32: same as V24 and V25.
+  'set-tier': ['user'],
   // V26: any caller of the user class and a judgment run may set a wake (it only says when to look again, and `--clear` undoes it); V27 is the dispatcher's.
   'set-wake': ['user', 'judgment'],
   wake: ['dispatcher'],
@@ -463,6 +466,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
   'set-executor': z.object({ executor: ExecutorInput.nullable(), reason: z.string().trim().max(500).default('') }),
+  'set-tier': z.object({ tier: z.enum(['small', 'large']), reason: z.string().trim().max(500).default('') }),
   'set-project': z.object({ project: z.string().trim().min(1).nullable(), reason: z.string().trim().max(500).default('') }),
   'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().min(300).max(31_536_000).optional(), note: z.string().trim().max(500).optional(), clear: z.boolean().optional() }),
   wake: z.object({ wakeAt: iso }).passthrough(),

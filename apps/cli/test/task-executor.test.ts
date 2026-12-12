@@ -54,3 +54,19 @@ describe('kim project add and kim task project', () => {
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.project).toBeNull();
   });
 });
+
+describe('kim task tier', () => {
+  it('sets large, prints it, leaves one note; a bad value exits 2', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'long job');
+    const r = await kim(h, ['task', 'tier', id, 'large', '--reason', 'needs more time']);
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe(`tier of #${id}: large`);
+    const shown = JSON.parse((await kim(h, ['show', id, '--json'])).stdout) as { task: { tier: string } };
+    expect(shown.task.tier).toBe('large');
+    const bad = await kim(h, ['task', 'tier', id, 'huge']);
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toMatch(/small or large/);
+  });
+});

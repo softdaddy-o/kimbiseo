@@ -317,6 +317,14 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, t.id)).toMatchObject({ executor: 'external', rev: before.rev, state: before.state });
     return t.id;
   },
+  V32: async (h) => {
+    const t = await mk(h);
+    const before = await get(h, t.id);
+    const to = before.tier === 'large' ? 'small' : 'large';
+    await ok(h.c.setTier({ commandId: h.cid(), taskId: t.id, actor: 'user', tier: to, reason: 'needs more time' }));
+    expect(await get(h, t.id)).toMatchObject({ tier: to, rev: before.rev, state: before.state });
+    return t.id;
+  },
   V26: async (h) => {
     const t = await mk(h);
     const before = await get(h, t.id);

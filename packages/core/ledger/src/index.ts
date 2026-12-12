@@ -767,6 +767,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     setProject: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-project', rev: 0, actor: req.actor, evidence: { project: req.project, reason: req.reason } }) as never,
 
+    setTier: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-tier', rev: 0, actor: req.actor, evidence: { tier: req.tier, reason: req.reason } }) as never,
+
     setExecutor: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-executor', rev: 0, actor: req.actor, evidence: { executor: req.executor, reason: req.reason } }) as never,
 
     async setSpec(req) {

@@ -464,6 +464,9 @@ export const SetExecutorReq = z.object({
   reason: z.string().default(''),
 });
 
+/** V32: the owner sets the tier of a task (`small` or `large`: the profile and model class its runs get). */
+export const SetTierReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), tier: z.enum(['small', 'large']), reason: z.string().default('') });
+
 /** V28: the owner moves a task to another project (null: none). */
 export const SetProjectReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), project: z.string().min(1).nullable(), reason: z.string().default('') });
 
@@ -522,7 +525,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.7.0',
+  version: '2.8.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -538,6 +541,8 @@ export const ledgerContract = defineContract({
     setPriority: { req: SetPriorityReq, res: TransitionRes },
     /** V25: sets `executor` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
+    /** V32: sets `tier` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. */
+    setTier: { req: SetTierReq, res: TransitionRes },
     /** V26: sets or clears the wake of a task; a thread note and an event record it. `rev` is neither compared nor raised. The dispatcher fires a due wake with the `wake` event (V27). */
     setWake: { req: SetWakeReq, res: TransitionRes },
     /** V28: moves a task to another project (or none) for the owner or a coordinator; refused while a run holds it or while it has a milestone. `rev` is neither compared nor raised. */

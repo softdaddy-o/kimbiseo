@@ -1073,6 +1073,23 @@ ${history.text}` : basePrompt;
       }
       return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
     },
+    async setTier(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
+      const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+      if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      const res = await ledger.setTier({ commandId: req.commandId, taskId: req.taskId, actor, tier: req.tier, reason: req.reason });
+      if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+      // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
+      const now = await ledger.get({ id: req.taskId });
+      if (now && now.tier === req.tier && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
+      if (now && now.tier !== task.tier && (await live())) {
+        const undone = await ledger.setTier({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, tier: task.tier, reason: 'undo: a run started at the same time' });
+        if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
+      }
+      return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+    },
     async setProject(req, ctx) {
       const task = await ledger.get({ id: req.taskId });
       if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };

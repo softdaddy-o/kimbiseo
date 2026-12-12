@@ -216,11 +216,11 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-wake' && event !== 'wake' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'set-wake' && event !== 'wake' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
-  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project') && !isOwnerActor(actor)) return reject('not-owner');
+  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -477,6 +477,17 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (from === to) return plan('V25', 'V25:same', task.state, {}, { bump: false });
       const p = plan('V25', 'V25', task.state, { executor: to }, { bump: false, events: [{ type: 'task.executor.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
       p.thread.push({ by: actor, kind: 'note', text: `executor ${from ?? 'inherit'} -> ${to ?? 'inherit'}${ev.reason ? `: ${ev.reason as string}` : ''}` });
+      return p;
+    }
+
+    case 'set-tier': {
+      // V32: an absolute set like V25. A task that a run holds keeps its tier, so the profile of the run and the task cannot disagree.
+      if (task.state === 'running' || task.runId !== null) return reject('running-task');
+      const to = ev.tier as 'small' | 'large';
+      const from = task.tier;
+      if (from === to) return plan('V32', 'V32:same', task.state, {}, { bump: false });
+      const p = plan('V32', 'V32', task.state, { tier: to }, { bump: false, events: [{ type: 'task.tier.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: `tier ${from} -> ${to}${ev.reason ? `: ${ev.reason as string}` : ''}` });
       return p;
     }
 

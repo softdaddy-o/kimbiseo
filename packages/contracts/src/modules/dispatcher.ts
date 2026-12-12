@@ -14,7 +14,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.4.0',
+  version: '1.5.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -24,6 +24,11 @@ export const dispatcherContract = defineContract({
      */
     setExecutor: {
       req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), executor: ExecutorInput.nullable(), reason: z.string().default('') }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+    },
+    /** V32 with the check the ledger cannot make: the tier of a task is refused while any run of the task is live (`task-has-live-run`). The caller's principal is the actor. */
+    setTier: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), tier: z.enum(['small', 'large']), reason: z.string().default('') }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
     },
     /** V28 with the check the ledger cannot make: the project of a task is refused while any run of the task is live (`task-has-live-run`). The caller's principal is the actor. */

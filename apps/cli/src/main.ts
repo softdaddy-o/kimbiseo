@@ -542,6 +542,40 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  // V32: the owner (or a coordinator) sets the tier of a task: which profile (model class and time limit) its runs get.
+  taskCmd
+    .command('tier')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('<tier>', 'small (a short job, the small worker) or large (the large worker, a longer time limit)')
+    .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)', '')
+    .option('--json', 'print one JSON document')
+    .description('set the tier of a task: small or large (owner or coordinator; refused while a run holds the task)')
+    .action(async (taskId: string, tierText: string, o: { reason: string; json?: boolean }) => {
+      if (tierText !== 'small' && tierText !== 'large') {
+        io.err('error: the tier must be small or large');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.reason.trim().length > 500) {
+        io.err('error: --reason must be at most 500 characters');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          // Through the dispatcher: it also refuses while any run of the task is live, which the ledger cannot see.
+          const r = await b.dispatcher.setTier({ commandId: newCommandId('tier'), actor: 'user', taskId: id, tier: tierText, reason: o.reason.trim() });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`tier of ${formatTaskId(id)}: ${tierText}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   taskCmd
     .command('project')
     .argument('<taskId>', 'task number (123 or #123)')

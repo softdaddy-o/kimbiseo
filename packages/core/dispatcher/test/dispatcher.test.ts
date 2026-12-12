@@ -127,6 +127,12 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
       }
       return { ok: true, state: t.state, rev: t.rev };
     },
+    setTier: async (req: Record<string, unknown>) => {
+      const t = w.tasks.get(req.taskId as string) as TaskView;
+      w.tasks.set(t.id, { ...t, tier: req.tier } as TaskView);
+      if (w.raceAfterWrite && !String(req.commandId).endsWith(':undo')) w.runs.push(run({ id: 'raced', taskId: t.id, status: 'running' }));
+      return { ok: true, state: t.state, rev: t.rev };
+    },
     find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
     transition: async (req: { commandId: string; event: string; taskId: string }) => {
       log(`transition ${req.event} ${req.commandId}`);
@@ -522,6 +528,19 @@ describe('executor: a task meant for a local session is never started (dual-exec
     const r = await d.tick();
     expect(r).toMatchObject({ started: 0, stalled: null });
     expect(await d.drain()).toEqual({ stalled: null });
+  });
+
+  it('setTier refuses while a run of the task is live, sets it otherwise, and puts it back when a run raced the write', async () => {
+    const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+    expect(await (await build(w)).handlers.setTier({ commandId: 'c1', taskId: 't1', actor: 'user', tier: 'large', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    const w2 = world({ tasks: [task()], runs: [] });
+    expect(await (await build(w2)).handlers.setTier({ commandId: 'c2', taskId: 't1', actor: 'user', tier: 'large', reason: '' }, undefined as never)).toMatchObject({ ok: true });
+    expect((w2.tasks.get('t1') as TaskView).tier).toBe('large');
+    const w3 = world({ tasks: [task()], runs: [] });
+    w3.raceAfterWrite = { holds: false };
+    const before = (w3.tasks.get('t1') as TaskView).tier;
+    expect(await (await build(w3)).handlers.setTier({ commandId: 'c3', taskId: 't1', actor: 'user', tier: before === 'large' ? 'small' : 'large', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect((w3.tasks.get('t1') as TaskView).tier).toBe(before);
   });
 
   it('setExecutor refuses while a run of the task is live, writes as the caller principal and undoes a write that raced a claim', async () => {
