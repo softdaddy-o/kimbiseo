@@ -1,4 +1,5 @@
 import { runInNewContext } from 'node:vm';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { REPORT_LOGIC_SCRIPT } from '../src/web/report-logic.js';
 
@@ -145,5 +146,31 @@ describe('the report page model from progress/2', () => {
     expect(by.owner.read).toBe(false);
     expect(by.next).toMatchObject({ read: true, total: 0, cut: true });
     expect(m.kpis.map((k: any) => k.n)).toEqual([0, 0, null, null, 4]);
+  });
+});
+
+describe('the progress/2 adapter rules', () => {
+  const base = { schema: 'kim.report.progress/2', at: '2026-12-12T11:00:00.000Z', partial: false, warnings: [], machines: [] };
+  it('shows a task only in its most urgent section (owner, blocked, now, next, waiting) and counts the deduped rows', () => {
+    const m = plain(R.model({ ...base,
+      now: { runs: L([{ runId: 'r', taskId: '7', title: 'Run', kind: 'work', worker: { kind: 'kimbiseo', id: 'k' }, machine: null, since: null, overdue: false }]), empty: null },
+      next: { queue: L([{ taskId: '7', title: 'Run', priority: 1, project: null, executor: 'kim', status: 'skipped', reason: 'task-has-live-run', detail: null, since: null, notBefore: null }, { taskId: '8', title: 'Check', priority: 1, project: null, executor: 'kim', status: 'next', reason: null, detail: null, since: null, notBefore: null }, { taskId: '3', title: 'Go', priority: 1, project: null, executor: 'kim', status: 'next', reason: null, detail: null, since: null, notBefore: null }], 6), wakes: L([{ taskId: '9', title: 'Held', state: 'held', wakeAt: '2026-12-12T18:00:00.000Z', everySec: null, note: null, effect: 'resume', external: false }]), waits: L([]) },
+      owner: { submit: L([]), outside: L([]), review: L([{ askId: 'a', taskId: '8', title: 'Check', summary: null, since: null, options: [] }]), decide: L([]), act: L([]) },
+      blocked: L([{ taskId: '8', title: 'Check', kind: 'held-by-system', reason: 'x', since: null, next: { code: 'owner-resume', at: null } }, { taskId: '9', title: 'Held', kind: 'held-by-system', reason: 'y', since: null, next: { code: 'owner-resume', at: null } }]),
+      held: { total: 1, groups: [{ heldBy: 'system', count: 1 }], rows: L([{ taskId: '9', title: 'Held', priority: 1, heldBy: 'system', by: 'kim', reason: 'y', heldAt: null }]) },
+    }));
+    const by: Record<string, any> = {}; m.sections.forEach((s: any) => { by[s.key] = s; });
+    expect([by.owner.total, by.blocked.total, by.now.total, by.next.total, by.waiting.total]).toEqual([1, 1, 1, 4, 0]);
+    expect(by.blocked.rows.map((r: any) => r.id)).toEqual(['9']);
+    expect(by.next.groups.map((g: any) => [g.key, g.rows.map((r: any) => r.id), g.total, g.listed])).toEqual([['queue', ['3'], 4, 4], ['wakes', [], 0, 0]]);
+    expect(by.next.groups[0].rows[0].side).toEqual({ en: '#{n} in line', vals: { n: 1 } }); // task 8 left for the owner section, so 3 is first
+  });
+
+  it('knows every pass-over text the server writes, so each one is translated', () => {
+    const src = readFileSync(new URL('../../../packages/core/reports/src/overview.ts', import.meta.url), 'utf8');
+    const table = src.slice(src.indexOf('export const PASS_OVER'), src.indexOf('};', src.indexOf('export const PASS_OVER')));
+    const server = [...table.matchAll(/'([a-z-]+)': '([^']+)'/g)].map((x) => [x[1], x[2]]);
+    expect(server.length).toBeGreaterThan(0);
+    for (const [code, text] of server) expect(R.passOverText(code), code).toBe(text);
   });
 });

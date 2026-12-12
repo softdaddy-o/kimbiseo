@@ -201,7 +201,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
 
     // 3. the owner: change lists to hand in first, then the questions, named by the state of their task
     var o = doc.owner || {};
-    function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, lines: [c.taskId ? m('#{id}', { id: c.taskId }) : m('Made outside KimBiseo'), ].concat(c.workspace ? [m('{w}', { w: c.workspace })] : []).concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
+    function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, lines: [c.taskId ? m('#{id}', { id: c.taskId }) : m('Made outside KimBiseo')].concat(c.workspace ? [m('{w}', { w: c.workspace })] : []).concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
     function ask(a) { var q = a.summary || a.question; return row2(a.taskId, a.title, { who: { kind: 'owner', name: 'Owner' }, lines: q ? [m('{q}', { q: q })] : [], side: at(a.since) }); }
     var ownerGroups = [{ key: 'submit', label: m('Hand in'), list: mapList(o.submit, change) }];
     if (o.tasks) ownerGroups = ownerGroups.concat(ownerTasks(doc).groups.filter(function (g) { return g.key !== 'submit'; }).map(function (g) { return { key: g.key, label: g.label, list: { rows: g.rows, total: g.total, cut: false } }; }));
@@ -236,7 +236,22 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
       if (imp && imp.count > 0) heldNote = m('{n} held by the import are counted, not listed', { n: imp.count });
     }
     var waiting = grouped('waiting', [{ key: 'waits', label: m('Waiting'), list: waits }, { key: 'held', label: m('Held'), list: held, note: heldNote }]);
+    oneSectionEach([owner, blocked, now, next, waiting]);
+    // the queue position counts only the rows that stayed in next
+    var n = 0; next.groups.forEach(function (g) { g.rows.forEach(function (x) { if (x.side && x.side.en === '#{n} in line') x.side = m('#{n} in line', { n: ++n }); }); });
     return [now, next, owner, blocked, waiting];
+  }
+
+  /** One task, one section: a task shows only in the most urgent section it is in (owner, blocked, now, next, waiting), and the counts drop
+   * the rows taken out. TEMPORARY: the server should apply this rule in progress/2; remove this when it does. Only listed rows can be matched. */
+  function oneSectionEach(order) {
+    var seen = {};
+    function keep(rows) { var out = rows.filter(function (x) { return !x.id || !seen[x.id]; }); return { rows: out, dropped: rows.length - out.length }; }
+    order.forEach(function (sec) {
+      if (sec.groups) sec.groups.forEach(function (g) { var k = keep(g.rows); g.rows = k.rows; g.total -= k.dropped; g.listed -= k.dropped; sec.total -= k.dropped; });
+      else { var k = keep(sec.rows); sec.rows = k.rows; sec.total -= k.dropped; }
+      (sec.groups ? sec.groups.reduce(function (a, g) { return a.concat(g.rows); }, []) : sec.rows).forEach(function (x) { if (x.id) seen[x.id] = true; });
+    });
   }
 
   /** The sections of a report document. An unknown schema gives no sections (the view says the page does not know it). */
@@ -280,6 +295,6 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return { known: true, schema: doc.schema, at: doc.at, partial: !!doc.partial, warnings: doc.warnings || [], sections: sections, kpis: kpis(sections), status: status(sections) };
   }
 
-  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model, assigneeOf: assigneeOf, ownerTasks: ownerTasks };
+  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model, assigneeOf: assigneeOf, ownerTasks: ownerTasks, passOverText: function (code) { return PASS_OVER[code]; } };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
