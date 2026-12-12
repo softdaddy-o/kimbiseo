@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ExecutorInput } from './ledger.js';
+import { RunView, WorkerKind } from './sessions.js';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 
@@ -34,6 +35,55 @@ export const dispatcherContract = defineContract({
     /** V28 with the check the ledger cannot make: the project of a task is refused while any run of the task is live (`task-has-live-run`). The caller's principal is the actor. */
     setProject: {
       req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), project: z.string().min(1).nullable(), reason: z.string().default('') }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+    },
+    /**
+     * X2 and X2d (dual-execution.md section 13): a worker outside the dispatcher takes a `ready` task whose effective executor is `external`. The saga opens an
+     * `external` run and then sends V4 with the evidence `{ runId, claimedBy }`; a refused V4 cancels the new run. The caller is the principal: a session or
+     * declared caller claims for itself; `workerKind` person needs a user or coordinator caller and owner needs the user. A repeat by the claimer returns the same run.
+     */
+    claim: {
+      req: z.object({
+        commandId: z.string(),
+        taskId: z.string(),
+        actor: z.string(),
+        workerKind: WorkerKind.default('session'),
+        /** `person:<name>` for a person; absent for a session and the owner. */
+        workerId: z.string().min(1).nullable().default(null),
+        /** Lease of a session claim in seconds (default 3600); ignored for a person or the owner, who have none. */
+        ttlSec: z.number().int().min(300).max(86_400).nullable().default(null),
+        due: z.string().nullable().default(null),
+        provider: z.string().default('other'),
+        model: z.string().default('unknown'),
+        account: z.string().nullable().default(null),
+        host: z.string().default(''),
+        cwd: z.string().default(''),
+      }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView.nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+    },
+    /** X4 to X6: the claimer ends its run with a result, a next step or a failure; the result is applied to the task by the same call. */
+    submit: {
+      req: z.object({
+        commandId: z.string(),
+        taskId: z.string(),
+        actor: z.string(),
+        outcome: z.enum(['result', 'next', 'fail']),
+        /** The text of the result, of the next step, or the failure detail. */
+        text: z.string().default(''),
+        summary: z.string().default(''),
+        ack: z.enum(['user', 'auto']).default('auto'),
+        /** Required for a review step, refused for a work step. */
+        verdict: z.enum(['approve', 'changes']).nullable().default(null),
+        usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null),
+      }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+    },
+    /**
+     * X11 and X8: gives the task back (the task goes `ready` with the note as its next step). `to: 'kim'` also sets the executor to `kim` and is for the owner or a
+     * coordinator. `force` releases a run someone else holds (owner or coordinator). The claimer or, for a person or owner run, the user may hand back.
+     */
+    handback: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), note: z.string().default(''), to: z.literal('kim').nullable().default(null), force: z.boolean().default(false) }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
     },
     ...traceOutboxOps.commands,
