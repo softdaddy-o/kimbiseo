@@ -272,4 +272,19 @@ describe('collections', () => {
     expect(await h.c.find({ states: ['ready'], dueBy: h.iso() })).toHaveLength(0);
     expect(await h.c.find({ states: ['ready'], dueBy: h.iso(HOUR) })).toHaveLength(1);
   });
+
+  it('the limit of a due-time query counts due tasks only: later tasks are not hidden behind tasks that wait for a retry time', async () => {
+    const h = await boot();
+    const waiting: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const t = await mk(h);
+      const runId = await start(h, t.id);
+      await ok(tr(h, t.id, 'run-end:fail', 'dispatcher', { runId, attempt: 1, retryable: true }));
+      waiting.push(t.id);
+    }
+    const fresh = await mk(h);
+    const due = await h.c.find({ states: ['ready'], dueBy: h.iso(), limit: 1 });
+    expect(due.map((t) => t.id)).toEqual([fresh.id]);
+  });
 });
+

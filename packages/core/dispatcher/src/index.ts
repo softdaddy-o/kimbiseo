@@ -527,7 +527,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
     // A task meant for an external worker (a local session, a person, the owner) (its own executor, else its project's) is never started here (docs/architecture/dual-execution.md).
-    const ready = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
+    // Due tasks only (the ledger applies the time in the query), up to the ledger's largest page: tasks for an external worker are skipped below and must not push a kim task out of the window.
+    const ready = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 1000 });
     const projects = await projectsById(ready);
     const due = [];
     for (const t of ready) {
@@ -1241,11 +1242,14 @@ ${history.text}` : basePrompt;
       }
     },
     async status() {
-      const [ready, running, active] = await Promise.all([
+      const [readyAll, running, active] = await Promise.all([
         ledger.find({ states: ['ready'], limit: 1000 }),
         ledger.find({ states: ['running'], limit: 1000 }),
         sessions.active({}),
       ]);
+      // `ready` counts what this dispatcher would start: a task for an external worker waits for its worker, not for a slot here.
+      const readyProjects = await projectsById(readyAll);
+      const ready = readyAll.filter((t) => effectiveExecutor(t, t.project ? readyProjects.get(t.project) : null) === 'kim');
       const oldest = found.length ? Math.max(...found.map((f) => f.ageMs)) : null;
       return {
         activeRuns: active.length,

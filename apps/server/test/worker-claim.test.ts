@@ -386,3 +386,14 @@ describe('handover (X12)', () => {
   });
 });
 
+describe('unit-1 leftovers', () => {
+  it('status().ready counts only the tasks this dispatcher would start', async () => {
+    const h = await boot();
+    await h.mk('core');
+    await h.mk('core');
+    await h.mk('plain');
+    const st = await h.d.handlers.status({});
+    expect(st.ready).toBe(1);
+  });
+});
+

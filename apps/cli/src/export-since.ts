@@ -176,7 +176,7 @@ export async function exportSince(b: Pick<Backend, 'home' | 'ledger'>, sinceIso:
         source: origin.source,
         sourceId: origin.sourceId,
         title: task.title,
-        body: { ...task.body, export: { since, taskId: task.id, rev: task.rev, kimbiseoState: task.state, createdInWindow, ...(lastDone ? { lastDoneRule: lastDone.rule } : {}) } },
+        body: { ...task.body, export: { since, taskId: task.id, rev: task.rev, kimbiseoState: task.state, ...(task.executor ? { executor: task.executor } : {}), ...(task.wakeAt ? { wake: { at: task.wakeAt, everySec: task.wakeEverySec, note: task.wakeNote } } : {}), createdInWindow, ...(lastDone ? { lastDoneRule: lastDone.rule } : {}) } },
         state,
         priority: Math.max(0, Math.min(1000, task.priority)),
         tier: task.tier,

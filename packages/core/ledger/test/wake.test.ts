@@ -34,6 +34,20 @@ describe('V26 set-wake', () => {
     expect(events).toHaveLength(3);
   });
 
+  it('a time without milliseconds is stored in the one spelling with them, and the same instant spelled the other way is the same wake (wake test gap)', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    const short = h.iso(3 * HOUR).replace(/\.\d+Z$/, 'Z');
+    expect(await setWake(h, t.id, { at: short })).toMatchObject({ ok: true });
+    const stored = (await get(h, t.id)).wakeAt as string;
+    expect(stored).toBe(new Date(Date.parse(short)).toISOString());
+    const rev = (await get(h, t.id)).rev;
+    expect(await setWake(h, t.id, { at: stored })).toMatchObject({ ok: true });
+    expect(await get(h, t.id)).toMatchObject({ rev, wakeAt: stored });
+    const thread = (await h.c.thread({ taskId: t.id, limit: 20 })).filter((e) => e.text.startsWith('wake '));
+    expect(thread).toHaveLength(1);
+  });
+
   it('the same wake again writes nothing; clear removes all three fields', async () => {
     const h = await boot();
     const id = (await mk(h)).id;
