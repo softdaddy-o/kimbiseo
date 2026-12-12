@@ -172,10 +172,10 @@ describe('kim backup and kim restore', () => {
 
     it('data of a newer module version is refused; a different engine format is refused and rolled back', async () => {
       const { home, copy, manifest } = await backupCopy();
-      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, schemas: { ledger: 7 } }));
+      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, schemas: { ledger: 8 } }));
       const a = await restoreInto(home, copy);
       expect(a.r.code).toBe(1);
-      expect(a.r.stderr).toMatch(/ledger data of version 7/);
+      expect(a.r.stderr).toMatch(/ledger data of version 8/);
       expect(existsSync(join(a.empty, 'config'))).toBe(false);
 
       writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, engine: { name: 'pglite', format: 'postgres-1' } }));
