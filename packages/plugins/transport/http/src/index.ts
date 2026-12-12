@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
+import { gzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { CredentialLookup, HttpPage, Principal, ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
@@ -61,6 +63,18 @@ function checkToken(token: string | undefined, where: string): string {
   return token as string;
 }
 
+const gzipAsync = promisify(gzip);
+/** Answers smaller than this are sent as they are (the saving would not pay for the work). */
+const GZIP_MIN_BYTES = 1024;
+
+/** The body of a response, gzip-compressed when the caller accepts it and the body is large enough. */
+async function encodeBody(req: IncomingMessage, text: string): Promise<{ body: string | Buffer; headers: Record<string, string> }> {
+  const accepts = /(^|[\s,])gzip\s*(;\s*q=(?!0(\.0*)?\s*(,|$))[0-9.]+)?\s*(,|$)/i.test(String(req.headers['accept-encoding'] ?? ''));
+  if (!accepts || Buffer.byteLength(text) < GZIP_MIN_BYTES) return { body: text, headers: { 'content-length': String(Buffer.byteLength(text)), vary: 'accept-encoding' } };
+  const body = await gzipAsync(text);
+  return { body, headers: { 'content-length': String(body.length), 'content-encoding': 'gzip', vary: 'accept-encoding' } };
+}
+
 function send(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
   const text = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store', ...extra });
@@ -114,16 +128,17 @@ async function startServer(rawBind: string, port: number, token: string, contrac
       if (!names.has(hostName) || (req.socket.localAddress !== undefined && req.socket.localAddress.toLowerCase() !== bind)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
       const nonce = randomBytes(16).toString('base64');
       const text = page.body({ nonce, contractMajor });
+      const packed = await encodeBody(req, text);
       res.writeHead(200, {
         'content-type': page.contentType,
-        'content-length': Buffer.byteLength(text),
+        ...packed.headers,
         'cache-control': 'no-store',
         // No external request of any kind: scripts and styles only with this response's nonce, calls only to this origin.
         'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       });
-      res.end(text);
+      res.end(packed.body);
       return;
     }
     // Authentication comes first: a caller without the token learns nothing about routes or modules.
@@ -167,7 +182,9 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     }
     try {
       const out = (await transport.call(module, op, body, { principal })) ?? null;
-      send(res, 200, { ok: true, res: out });
+      const packed = await encodeBody(req, JSON.stringify({ ok: true, res: out }));
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...packed.headers });
+      res.end(packed.body);
     } catch (e) {
       const err = e as Error;
       if (err instanceof ContractError) return refuse(res, 400, err.name, err.message);

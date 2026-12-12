@@ -1,4 +1,6 @@
+import { request as httpRequest } from 'node:http';
 import { connect } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ContractError, client, defineContract } from '@kimbiseo/contracts';
@@ -15,6 +17,7 @@ const echo = defineContract({
   queries: {
     get: { req: z.object({}), res: z.object({ total: z.number() }) },
     fail: { req: z.object({}), res: z.object({}) },
+    big: { req: z.object({}), res: z.object({ text: z.string() }) },
   },
 });
 
@@ -24,6 +27,7 @@ function service(): Transport {
   inproc.mount(echo, {
     add: async ({ n }) => ({ total: (total += n) }),
     get: async () => ({ total }),
+    big: async () => ({ text: 'abc '.repeat(2000) }),
     fail: async () => {
       throw new Error('echo failed on purpose');
     },
@@ -89,6 +93,31 @@ describe('http transport: the contract bundle', () => {
       await expect(remote.call('nobody', 'get', {})).rejects.toThrow(/no contract is known/);
       await remote.close();
       await expect(remote.call('echo', 'get', {})).rejects.toThrow(/closed/);
+    });
+  });
+
+  it('compresses a large answer when the caller accepts gzip, and sends small or unaccepted ones as they are', async () => {
+    // fetch hides content-encoding after it decodes, so the raw http client is used here
+    const post = (endpoint: string, op: string, encoding: string) =>
+      new Promise<{ encoding: string | undefined; raw: Buffer }>((resolve, reject) => {
+        const u = new URL(url(endpoint, `/api/echo/v1/${op}`));
+        const req = httpRequest({ host: u.hostname, port: u.port, path: u.pathname, method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', 'accept-encoding': encoding } }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => resolve({ encoding: res.headers['content-encoding'], raw: Buffer.concat(chunks) }));
+        });
+        req.on('error', reject);
+        req.end('{}');
+      });
+    await withServer(async (endpoint) => {
+      const plain = await post(endpoint, 'big', 'identity');
+      expect(plain.encoding).toBeUndefined();
+      const packed = await post(endpoint, 'big', 'gzip, deflate');
+      expect(packed.encoding).toBe('gzip');
+      expect(packed.raw.length).toBeLessThan(plain.raw.length / 4);
+      expect(gunzipSync(packed.raw).toString('utf8')).toBe(plain.raw.toString('utf8'));
+      expect((await post(endpoint, 'big', 'gzip;q=0')).encoding).toBeUndefined();
+      expect((await post(endpoint, 'get', 'gzip')).encoding).toBeUndefined();
     });
   });
 
@@ -252,7 +281,7 @@ describe('http transport: the path major is the contract major', () => {
   it('serves a 2.x contract only under /v2/ and a 1.x contract only under /v1/; any other major is 404', async () => {
     const inproc = createInprocTransport();
     inproc.mount(wide, { ping: async () => ({ pong: true }) });
-    inproc.mount(echo, { add: async () => ({ total: 1 }), get: async () => ({ total: 0 }), fail: async () => ({}) });
+    inproc.mount(echo, { add: async () => ({ total: 1 }), get: async () => ({ total: 0 }), fail: async () => ({}), big: async () => ({ text: '' }) });
     const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor }, inproc);
     try {
       const post = (path: string) => fetch(url(server.endpoint, path), { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' }).then((r) => r.status);
@@ -300,6 +329,7 @@ describe('http transport: hardening details', () => {
     const inproc = createInprocTransport();
     inproc.mount(echo, {
       add: async () => ({ total: 0 }),
+      big: async () => ({ text: '' }),
       get: async () => ({ total: 0 }),
       fail: async () => {
         throw new Error('ENOENT: no such file, open secret/path/db.sqlite');
@@ -318,7 +348,7 @@ describe('http transport: hardening details', () => {
 
   it('stop does not wait for ever for a call that never ends', async () => {
     const inproc = createInprocTransport();
-    inproc.mount(echo, { add: async () => ({ total: 0 }), get: () => new Promise(() => {}), fail: async () => ({}) });
+    inproc.mount(echo, { add: async () => ({ total: 0 }), get: () => new Promise(() => {}), fail: async () => ({}), big: async () => ({ text: '' }) });
     const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor }, inproc);
     void fetch(url(server.endpoint, '/api/echo/v1/get'), { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' }).catch(() => undefined);
     await new Promise((r) => setTimeout(r, 200));
