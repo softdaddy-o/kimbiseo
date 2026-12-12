@@ -72,7 +72,7 @@ Changed rows replace the existing ones; new rows are added. "owner" is `user`; "
   - `waiting` with an open `task` wait: V21 only (the wait is re-decided with the new `blockedBy`, as today).
   - any other `waiting`: `already-waiting`.
   - `running`: refused `running-task` (V21 refuses a running task today, `decide.ts:433`).
-  - `--clear`: when the open wait is a `task` wait, only V35u (the row above), which cancels the wait, empties `blockedBy` and goes to `ready` in one plan; otherwise V21 with an empty list. Neither V35's `still-blocked` nor V21's `task-wait-needs-blockedBy` (`decide.ts:441`) can be hit.
+  - `--clear`: when the open wait is a `task` wait, only V35u (the row above), which cancels the wait, empties `blockedBy` and goes to `ready` in one plan; on a `composite` wait (only a run's V8 makes one) refused `already-waiting` with the open wait named, since clearing part of it would change what the run asked for; otherwise V21 with an empty list. Neither V35's `still-blocked` nor V21's `task-wait-needs-blockedBy` (`decide.ts:441`) can be hit.
   - A refusal of any step leaves nothing written.
 - 5.3a rows: V11 from `ready` is V11's row (W=1, Q=0). V15 and V16 keep their W and Q columns. V26 and V34 are V8's row. V35, V26c and V12 are V12's row, or V8's when rule X applies. No invariant decision changes: every new wait comes with `waiting`, and the sources `backlog`, `ready`, `done` have W=Q=0 before it.
 
