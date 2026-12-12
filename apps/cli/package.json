@@ -37,7 +37,8 @@
     "@kimbiseo/transport-inproc": "*",
     "@kimbiseo/transport-http": "*",
     "@kimbiseo/transport-socket": "*",
-    "commander": "15.1.0"
+    "commander": "15.1.0",
+    "@kimbiseo/reports": "*"
   },
   "devDependencies": {
     "@kimbiseo/sdk": "*"

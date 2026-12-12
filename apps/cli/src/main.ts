@@ -19,8 +19,9 @@ import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
-import { buildAway, buildProgress, machineLinesOf, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
-import type { ReportSource } from './report.js';
+import { awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
+import type { ReportSource } from '@kimbiseo/reports';
+import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { GoalChange, GroupBy, ListOptions, ListSort } from './roadmap.js';
 import type { Backend, OpenOptions } from './backend.js';
@@ -821,11 +822,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       let doc: { partial: boolean };
       let lines: string[];
       if (kind === 'progress') {
-        const d = buildProgress(await collectProgress(src, { at }), { at, ...(limit ? { limit } : {}), ...(projects ? { projects } : {}) });
+        const d = await progressDocument(src, { at, ...(limit ? { limit } : {}), ...(projects ? { projects } : {}) });
         doc = d;
         lines = renderProgress(d);
       } else {
-        const d = buildAway(await collectAway(src, { at, since }), { at, ...(limit ? { limit } : {}) });
+        const d = await awayDocument(src, { at, since, ...(limit ? { limit } : {}) });
         doc = d;
         lines = renderAway(d);
       }

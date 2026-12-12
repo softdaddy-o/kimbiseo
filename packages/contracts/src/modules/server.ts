@@ -21,10 +21,17 @@ export const ServerInfo = z.object({
 });
 export type ServerInfo = z.infer<typeof ServerInfo>;
 
+/** The time the report is built for (an ISO time); without it the time of the request. It lets a caller ask for the same report twice. */
+const ReportAt = z.string().min(1).max(40).optional();
+
+/** A report document. Its fields are fixed by docs/architecture/reports.md and built by the code of `kim report`; the contract names only what every document has. */
+export const ReportDocument = z.object({ schema: z.string(), at: z.string(), partial: z.boolean(), warnings: z.array(z.object({ source: z.string(), message: z.string() })) }).catchall(z.unknown());
+export type ReportDocument = z.infer<typeof ReportDocument>;
+
 /** The module the resident server itself implements: control and metrics, never task data. */
 export const serverContract = defineContract({
   module: 'server',
-  version: '1.1.0',
+  version: '1.2.0',
   commands: {
     /** Asks for a round soon (a client just wrote something). Harmless to repeat. */
     wake: { req: z.object({}).default({}), res: z.object({ ok: z.literal(true) }), naturallyIdempotent: true },
@@ -50,6 +57,13 @@ export const serverContract = defineContract({
     info: { req: z.object({}).default({}), res: ServerInfo },
     /** The principal this connection is, as the server sees it. */
     whoami: { req: z.object({}).default({}), res: z.object({ principal: z.string(), kind: PrincipalKind, proven: z.boolean() }) },
+    /**
+     * The owner reports of `kim report` (docs/architecture/reports.md), built by the server with the same code the command runs: the answer is the document of
+     * `kim report progress --json` (schema `kim.report.progress/1`). `limit` and `projects` are the options of the command.
+     */
+    reportProgress: { req: z.object({ at: ReportAt, limit: z.number().int().min(1).max(9999).optional(), projects: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
+    /** The document of `kim report away --json` (schema `kim.report.away/1`). `since` is the text of `--since` (an ISO time with a zone, a date, or a time of day); without it the window starts at the last input of the owner. */
+    reportAway: { req: z.object({ at: ReportAt, since: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
     /** The credentials without their hashes. Read by the user only; others see their own issued ones. */
     credentials: {
       req: z.object({}).default({}),

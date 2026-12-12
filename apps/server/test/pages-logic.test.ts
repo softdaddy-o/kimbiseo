@@ -14,6 +14,7 @@ describe('module pages: what each reads', () => {
   it('lists the pages with the CLI commands that show the same content', () => {
     expect(P.PAGES.map((p: any) => [p.key, p.cli])).toEqual([
       ['roadmap', ['kim roadmap']],
+      ['report', ['kim report progress', 'kim report away']],
       ['resources', ['kim machines', 'kim grant directives', 'kim grant list']],
       ['sessions', ['kim sessions']],
       ['dispatcher', ['kim status']],

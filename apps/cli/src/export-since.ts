@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { PORTABLE_TASK_SCHEMA, PORTABLE_TASK_VERSION, validatePortableTask } from '@kimbiseo/contracts';
+import { parseSince } from '@kimbiseo/reports';
 import type { Backend } from './backend.js';
 
 /**
@@ -45,15 +46,7 @@ const safeName = (s: string): string => {
   return n === '' || /^\.+$/.test(n) ? '_' : n;
 };
 
-/** An ISO-8601 time with a zone that is a real calendar time (the engine would roll Feb 30 or 24:00 over silently). */
-export function parseSince(s: string): string | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(s);
-  if (!m || !Number.isFinite(timeOf(s))) return null;
-  const [y, mo, d, h, mi, sec, oh, om] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? '0', m[7] ?? '0', m[8] ?? '0'].map(Number) as [number, number, number, number, number, number, number, number];
-  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
-  if (mo < 1 || mo > 12 || d < 1 || d > days || h > 23 || mi > 59 || sec > 59 || oh > 23 || om > 59) return null;
-  return new Date(timeOf(s)).toISOString();
-}
+export { parseSince };
 
 /** Why an output folder cannot be used, or null: it must not exist, or be an empty folder. */
 export function outFolderProblem(dir: string): string | null {

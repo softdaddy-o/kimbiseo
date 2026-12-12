@@ -116,3 +116,14 @@ A task appears in one section only, the first of `owner`, `stalled`, `done`, `ru
 - Disk free space and memory of a machine: there is no measured value yet (machine-health pack); the report says "not measured".
 - Issue-tracker work items for the owner: only questions and change lists are owner turns; a tracker queue is a later source.
 - No delivery: the reports print. Sending the morning report to a channel is a pack (`reports`, packs.md) built on this command.
+
+## 5. The web page and the server queries
+
+The reports are built by one package, `@kimbiseo/reports` (`packages/core/reports`): `collect*`, `build*`, `render*` and the two calls `progressDocument` and `awayDocument`. `kim report` and the server use the same calls, so the document is one document (single source rule).
+
+- `server.reportProgress({ at?, limit?, projects? })` answers the document of `kim report progress --json`.
+- `server.reportAway({ at?, since?, limit? })` answers the document of `kim report away --json`. `since` is the text of `--since`; the server resolves it the same way.
+- `at` is the time of the report (default: now). It exists so that a caller can ask for the same report twice; the document is derived at that time and nothing is stored.
+- The server reads its own host (ledger, resources, dispatcher) and measures health itself, so the health part is present when the document comes from a server.
+- The web page `#/report` (progress) and `#/report/away` (while away, with a `since` field) draw the fields of that document and print the command line of the tab ("Same in the CLI"). The text rendering is the command's and is not used by the page.
+- The CLI keeps its own source (the local backend or `--http`): it works against a server that has no `reportProgress` yet. The gate `apps/cli/test/report-server.test.ts` starts a real server and requires that the document of the command equals the document of the query for the same `at` (the health signals are measured at each call and compared by id and level).

@@ -135,6 +135,48 @@ describe('module pages in a DOM', () => {
     expect(btn.textContent).toContain('(1)');
   });
 
+  const L = (rows: unknown[]) => ({ total: rows.length, rows });
+  const PROGRESS = {
+    schema: 'kim.report.progress/1', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
+    projects: L([{ id: 'P-1', title: 'One', milestones: { done: 1, total: 2 }, current: { id: 'P-1/M2', order: 2, title: 'Second', status: 'active' }, next: null, running: L([{ id: '7', title: 'Run me', state: 'running', priority: 1 }]), candidates: L([]), blocked: L([{ id: '8', title: 'Blocked', state: 'waiting', priority: 1, why: 'owner', askId: 'a', askKind: 'decision' }]), recent: L([]) }]),
+    owner: { decide: L([{ askId: 'a', taskId: '8', ownerKind: 'task', ownerId: '8', title: 'Blocked', kind: 'decision', question: 'Which way?', options: [], createdAt: '2026-12-11T00:00:00Z' }]), submit: L([]) },
+    machines: [{ id: 'pc', resources: L([]), held: L([]), queued: L([]) }],
+  };
+  const AWAY = {
+    schema: 'kim.report.away/1', at: '2026-12-12T00:00:00.000Z', partial: true, warnings: [{ source: 'health', message: 'down' }],
+    since: { at: '2026-12-11T00:00:00.000Z', basis: 'option' }, decisions: L([]), done: L([{ id: '5', title: 'Done one', state: 'done', priority: 1, doneAt: '2026-12-11T10:00:00Z', rule: 'V9', actor: 'dispatcher', result: null }]),
+    owner: {}, running: L([]), stalled: L([]), waiting: L([]), machines: [], problems: null,
+  };
+
+  it('report: the progress document is drawn field by field with the command line of the tab, the away tab asks with since and says what is partial', async () => {
+    const { dom, d, calls } = await open('#/report', { ...ANSWERS, 'server.reportProgress': PROGRESS, 'server.reportAway': AWAY });
+    expect(d.querySelector('#page h2')!.textContent).toBe('Report');
+    expect(d.getElementById('nav-report')!.className).toBe('navlink on');
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim report progress');
+    expect(text(d)).toContain('P-1 One');
+    expect(text(d)).toContain('Run me');
+    expect(text(d)).toContain('waits on the owner (decision)');
+    expect(text(d)).toContain('Which way?');
+    expect(calls).toContain('server.reportProgress');
+    dom.window.location.hash = '#/report/away';
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim report away');
+    expect(text(d)).toContain('Done one');
+    expect(text(d)).toContain('PARTIAL');
+    expect(text(d)).toContain('health: down');
+    expect(text(d)).toContain('Not available without a server');
+    (d.getElementById('rp-since') as HTMLInputElement).value = '07:30';
+    d.querySelector('.kw-rpsince')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(60);
+    expect(d.querySelector('#page .kw-cli')!.textContent).toBe("Same in the CLI: kim report away --since '07:30'");
+  });
+
+  it('report: a failing query shows its reason under the title', async () => {
+    const { d } = await open('#/report', ANSWERS, ['server.reportProgress']);
+    expect(text(d)).toContain('boom server.reportProgress');
+  });
+
   it('roadmap list: an empty ledger says so, and the list is not drawn from the cache of another page', async () => {
     const { d } = await open('#/roadmap', { ...RM, 'ledger.projects': [] });
     expect(text(d)).toContain('No project');

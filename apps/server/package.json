@@ -27,7 +27,8 @@
     "@kimbiseo/storage-memory": "*",
     "@kimbiseo/transport-inproc": "*",
     "@kimbiseo/transport-http": "*",
-    "@kimbiseo/transport-socket": "*"
+    "@kimbiseo/transport-socket": "*",
+    "@kimbiseo/reports": "*"
   },
   "devDependencies": {
     "@kimbiseo/sdk": "*"

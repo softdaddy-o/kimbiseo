@@ -138,6 +138,11 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-kv dt { color: var(--muted); font-size: .85rem; }
 .kw-kv dd { margin: 0; overflow-wrap: anywhere; }
 .kw-pagehead { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.kw-rptabs { display: flex; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.kw-rptab { display: inline-flex; align-items: center; min-height: 44px; padding: 0 var(--sp-4); border: 1px solid var(--line); border-radius: var(--r); color: var(--fg); text-decoration: none; background: var(--surface); }
+.kw-rptab.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.kw-rpsince { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.kw-rplist { margin: 0; padding-left: var(--sp-4); display: grid; gap: var(--sp-1); overflow-wrap: anywhere; }
 @media (max-width: 700px) {
   .kw-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .kw-table, .kw-table tbody, .kw-table tr, .kw-table td { display: block; width: 100%; }

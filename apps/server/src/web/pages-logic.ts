@@ -6,6 +6,7 @@
 //   health      kim health                        health.report
 //   tokens      kim tokens status                 tokens.status
 //   roadmap     kim roadmap, kim roadmap show <id>  ledger.projects, ledger.milestones, ledger.counts: the list (#/roadmap) and one project (#/roadmap/<id>)
+//   report      kim report progress, kim report away  server.reportProgress, server.reportAway: the document of the command (#/report, #/report/away)
 //   resources   kim machines (= the Machines part of kim report away), kim grant directives
 //               resources.machines, resources.directives
 //
@@ -19,6 +20,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var TASK_STATES = ['backlog', 'ready', 'running', 'waiting', 'held', 'done'];
   var PAGES = [
     { key: 'roadmap', title: 'Roadmap', cli: ['kim roadmap'] },
+    { key: 'report', title: 'Report', cli: ['kim report progress', 'kim report away'] },
     { key: 'resources', title: 'Resources', cli: ['kim machines', 'kim grant directives', 'kim grant list'] },
     { key: 'sessions', title: 'Sessions', cli: ['kim sessions'] },
     { key: 'dispatcher', title: 'Dispatcher', cli: ['kim status'] },
@@ -116,7 +118,12 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   }
   /** The states part of a count line, as the CLI prints it: "1 ready, 2 done". */
   function statesText(c) { return TASK_STATES.filter(function (s) { return (c.byState[s] || 0) > 0; }).map(function (s) { return c.byState[s] + ' ' + s; }).join(', '); }
-  function resetRoadmapCache() { roadmapCache = { key: '', at: 0, rows: null }; }
+  /** The command of the report tab: the same text as the command line (a --since text is quoted for a shell). */
+  function reportCli(tab, since) { return tab === 'away' ? 'kim report away' + (since ? " --since '" + since.replace(/'/g, "'\\''") + "'" : '') : 'kim report progress'; }
+  var reportSince = '';
+  var reportCache = { key: '', at: 0, doc: null };
+  function setReportSince(v) { reportSince = String(v || '').trim(); reportCache = { key: '', at: 0, doc: null }; }
+  function resetRoadmapCache() { reportCache = { key: '', at: 0, doc: null }; reportSince = ''; roadmapCache = { key: '', at: 0, rows: null }; }
   var FIND_LIMIT = 1000;
   var roadmapCache = { key: '', at: 0, rows: null };
 
@@ -156,6 +163,15 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       roadmapCache = { key: ck, at: Date.now(), rows: rows };
       return { project: arg || null, projects: rows };
     }
+    if (key === 'report') {
+      // the document of the command, built by the server with the code of kim report; building it reads the whole ledger, so an answer is reused for 20 seconds
+      var tab = arg === 'away' ? 'away' : 'progress';
+      var rk = tab + ':' + reportSince;
+      if (reportCache.key === rk && Date.now() - reportCache.at < 20000) return { tab: tab, since: reportSince, doc: reportCache.doc };
+      var doc = tab === 'away' ? await call('server', 'reportAway', reportSince ? { since: reportSince } : {}) : await call('server', 'reportProgress', {});
+      reportCache = { key: rk, at: Date.now(), doc: doc };
+      return { tab: tab, since: reportSince, doc: doc };
+    }
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };
     if (key === 'health') return { report: await call('health', 'report', {}) };
     if (key === 'tokens') return { accounts: await call('tokens', 'status', {}) };
@@ -173,6 +189,6 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     throw new Error('no such page: ' + key);
   }
 
-  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load };
+  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

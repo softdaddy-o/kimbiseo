@@ -372,12 +372,14 @@ ${PAGES_VIEW_SCRIPT}
     if (m) { try { return { name: 'item', id: decodeURIComponent(m[1]) }; } catch (e) { return { name: 'board' }; } }
     var rm = /^#\\/roadmap(?:\\/(.*))?$/.exec(h);
     if (rm) { try { return { name: 'page', key: 'roadmap', arg: rm[1] ? decodeURIComponent(rm[1]) : '' }; } catch (e) { return { name: 'board' }; } }
+    var rp = /^#\\/report(?:\\/(away))?$/.exec(h);
+    if (rp) return { name: 'page', key: 'report', arg: rp[1] || '' };
     var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);
     if (pg) return { name: 'page', key: pg[1], arg: '' };
     return { name: h === '#/chat' ? 'chat' : 'board' };
   }
 
-  var NAVS = ['board', 'chat', 'roadmap', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
+  var NAVS = ['board', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
   function showView(r) {
     ['board', 'item', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
     var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board';
@@ -514,7 +516,7 @@ ${PAGES_VIEW_SCRIPT}
 `;
 
 const BODY = `
-<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-report" class="navlink" href="#/report">Report</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
     <h2>Sign in</h2>

@@ -6,7 +6,7 @@
 export const PAGES_VIEW_SCRIPT = `
   // ---- module pages ----
   var PG = root.KimPages;
-  var PAGE_TITLE = { roadmap: T('Roadmap'), resources: T('Resources'), sessions: T('Sessions'), dispatcher: T('Dispatcher'), health: T('Health'), tokens: T('Tokens') };
+  var PAGE_TITLE = { report: T('Report'), roadmap: T('Roadmap'), resources: T('Resources'), sessions: T('Sessions'), dispatcher: T('Dispatcher'), health: T('Health'), tokens: T('Tokens') };
   function taskLink(id) {
     if (id === null || id === undefined) return '-';
     var a = el('a', '', ref(id)); a.href = '#/item/' + encodeURIComponent(id); return a;
@@ -217,7 +217,100 @@ export const PAGES_VIEW_SCRIPT = `
     });
   }
 
-  var DRAW = { roadmap: drawRoadmap, resources: drawResources, sessions: drawSessions, dispatcher: drawDispatcher, health: drawHealth, tokens: drawTokens };
+  // ---- the report (#/report: kim report progress, #/report/away: kim report away); one document of the server, drawn field by field ----
+  function rpList(title, list, rowText) {
+    var p = panel(title);
+    if (list === undefined) { p.appendChild(el('p', 'meta', T('Not read (see warnings)'))); return p; }
+    if (list === null) { p.appendChild(el('p', 'meta', T('Not available without a server'))); return p; }
+    p.querySelector('h3').textContent = title + ' (' + list.rows.length + (list.total > list.rows.length ? ' ' + T('of') + ' ' + list.total : '') + ')';
+    if (list.rows.length === 0) { p.appendChild(el('p', 'meta', T('None'))); return p; }
+    var ul = el('ul', 'kw-rplist');
+    list.rows.forEach(function (r) { var li = el('li', ''); var t = rowText(r); if (typeof t === 'string') li.textContent = t; else li.appendChild(t); ul.appendChild(li); });
+    p.appendChild(ul);
+    return p;
+  }
+  function rpTask(t) { var s = el('span', ''); s.appendChild(taskLink(t.id)); s.appendChild(document.createTextNode(' ' + t.title + ' (' + t.state + ')')); return s; }
+  function rpTaskText(t, tail) { var s = rpTask(t); if (tail) s.appendChild(document.createTextNode(' - ' + tail)); return s; }
+  function rpThread(e) { return when(e.at) + ' ' + e.kind + ' ' + T('by') + ' ' + e.by + ' - ' + (e.title || e.taskId) + ': ' + e.text; }
+  function rpAsk(a) { var s = el('span', ''); if (a.taskId !== null) { s.appendChild(taskLink(a.taskId)); s.appendChild(document.createTextNode(' ')); } s.appendChild(document.createTextNode((a.new ? T('New') + ' ' : '') + a.title + ': ' + a.question)); return s; }
+  function rpOwner(box, o) {
+    box.appendChild(rpList(T('Hand in'), o.submit, function (s) { return (s.new ? T('New') + ' ' : '') + s.ref + ' ' + s.description + ' - ' + s.title; }));
+    box.appendChild(rpList(T('Decide'), o.decide, rpAsk));
+    box.appendChild(rpList(T('Do'), o.act, rpAsk));
+    box.appendChild(rpList(T('Review'), o.review, rpAsk));
+  }
+  function rpMachines(box, machines) {
+    var p = panel(T('Machines'));
+    if (!machines) { p.appendChild(el('p', 'meta', T('Not read (see warnings)'))); box.appendChild(p); return; }
+    if (machines.length === 0) p.appendChild(el('p', 'meta', T('None')));
+    machines.forEach(function (m) {
+      var h = el('h4', '', m.id || '-'); p.appendChild(h);
+      var ul = el('ul', 'kw-rplist');
+      m.resources.rows.forEach(function (r) { ul.appendChild(el('li', '', r.id + ' (' + r.kind + '): ' + (r.present === false ? T('absent') : r.observedAt === null ? T('not observed') : r.available === null ? T('unknown') : r.available ? T('free') : T('busy') + (r.busyReason ? ': ' + r.busyReason : '')))); });
+      m.held.rows.forEach(function (x) { ul.appendChild(el('li', '', T('held') + ' ' + x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + (x.overdue ? ' ' + T('OVERDUE') : ''))); });
+      m.queued.rows.forEach(function (x) { ul.appendChild(el('li', '', T('queued') + ' ' + x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + (x.blockedReason ? ', ' + x.blockedReason : '') + (x.etaMin !== null ? ', ' + T('eta {n} min', { n: x.etaMin }) : ''))); });
+      p.appendChild(ul);
+    });
+    box.appendChild(p);
+  }
+  function rpProgress(box, d) {
+    var pr = d.projects;
+    if (!pr) box.appendChild(rpList(T('Projects'), undefined, null));
+    else {
+      var head = panel(T('Projects') + ' (' + pr.rows.length + (pr.total > pr.rows.length ? ' ' + T('of') + ' ' + pr.total : '') + ')');
+      box.appendChild(head);
+      pr.rows.forEach(function (p) {
+        var c = panel(p.id + ' ' + p.title + (p.milestones ? '  ' + p.milestones.done + '/' + p.milestones.total : ''));
+        if (p.current !== undefined) {
+          c.appendChild(el('p', 'meta', T('Now') + ': ' + (p.current ? p.current.id + ' ' + p.current.title + ' (' + p.current.status + ')' : T('none')) + '   ' + T('Next') + ': ' + (p.next ? p.next.id + ' ' + p.next.title : T('none'))));
+        }
+        c.appendChild(rpList(T('Running'), p.running, rpTask));
+        c.appendChild(rpList(T('Candidates'), p.candidates, rpTask));
+        c.appendChild(rpList(T('Blocked'), p.blocked, function (b) { return rpTaskText(b, b.why === 'owner' ? T('waits on the owner') + ' (' + b.askKind + ')' : b.why === 'wait' ? T('waits for') + ' ' + b.label + ' ' + T('until') + ' ' + when(b.until) : T('held') + (b.holdUntil ? ' ' + T('until') + ' ' + when(b.holdUntil) : '')); }));
+        c.appendChild(rpList(T('Recent'), p.recent, rpThread));
+        box.appendChild(c);
+      });
+    }
+    rpOwner(box, d.owner);
+    rpMachines(box, d.machines);
+  }
+  function rpAway(box, d) {
+    box.appendChild(el('p', 'meta', T('Window starts') + ' ' + when(d.since.at) + ' (' + (d.since.basis === 'option' ? T('from the since field') : d.since.basis === 'last-input' ? T('the last input of the owner') : T('fallback: 24 hours')) + ')'));
+    box.appendChild(rpList(T('Decided for the owner'), d.decisions, rpThread));
+    box.appendChild(rpList(T('Finished'), d.done, function (x) { return rpTaskText(x, T('at') + ' ' + when(x.doneAt) + ' ' + T('by') + ' ' + x.actor + ' (' + x.rule + ')' + (x.result ? ': ' + x.result.text : '')); }));
+    rpOwner(box, d.owner);
+    box.appendChild(rpList(T('Running'), d.running, function (x) { return rpTaskText(x, x.startedAt ? T('started') + ' ' + when(x.startedAt) + (x.startedInWindow ? ' (' + T('in the window') + ')' : '') : ''); }));
+    box.appendChild(rpList(T('Stalled'), d.stalled, function (s) {
+      if (s.reason === 'no-run') return rpTaskText(s, T('running with no run'));
+      if (s.reason === 'silent') return rpTaskText(s, T('no entry or transition for {n} min', { n: s.silentMin }));
+      if (s.reason === 'held') return rpTaskText(s, T('held') + (s.heldFrom ? ' ' + T('from') + ' ' + s.heldFrom : '') + (s.note ? ': ' + s.note : ''));
+      return T('inconsistency') + ' ' + s.row + (s.taskId ? ' ' + T('task') + ' ' + s.taskId : '') + (s.runId ? ' ' + T('run') + ' ' + s.runId : '') + ' ' + T('for {n} s', { n: s.ageSec });
+    }));
+    box.appendChild(rpList(T('Waiting'), d.waiting, function (w) { return rpTaskText(w, w.waits.map(function (x) { return x.kind + ' ' + x.label + ' ' + T('until') + ' ' + when(x.until); }).join('; ')); }));
+    rpMachines(box, d.machines);
+    box.appendChild(rpList(T('Problems'), d.problems, function (p) { return p.level + ' ' + p.id + (p.value !== null ? ' = ' + Math.round(p.value * 100) / 100 + ' ' + p.unit : '') + (p.note ? ' - ' + p.note : ''); }));
+  }
+  function drawReport(box, data) {
+    var tabs = el('div', 'kw-rptabs'); tabs.setAttribute('role', 'tablist');
+    [['progress', T('Progress'), '#/report'], ['away', T('While away'), '#/report/away']].forEach(function (t) {
+      var a = el('a', 'kw-rptab' + (data.tab === t[0] ? ' on' : ''), t[1]); a.href = t[2]; a.setAttribute('role', 'tab'); a.setAttribute('aria-selected', data.tab === t[0] ? 'true' : 'false'); tabs.appendChild(a);
+    });
+    box.appendChild(tabs);
+    if (data.tab === 'away') {
+      var form = el('form', 'kw-rpsince');
+      var input = el('input', 'kw-select'); input.type = 'text'; input.id = 'rp-since'; input.value = data.since; input.placeholder = '07:30'; input.setAttribute('autocomplete', 'off');
+      var go = UI.button({ label: T('Show'), variant: 'primary' }); go.type = 'submit';
+      form.appendChild(UI.field(T('Since (a date, a time of day, or an ISO time with a zone; empty: the last input of the owner)'), input, 'rp-since')); form.appendChild(go);
+      form.addEventListener('submit', function (ev) { ev.preventDefault(); PG.setReportSince(input.value); pageShown = { key: null, arg: '', sig: '' }; refresh(); });
+      box.appendChild(form);
+    }
+    var d = data.doc;
+    box.appendChild(el('p', 'meta', T('Built') + ' ' + when(d.at) + (d.partial ? '  ' + T('PARTIAL') : '')));
+    if (d.warnings.length > 0) { var w = panel(T('Warnings')); var ul = el('ul', 'kw-rplist'); d.warnings.forEach(function (x) { ul.appendChild(el('li', 'bad', x.source + ': ' + x.message)); }); w.appendChild(ul); box.appendChild(w); }
+    if (data.tab === 'away') rpAway(box, d); else rpProgress(box, d);
+  }
+
+  var DRAW = { report: drawReport, roadmap: drawRoadmap, resources: drawResources, sessions: drawSessions, dispatcher: drawDispatcher, health: drawHealth, tokens: drawTokens };
   var pageShown = { key: null, arg: '', sig: '' };
   /** data is what KimPages.load gave, or { pageError } when the page's query failed (the page then shows the reason under its own title, never the previous page). */
   function renderPage(key, data, arg) {
@@ -235,7 +328,7 @@ export const PAGES_VIEW_SCRIPT = `
     var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated';
     head.appendChild(upd);
     box.appendChild(head);
-    box.appendChild(UI.cliLine(T('Same in the CLI:'), key === 'roadmap' ? [arg ? 'kim roadmap show ' + arg : 'kim roadmap'] : page.cli));
+    box.appendChild(UI.cliLine(T('Same in the CLI:'), key === 'roadmap' ? [arg ? 'kim roadmap show ' + arg : 'kim roadmap'] : key === 'report' ? [PG.reportCli(arg === 'away' ? 'away' : 'progress', data.since)] : page.cli));
     if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); pageShown = { key: key, arg: arg || '', sig: sig }; return; }
     DRAW[key](box, data);
     pageShown = { key: key, arg: arg || '', sig: sig }; // set only after the page was drawn: a draw that throws is tried again at the next refresh

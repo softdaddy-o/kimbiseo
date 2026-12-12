@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { ContractError } from '@kimbiseo/contracts';
+import type { ReportSource } from '@kimbiseo/reports';
+import { reportHandlers } from '../src/reports.js';
+
+const empty: ReportSource = {
+  ledger: {
+    projects: async () => [],
+    milestones: async () => [],
+    find: async () => [],
+    asks: async () => [],
+    submitRequests: async () => [],
+    waits: async () => [],
+    transitions: async () => [],
+    thread: async () => [],
+    threadSince: async () => [],
+    inbox: async () => [],
+  },
+  resources: { machines: async () => [] },
+  dispatcher: { status: async () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: [], oldestInconsistencyAgeSec: null }) as never },
+} as never;
+
+describe('the report queries of the server module', () => {
+  const NOW = new Date('2029-06-10T12:00:00.000Z');
+  const h = reportHandlers(() => empty, () => NOW);
+  const ctx = {} as never;
+
+  it('answer the documents of kim report, at the time asked for or now', async () => {
+    const a = (await h.reportProgress({}, ctx)) as Record<string, unknown>;
+    expect(a).toMatchObject({ schema: 'kim.report.progress/1', at: NOW.toISOString(), partial: false });
+    const b = (await h.reportAway({ at: '2029-06-10T13:00:00Z', since: '2029-06-10T08:00:00Z' }, ctx)) as Record<string, unknown>;
+    expect(b).toMatchObject({ schema: 'kim.report.away/1', at: '2029-06-10T13:00:00.000Z', since: { at: '2029-06-10T08:00:00.000Z', basis: 'option' } });
+  });
+
+  it('refuse a time that is no time and a window that is in the future', async () => {
+    await expect(h.reportProgress({ at: 'tomorrow-ish' }, ctx)).rejects.toBeInstanceOf(ContractError);
+    await expect(h.reportAway({ since: '2030-01-01T00:00:00Z' }, ctx)).rejects.toThrow(/future/);
+    await expect(h.reportAway({ since: 'soon' }, ctx)).rejects.toThrow(/--since needs/);
+  });
+});

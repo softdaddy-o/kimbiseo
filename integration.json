@@ -13,6 +13,7 @@
     "apps/cli/test/migrate-task-ids.test.ts",
     "apps/cli/test/ops.test.ts",
     "apps/cli/test/plugins.test.ts",
+    "apps/cli/test/report-server.test.ts",
     "apps/cli/test/server-mode.test.ts",
     "apps/cli/test/starting-marker.test.ts",
     "apps/cli/test/take.test.ts",

@@ -8,6 +8,7 @@ import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
 import { createHealthService, loadHealthRules } from './health.js';
+import { reportHandlers } from './reports.js';
 import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from './notifier.js';
 import type { BackupJob } from './backup-job.js';
 
@@ -412,6 +413,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         draining: !accepting,
       };
     },
+    ...reportHandlers(() => ({ ledger: host.ledger, resources: host.resources, dispatcher: host.dispatcher, health: { report: () => health.report() } })),
     async issueCredential(req, ctx) {
       const r = credentials.issue(ctx.principal, principalString(ctx.principal), { kind: req.kind, ...(req.subject !== undefined ? { subject: req.subject } : {}), ttlMin: req.ttlMin });
       if ('refusal' in r) {

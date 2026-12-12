@@ -1,8 +1,9 @@
 import { noPackCommands } from './helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
-import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from '../src/report.js';
-import type { AwayDoc, ProgressDoc, ReportSource } from '../src/report.js';
+import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
+import type { AwayDoc, ProgressDoc, ReportSource } from '@kimbiseo/reports';
+import { sourceFromBackend, sourceFromHttp } from '../src/report.js';
 import { main } from '../src/main.js';
 
 // `kim report progress` and `kim report away` (docs/architecture/reports.md). A fake source answers; nothing real is opened.
