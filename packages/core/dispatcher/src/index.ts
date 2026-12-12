@@ -1069,6 +1069,22 @@ ${history.text}` : basePrompt;
       }
       return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
     },
+    async setProject(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
+      const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+      if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      const res = await ledger.setProject({ commandId: req.commandId, taskId: req.taskId, actor, project: req.project, reason: req.reason });
+      if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+      // A run may start between the check and the write: the value is put back when the ledger still allows it.
+      if (await live()) {
+        const undone = await ledger.setProject({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, project: task.project ?? null, reason: 'undo: a run started at the same time' });
+        if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: task.state, rev: task.rev };
+        return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      }
+      return { ok: true, reason: null, state: res.state, rev: res.rev };
+    },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;
     },

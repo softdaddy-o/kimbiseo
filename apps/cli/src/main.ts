@@ -558,7 +558,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const id = await resolveTaskId(b, taskId);
-          const r = await b.ledger.setProject({ commandId: newCommandId('proj'), actor: 'user', taskId: id, project, reason: o.reason.trim() });
+          const r = await b.dispatcher.setProject({ commandId: newCommandId('proj'), actor: 'user', taskId: id, project, reason: o.reason.trim() });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`project of ${formatTaskId(id)}: ${project ?? 'none'}`);
             else io.err(`refused: ${r.reason}`);
@@ -576,7 +576,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .requiredOption('--title <text>', 'the title')
     .option('--executor <executor>', 'kim or session: who works the tasks of the project that have no executor of their own')
     .option('--json', 'print one JSON document')
-    .description('create a project; refused when the id exists (a project is never overwritten here)')
+    .description('create a project; refused when the id already exists')
     .action(async (id: string, o: { title: string; executor?: string; json?: boolean }) => {
       if (o.executor !== undefined && o.executor !== 'kim' && o.executor !== 'session') {
         io.err('error: --executor must be kim or session');

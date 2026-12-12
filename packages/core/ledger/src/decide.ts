@@ -5,7 +5,7 @@ import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts
 import { canonicalJson } from '@kimbiseo/contracts';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
-import { evaluateTaskGate } from './specs.js';
+import { evaluateTaskGate, pinFor } from './specs.js';
 
 export interface Env {
   tx: Tx;
@@ -492,7 +492,9 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         if (!target) return reject('no-such-project');
         if (target.status === 'retired' || target.status === 'done') return reject('project-ended');
       }
-      const p = plan('V28', 'V28', task.state, { project: to }, { bump: false, events: [{ type: 'task.project.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      // The pin of the defaults revision counts revisions of one project, so it is set again against the new project (the template revision is per kind and stays).
+      const pin = task.pin ? { ...task.pin, defaultsRev: (await pinFor(env.tx, env.templates, to)).defaultsRev } : null;
+      const p = plan('V28', 'V28', task.state, { project: to, ...(pin ? { pin } : {}) }, { bump: false, events: [{ type: 'task.project.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
       p.thread.push({ by: actor, kind: 'note', text: `project ${from ?? 'none'} -> ${to ?? 'none'}${ev.reason ? `: ${ev.reason as string}` : ''}` });
       return p;
     }

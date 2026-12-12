@@ -32,7 +32,27 @@ async function boot() {
   return { host, mk, proj, move };
 }
 
+const coordinator: Principal = { kind: 'coordinator', id: GUID, credentialId: 'c2' };
+
 describe('V28 set-project', () => {
+  it('a coordinator may move; a task that a run holds, and a done project, are refused; the same command id replays', async () => {
+    const h = await boot();
+    await h.proj('p1');
+    await h.proj('fin');
+    await h.host.putProject({ commandId: 'fin-done', id: 'fin', title: 'fin', status: 'done', goal: {}, settings: {} } as never);
+    const id = await h.mk();
+    expect(await h.move(coordinator, id, 'p1')).toMatchObject({ ok: true });
+    expect(await h.move(USER, id, 'fin')).toMatchObject({ ok: false, reason: 'project-ended' });
+    const run = await h.mk();
+    const started = await h.host.transition({ commandId: 'st', taskId: run, event: 'run-start', rev: (await h.host.get({ id: run }))!.rev, actor: 'dispatcher', evidence: { runId: 'r1' } } as never);
+    expect(started.ok).toBe(true);
+    expect(await h.move(USER, run, 'p1')).toMatchObject({ ok: false, reason: 'running-task' });
+    const a = await h.host.setProject({ commandId: 'same', taskId: id, actor: 'user', project: null, reason: '' });
+    const b = await h.host.setProject({ commandId: 'same', taskId: id, actor: 'user', project: null, reason: '' });
+    expect(b).toEqual(a);
+    expect(await h.host.thread({ taskId: id })).toHaveLength(2);
+  });
+
   it('the owner moves a task and back to none: value, one note, one event, rev unchanged', async () => {
     const h = await boot();
     await h.proj('p1');
@@ -46,6 +66,19 @@ describe('V28 set-project', () => {
     expect(thread.map((e) => e.text)).toEqual(['project none -> p1: own fixes', 'project p1 -> none']);
     const events = (await h.host.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.type === 'task.project.changed');
     expect(events).toHaveLength(2);
+  });
+
+  it('the pin of the defaults revision is set again against the new project (revisions are counted per project)', async () => {
+    const h = await boot();
+    const rev = (n: number) => ({ rev: n, spec: { budget: { maxTurns: n, maxMinutes: n } } });
+    await h.host.putProject({ commandId: 'a', id: 'a', title: 'a', status: 'active', goal: {}, settings: { specDefaults: [rev(1), rev(2), rev(3)] } } as never);
+    await h.host.putProject({ commandId: 'b', id: 'b', title: 'b', status: 'active', goal: {}, settings: { specDefaults: [rev(1)] } } as never);
+    const id = await h.mk('a');
+    expect((await h.host.get({ id }))!.pin).toMatchObject({ defaultsRev: 3 });
+    expect(await h.move(USER, id, 'b')).toMatchObject({ ok: true });
+    expect((await h.host.get({ id }))!.pin).toMatchObject({ defaultsRev: 1 });
+    expect(await h.move(USER, id, null)).toMatchObject({ ok: true });
+    expect((await h.host.get({ id }))!.pin).toMatchObject({ defaultsRev: 0 });
   });
 
   it('the same value writes nothing', async () => {
