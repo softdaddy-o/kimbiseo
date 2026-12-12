@@ -16,10 +16,10 @@ describe('kim task executor', () => {
     const id = await seedTask(h, 'own fix');
     const r = await kim(h, ['task', 'executor', id, 'external', '--reason', 'my own fix']);
     expect(r.code).toBe(0);
-    expect(r.stdout.trim()).toBe(`executor of #${id}: session`);
+    expect(r.stdout.trim()).toBe(`executor of #${id}: external`);
     const shown = JSON.parse((await kim(h, ['show', id, '--json'])).stdout) as { task: { executor: string | null }; thread: Array<{ text: string }> };
     expect(shown.task.executor).toBe('external');
-    expect(shown.thread.map((e) => e.text)).toEqual(['executor inherit -> session: my own fix']);
+    expect(shown.thread.map((e) => e.text)).toEqual(['executor inherit -> external: my own fix']);
     expect((await kim(h, ['task', 'executor', `#${id}`, 'inherit'])).code).toBe(0);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.executor).toBeNull();
   });
@@ -30,7 +30,7 @@ describe('kim task executor', () => {
     const id = await seedTask(h, 'own fix');
     const bad = await kim(h, ['task', 'executor', id, 'robot']);
     expect(bad.code).toBe(2);
-    expect(bad.stderr).toMatch(/kim, session or inherit/);
+    expect(bad.stderr).toMatch(/kim, external or inherit/);
     const none = await kim(h, ['task', 'executor', 'no-such-task', 'session']);
     expect(none.code).toBe(2);
     expect(none.stderr).toMatch(/refused/);
