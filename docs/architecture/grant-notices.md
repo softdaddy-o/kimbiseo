@@ -6,7 +6,7 @@ Status: deferred, not built. A native run gets its lease before it starts (tasks
 
 - Goal: a session that asked for a grant learns, without polling, that its request was granted, refused or ended, and the owner learns when a granted session does not react.
 - Scope: the `resources` module writes one notice row per request and event in the same transaction as the lease change; the host delivers pending notices by Orca mail to the terminal that asked; `kim grant status` and `kim grant wait` deliver them by pull.
-- Impact: no change to lease states or grant decisions. Two new collections in the `resources` namespace. One new optional field in the `request` call (`terminal`, the Orca terminal handle of the caller). Contract 2.4.0 adds `takeNotices`, `markNotice` and the query `notices`; stored data is version 4.
+- Impact: no change to lease states or grant decisions. Two new collections in the `resources` namespace. One new optional field in the `request` call (`terminal`, the Orca terminal handle of the caller). The next minor of the resources contract adds `takeNotices`, `markNotice` and the query `notices`; stored data is version 4.
 - Risk: Orca mail to a terminal is not durable after the terminal closes; a notice then stays `pending` and is delivered by pull or ignored (fail-open). Reclaim still frees an unused grant.
 
 ## Non-obvious decisions
