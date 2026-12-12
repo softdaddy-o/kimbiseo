@@ -276,6 +276,18 @@ A reminder for a silent person is a **wake** (V26): `kim wake <id> --in 3d` puts
 5. **Usage and hook** (1 day, unchanged), then grants for workers (stage 5, separate task).
 Also in stage 2: the open items of the unit 1 review (`ledger.find` stops at 200 so kim tasks can hide behind many `external` tasks; `status().ready` counts tasks the dispatcher will not start; the export file does not carry `executor`) and three wake test gaps (ISO normalisation of `at`, the `task.woken` event on a refused backlog wake, a due wake on a running task skipped by `fireWakes`).
 
+### 13.9 Stage 5: usage and grants for workers (design note, 2026-12-12)
+
+No hook of any kind (chair, 2026-12-12: hooks make sessions slow). Everything below runs inside a command the worker already calls, so it costs one call at claim, submit or handback and nothing per tool use. The lease is renewed by any call (13.4); `kim ping` and the hook snippet of section 7 are dropped from this stage.
+
+**Usage (5a).** `kim submit`, `kim handback` and `kim handover` take `--usage <in,cached,out[,usd]>` (the worker's own report, trusted as given) or `--transcript claude:<file>|codex:<file>` (read by the CLI, once, at that call: the usage of the entries from `run.startedAt` to now). A transcript that cannot be read gives `usage: null` and a warning: unmeasured, never zero. The numbers go in `endExternal.usage`; `applyRun` already records them through `recordUsage` once per run id, under the provider, model and account given at `kim claim`. A person or owner run has no transcript and no usage. Cost: one file read per submit; to be measured on a real transcript before the commit.
+
+**Grants (5b).** The grant module needs no change: the holder of a lease already has `taskId`, `runId` and `kind: external`.
+- `kim grant request` takes the claimed task as default `--task` and puts the live external run id of the caller in the holder (`runId`), so the machines section can show "who works the task that holds this editor" from `workerOf(run)` without a stored name.
+- `kim grant request --for person:<name>|owner` is for the owner or a coordinator (as X2d): the holder key is the worker id, the run is the person's live run.
+- `kim claim --grant` asks for the task's `needs` in the same call (all or none) and prints the grant or the queue place; without the flag a claim prints the `needs` as advice (section 8).
+- `kim submit`, `kim handback` and `kim handover` print the grants the caller still holds for the task; `--release-grants` releases them with the caller's own principal (section 8). Lapse and force release still release nothing.
+
 ### 13.8 Questions for the owner (at most two; recommendations given)
 
 1. **Rename the executor value `session` to `external` now?** The value now covers persons and the owner, so `session` would mislead. Cost now: one migration over one project setting and the few tasks that have a value (about half a day with tests); later the same change would also touch every board, report and habit. Recommended: **rename now**. Safety rule for the change: the enums, every comparison and the migration ship in **one** commit, the dispatcher compares `effectiveExecutor !== 'kim'` (so an unknown value means skip, never start), and for one release the ledger accepts `session` as an alias of `external` on input (old CLIs, old event payloads). Places that say `session` today: `ledger/src/model.ts` (the evidence schema), `decide.ts` (V25), `contracts/src/modules/ledger.ts`, `dispatcher/src/index.ts` (two comparisons), `apps/cli/src/main.ts` (three).
