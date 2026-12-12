@@ -104,7 +104,6 @@ export const PAGES_VIEW_SCRIPT = `
     // nothing changed: only the time is refreshed; the user's focus, selection and scroll stay. While the focus is inside the page a changed page waits for the next refresh without it.
     if (same) { var u = $('page-updated'); if (u) u.textContent = T('Updated {t}', { t: new Date().toLocaleTimeString() }); return; }
     if (pageShown.key === key && box.contains(document.activeElement)) return;
-    pageShown = { key: key, sig: sig };
     box.textContent = '';
     var page = PG.pageOf(key);
     var head = el('div', 'kw-pagehead');
@@ -113,7 +112,8 @@ export const PAGES_VIEW_SCRIPT = `
     head.appendChild(upd);
     box.appendChild(head);
     box.appendChild(UI.cliLine(T('Same in the CLI:'), page.cli));
-    if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); return; }
+    if (data.pageError) { var bad = panel(''); bad.appendChild(el('p', 'bad', data.pageError)); box.appendChild(bad); pageShown = { key: key, sig: sig }; return; }
     DRAW[key](box, data);
+    pageShown = { key: key, sig: sig }; // set only after the page was drawn: a draw that throws is tried again at the next refresh
   }
 `;
