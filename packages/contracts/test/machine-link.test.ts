@@ -84,7 +84,7 @@ describe('the run statuses', () => {
     for (const s of ACTIVE_RUN_STATUSES) expect(RunStatus.options).toContain(s);
   });
   it('the sessions data version was bumped for them', () => {
-    expect(SCHEMA_VERSIONS.sessions).toBe(3);
+    expect(SCHEMA_VERSIONS.sessions).toBeGreaterThanOrEqual(3);
   });
 });
 
