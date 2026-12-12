@@ -153,8 +153,8 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     var groups = []; var total = 0; var missing = 0; var cut = false;
     parts.forEach(function (p) {
       if (!p.list) { missing++; return; }
-      groups.push({ key: p.key, label: p.label, total: p.list.total, listed: p.list.listed === undefined ? p.list.total : p.list.listed, rows: p.list.rows, note: p.note || null });
-      total += p.list.total; if (p.list.cut) cut = true;
+      groups.push({ key: p.key, label: p.label, total: p.list.total, listed: p.list.listed === undefined ? p.list.total : p.list.listed, rows: p.list.rows, note: p.note || null, uncounted: !!p.uncounted });
+      if (!p.uncounted) total += p.list.total; if (p.list.cut) cut = true;
     });
     var s = section(key, [], total, { groups: groups, read: groups.length > 0, cut: groups.length > 0 && (missing > 0 || cut), partRead: groups.length > 0 && missing > 0 });
     Object.keys(extra || {}).forEach(function (k) { s[k] = extra[k]; });
@@ -201,17 +201,18 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
 
     // 3. the owner: change lists to hand in first, then the questions, named by the state of their task
     var o = doc.owner || {};
-    function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, lines: [c.taskId ? m('#{id}', { id: c.taskId }) : m('Made outside KimBiseo')].concat(c.workspace ? [m('{w}', { w: c.workspace })] : []).concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
-    function ask(a) { var q = a.summary || a.question; return row2(a.taskId, a.title, { who: { kind: 'owner', name: 'Owner' }, lines: q ? [m('{q}', { q: q })] : [], side: at(a.since) }); }
-    var ownerGroups = [{ key: 'submit', label: m('Hand in'), list: mapList(o.submit, change) }];
+    function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, side: typeof c.files === 'number' ? m(c.files === 1 ? '1 file' : '{n} files', { n: c.files }) : null, lines: [!c.registered ? m('Not registered: made outside KimBiseo') : c.taskId ? m('#{id}', { id: c.taskId }) : m('Registered')].concat(c.workspace ? [m('{w}', { w: c.workspace })] : []).concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
+    // an ask shows the state its task reached the owner in and its question (or the result's first line); never its options
+    function ask(state) { return function (a) { var q = a.summary || a.question; return row2(a.taskId, a.title, { state: state, who: { kind: 'owner', name: 'Owner' }, lines: q ? [m('{q}', { q: q })] : [], side: at(a.since) }); }; }
+    // submit: the ledger's change lists ready to hand in; outside: every other pending change list that passes the P4 check (never cut)
+    var ownerGroups = [{ key: 'submit', label: m('Registered CLs ready to submit'), list: mapList(o.submit, change) }, { key: 'outside', label: m('My CLs that passed the P4 check'), list: mapList(o.outside, change) }];
     if (o.tasks) ownerGroups = ownerGroups.concat(ownerTasks(doc).groups.filter(function (g) { return g.key !== 'submit'; }).map(function (g) { return { key: g.key, label: g.label, list: { rows: g.rows, total: g.total, cut: false } }; }));
     else ownerGroups = ownerGroups.concat([
-      { key: 'review', label: m('Result waiting for review'), list: mapList(o.review, ask) },
-      { key: 'decide', label: m('Waiting for your answer'), list: mapList(o.decide, ask) },
-      { key: 'act', label: m('Your action'), list: mapList(o.act, ask) },
+      { key: 'review', label: m('Result waiting for review'), list: mapList(o.review, ask('review')) },
+      { key: 'decide', label: m('Waiting for your answer'), list: mapList(o.decide, ask('waiting')) },
+      { key: 'act', label: m('Your action'), list: mapList(o.act, ask('waiting')) },
     ]);
-    ownerGroups.push({ key: 'outside', label: m('Pending outside KimBiseo'), list: mapList(o.outside, change) });
-    if (o.notReady) ownerGroups.push({ key: 'notReady', label: m('Not ready to hand in'), list: mapList(o.notReady, change) });
+    if (o.notReady) ownerGroups.push({ key: 'notReady', label: m('Not ready to hand in'), list: mapList(o.notReady, change), uncounted: true });
     var owner = grouped('owner', ownerGroups);
 
     // 4. blocked: why, since when, what happens next
@@ -243,12 +244,12 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   }
 
   /** One task, one row: a task shows only in the most urgent section it is in (owner, blocked, now, next, waiting), once (its first group), and the counts drop
-   * the rows taken out. TEMPORARY: the server should apply this rule in progress/2; remove this when it does. Only listed rows can be matched. */
+   * the rows taken out. TEMPORARY: the server should apply this rule in progress/2; remove this when it does. Only listed rows can be matched. A change-list row is about the change list, not its task: every one stays and none hides a task row. */
   function oneSectionEach(order) {
     var seen = {};
-    function keep(rows) { var out = rows.filter(function (x) { if (!x.id) return true; if (seen[x.id]) return false; seen[x.id] = true; return true; }); return { rows: out, dropped: rows.length - out.length }; }
+    function keep(rows) { var out = rows.filter(function (x) { if (!x.id || x.cl) return true; if (seen[x.id]) return false; seen[x.id] = true; return true; }); return { rows: out, dropped: rows.length - out.length }; }
     order.forEach(function (sec) {
-      if (sec.groups) sec.groups.forEach(function (g) { var k = keep(g.rows); g.rows = k.rows; g.total -= k.dropped; g.listed -= k.dropped; sec.total -= k.dropped; });
+      if (sec.groups) sec.groups.forEach(function (g) { var k = keep(g.rows); g.rows = k.rows; g.total -= k.dropped; g.listed -= k.dropped; if (!g.uncounted) sec.total -= k.dropped; });
       else { var k = keep(sec.rows); sec.rows = k.rows; sec.total -= k.dropped; }
     });
   }

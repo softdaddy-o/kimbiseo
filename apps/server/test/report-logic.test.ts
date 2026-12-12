@@ -185,9 +185,30 @@ describe('one row per task', () => {
       held: { total: 1, groups: [{ heldBy: 'owner', count: 1 }], rows: L([{ taskId: '5', title: 'W', priority: 1, heldBy: 'owner', by: 'user', reason: 'user', heldAt: null }]) },
     }));
     const by: Record<string, any> = {}; m.sections.forEach((s: any) => { by[s.key] = s; });
-    expect(by.owner.groups.map((g: any) => [g.key, g.total])).toEqual([['submit', 1], ['review', 0], ['decide', 0], ['act', 0], ['outside', 0]]);
-    expect([by.owner.total, by.next.total, by.waiting.total]).toEqual([1, 1, 1]);
+    // a change-list row is about the change list: it stays, and it does not hide the task's own row
+    expect(by.owner.groups.map((g: any) => [g.key, g.total])).toEqual([['submit', 1], ['outside', 0], ['review', 1], ['decide', 0], ['act', 0]]);
+    expect([by.owner.total, by.next.total, by.waiting.total]).toEqual([2, 1, 1]);
     expect(by.next.groups.map((g: any) => g.rows.length)).toEqual([1, 0]);
     expect(by.waiting.groups.map((g: any) => g.rows.length)).toEqual([1, 0]);
+  });
+});
+
+describe('the owner section of progress/2', () => {
+  it('lists the registered change lists, then every change list that passed the P4 check, and names the state of each ask without its options', () => {
+    const cl = (change: string, registered: boolean, taskId: string | null, files: number | null) => ({ change, description: 'd', files, link: null, registered, taskId, workspace: 'ws' });
+    const m = plain(R.model({ schema: 'kim.report.progress/2', at: '2026-12-12T11:00:00.000Z', partial: false, warnings: [], machines: [],
+      now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
+      owner: { submit: L([cl('CL 1', true, '8', 2)]), outside: L([cl('CL 2', false, null, 1), cl('CL 3', true, '8', null), cl('CL 4', false, null, 3)]), notReady: L([{ ...cl('CL 5', false, null, 1), notReady: ['description'] }], 9),
+        review: L([{ askId: 'a', taskId: '6', title: 'Look', summary: 'built', since: null, options: ['approve', 'changes'] }]),
+        decide: L([{ askId: 'b', taskId: '7', title: 'Pick', kind: 'decision', question: 'Which way?', options: ['A', 'B'], since: null }]), act: L([]) },
+    }));
+    const o = m.sections.find((x: any) => x.key === 'owner');
+    expect(o.groups.map((g: any) => [g.key, g.label.en, g.rows.length])).toEqual([['submit', 'Registered CLs ready to submit', 1], ['outside', 'My CLs that passed the P4 check', 3], ['review', 'Result waiting for review', 1], ['decide', 'Waiting for your answer', 1], ['act', 'Your action', 0], ['notReady', 'Not ready to hand in', 1]]);
+    expect(o.total).toBe(6); // a change list that is not ready is listed, not counted
+    expect(o.groups[5]).toMatchObject({ total: 9, uncounted: true });
+    expect(o.groups[1].rows.map((r: any) => [r.lines.map((l: any) => l.en), r.side && r.side.en])).toEqual([[['Not registered: made outside KimBiseo', '{w}'], '1 file'], [['#{id}', '{w}'], null], [['Not registered: made outside KimBiseo', '{w}'], '{n} files']]);
+    expect(o.groups[2].rows[0]).toMatchObject({ state: 'review', lines: [{ en: '{q}', vals: { q: 'built' } }] });
+    expect(o.groups[3].rows[0]).toMatchObject({ state: 'waiting', lines: [{ en: '{q}', vals: { q: 'Which way?' } }] });
+    expect(JSON.stringify(o)).not.toMatch(/approve|changes|"A"|"B"/);
   });
 });
