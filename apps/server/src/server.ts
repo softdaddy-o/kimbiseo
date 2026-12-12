@@ -122,7 +122,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const stateHome = opts.home ?? defaultHome(opts.env ?? process.env);
   // The marker is renewed by a timer of its own, so a slow lock attempt does not let it grow old. A write that fails is only a missed renewal:
   // the marker is a hint to clients, and the start never fails because of it.
-  let waiting = false;
+  // It is written from the very start: the first database open (migration, plugin load) can take long too.
+  let waiting = true;
   const renew = (): void => {
     if (!waiting) return;
     try {
@@ -135,6 +136,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // can tell a server that is still starting from one that is gone.
   let renewTimer: NodeJS.Timeout | undefined = setInterval(renew, 250);
   renewTimer.unref();
+  renew();
   const endStarting = (): void => {
     waiting = false;
     clearInterval(renewTimer);
@@ -476,7 +478,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   }
   const token = newServerToken();
   const endpoint = opts.endpoint ?? serverEndpoint(home);
-  const kit = await host.openTransport('socket');
+  let kit: TransportKit;
+  try {
+    kit = await host.openTransport('socket');
+  } catch (e) {
+    return failStart(e);
+  }
   if (!kit.listen) return failStart(new ContractError('the socket transport cannot listen'));
 
   // Re-attach to runs left by an earlier server before anyone can talk to us (no new run is started in this round: see preListen).
@@ -488,11 +495,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     return failStart(e);
   }
   preListen = false;
-  endStarting();
   // We hold the database lock, so a server.json that is still here belongs to a server that is gone.
   const info: ServerInfoFile = { formatVersion: 1, pid: process.pid, endpoint, token, version: appVersion(), startedAt, home };
   protection = writeServerInfo(home, { pid: info.pid, endpoint, token, version: info.version, startedAt, home });
   if (!protection.ok) host.logger.warn('server.json could not be restricted to the current user; the token in it is readable by others', { event: 'server.file_protection_failed', reason: protection.reason });
+  endStarting();
   schedule(minGap);
   const evaluateHealth = async (): Promise<void> => {
     try {
