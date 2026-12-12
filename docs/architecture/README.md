@@ -13,6 +13,7 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [resource-cases.md](resource-cases.md) | Field cases, requirements and a gap table for the resource manager design (input to the RS milestone) |
 | [portable-task.md](portable-task.md) | The versioned task file that the one-way import reads, and what an adapter maps before writing it |
 | [resident-runner.md](resident-runner.md) | Design proposal: a resident runner on each target machine that pulls commands from the server (replaces machine-transport.md) |
+| [vcs-conflicts.md](vcs-conflicts.md) | Design proposal (#1972): typed conflicts of workspace units (Perforce changes, Git worktrees and branches, SVN, Mercurial), holder attribution, the `vcs` wait, the conflict question, unit ownership (V29 to V31, I13) and a Perforce-first rollout |
 | [dual-execution.md](dual-execution.md) | Design proposal (#1964): a task is worked by KimBiseo (dispatcher) or by a local session, a person or the owner (workers, section 13), with the ledger rules unchanged |
 
 Section numbers (for example 4.13 or 5.3) are continuous across the three core files.
