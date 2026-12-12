@@ -91,3 +91,59 @@ describe('the report page model', () => {
     expect(plain(R.model({ schema: 'kim.report.progress/9', at: 'x', warnings: [] }))).toMatchObject({ known: false, schema: 'kim.report.progress/9', sections: [] });
   });
 });
+
+describe('the report page model from progress/2', () => {
+  const doc2 = (over: object = {}) => ({
+    schema: 'kim.report.progress/2', at: '2026-12-12T11:00:00.000Z', partial: true, warnings: ['dispatcher.queue: not offered'],
+    now: { runs: L([{ runId: 'r1', taskId: '1965', title: 'UX', kind: 'external', worker: { kind: 'session', id: 'declared:bb0c429e-4a56' }, machine: null, since: '2026-12-12T10:59:27.719Z', overdue: true },
+      { runId: 'r2', taskId: '12', title: 'Build', kind: 'work', worker: { kind: 'kimbiseo', id: 'kim' }, machine: 'PC-2', since: '2026-12-12T10:00:00.000Z', overdue: false }]), empty: null },
+    next: {
+      queue: L([{ taskId: '3', title: 'First', priority: 9, project: 'P-1', executor: 'kim', status: 'next', reason: null, detail: null, since: null, notBefore: null },
+        { taskId: '4', title: 'Skipped', priority: 5, project: null, executor: 'kim', status: 'skipped', reason: 'machine-full', detail: 'PC-2 is full', since: null, notBefore: null },
+        { taskId: '5', title: 'Second', priority: 1, project: null, executor: 'kim', status: 'next', reason: null, detail: null, since: null, notBefore: null }], 4),
+      wakes: L([{ taskId: '189', title: 'Night build', state: 'held', wakeAt: '2026-12-12T18:00:00.000Z', everySec: null, note: 'run it', effect: 'resume', external: false }]),
+      waits: L([{ taskId: '9', title: 'Timer', kind: 'build', label: 'a build', until: '2026-12-12T12:00:00.000Z', onExpire: 'judgment', escalateAfter: null }]),
+    },
+    owner: { submit: L([{ change: 'CL 73620', description: 'streaming fix', files: 2, link: 'https://swarm/73620', registered: '2026-12-12T09:00:00.000Z', taskId: '8', workspace: 'ws' }]),
+      review: L([{ askId: 'a1', taskId: '1966', title: 'Check it', summary: null, since: '2026-12-12T11:01:38.489Z', options: ['approve', 'changes'] }]), decide: L([]), act: L([]) },
+    blocked: L([{ taskId: '30', title: 'Stuck', kind: 'judgment-wait', reason: 'two runs failed', since: '2026-12-12T08:00:00.000Z', next: { code: 'judgment-at', at: '2026-12-12T13:00:00.000Z' } }]),
+    held: { total: 4, groups: [{ heldBy: 'import', count: 2 }, { heldBy: 'owner', count: 1 }, { heldBy: 'coordinator', count: 1 }],
+      rows: L([{ taskId: '1851', title: 'Precompile', priority: 300, heldBy: 'coordinator', by: 'coordinator:1324', reason: 'user', heldAt: '2026-12-12T09:35:41.707Z' }, { taskId: '23', title: 'Split cheats', priority: 500, heldBy: 'owner', by: 'user', reason: 'waits for the new map', heldAt: '2026-12-11T01:52:10.050Z' }]) },
+    machines: [],
+    ...over,
+  });
+
+  it('maps the five answers: who runs what, the queue in order with the wakes, the owner groups, why a task is blocked, and who holds what', () => {
+    const m = plain(R.model(doc2()));
+    expect(m.known).toBe(true);
+    const by: Record<string, any> = {}; m.sections.forEach((s: any) => { by[s.key] = s; });
+    expect(by.now.rows.map((r: any) => [r.id, r.who])).toEqual([['1965', { kind: 'session', name: 'bb0c429e' }], ['12', { kind: 'kim', name: 'KimBiseo' }]]);
+    expect(by.now.rows[0].lines.map((l: any) => l.en)).toEqual(['Past its due time']);
+    expect(by.next.groups.map((g: any) => [g.key, g.total])).toEqual([['queue', 4], ['wakes', 1]]);
+    expect(by.next.groups[0].rows.map((r: any) => r.side && r.side.vals.n)).toEqual([1, null, 2]);
+    expect(by.next.groups[0].rows[1].lines[0]).toEqual({ en: 'The machine is at its limit of live runs.', vals: {} });
+    expect(by.next).toMatchObject({ total: 5, cut: false, timed: true }); // a /2 total is exact; the view says how many more
+    expect(by.owner.groups.map((g: any) => [g.key, g.total])).toEqual([['submit', 1], ['review', 1], ['decide', 0], ['act', 0]]);
+    expect(by.owner.groups[0].rows[0]).toMatchObject({ cl: 'CL 73620', href: 'https://swarm/73620' });
+    expect(by.owner.groups[1].rows[0].lines).toEqual([]);
+    expect(by.owner).toMatchObject({ cut: true, partRead: true }); // outside was not sent
+    expect(by.blocked.rows[0].lines[1]).toEqual({ en: 'A judgment run decides again at {t}', vals: { t: { at: '2026-12-12T13:00:00.000Z' }, c: 'judgment-at' } });
+    expect(by.waiting.groups.map((g: any) => [g.key, g.total])).toEqual([['waits', 1], ['held', 4]]);
+    const held = by.waiting.groups[1];
+    expect(held.rows.map((r: any) => [r.who.kind, r.lines[0].en])).toEqual([['session', 'Held by hand'], ['owner', '{r}']]);
+    expect(held.note).toEqual({ en: '{n} held by the import are counted, not listed', vals: { n: 2 } });
+    expect(by.waiting.cut).toBe(false); expect(held).toMatchObject({ total: 4, listed: 2 });
+    expect(m.status.map((p: any) => p.msg.en)).toEqual(['{n} for you', '{n} running', '{n} next in line', '{n} blocked', '{n} waiting or held']);
+  });
+
+  it('marks an absent answer as not read and an absent list as a lower bound, and says why nothing runs', () => {
+    const m = plain(R.model(doc2({ now: { runs: L([]), empty: 'no-live-run' }, blocked: undefined, owner: undefined, next: { wakes: L([]) } })));
+    const by: Record<string, any> = {}; m.sections.forEach((s: any) => { by[s.key] = s; });
+    expect(by.now).toMatchObject({ read: true, total: 0 });
+    expect(by.now.emptyNote).toMatch(/No live run/);
+    expect(by.blocked.read).toBe(false);
+    expect(by.owner.read).toBe(false);
+    expect(by.next).toMatchObject({ read: true, total: 0, cut: true });
+    expect(m.kpis.map((k: any) => k.n)).toEqual([0, 0, null, null, 4]);
+  });
+});

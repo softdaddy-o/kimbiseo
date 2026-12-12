@@ -277,19 +277,19 @@ export const PAGES_VIEW_SCRIPT = `
     Object.keys(msg.vals || {}).forEach(function (k) { var v = msg.vals[k]; vals[k] = v && typeof v === 'object' && v.at ? rpMsg(v) : v && typeof v === 'object' && 'kind' in v ? KIND_LABEL[v.kind] || v.kind : v === null || v === undefined ? '' : v; });
     return T(msg.en, vals);
   }
-  function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
+  function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.fixed ? T(w.name) : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
   function rpRow(r) {
     return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
   }
   function rpSection(s, opened) {
     var empty = s.total === 0 && !s.cut;
-    var cutNote = s.cut ? el('p', 'kw-sec__empty', s.key === 'next' ? T('This report lists only part of the open tasks, so more may be ready.') : T('This report lists only part of the tasks, so there may be more.')) : null;
+    var cutNote = s.cut ? el('p', 'kw-sec__empty', s.partRead ? T('Part of this was not read (see warnings), so there may be more.') : s.key === 'next' ? T('This report lists only part of the open tasks, so more may be ready.') : T('This report lists only part of the tasks, so there may be more.')) : null;
     var summary = s.key === 'next' && !empty && s.timed === false ? T('in the order the dispatcher takes them') : s.total > s.rows.length && !s.groups ? T('{n} shown', { n: s.rows.length }) : '';
     var open = !s.read ? false : opened[s.key] === undefined ? !empty : !!opened[s.key];
     var sec = UI.section({ id: 'rp-' + s.key, title: RP_TITLE[s.key], count: !s.read ? '?' : s.cut ? s.total + '+' : s.total, summary: summary, open: open, quiet: empty || !s.read, tone: empty ? null : RP_TONE[s.key], onToggle: function (o) { rpSetOpen(s.key, o); } });
     if (!s.read) sec.body.appendChild(el('p', 'kw-sec__empty', T('Not read (see warnings)')));
-    else if (empty) sec.body.appendChild(el('p', 'kw-sec__empty', RP_EMPTY[s.key]));
-    else if (s.groups) s.groups.forEach(function (g) { if (g.total === 0) return; sec.body.appendChild(UI.subhead(rpMsg(g.label), g.total)); g.rows.forEach(function (r) { sec.body.appendChild(rpRow(r)); }); if (g.total > g.rows.length) sec.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: g.total - g.rows.length }))); });
+    else if (empty) sec.body.appendChild(el('p', 'kw-sec__empty', s.emptyNote ? T(s.emptyNote) : RP_EMPTY[s.key]));
+    else if (s.groups) s.groups.forEach(function (g) { if (g.total === 0) return; sec.body.appendChild(UI.subhead(rpMsg(g.label), g.total)); g.rows.forEach(function (r) { sec.body.appendChild(rpRow(r)); }); var listed = g.listed === undefined ? g.total : g.listed; if (listed > g.rows.length) sec.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: listed - g.rows.length }))); if (g.note) sec.body.appendChild(el('p', 'kw-sec__empty', rpMsg(g.note))); });
     else { s.rows.forEach(function (r) { sec.body.appendChild(rpRow(r)); });  if (s.total > s.rows.length) sec.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: s.total - s.rows.length }))); }
     if (cutNote && s.read) sec.body.appendChild(cutNote);
     return sec.el;

@@ -138,9 +138,111 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return { groups: groups, total: ownerTotal, read: ownerRead };
   }
 
+  // ---- kim.report.progress/2 (docs/architecture/reports.md section 6): the server answers the five questions; this maps them to sections ----
+  var WORKER = { kimbiseo: 'kim', session: 'session', person: 'person', owner: 'owner' };
+  var HELD_BY = { owner: { kind: 'owner', name: 'Owner' }, coordinator: { kind: 'session', name: 'Coordinator', fixed: true }, session: { kind: 'session', name: 'Session', fixed: true }, system: { kind: 'kim', name: 'KimBiseo' }, import: { kind: 'person', name: 'Import', fixed: true } };
+  /** A list mapped to rows: { rows, total, cut }; an absent list gives null (not read). A /2 total is exact even when the rows are shortened, so cut stays false (the view says how many more). */
+  function mapList(list, fn) { if (!list) return null; var rows = rowsOf(list).map(fn); return { rows: rows, total: totalOf(list), cut: false }; }
+  function itemHref(id) { return id ? '#/item/' + encodeURIComponent(id) : null; }
+  function row2(id, title, o) { return { id: id ? String(id) : '', title: title || '', state: stateOf(o.state), who: o.who || null, lines: o.lines || [], side: o.side || null, href: o.href === undefined ? itemHref(id) : o.href, isNew: false, cl: o.cl }; }
+  var PASS_OVER = { 'workspace-unmapped': 'The project has no workspace on this machine (machines file).', 'machine-full': 'The machine is at its limit of live runs.', 'no-profile': 'No worker profile exists for the tier of the task.', 'no-provider-with-required-capabilities': 'No provider offers what the profile needs.', 'task-has-live-run': 'The task already has a live run.', 'start-failed': 'The run did not start.', 'task-changed': 'The task changed while the run was starting.' };
+  function passOver(text) { var known = Object.keys(PASS_OVER).some(function (k) { return PASS_OVER[k] === text; }); return known ? m(text) : m('{r}', { r: text || '' }); }
+  function shortId(id) { var s = String(id || ''); var i = s.lastIndexOf(':'); s = i >= 0 ? s.slice(i + 1) : s; return s.length > 12 ? s.slice(0, 8) : s; }
+  /** Groups of one section: each { key, label, list } with a mapped list; absent lists make the section a lower bound, all absent make it unread. */
+  function grouped(key, parts, extra) {
+    var groups = []; var total = 0; var missing = 0; var cut = false;
+    parts.forEach(function (p) {
+      if (!p.list) { missing++; return; }
+      groups.push({ key: p.key, label: p.label, total: p.list.total, listed: p.list.listed === undefined ? p.list.total : p.list.listed, rows: p.list.rows, note: p.note || null });
+      total += p.list.total; if (p.list.cut) cut = true;
+    });
+    var s = section(key, [], total, { groups: groups, read: groups.length > 0, cut: groups.length > 0 && (missing > 0 || cut), partRead: groups.length > 0 && missing > 0 });
+    Object.keys(extra || {}).forEach(function (k) { s[k] = extra[k]; });
+    return s;
+  }
+
+  function fromProgress2(doc) {
+    // 1. now: the live runs of every kind; a session or a person shows by its id
+    var now;
+    if (!doc.now) now = section('now', [], 0, { read: false });
+    else {
+      var runs = mapList(doc.now.runs, function (r) {
+        var kind = WORKER[r.worker && r.worker.kind] || 'kim';
+        var who = assigneeOf(r, kind === 'kim' ? { kind: 'kim', name: 'KimBiseo' } : { kind: kind, name: kind === 'session' ? shortId(r.worker.id) : String(r.worker.id || '') });
+        var lines = [];
+        if (r.kind === 'judgment') lines.push(m('A judgment run'));
+        if (r.machine) lines.push(m('on {m}', { m: r.machine }));
+        if (r.overdue) lines.push(m('Past its due time'));
+        return row2(r.taskId, r.title, { state: 'running', who: who, lines: lines, side: at(r.since) });
+      });
+      now = section('now', runs.rows, runs.total, { read: true, cut: runs.cut, emptyNote: doc.now.empty === 'no-live-run' ? 'No live run. Work a session does without claiming a task is not recorded.' : null });
+    }
+
+    // 2. next: the dispatcher queue in its order, then the scheduled wakes
+    var nx = doc.next || {};
+    var pos = 0;
+    var queue = mapList(nx.queue, function (q) {
+      var lines = []; var side = null;
+      if (q.status === 'next') { pos++; side = m('#{n} in line', { n: pos }); }
+      else if (q.status === 'not-due') side = m('not before {t}', { t: at(q.notBefore) });
+      else if (q.status === 'external') lines.push(m('For an external worker: no KimBiseo run starts'));
+      else lines.push(PASS_OVER[q.reason] ? m(PASS_OVER[q.reason]) : m('Passed over: {why}', { why: q.detail || q.reason || '' }));
+      if (q.project) lines.push(m('{p}', { p: q.project }));
+      return row2(q.taskId, q.title, { state: 'ready', lines: lines, side: side, who: q.executor === 'external' ? null : { kind: 'kim', name: 'KimBiseo' } });
+    });
+    var wakes = mapList(nx.wakes, function (w) {
+      var EFFECT = { resume: 'The held task resumes', promote: 'The task is promoted', reopen: 'The task is reopened', note: 'A note is added' };
+      var lines = [m(EFFECT[w.effect] || w.effect)];
+      if (w.external) lines.push(m('For an external worker: no KimBiseo run starts'));
+      if (w.note) lines.push(m('{n}', { n: String(w.note).replace(/\s+/g, ' ').slice(0, 160) }));
+      return row2(w.taskId, w.title, { state: w.state, lines: lines, side: at(w.wakeAt) });
+    });
+    var next = grouped('next', [{ key: 'queue', label: m('Queue'), list: queue }, { key: 'wakes', label: m('Scheduled wakes'), list: wakes }], { timed: true });
+
+    // 3. the owner: change lists to hand in first, then the questions, named by the state of their task
+    var o = doc.owner || {};
+    function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, lines: [c.taskId ? m('#{id}', { id: c.taskId }) : m('Made outside KimBiseo'), ].concat(c.workspace ? [m('{w}', { w: c.workspace })] : []).concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
+    function ask(a) { var q = a.summary || a.question; return row2(a.taskId, a.title, { who: { kind: 'owner', name: 'Owner' }, lines: q ? [m('{q}', { q: q })] : [], side: at(a.since) }); }
+    var ownerGroups = [{ key: 'submit', label: m('Hand in'), list: mapList(o.submit, change) }];
+    if (o.tasks) ownerGroups = ownerGroups.concat(ownerTasks(doc).groups.filter(function (g) { return g.key !== 'submit'; }).map(function (g) { return { key: g.key, label: g.label, list: { rows: g.rows, total: g.total, cut: false } }; }));
+    else ownerGroups = ownerGroups.concat([
+      { key: 'review', label: m('Result waiting for review'), list: mapList(o.review, ask) },
+      { key: 'decide', label: m('Waiting for your answer'), list: mapList(o.decide, ask) },
+      { key: 'act', label: m('Your action'), list: mapList(o.act, ask) },
+    ]);
+    ownerGroups.push({ key: 'outside', label: m('Pending outside KimBiseo'), list: mapList(o.outside, change) });
+    if (o.notReady) ownerGroups.push({ key: 'notReady', label: m('Not ready to hand in'), list: mapList(o.notReady, change) });
+    var owner = grouped('owner', ownerGroups);
+
+    // 4. blocked: why, since when, what happens next
+    var blocked;
+    var bl = mapList(doc.blocked, function (b) {
+      var NEXT = { 'judgment-at': 'A judgment run decides again at {t}', 'each-round': 'Tried again every round', 'owner-resume': 'Waits for the owner or a coordinator to resume it' };
+      return row2(b.taskId, b.title, { lines: [passOver(b.reason), b.next && b.next.code === 'judgment-at' && !b.next.at ? m('A judgment run decides again') : m(NEXT[b.next && b.next.code] || '{c}', { t: at(b.next && b.next.at), c: b.next && b.next.code })], side: at(b.since) });
+    });
+    blocked = bl ? section('blocked', bl.rows, bl.total, { read: true, cut: bl.cut }) : section('blocked', [], 0, { read: false });
+
+    // 5. waiting and held: the timed waits, then the holds made on purpose (who and why); the import's bulk holds are counted, not listed
+    var waits = mapList(nx.waits, function (w) {
+      var ON = { judgment: 'Then a judgment run decides', recheck_extend: 'Then it is checked again', escalate_user: 'Then the owner is asked', fail: 'Then the task fails' };
+      return row2(w.taskId, w.title, { state: 'waiting', lines: [m('Waits for {what}', { what: w.label }), m(ON[w.onExpire] || '{c}', { c: w.onExpire })], side: at(w.until) });
+    });
+    var held = null; var heldNote = null;
+    if (doc.held) {
+      held = mapList(doc.held.rows, function (h) { return row2(h.taskId, h.title, { state: 'held', who: assigneeOf(h, HELD_BY[h.heldBy] || { kind: 'person', name: h.by }), lines: [!h.reason || h.reason === 'user' ? m('Held by hand') : m('{r}', { r: h.reason })], side: at(h.heldAt) }); });
+      held.listed = held.total;
+      held.total = Math.max(doc.held.total, held.listed);
+      var imp = (doc.held.groups || []).filter(function (g) { return g.heldBy === 'import'; })[0];
+      if (imp && imp.count > 0) heldNote = m('{n} held by the import are counted, not listed', { n: imp.count });
+    }
+    var waiting = grouped('waiting', [{ key: 'waits', label: m('Waiting'), list: waits }, { key: 'held', label: m('Held'), list: held, note: heldNote }]);
+    return [now, next, owner, blocked, waiting];
+  }
+
   /** The sections of a report document. An unknown schema gives no sections (the view says the page does not know it). */
   function fromDoc(doc) {
     if (doc && doc.schema === 'kim.report.progress/1') return fromProgress1(doc);
+    if (doc && doc.schema === 'kim.report.progress/2') return fromProgress2(doc);
     return null;
   }
 
