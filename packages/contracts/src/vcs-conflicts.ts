@@ -123,6 +123,9 @@ export const RunConflictResultSchema = z.object({
   phase: z.enum(['prepare', 'run']),
   conflicts: z.array(VcsConflictSchema).min(1),
   notes: z.array(z.string()).default([]),
+  /** From the plugin that found the conflicts, on the machine it ran on: whether its `recheck` can be called there, and whether it adopts a holder unit. */
+  supportsRecheck: z.boolean().default(false),
+  adopt: z.boolean().default(false),
 });
 export type RunConflictResult = z.infer<typeof RunConflictResultSchema>;
 
@@ -156,6 +159,44 @@ export function storedConflict<T extends VcsConflict>(c: T): Omit<T, 'detail'> {
   const { detail: _detail, ...rest } = c;
   void _detail;
   return rest;
+}
+
+// ---- ownership of a unit (5) ---------------------------------------------------------------------
+
+/** "Task T owns unit U" is "the latest registration of U belongs to T and its state is one of these". */
+export const OWNED_UNIT_STATES: readonly string[] = ['opened', 'shelved', 'submit_ready'];
+
+type ChangeRow = { taskId?: unknown; meta?: unknown };
+const metaOf = (r: ChangeRow): Record<string, unknown> => (r.meta !== null && typeof r.meta === 'object' ? (r.meta as Record<string, unknown>) : {});
+
+/** The latest registration of a unit among `change` artifacts, by the registration counter `meta.rev` (the clock can step back); a tie goes to the later row. */
+export function latestOfUnit<T extends ChangeRow>(rows: readonly T[], unitKey: string): T | undefined {
+  let best: T | undefined;
+  for (const r of rows) {
+    const m = metaOf(r);
+    if (m.unitKey !== unitKey) continue;
+    if (best === undefined || Number(m.rev ?? 0) >= Number(metaOf(best).rev ?? 0)) best = r;
+  }
+  return best;
+}
+
+/** The task that owns the unit now, or null. */
+export function unitOwner(rows: readonly ChangeRow[], unitKey: string): string | null {
+  const last = latestOfUnit(rows, unitKey);
+  if (!last || !OWNED_UNIT_STATES.includes(String(metaOf(last).state))) return null;
+  return typeof last.taskId === 'string' ? last.taskId : null;
+}
+
+/** `unitKey -> owning task` for every unit that has an owner, from the `change` artifacts (the input `attributeHolder` wants). */
+export function ownedUnitMap(rows: readonly ChangeRow[]): Map<string, string> {
+  const keys = new Set<string>();
+  for (const r of rows) if (typeof metaOf(r).unitKey === 'string') keys.add(metaOf(r).unitKey as string);
+  const out = new Map<string, string>();
+  for (const k of keys) {
+    const owner = unitOwner(rows, k);
+    if (owner !== null) out.set(k, owner);
+  }
+  return out;
 }
 
 // ---- holder attribution (3.4) --------------------------------------------------------------------

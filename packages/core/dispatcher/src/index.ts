@@ -3,7 +3,7 @@ import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, Pr
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, attributeHolder, dispatcherContract, effectiveExecutor, ownedUnitMap, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -259,6 +259,33 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     });
   }
 
+  /**
+   * The evidence of `run-end:conflict`: the confirmed conflicts without their raw facts, each with the relation of its holder to the ledger (3.4), derived here because only the
+   * dispatcher sees the ledger's units and the live runs. The ledger takes the disposition from this and the task's own history.
+   */
+  async function conflictEvidence(run: RunView, task: TaskView, base: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const result = run.result as { summary: string; phase: 'prepare' | 'run'; conflicts: Parameters<typeof storedConflict>[0][]; supportsRecheck?: boolean; adopt?: boolean };
+    const ownedUnits = ownedUnitMap(await ledger.artifactsList({ kind: 'change', limit: 1000 }));
+    // The units of the live runs of other tasks on the same machine and project: a branch name means nothing across repositories.
+    const project = run.workspace?.project ?? null;
+    const liveRunUnits = (await sessions.active({})).flatMap((r) =>
+      r.id === run.id || r.taskId === null || r.taskId === task.id || (r.machine ?? null) !== (run.machine ?? null) || (r.workspace?.project ?? null) !== project ? [] : (r.workspace?.units ?? []).map((u) => ({ type: u.type, ref: u.ref, taskId: r.taskId as string, runId: r.id })),
+    );
+    const conflicts = result.conflicts.slice(0, 50).map((c) => ({ ...storedConflict(c), holderKind: attributeHolder(c, { taskId: task.id, ownedUnits, liveRunUnits }) }));
+    return {
+      runId: base.runId,
+      attempt: base.attempt,
+      phase: result.phase,
+      machine: run.machine ?? null,
+      project,
+      plugin: run.workspace?.plugin ?? 'unknown',
+      supportsRecheck: result.supportsRecheck === true,
+      adopt: result.adopt === true,
+      summary: result.summary.slice(0, 500),
+      conflicts,
+    };
+  }
+
   async function applyRun(run: RunView): Promise<boolean> {
     if (!run.taskId) return false;
     let task = await ledger.get({ id: run.taskId });
@@ -286,7 +313,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
     const attempt = run.attempt;
     const evidenceBase = { runId: run.id, attempt, outcome: run.outcome, status: run.status };
-    let event: 'run-end:result' | 'run-end:wait' | 'run-end:next' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
+    let event: 'run-end:conflict' | 'run-end:result' | 'run-end:wait' | 'run-end:next' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
     let evidence: Record<string, unknown>;
     if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
       event = 'run-end:result';
@@ -313,6 +340,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // Not retried: it goes to a judgment wait so the same forbidden model is not used again.
       event = 'run-end:policy';
       evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'policy violation', models: run.modelsUsed };
+    } else if (run.status === 'ended' && run.outcome === 'conflict' && run.result && 'conflicts' in run.result) {
+      // The run (or its prepare) met a version-control conflict the plugin confirmed (vcs-conflicts.md V29): the ledger decides between a retry, a wait, a question and a re-plan.
+      event = 'run-end:conflict';
+      evidence = await conflictEvidence(run, task, evidenceBase);
     } else if (run.status === 'ended') {
       event = 'run-end:invalid';
       evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'invalid result' };

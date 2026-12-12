@@ -124,6 +124,8 @@ export interface WorkspaceMachine {
  */
 export interface WorkspaceLookup {
   open(id: string, options: Record<string, unknown>, machine?: WorkspaceMachine): Promise<WorkspaceInstance | undefined>;
+  /** The `conflicts` capability of a plugin's manifest (vcs-conflicts.md 3.1), or undefined for a plugin that does not declare it. */
+  conflictsOf?(id: string): { kinds: ConflictKind[]; adopt: boolean } | undefined;
 }
 
 /** How long one operation of a remote workspace script may run on the target. */

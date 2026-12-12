@@ -164,7 +164,8 @@ const baseToView = (r: Rec): RunView => {
   const { spec: _spec, ...rest } = r;
   const ext = r.kind === 'external' ? ((r.spec ?? {}) as { leaseTtlSec?: number | null; due?: string | null }) : {};
   // A row written before the columns of linked machines reads as a local run with no step.
-  return { ...rest, leaseTtlSec: ext.leaseTtlSec ?? null, due: ext.due ?? null, claimedBy: r.claimedBy ?? null, workerKind: r.workerKind ?? null, workerId: r.workerId ?? null, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, linkState: null, lastSeenAt: null } as unknown as RunView;
+  const ws = (r.spec as { workspace?: { plugin: string; project?: string | null; units?: unknown[] } | null } | null | undefined)?.workspace;
+  return { ...rest, workspace: ws ? { plugin: ws.plugin, project: ws.project ?? null, units: ws.units ?? [] } : null, leaseTtlSec: ext.leaseTtlSec ?? null, due: ext.due ?? null, claimedBy: r.claimedBy ?? null, workerKind: r.workerKind ?? null, workerId: r.workerId ?? null, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, linkState: null, lastSeenAt: null } as unknown as RunView;
 };
 
 /** The latest status poll of one linked machine (kept in memory; machine-transport.md, 4.5). */
@@ -482,6 +483,11 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     }
   }
 
+  type ConflictCaps = { supportsRecheck: boolean; adopt: boolean };
+  const NO_CAPS: ConflictCaps = { supportsRecheck: false, adopt: false };
+  /** What the dispatcher needs to choose between a wait and a question: whether `recheck` works on the machine the run was on, and whether the plugin adopts a holder unit. */
+  const conflictCaps = (plugin: string, inst: { recheck?: unknown } | undefined): ConflictCaps => ({ supportsRecheck: typeof inst?.recheck === 'function', adopt: opts.workspaces?.conflictsOf?.(plugin)?.adopt === true });
+
   /**
    * The workspace plugin of a run, opened for the machine the run is on: a run on a linked machine gets the instance that works through that
    * machine's link (a plugin without `remote` is not opened then), never the local one, which would act on this machine's folders.
@@ -523,8 +529,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   }
 
   /** Asks the workspace plugin what the run changed that it must not have. Fail-closed on purpose: a check that cannot run is a violation. */
-  async function workspaceViolation(row: Rec, claim: RunConflictClaim | null = null): Promise<{ bad: string | null; conflicts: VcsConflict[]; notes: string[] } | typeof HOLD> {
-    const clean = { bad: null, conflicts: [] as VcsConflict[], notes: [] as string[] };
+  async function workspaceViolation(row: Rec, claim: RunConflictClaim | null = null): Promise<{ bad: string | null; conflicts: VcsConflict[]; notes: string[]; caps: ConflictCaps } | typeof HOLD> {
+    const clean = { bad: null, conflicts: [] as VcsConflict[], notes: [] as string[], caps: NO_CAPS };
     const rec = readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json'));
     if (!rec) return clean;
     try {
@@ -534,7 +540,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // `inspect` is `verify` plus the confirmation of the claim (vcs-conflicts.md 3.1); a plugin without it keeps `verify`, and a claim then stays unconfirmed.
       if (inst?.inspect) {
         const r = await inst.inspect(rec.ref, claim ? { paths: claim.paths, units: claim.units } : null);
-        return { bad: r.violations.length ? `workspace integrity: ${r.violations.join('; ')}` : null, conflicts: r.conflicts, notes: r.notes };
+        return { bad: r.violations.length ? `workspace integrity: ${r.violations.join('; ')}` : null, conflicts: r.conflicts, notes: r.notes, caps: conflictCaps(rec.plugin, inst) };
       }
       if (!inst?.verify) return clean;
       const bad = await inst.verify(rec.ref);
@@ -717,7 +723,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       result = { reason: 'other', retryable: true, detail: `the conflict claim is not valid: ${claimRead.problem}` };
     } else if (claim && checked.conflicts.length > 0) {
       outcome = 'conflict';
-      result = { summary: `workspace conflict: ${checked.conflicts.slice(0, 3).map((c) => `${c.kind} ${c.resource.id}`).join('; ')}`, phase: 'run', conflicts: checked.conflicts, notes: checked.notes };
+      result = { summary: `workspace conflict: ${checked.conflicts.slice(0, 3).map((c) => `${c.kind} ${c.resource.id}`).join('; ')}`, phase: 'run', conflicts: checked.conflicts, notes: checked.notes, ...checked.caps };
     } else if (claim) {
       // The run said it was blocked and the plugin found no conflict (or has no `inspect`): a model cannot use the claim to skip work. A race that cleared costs one backoff.
       outcome = 'fail';
@@ -1807,7 +1813,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         } catch (e) {
           // An expected conflict (a unit owned by another, busy or gone) is a typed answer, not a failure of the start: nothing was prepared and no process started.
           if (e instanceof WorkspaceConflictError) {
-            const result = { summary: e.message.slice(0, 300), phase: 'prepare' as const, conflicts: e.conflicts, notes: [] as string[] };
+            const result = { summary: e.message.slice(0, 300), phase: 'prepare' as const, conflicts: e.conflicts, notes: [] as string[], ...conflictCaps(ws.plugin, inst) };
             const ended = await advance(row.id, ['reserved'], { status: 'ended', outcome: 'conflict', result, endedAt: iso(clock.now()) }, traceFor(row, { kind: 'failure', name: 'sessions.run.ended', reason: 'workspace-conflict', inputs: { phase: 'prepare', conflicts: e.conflicts.map((c) => ({ kind: c.kind, resource: c.resource.id })) }, outcome: 'conflict' }));
             return { ok: false, reason: 'workspace-conflict', run: toView((ended ?? row) as Rec) };
           }

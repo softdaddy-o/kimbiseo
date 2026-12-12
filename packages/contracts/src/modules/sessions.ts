@@ -83,6 +83,8 @@ export const RunView = z.object({
   step: RunStep.nullable().default(null),
   /** A cancel was asked for a run that cannot be confirmed stopped yet (a linked machine); the run is cancelled only when a reachable status shows it gone. */
   pendingCancel: z.boolean().default(false),
+  /** Where the run works, from its own start record: the workspace plugin, the project and the units the task owned when it started (vcs-conflicts.md 5). Null for a run with no workspace. */
+  workspace: z.object({ plugin: z.string(), project: z.string().nullable(), units: z.array(OwnedUnitSchema).default([]) }).nullable().default(null),
   /** Whether the last status poll of the run's machine was answered. Null for a local run, or before the first poll of this server process. */
   linkState: z.enum(['reachable', 'unreachable']).nullable().default(null),
   /** When the machine last answered a status poll (this process's clock); null before the first answer. */

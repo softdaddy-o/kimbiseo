@@ -142,6 +142,7 @@ export async function runConformance(registry: Registry, id: string, extra: { re
   }
   return runCases('workspace', workspaceCases, {
     isolated: caps.isolated,
+    declaresConflicts: caps.conflicts !== undefined,
     open: async () => {
       const ws = await registry.workspaces.open(id, options);
       if (!ws) throw new Error(`workspace plugin ${id} is not loaded`);

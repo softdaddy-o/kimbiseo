@@ -532,6 +532,7 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       list: () => [...providers.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })),
     },
     workspaces: {
+      conflictsOf: (id) => workspacePlugins.get(id)?.plugin.manifest.capabilities.conflicts,
       async open(id, extra, machine) {
         const found = workspacePlugins.get(id);
         if (!found) return undefined;
