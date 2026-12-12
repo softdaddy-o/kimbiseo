@@ -196,13 +196,25 @@ describe('board logic: the command line of a view', () => {
 describe('board logic: the one-glance head', () => {
   it('counts every loaded task by column and says first what waits for the user', () => {
     const tasks = [row('1', 'a', { state: 'running', group: 'running' }), row('2', 'b', { state: 'review', group: 'review' }), row('3', 'c', { state: 'waiting', group: 'waiting' }), row('4', 'd', { state: 'held', group: 'held' }), row('5', 'e'), row('6', 'f'), row('7', 'g', { state: 'backlog', group: 'backlog' })];
-    const s = JSON.parse(JSON.stringify((B as any).summary(tasks)));
-    expect(s.kpis.map((k: any) => [k.key, k.label, k.n, k.tone])).toEqual([['mine', 'For you', 1, 'accent'], ['running', 'Running', 1, null], ['ready', 'Next', 2, null], ['waiting', 'Waiting', 1, 'warn'], ['held', 'Held', 1, 'warn']]);
-    expect(s.status).toEqual([{ en: '{n} for you', vals: { n: 1 }, strong: true }, { en: '{n} running', vals: { n: 1 } }, { en: '{n} next in line', vals: { n: 2 } }, { en: '{n} waiting or held', vals: { n: 2 } }]);
+    const s = JSON.parse(JSON.stringify((B as any).summary(tasks, { n: 14, more: false })));
+    // the owner's number is the report's (change lists too), not the board's own count of 1
+    expect(s.kpis.map((k: any) => [k.key, k.label, k.n, k.tone])).toEqual([['mine', 'For you', 14, 'accent'], ['running', 'Running', 1, null], ['ready', 'Next', 2, null], ['waiting', 'Waiting', 1, 'warn'], ['held', 'Held', 1, 'warn']]);
+    expect(s.status).toEqual([{ en: '{n} for you', vals: { n: 14 }, strong: true }, { en: '{n} running', vals: { n: 1 } }, { en: '{n} next in line', vals: { n: 2 } }, { en: '{n} waiting or held', vals: { n: 2 } }]);
   });
   it('says nothing waits for the user, and marks an idle board when work is ready', () => {
-    const s = JSON.parse(JSON.stringify((B as any).summary([row('5', 'e')])));
+    const s = JSON.parse(JSON.stringify((B as any).summary([row('5', 'e')], { n: 0, more: false })));
     expect(s.status).toEqual([{ en: 'Nothing for you', vals: {} }, { en: 'nothing running', vals: {}, strong: true }, { en: '{n} next in line', vals: { n: 1 } }]);
     expect(s.kpis.map((k: any) => k.tone)).toEqual([null, null, null, null, null]);
+  });
+});
+
+describe('board logic: the owner number of the head', () => {
+  it('shows ? and says so when the report could not give the number, and N+ when the report lists only part', () => {
+    const none = JSON.parse(JSON.stringify((B as any).summary([row('2', 'b', { state: 'review', group: 'review' })], null)));
+    expect(none.kpis[0]).toEqual({ key: 'mine', label: 'For you', n: '?', tone: null });
+    expect(none.status[0]).toEqual({ en: 'your to-do could not be read', vals: {}, strong: true });
+    const part = JSON.parse(JSON.stringify((B as any).summary([], { n: 5, more: true })));
+    expect(part.kpis[0].n).toBe('5+');
+    expect(part.status[0]).toEqual({ en: '{n} for you', vals: { n: '5+' }, strong: true });
   });
 });

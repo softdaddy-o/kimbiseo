@@ -205,6 +205,14 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     throw new Error('no such page: ' + key);
   }
 
-  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load };
+  /** The progress document for another screen (the board's head): the report page's answer when it is fresh, else a new one kept in the same cache, so the
+   * owner's number has one source and the server builds it once per 20 seconds. */
+  async function progressDoc(call) {
+    if (reportCache.key.indexOf('progress:') === 0 && Date.now() - reportCache.at < 20000) return reportCache.doc;
+    var doc = await call('server', 'reportProgress', REPORT_PROGRESS_OPTS);
+    reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
+    return doc;
+  }
+  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

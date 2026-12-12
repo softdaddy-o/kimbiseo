@@ -295,6 +295,13 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     return { known: true, schema: doc.schema, at: doc.at, partial: !!doc.partial, warnings: doc.warnings || [], sections: sections, kpis: kpis(sections), status: status(sections) };
   }
 
-  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model, assigneeOf: assigneeOf, ownerTasks: ownerTasks, passOverText: function (code) { return PASS_OVER[code]; } };
+  /** The owner's number of a report document, as the report's KPI shows it: { n, more }; n is null when the document cannot give it. */
+  function ownerCount(doc) {
+    var mdl = model(doc);
+    var k = mdl.known ? mdl.kpis.filter(function (x) { return x.key === 'owner'; })[0] : null;
+    return k ? { n: k.n, more: !!k.more } : { n: null, more: false };
+  }
+
+  root.KimReport = { SECTION_KEYS: SECTION_KEYS, model: model, ownerCount: ownerCount, assigneeOf: assigneeOf, ownerTasks: ownerTasks, passOverText: function (code) { return PASS_OVER[code]; } };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

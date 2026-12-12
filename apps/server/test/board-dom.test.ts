@@ -18,10 +18,12 @@ afterEach(() => {
   expect(errors.splice(0)).toEqual([]);
 });
 
-function boot(tasks = TASKS, saved?: object) {
+const PROGRESS2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [], now: { runs: { total: 0, rows: [] }, empty: null }, next: { queue: { total: 0, rows: [] }, wakes: { total: 0, rows: [] }, waits: { total: 0, rows: [] } }, blocked: { total: 0, rows: [] }, held: { total: 0, groups: [], rows: { total: 0, rows: [] } },
+  owner: { submit: { total: 0, rows: [] }, outside: { total: 2, rows: [{ change: '73600', description: 'a', files: 1, link: null, registered: false, taskId: null, workspace: 'ws' }, { change: '73601', description: 'b', files: 1, link: null, registered: false, taskId: null, workspace: 'ws' }] }, review: { total: 1, rows: [{ askId: 'a', taskId: '1', title: 'Fix login page', summary: null, since: '2026-12-12T00:00:00.000Z', options: [], state: 'running' }] }, decide: { total: 0, rows: [] }, act: { total: 0, rows: [] } } };
+function boot(tasks = TASKS, saved?: object, progress: unknown = PROGRESS2) {
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(String(e.message)));
-  const dom = new JSDOM(chatPageHtml('N', 2, 1), {
+  const dom = new JSDOM(chatPageHtml('N', 2, 1, {}, { server: 1 }), {
     virtualConsole: vc, runScripts: 'dangerously', pretendToBeVisual: true, url: 'http://page.invalid/',
     beforeParse(win) {
       win.scrollTo = () => {};
@@ -32,6 +34,7 @@ function boot(tasks = TASKS, saved?: object) {
         const req = JSON.parse(init.body);
         let res: unknown = [];
         if (op === 'find') res = req.states.includes('done') ? [] : tasks;
+        else if (op === 'reportProgress') { if (progress === 'fail') return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom' } }) }; res = progress; }
         else if (op === 'get') res = tasks.find((t) => t.id === req.id) ?? null;
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
       };
@@ -71,20 +74,33 @@ describe('the board screen', () => {
     await signIn(dom);
     const d = dom.window.document;
     const head = d.getElementById('board-head')!;
-    expect(head.querySelector('.kw-status')!.textContent).toBe('Nothing for you, 1 running, 1 next in line, 1 waiting or held.');
+    // the owner's number is the report's (two change lists and one result), one source for both pages
+    expect(head.querySelector('.kw-status')!.textContent).toBe('3 for you, 1 running, 1 next in line, 1 waiting or held.');
     const kpis = [...head.querySelectorAll('button.kw-kpi')] as HTMLButtonElement[];
-    expect(kpis.map((k) => k.textContent)).toEqual(['0For you', '1Running', '1Next', '1Waiting', '0Held']);
-    expect(kpis.map((k) => k.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'false', 'false']);
+    expect(kpis.map((k) => k.textContent)).toEqual(['3For you', '1Running', '1Next', '1Waiting', '0Held']);
+    expect(kpis.map((k) => k.getAttribute('aria-pressed'))).toEqual([null, 'false', 'false', 'false', 'false']);
     kpis[1].focus();
     kpis[1].click();
     expect(cards(d)).toEqual(['#1 Fix login page']);
     expect(d.activeElement!.textContent).toBe('1Running'); // the focus stays on the pressed number
     const again = [...d.querySelectorAll('#board-head button.kw-kpi')] as HTMLButtonElement[];
     expect(again[1].getAttribute('aria-pressed')).toBe('true');
-    expect(head.querySelector('.kw-status')!.textContent).toBe('Nothing for you, 1 running, 1 next in line, 1 waiting or held.'); // the head counts every task, not the filtered ones
+    expect(head.querySelector('.kw-status')!.textContent).toBe('3 for you, 1 running, 1 next in line, 1 waiting or held.'); // the head counts every task, not the filtered ones
     again[1].click();
     expect(cards(d)).toHaveLength(4);
     expect((d.querySelector('#board-head button.kw-kpi[aria-pressed="true"]'))).toBeNull();
+  });
+
+  it('shows ? for the owner when the report cannot be read, never a smaller count of its own, and the owner number opens the report', async () => {
+    const dom = boot(TASKS, undefined, 'fail');
+    await signIn(dom);
+    const d = dom.window.document;
+    const head = d.getElementById('board-head')!;
+    expect(head.querySelector('.kw-status')!.textContent).toBe('Your to-do could not be read, 1 running, 1 next in line, 1 waiting or held.');
+    const mine = head.querySelector('button.kw-kpi') as HTMLButtonElement;
+    expect(mine.textContent).toBe('?For you');
+    mine.click();
+    expect(dom.window.location.hash).toBe('#/report');
   });
 
   it('shows the kim ls command of the current view', async () => {

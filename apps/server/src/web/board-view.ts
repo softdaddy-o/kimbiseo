@@ -143,7 +143,7 @@ export const BOARD_VIEW_SCRIPT = `
   /** The one-glance head: the status line and the key numbers. A number is a toggle that shows only its column (pressed when that is the only state shown). */
   function drawBoardHead(tasks) {
     var box = $('board-head'); if (!box) return;
-    var sum = BD.summary(tasks);
+    var sum = BD.summary(tasks, boardUi.owner);
     var sig = JSON.stringify([sum, view.states]);
     if (sig === boardUi.headSig) return; // unchanged: not written again (a screen reader would repeat it)
     boardUi.headSig = sig;
@@ -152,14 +152,27 @@ export const BOARD_VIEW_SCRIPT = `
     box.textContent = '';
     box.appendChild(UI.statusLine(sum.status.map(function (p, i) { var t = T(p.en, p.vals); if (i === 0) t = t.charAt(0).toUpperCase() + t.slice(1); return { text: t + (i === sum.status.length - 1 ? '.' : ''), strong: !!p.strong }; })));
     box.appendChild(UI.kpiStrip(sum.kpis.map(function (k) {
+      // the owner's number counts what the report lists (change lists too), so it opens the report; the other numbers show their column
+      if (k.key === 'mine') return { label: T(k.label), n: k.n, tone: k.tone, onClick: function () { location.hash = '#/report'; } };
       var alone = view.states.length === 1 && view.states[0] === k.key;
       return { label: T(k.label), n: k.n, tone: k.tone, pressed: alone, onClick: function () { changed({ states: alone ? [] : [k.key] }); } };
     }), T('Board at a glance')));
     if (fi >= 0) { var nb = box.querySelectorAll('button.kw-kpi')[fi]; if (nb) nb.focus({ preventScroll: true }); }
   }
 
+  /** The owner's number of the head, from the report's progress document (one source); asked at most every 20 seconds. A failure shows '?'. */
+  function loadOwner() {
+    if (boardUi.ownerBusy || !core || Date.now() - (boardUi.ownerAt || 0) < 20000) return;
+    boardUi.ownerBusy = true;
+    root.KimPages.progressDoc(core.mod).then(function (doc) { boardUi.owner = root.KimReport.ownerCount(doc); }, function () { boardUi.owner = null; }).then(function () {
+      boardUi.ownerBusy = false; boardUi.ownerAt = Date.now();
+      if (boardUi.built) drawBoardHead(boardUi.lastTasks);
+    });
+  }
+
   function renderBoard(tasks) {
     boardUi.lastTasks = tasks;
+    loadOwner();
     if (!boardUi.built) { boardUi.built = buildToolbar(); $('board-controls').appendChild(boardUi.built.root); }
     syncToolbar();
     drawBoardHead(tasks);
