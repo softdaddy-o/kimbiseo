@@ -1,9 +1,9 @@
-import { compareTaskIds, formatTaskId } from '@kimbiseo/contracts';
+import { compareTaskIds, formatTaskId, workerOf } from '@kimbiseo/contracts';
 import type { dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, PendingView, QueueView } from './overview.js';
 export type * from './overview.js';
-import type { AskView, ContractClient, HealthReport, HealthScoreSignal, MachineView, MilestoneView, ProjectView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
+import type { AskView, ContractClient, HealthReport, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 
 /**
  * `kim report progress` and `kim report away` (docs/architecture/reports.md): two read-only reports for the owner.
@@ -106,7 +106,7 @@ export interface OwnerTurn {
 export interface MachineState {
   id: string;
   resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null }>;
-  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; overdue: boolean }>;
+  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'owner'; id: string } | null }>;
   queued: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; requestedAt: string; blockedReason: string | null; etaMin: number | null }>;
 }
 
@@ -461,6 +461,12 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
   if (!data.machines) return undefined;
   const titleOf = new Map((data.tasks ?? []).map((t) => [t.id, t.title]));
   const atMs = ms(at);
+  // Who holds a grant: the live run of the lease's task, by its worker (a lease has no run id; nothing new is stored). Absent when the runs were not read.
+  const liveRuns = (data as { runs?: RunView[] }).runs;
+  const workerFor = (taskId: string | null): { kind: 'kimbiseo' | 'session' | 'person' | 'owner'; id: string } | null => {
+    const run = taskId === null ? undefined : liveRuns?.find((x) => x.taskId === taskId);
+    return run ? workerOf(run) : null;
+  };
   return data.machines.map((g) => ({
       id: g.id,
       resources: { total: g.resources.length, rows: g.resources.map((r) => ({ id: r.id, kind: r.kind, present: r.present, available: r.available, busyReason: r.busyReason, observedAt: r.observedAt })) },
@@ -475,6 +481,7 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
             grantedAt: l.grantedAt,
             expiresAt: l.expiresAt,
             overdue: l.expiresAt !== null && ms(l.expiresAt) < atMs,
+            ...(liveRuns ? { worker: workerFor(l.taskId) } : {}),
           })),
         limit,
       ),
@@ -778,7 +785,7 @@ export function machineLines(machines: MachineState[] | undefined): string[] {
       const state = r.observedAt === null ? 'not observed' : r.available === null ? 'unknown' : r.available ? 'free' : `busy${r.busyReason ? `: ${oneLine(r.busyReason, 60)}` : ''}`;
       out.push(`    ${r.id} (${r.kind}): ${r.present === false ? 'absent' : state}`);
     }
-    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.overdue ? ` OVERDUE since ${h.expiresAt}` : h.expiresAt ? ` until ${h.expiresAt}` : ''}`, '    '));
+    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.overdue ? ` OVERDUE since ${h.expiresAt}` : h.expiresAt ? ` until ${h.expiresAt}` : ''}`, '    '));
     out.push(...listLines('queued', m.queued, (q) => `${q.leaseId} ${q.resourceId} by ${q.holder}${q.title ? ` - ${oneLine(q.title, 50)}` : ''}, asked ${q.requestedAt}${q.blockedReason ? `, ${q.blockedReason}` : ''}${q.etaMin !== null ? `, eta ${q.etaMin} min` : ''} (not approved)`, '    '));
   }
   return out;
