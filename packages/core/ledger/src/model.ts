@@ -58,6 +58,9 @@ export const ledgerSchema: CollectionSchema[] = [
     fields: {
       state: { type: 'string', enum: enums.state },
       executor: { type: 'string', enum: ['kim', 'session'], nullable: true },
+      wakeAt: { type: 'timestamp', nullable: true },
+      wakeEverySec: { type: 'int', nullable: true },
+      wakeNote: { type: 'string', nullable: true },
       rev: { type: 'int' },
       lane: { type: 'string', enum: ['fast', 'normal'] },
       priority: { type: 'int' },
@@ -86,7 +89,7 @@ export const ledgerSchema: CollectionSchema[] = [
       createdAt: { type: 'timestamp' },
       updatedAt: { type: 'timestamp' },
     },
-    indexes: [['state'], ['nextRunAt'], ['project']],
+    indexes: [['state'], ['nextRunAt'], ['project'], ['wakeAt']],
   },
   {
     name: 'waits',
@@ -272,7 +275,7 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
@@ -324,6 +327,8 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V18', rule: 'V18', event: 'reopen', from: ['done'], to: ['ready'], summary: 'reopen by a user post or an external reopen' },
   { id: 'V21', rule: 'V21', event: 'set-blocked-by', from: ['backlog', 'ready', 'waiting', 'held', 'running'], to: 'same', summary: 'replace blockedBy; rev unchanged' },
   { id: 'V22', rule: 'V22', event: 'sync-update', from: OPEN.concat('done'), to: 'same', summary: 'tracker updates title, body or priority; rev unchanged' },
+  { id: 'V26', rule: 'V26', event: 'set-wake', from: OPEN.concat('done'), to: 'same', summary: 'set or clear the scheduled wake (once or every interval); rev unchanged' },
+  { id: 'V27', rule: 'V27', event: 'wake', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: ['ready', 'waiting', 'running', 'backlog', 'held', 'done'], summary: 'a due wake: done reopens, held resumes, backlog is promoted through the gate, active states only get a note; then the next wake or clear' },
   { id: 'V25', rule: 'V25', event: 'set-executor', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets who works the task (kim, session or inherit); not while a run holds it; rev unchanged' },
   { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
 ];
@@ -359,6 +364,9 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'set-priority': ['user'],
   // Same as V24: the classes that map to `user` pass here and `decide` requires `isOwnerActor`.
   'set-executor': ['user'],
+  // V26: any caller of the user class and a judgment run may set a wake (it only says when to look again, and `--clear` undoes it); V27 is the dispatcher's.
+  'set-wake': ['user', 'judgment'],
+  wake: ['dispatcher'],
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -452,6 +460,8 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
   'set-executor': z.object({ executor: z.enum(['kim', 'session']).nullable(), reason: z.string().trim().max(500).default('') }),
+  'set-wake': z.object({ at: iso.optional(), everySec: z.number().int().min(300).max(31_536_000).optional(), note: z.string().trim().max(500).optional(), clear: z.boolean().optional() }),
+  wake: z.object({ wakeAt: iso }).passthrough(),
   'set-priority': z.object({ priority: z.number().int().min(0).max(1000), reason: z.string().trim().min(1).max(500) }),
 };
 

@@ -317,6 +317,23 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, t.id)).toMatchObject({ executor: 'session', rev: before.rev, state: before.state });
     return t.id;
   },
+  V26: async (h) => {
+    const t = await mk(h);
+    const before = await get(h, t.id);
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR), note: 'look again' }));
+    expect(await get(h, t.id)).toMatchObject({ wakeAt: h.iso(HOUR), wakeEverySec: null, wakeNote: 'look again', rev: before.rev });
+    return t.id;
+  },
+  V27: async (h) => {
+    const t = await mk(h, { ack: 'auto' });
+    const runId = await start(h, t.id);
+    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: await artifact(h, t.id, 'result') }));
+    await ok(h.c.setWake({ commandId: h.cid(), taskId: t.id, actor: 'user', at: h.iso(HOUR), note: 'check again' }));
+    h.clock.advance(2 * HOUR);
+    await ok(tr(h, t.id, 'wake', 'dispatcher', { wakeAt: (await get(h, t.id)).wakeAt }));
+    expect(await get(h, t.id)).toMatchObject({ state: 'ready', wakeAt: null, nextStep: { kind: 'work', text: 'check again' } });
+    return t.id;
+  },
 };
 
 const covered = new Set<string>();

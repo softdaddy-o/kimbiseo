@@ -87,6 +87,13 @@ const MIGRATIONS = [
     name: 'task executor',
     run: async () => {},
   },
+  {
+    // V26 and V27: `tasks.wakeAt`, `wakeEverySec` and `wakeNote` (nullable) and the index on `wakeAt` are added by `define`; a row written before reads as null (no wake).
+    from: 7,
+    to: 8,
+    name: 'task wake',
+    run: async () => {},
+  },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -130,7 +137,7 @@ const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 /** Rows written before MG2c have no `importOutcome`: it reads as null. */
 const view = (r: Rec): TaskView =>
-  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
+  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor ?? null, wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
@@ -347,6 +354,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     const id = (await tx.insert('tasks', {
       state,
       executor: null,
+      wakeAt: null,
+      wakeEverySec: null,
+      wakeNote: null,
       rev: 1,
       lane: req.lane,
       priority: req.priority,
@@ -739,6 +749,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     syncUpdate: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'sync-update', rev: 0, actor: req.actor, evidence: { fields: req.fields, version: req.version } }) as never,
 
     setPriority: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-priority', rev: 0, actor: req.actor, evidence: { priority: req.priority, reason: req.reason } }) as never,
+
+    setWake: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wake', rev: 0, actor: req.actor, evidence: { ...(req.at !== undefined ? { at: req.at } : {}), ...(req.everySec !== undefined ? { everySec: req.everySec } : {}), ...(req.note !== undefined ? { note: req.note } : {}), ...(req.clear !== undefined ? { clear: req.clear } : {}) } }) as never,
 
     setExecutor: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-executor', rev: 0, actor: req.actor, evidence: { executor: req.executor, reason: req.reason } }) as never,
 
@@ -1222,15 +1234,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return row ? view(row) : null;
     },
 
-    async find({ states, dueBy, limit, order, project }) {
+    async find({ states, dueBy, limit, order, project, wakeDue }) {
       const rows = await storage.transaction((tx) =>
         tx.find('tasks', {
-          where: states || project !== undefined ? { ...(states ? { state: { in: states } } : {}), ...(project !== undefined ? { project } : {}) } : undefined,
-          orderBy: [order === 'updated_desc' ? { field: 'updatedAt', dir: 'desc' } : { field: 'createdAt', dir: 'asc' }],
+          where: states || project !== undefined || wakeDue !== undefined ? { ...(states ? { state: { in: states } } : {}), ...(project !== undefined ? { project } : {}), ...(wakeDue !== undefined ? { wakeAt: { lte: wakeDue } } : {}) } : undefined,
+          orderBy: [wakeDue !== undefined ? { field: 'wakeAt' } : order === 'updated_desc' ? { field: 'updatedAt', dir: 'desc' } : { field: 'createdAt', dir: 'asc' }],
           limit: dueBy ? 1000 : limit,
         }),
       );
-      const tasks = rows.map(view).filter((t) => !dueBy || t.nextRunAt === null || t.nextRunAt <= dueBy);
+      const tasks = rows.map(view).filter((t) => (!dueBy || t.nextRunAt === null || t.nextRunAt <= dueBy) && (wakeDue === undefined || t.wakeAt !== null));
       return tasks.slice(0, limit);
     },
 

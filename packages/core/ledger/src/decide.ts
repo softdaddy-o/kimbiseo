@@ -193,11 +193,30 @@ function nextStepAfter(task: TaskView, text: string, by: string, now: number): R
 
 const isRunning = (t: TaskView): boolean => t.state === 'running' && t.runId !== null;
 
+/** V16: what a held task becomes when it is released (a resume, an expired hold, or a wake). */
+async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  const wait = await openWaitOf(tx, task.id);
+  const ask = await openAskOf(tx, task.id);
+  const heldAt = task.heldAt ? Date.parse(task.heldAt) : now;
+  const base: Rec = { heldAt: null, holdUntil: null };
+  if (wait) {
+    // The hold period does not count toward the escalation clock (09 5.1).
+    const shift = Math.max(0, now - heldAt);
+    const until = Math.max(Date.parse(wait.until), now + wait.span * 1000);
+    return plan('V16', 'V16:wait', 'waiting', base, {
+      waitUpdates: [{ id: wait.id, patch: { escalateAfter: iso(Date.parse(wait.escalateAfter) + shift), until: iso(until) } }],
+    });
+  }
+  if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
+  return plan('V16', 'V16:ready', 'ready', base);
+}
+
 /** Decides one transition. Returns the plan or the reason it is refused. */
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-wake' && event !== 'wake' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
@@ -305,20 +324,75 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       // V16
       if (task.state !== 'held') return reject('not-held');
       if (event === 'hold-expired' && (task.holdUntil === null || Date.parse(task.holdUntil) > now)) return reject('not-due');
-      const wait = await openWaitOf(tx, task.id);
-      const ask = await openAskOf(tx, task.id);
-      const heldAt = task.heldAt ? Date.parse(task.heldAt) : now;
-      const base: Rec = { heldAt: null, holdUntil: null };
-      if (wait) {
-        // The hold period does not count toward the escalation clock (09 5.1).
-        const shift = Math.max(0, now - heldAt);
-        const until = Math.max(Date.parse(wait.until), now + wait.span * 1000);
-        return plan('V16', 'V16:wait', 'waiting', base, {
-          waitUpdates: [{ id: wait.id, patch: { escalateAfter: iso(Date.parse(wait.escalateAfter) + shift), until: iso(until) } }],
-        });
+      return resumeHeld(env, task);
+    }
+
+    case 'set-wake': {
+      // V26: an absolute set like V24 (`rev` neither compared nor raised).
+      const clear = ev.clear === true;
+      const every = (ev.everySec as number | undefined) ?? null;
+      let at = (ev.at as string | undefined) ?? null;
+      const note = ((ev.note as string | undefined) ?? '') || null;
+      if (clear && (at !== null || every !== null)) return reject('evidence-invalid:clear');
+      if (!clear && at === null && every === null) return reject('evidence-invalid:at');
+      const fields: Rec = clear ? { wakeAt: null, wakeEverySec: null, wakeNote: null } : { wakeAt: null, wakeEverySec: every, wakeNote: note };
+      if (!clear) {
+        if (at === null) at = iso(now + (every as number) * 1000);
+        else if (Date.parse(at) <= now) return reject('wake-in-past');
+        fields.wakeAt = at;
       }
-      if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
-      return plan('V16', 'V16:ready', 'ready', base);
+      const same = fields.wakeAt === task.wakeAt && fields.wakeEverySec === task.wakeEverySec && fields.wakeNote === task.wakeNote;
+      if (same) return plan('V26', 'V26:same', task.state, {}, { bump: false });
+      const text = clear ? 'wake cleared' : `wake ${fields.wakeAt as string}${every !== null ? ` every ${every}s` : ''}${note ? `: ${note}` : ''}`;
+      const p = plan('V26', clear ? 'V26:clear' : 'V26', task.state, fields, { bump: false, events: [{ type: 'task.wake.changed', payload: { from: task.wakeAt, to: fields.wakeAt, everySec: fields.wakeEverySec } }] });
+      p.thread.push({ by: actor, kind: 'note', text });
+      return p;
+    }
+
+    case 'wake': {
+      // V27: the dispatcher fires a due wake. A task that runs keeps it for the next round; a changed wake time wins over the one the dispatcher read.
+      if (task.wakeAt === null) return reject('no-wake');
+      if (ev.wakeAt !== task.wakeAt) return reject('wake-changed');
+      if (Date.parse(task.wakeAt) > now) return reject('not-due');
+      if (task.state === 'running') return reject('running-task');
+      const every = task.wakeEverySec;
+      const next: Rec = every === null ? { wakeAt: null, wakeEverySec: null, wakeNote: null } : { wakeAt: iso(Date.parse(task.wakeAt) + (Math.floor((now - Date.parse(task.wakeAt)) / (every * 1000)) + 1) * every * 1000) };
+      const text = task.wakeNote ?? 'Woken on schedule';
+      const step = (): Rec => nextStepAfter(task, text, 'dispatcher', now);
+      const entry = (extra = ''): { by: string; kind: 'system'; text: string } => ({ by: 'dispatcher', kind: 'system', text: `woken: ${text}${extra}` });
+      let p: Plan | Reject;
+      switch (task.state) {
+        case 'done':
+          p = plan('V27', 'V27:done', 'ready', { ...next, runId: null, nextStep: step() });
+          break;
+        case 'held': {
+          const r = await resumeHeld(env, task);
+          if (!r.ok) return r;
+          r.patch = { ...r.patch, ...next, ...(r.to === 'ready' ? { nextStep: step() } : {}) };
+          r.rule = 'V27';
+          r.branch = `V27:held:${r.branch}`;
+          p = r;
+          break;
+        }
+        case 'backlog': {
+          const g = await evaluateTaskGate(tx, env.templates, task);
+          if (g.refuse) {
+            p = plan('V27', 'V27:backlog-refused', 'backlog', next, { bump: false });
+            p.thread.push(entry(` (not promoted: ${g.refuse})`));
+            return p;
+          }
+          p = plan('V27', 'V27:backlog', 'ready', { ...next, ...(g.patch ?? {}), nextStep: step() }, { events: g.events });
+          break;
+        }
+        case 'ready':
+          p = plan('V27', 'V27:ready', 'ready', { ...next, ...(task.nextStep ? {} : { nextStep: step() }) }, { bump: !task.nextStep });
+          break;
+        default:
+          p = plan('V27', 'V27:waiting', task.state, next, { bump: false });
+      }
+      p.thread.push(entry());
+      p.events.push({ type: 'task.woken', payload: { wakeAt: task.wakeAt, next: next.wakeAt ?? null } });
+      return p;
     }
 
     case 'close': {

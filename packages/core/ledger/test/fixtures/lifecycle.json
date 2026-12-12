@@ -94,7 +94,10 @@
         },
         "createdAt": "2030-01-01T00:00:00.000Z",
         "updatedAt": "2030-01-01T00:00:00.000Z",
-        "executor": null
+        "executor": null,
+        "wakeAt": null,
+        "wakeEverySec": null,
+        "wakeNote": null
       }
     },
     {
@@ -197,7 +200,10 @@
         },
         "createdAt": "2030-01-01T00:00:00.000Z",
         "updatedAt": "2030-01-01T00:00:00.000Z",
-        "executor": null
+        "executor": null,
+        "wakeAt": null,
+        "wakeEverySec": null,
+        "wakeNote": null
       }
     },
     {
@@ -382,7 +388,10 @@
           },
           "createdAt": "2030-01-01T00:00:00.000Z",
           "updatedAt": "2030-01-01T00:00:00.000Z",
-          "executor": null
+          "executor": null,
+          "wakeAt": null,
+          "wakeEverySec": null,
+          "wakeNote": null
         }
       ]
     }

@@ -66,6 +66,12 @@ export const TaskView = z.object({
   runId: z.string().nullable(),
   /** The task's own executor; null inherits the project's setting (`effectiveExecutor`). Written only by `setExecutor`. */
   executor: Executor.nullable().default(null),
+  /** The next scheduled wake of the task (WK, roadmap): null for none. Written only by `setWake` and by the `wake` event. */
+  wakeAt: ts.nullable().default(null),
+  /** The repeat interval in seconds (300 to 31536000); null for a wake that happens once. */
+  wakeEverySec: z.number().int().nullable().default(null),
+  /** Why the task wakes; becomes the next step and a thread entry at each wake. */
+  wakeNote: z.string().nullable().default(null),
   /** A key into the template file (core-schema 5.3b). Code never branches on its name. */
   kind: z.string(),
   /** The milestone whose specification the task inherits, or null. */
@@ -303,6 +309,7 @@ export const TransitionEvent = z.enum([
   'hold-expired',
   'close',
   'reopen',
+  'wake',
 ]);
 export type TransitionEvent = z.infer<typeof TransitionEvent>;
 
@@ -455,6 +462,17 @@ export const SetExecutorReq = z.object({
   reason: z.string().default(''),
 });
 
+/** V26: sets or clears the wake of a task (`clear: true`, or `at` and/or `everySec`). Without `at`, `everySec` starts the first wake one interval from now. */
+export const SetWakeReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  actor: z.string(),
+  at: z.string().optional(),
+  everySec: z.number().int().optional(),
+  note: z.string().optional(),
+  clear: z.boolean().optional(),
+});
+
 export const JudgmentSite = z.enum(['inbox', 'thread', 'wait', 'spec']);
 
 /**
@@ -499,7 +517,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.3.0',
+  version: '2.4.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -515,6 +533,8 @@ export const ledgerContract = defineContract({
     setPriority: { req: SetPriorityReq, res: TransitionRes },
     /** V25: sets `executor` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
+    /** V26: sets or clears the wake of a task; a thread note and an event record it. `rev` is neither compared nor raised. The dispatcher fires a due wake with the `wake` event (V27). */
+    setWake: { req: SetWakeReq, res: TransitionRes },
     /** Applies the actions of one judgment run, each in its own transaction (09 4.3). The ledger checks the data (fields, ids, state transitions, repeats) and not which ops a site may request: that policy is the dispatcher's (`applySiteActions`). `site` is the label of where the run came from, kept for the caller's record and not read here. */
     applyJudgment: {
       req: z.object({ commandId: z.string(), site: JudgmentSite, runId: z.string().nullable().default(null), actions: z.array(JudgmentAction) }),
@@ -620,6 +640,8 @@ export const ledgerContract = defineContract({
         states: z.array(TaskState).optional(),
         /** Only tasks whose `nextRunAt` is empty or not later than this time. */
         dueBy: z.string().optional(),
+        /** Only tasks whose `wakeAt` is set and not later than this time, earliest wake first (the dispatcher's wake step). */
+        wakeDue: z.string().optional(),
         /** Only tasks of this project (the database filters, so `limit` counts matching tasks). */
         project: z.string().optional(),
         /** The order the `limit` cuts: `created_asc` (the default, oldest first) or `updated_desc` (the most recently changed first). */
