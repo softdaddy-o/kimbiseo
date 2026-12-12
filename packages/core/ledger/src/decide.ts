@@ -3,6 +3,7 @@
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
 import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts, oneLine } from '@kimbiseo/contracts';
+import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
@@ -662,7 +663,7 @@ async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string, lo
 const VCS_ASK_PREFIX = 'vcs-conflict:';
 
 const conflictLine = (c: StoredConflict): string => `${c.kind} ${oneLine(c.resource.id)} (holder ${c.holderKind})`;
-const RUN_END_EVENTS = ['run-end:result', 'run-end:next', 'run-end:wait', 'run-end:ask', 'run-end:fail', 'run-end:invalid', 'run-end:lost', 'run-end:policy', 'run-end:conflict'];
+const RUN_END_EVENTS: string[] = TransitionEvent.options.filter((e) => e.startsWith('run-end:'));
 
 async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
   const { tx, now, cfg } = env;
@@ -676,7 +677,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
   }
   const conflicts = ev.conflicts as StoredConflict[];
   const setKey = conflictSetKey(conflicts);
-  // Bounded reads: the caps are 2 and 3, so the newest V29 rows are enough, and only the last run end tells the previous keys.
+  // Bounded reads: the newest 200 V29 rows cover the caps of 2 and 3 for any set that is still recurring, and only the last run end tells the previous keys.
   type Row = { rule: string; event: string; evidence: Rec | null };
   const rows = (await tx.find('transitions', { where: { taskId: task.id, rule: 'V29', event: 'run-end:conflict' }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 200 })) as unknown as Row[];
   const mine = rows.filter((r) => r.evidence?.setKey === setKey);

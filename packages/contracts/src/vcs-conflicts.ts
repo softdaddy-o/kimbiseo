@@ -64,9 +64,11 @@ export const StoredConflictSchema = ConflictShape.omit({ detail: true })
     // The kind the core derived must fit the facts it was derived from (3.4): a wrong attribution is refused, not stored.
     const bad = (m: string): void => ctx.addIssue({ code: 'custom', path: ['holderKind'], message: m });
     const { unit, unitKey, sameIdentity } = c.holder;
-    if ((c.holderKind === 'lock') !== (unit?.type === 'lock-file')) bad('lock exactly when the holder is a lock file');
-    if (c.kind === 'content-diverged' && c.holderKind !== 'unknown') bad('a divergence has no holder');
-    if (c.kind !== 'content-diverged' && unit?.type !== 'lock-file') {
+    if (c.kind === 'content-diverged') {
+      if (c.holderKind !== 'unknown') bad('a divergence has no holder');
+    } else {
+      if ((c.holderKind === 'lock') !== (unit?.type === 'lock-file')) bad('lock exactly when the holder is a lock file');
+      if (unit?.type === 'lock-file') return;
       if (c.holderKind === 'unclaimed' && !(sameIdentity && unitKey !== undefined)) bad('unclaimed needs the same identity and a unit key');
       if (c.holderKind === 'other-identity' && sameIdentity) bad('other-identity needs another identity');
       if (c.holderKind === 'task' && unitKey === undefined) bad('task needs a unit key');
@@ -117,7 +119,7 @@ export function readConflictClaim(text: string, structured?: unknown): ClaimRead
 
 /** What a run that ended `conflict` stores as its result: the confirmed conflicts (with `detail`; only a run's own result keeps it) and where they were found. */
 export const RunConflictResultSchema = z.object({
-  summary: z.string(),
+  summary: z.string().transform((s) => s.slice(0, 500)),
   phase: z.enum(['prepare', 'run']),
   conflicts: z.array(VcsConflictSchema).min(1),
   notes: z.array(z.string()).default([]),

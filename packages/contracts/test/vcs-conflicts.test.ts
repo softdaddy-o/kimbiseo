@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  StoredConflictSchema,
   VcsConflictSchema,
   WorkspaceConflictError,
   attributeHolder,
@@ -190,6 +191,25 @@ describe('buildConflictQuestion (4.3)', () => {
   });
   it('shows hold as a hand-over to a person', () => {
     expect(buildConflictQuestion([withKind(conflict(), 'unclaimed')], caps).labels.hold).toBe('hand over to a person');
+  });
+});
+
+describe('stored conflict holder kinds', () => {
+  const stored = (c: VcsConflict, holderKind: HolderKind) => StoredConflictSchema.safeParse({ ...storedConflict(c), holderKind });
+  it('accepts every attribution the core derives, including a divergence whose holder is a lock file', () => {
+    const lockDiverged = conflict({ kind: 'content-diverged', holder: { unit: { type: 'lock-file', ref: 'index.lock' }, unitKey: undefined } });
+    expect(attributeHolder(lockDiverged, ctx())).toBe('unknown');
+    expect(stored(lockDiverged, 'unknown').success).toBe(true);
+    const run = conflict({ holder: { unitKey: undefined } });
+    expect(stored(run, 'run').success).toBe(true);
+    expect(stored(conflict(), 'unclaimed').success).toBe(true);
+    expect(stored(conflict({ holder: { sameIdentity: false } }), 'other-identity').success).toBe(true);
+  });
+  it('refuses a holder kind that does not fit', () => {
+    expect(stored(conflict({ holder: { sameIdentity: false } }), 'unclaimed').success).toBe(false);
+    expect(stored(conflict({ holder: { unitKey: undefined } }), 'task').success).toBe(false);
+    expect(stored(conflict(), 'lock').success).toBe(false);
+    expect(stored(conflict({ holder: { unit: { type: 'lock-file', ref: 'index.lock' } } }), 'unknown').success).toBe(false);
   });
 });
 
