@@ -4,6 +4,7 @@ import { BOARD_LOGIC_SCRIPT } from '../src/web/board-logic.js';
 import { WIDGETS_SCRIPT } from '../src/web/widgets.js';
 import { BOARD_VIEW_SCRIPT } from '../src/web/board-view.js';
 import { PAGE_STYLE } from '../src/web/style.js';
+import { CHAT_SCRIPT } from '../src/chat-page.js';
 
 // The pure part of the board: search, filter, sort, grouping. Run alone, without a page.
 
@@ -168,12 +169,26 @@ describe('the page parts', () => {
 describe('board logic: the command line of a view', () => {
   const cli = (v: object) => (B as any).cliCommands({ ...B.defaults(), ...v });
   it('names kim ls with the same filters and order; grouping and layout are not in it', () => {
-    expect(cli({})).toEqual(['kim ls --state all']);
-    expect(cli({ groupBy: 'project', layout: 'list' })).toEqual(['kim ls --state all']);
-    expect(cli({ q: 'login page', project: 'web', minPriority: 5, sortBy: 'priority', dir: 'asc', states: ['running', 'ready'] })).toEqual(['kim ls --state running,ready --project web --search "login page" --min-priority 5 --sort priority --asc']);
-    expect(cli({ states: ['mine'] })).toEqual(['kim ls --state all --asked']);
-    expect(cli({ states: ['mine', 'done'] })).toEqual(['kim ls --state done', 'kim ls --state all --asked']);
-    expect(cli({ q: 'say "hi"' })).toEqual(['kim ls --state all --search "say \\"hi\\""']);
-    expect(cli({ project: '' })).toEqual(['kim ls --state all']);
+    const ALL = ['kim ls --state backlog,ready,running,waiting,held --limit 1000', 'kim ls --state done --limit 20'];
+    expect(cli({})).toEqual(ALL);
+    expect(cli({ groupBy: 'project', layout: 'list' })).toEqual(ALL);
+    expect(cli({ q: 'login page', project: 'web', minPriority: 5, sortBy: 'priority', dir: 'asc', states: ['running', 'ready'] })).toEqual(["kim ls --state running,ready --unasked --limit 1000 --project web --search 'login page' --min-priority 5 --sort priority --asc"]);
+    expect(cli({ states: ['mine'] })).toEqual(['kim ls --state backlog,ready,running,waiting,held --asked --limit 1000']);
+    expect(cli({ states: ['mine', 'done'] })).toEqual(['kim ls --state done --unasked --limit 20', 'kim ls --state backlog,ready,running,waiting,held --asked --limit 1000']);
+    expect(cli({ project: '' })).toEqual(ALL.map((l) => l + ' --without-project'));
+  });
+
+  it('quotes for a shell: single quotes, so a pasted $, backtick, ! or # is text', () => {
+    expect(cli({ q: 'say "hi"' })[0]).toContain("--search 'say \"hi\"'");
+    expect(cli({ q: "it's" })[0]).toContain("--search 'it'\\''s'");
+    expect(cli({ q: '$HOME `id` #12' })[0]).toContain("--search '$HOME `id` #12'");
+    expect(cli({ q: '#12' })[0]).toContain("--search '#12'");
+  });
+
+  it('names what the page loads: all open states in full, 20 done tasks (chat-page.ts reads exactly these)', () => {
+    expect((B as any).OPEN_KEYS).toEqual(['backlog', 'ready', 'running', 'waiting', 'held']);
+    expect((B as any).DONE_LOADED).toBe(20);
+    expect(CHAT_SCRIPT).toContain("call('find', { states: ['done'], order: 'updated_desc', limit: " + (B as any).DONE_LOADED + " })");
+    for (const s of (B as any).OPEN_KEYS) expect(CHAT_SCRIPT).toContain("'" + s + "'");
   });
 });

@@ -15,6 +15,9 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
   var SORT_BY = ['updated', 'priority', 'id', 'title'];
   var LAYOUTS = ['columns', 'list'];
   var NO_PROJECT = '';
+  /** The states the board reads in full, and how many of the most recently changed done tasks it reads (the page loads exactly these). */
+  var OPEN_KEYS = ['backlog', 'ready', 'running', 'waiting', 'held'];
+  var DONE_LOADED = 20;
   var NOPRIO = -1e15; // a task without a priority number stands below every task with one
 
   function defaults() {
@@ -126,7 +129,7 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
   }
 
   /** Quotes a value for the command line only when it needs it. */
-  function arg(v) { return /^[A-Za-z0-9_.:#@\/-]+$/.test(v) ? v : '"' + v.replace(/(["\\])/g, '\\$1') + '"'; }
+  function arg(v) { return /^[A-Za-z0-9_.:@\/-]+$/.test(v) ? v : "'" + v.replace(/'/g, "'\\''") + "'"; }
 
   /**
    * The command line that lists the same tasks: kim ls with the view's filters and order. Grouping and layout only change how the list is drawn, so they
@@ -138,19 +141,26 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
     var plain = v.states.filter(function (s) { return s !== 'mine'; });
     var mine = v.states.indexOf('mine') >= 0;
     var tail = [];
-    // the board can ask for the tasks without a project; the command line cannot, so that choice has no flag
-    if (v.project !== null && v.project !== NO_PROJECT) tail.push('--project ' + arg(v.project));
+    if (v.project === NO_PROJECT) tail.push('--without-project');
+    else if (v.project !== null) tail.push('--project ' + arg(v.project));
     if (v.q.trim() !== '') tail.push('--search ' + arg(v.q.trim()));
     if (v.minPriority !== null) tail.push('--min-priority ' + v.minPriority);
     if (v.sortBy !== 'updated') tail.push('--sort ' + v.sortBy);
     if (v.dir === 'asc') tail.push('--asc');
     function line(extra) { return ['kim ls'].concat(extra, tail).join(' '); }
-    if (plain.length > 0) base.push(line(['--state ' + plain.join(',')]));
-    if (mine) base.push(line(['--state all', '--asked']));
-    if (base.length === 0) base.push(line(['--state all']));
+    // What the board read: every open task, and only the 20 most recently changed done ones (the board never loads more).
+    var OPEN = OPEN_KEYS.join(',');
+    // A plain state column holds the tasks without an open question or result to check (those are in "For you"), so a plain choice adds --unasked.
+    if (plain.length > 0) {
+      var open = plain.filter(function (s) { return s !== 'done'; });
+      if (open.length > 0) base.push(line(['--state ' + open.join(','), '--unasked', '--limit 1000']));
+      if (plain.indexOf('done') >= 0) base.push(line(['--state done', '--unasked', '--limit ' + DONE_LOADED]));
+    }
+    if (mine) base.push(line(['--state ' + OPEN, '--asked', '--limit 1000']));
+    if (base.length === 0) { base.push(line(['--state ' + OPEN, '--limit 1000'])); base.push(line(['--state done', '--limit ' + DONE_LOADED])); }
     return base;
   }
 
-  root.KimBoard = { cliCommands: cliCommands, STATE_KEYS: STATE_KEYS, GROUP_BY: GROUP_BY, SORT_BY: SORT_BY, LAYOUTS: LAYOUTS, NO_PROJECT: NO_PROJECT, defaults: defaults, normalize: normalize, stateKey: stateKey, matches: matches, isFiltered: isFiltered, apply: apply, facets: facets };
+  root.KimBoard = { cliCommands: cliCommands, OPEN_KEYS: OPEN_KEYS, DONE_LOADED: DONE_LOADED, STATE_KEYS: STATE_KEYS, GROUP_BY: GROUP_BY, SORT_BY: SORT_BY, LAYOUTS: LAYOUTS, NO_PROJECT: NO_PROJECT, defaults: defaults, normalize: normalize, stateKey: stateKey, matches: matches, isFiltered: isFiltered, apply: apply, facets: facets };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

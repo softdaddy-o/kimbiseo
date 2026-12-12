@@ -172,7 +172,6 @@ async function resolveTaskId(_b: Backend | null, given: string): Promise<string>
 }
 
 
-/** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
 export const LIST_SORTS = ['updated', 'priority', 'id', 'title'] as const;
 
 /** Every word must be in `#<id> <id> <title> <project>` (case ignored). The same rule as the search box of the web board. */
@@ -182,19 +181,22 @@ function matchesSearch(t: { id: string; title: string; project: string | null },
   return words.every((w) => hay.includes(w));
 }
 
-async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number; search?: string; minPriority?: number; sort?: (typeof LIST_SORTS)[number]; asc?: boolean; asked?: boolean }) {
+/** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
+export async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number; search?: string; minPriority?: number; sort?: (typeof LIST_SORTS)[number]; asc?: boolean; asked?: boolean; unasked?: boolean; withoutProject?: boolean }) {
   const wanted = o.state === undefined ? [...OPEN_STATES] : o.state === 'all' ? [...LIST_STATES] : o.state.split(',').map((x) => x.trim()).filter(Boolean);
   const bad = wanted.filter((x) => !(LIST_STATES as readonly string[]).includes(x));
   if (bad.length > 0) return { error: `unknown state: ${bad.join(', ')} (use ${LIST_STATES.join(', ')}, or all)` };
   // One query per state, the most recently changed first, so a state with many tasks never hides the newest of another one (and the
   // list never reads "the oldest 1000"). A project filter is applied by the ledger, so the limit counts matching tasks only.
   // A filter or an order that the ledger does not apply needs every task of the state (the ledger cuts by last change), so it reads the full page then.
-  const wide = o.search !== undefined || o.minPriority !== undefined || o.asked === true || (o.sort !== undefined && o.sort !== 'updated');
+  const wide = o.search !== undefined || o.minPriority !== undefined || o.asked === true || o.unasked === true || o.withoutProject === true || (o.sort !== undefined && o.sort !== 'updated');
   const [found, asks] = await Promise.all([
     Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: wide ? 1000 : Math.min(1000, o.limit), ...(o.project !== undefined ? { project: o.project } : {}) }))),
     b.ledger.asks({ status: 'open', limit: 1000 }),
   ]);
   const tasks = found.flat();
+  // a state that returned a full page may hold more tasks than were read: the caller says so
+  const capped = wide ? wanted.filter((_, i) => found[i]!.length >= 1000) : [];
   const open = new Map<string, { count: number; review: boolean }>();
   for (const a of asks) {
     if (a.taskId === null) continue;
@@ -222,13 +224,15 @@ async function listTasks(b: Backend, o: { state?: string; project?: string; limi
     .filter((t) => o.minPriority === undefined || t.priority >= o.minPriority)
     .filter((t) => o.search === undefined || matchesSearch(t, o.search))
     .filter((t) => !o.asked || (open.get(t.id)?.count ?? 0) > 0)
+    .filter((t) => !o.unasked || (open.get(t.id)?.count ?? 0) === 0)
+    .filter((t) => !o.withoutProject || t.project === null)
     .sort(compare)
     .slice(0, o.limit)
     .map((t) => {
       const q = open.get(t.id) ?? { count: 0, review: false };
       return { id: t.id, state: t.state, shown: t.state === 'running' && q.review ? 'review' : t.state, project: t.project, title: t.title, priority: t.priority, openQuestions: q.count, updatedAt: t.updatedAt };
     });
-  return { rows };
+  return { rows, capped };
 }
 
 async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise<boolean> {
@@ -310,16 +314,23 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   const defineList = (c: Command): Command =>
     c
     .description('list tasks, newest change first (default: the open ones); a task that waits for your word on its result shows as "review"')
-    .option('--state <states>', 'comma list of backlog, ready, running, waiting, held, done, or all (the ledger reads the oldest 1000 tasks of the chosen states)')
+    .option('--state <states>', 'comma list of backlog, ready, running, waiting, held, done, or all (the newest 1000 tasks of a state are read when a filter or a sort needs them; a note says when a state had more)')
     .option('--project <id>', 'only this project')
+    .option('--without-project', 'only tasks that belong to no project')
     .option('--search <text>', 'only tasks whose number, title or project holds every word (case ignored)')
     .option('--min-priority <n>', 'only tasks with this priority number or a higher one (a higher number is more urgent)')
     .option('--asked', 'only tasks that wait for your word: an open question or a result to check')
+    .option('--unasked', 'only tasks that do not wait for your word (no open question, no result to check)')
     .option('--sort <key>', `order by ${LIST_SORTS.join(', ')} (default updated; highest or newest first, --asc turns it round)`)
     .option('--asc', 'with --sort: the other way round')
     .option('--limit <n>', 'at most this many tasks', '100')
     .option('--json', 'print one JSON document')
-        .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; sort?: string; asc?: boolean }) => {
+    .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; unasked?: boolean; withoutProject?: boolean; sort?: string; asc?: boolean }) => {
+      if ((o.asked && o.unasked) || (o.project !== undefined && o.withoutProject)) {
+        io.err('error: --asked and --unasked, or --project and --without-project, exclude each other');
+        process.exitCode = 2;
+        return;
+      }
       const limit = Number.parseInt(o.limit, 10);
       const minPriority = o.minPriority === undefined ? undefined : Number(o.minPriority);
       if (minPriority !== undefined && !Number.isInteger(minPriority)) {
@@ -340,12 +351,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit, ...(o.search !== undefined ? { search: o.search } : {}), ...(minPriority !== undefined ? { minPriority } : {}), ...(o.sort !== undefined ? { sort: o.sort as (typeof LIST_SORTS)[number] } : {}), ...(o.asc ? { asc: true } : {}), ...(o.asked ? { asked: true } : {}) });
+          const r = await listTasks(b, { ...(o.state !== undefined ? { state: o.state } : {}), ...(o.project !== undefined ? { project: o.project } : {}), limit, ...(o.search !== undefined ? { search: o.search } : {}), ...(minPriority !== undefined ? { minPriority } : {}), ...(o.sort !== undefined ? { sort: o.sort as (typeof LIST_SORTS)[number] } : {}), ...(o.asc ? { asc: true } : {}), ...(o.asked ? { asked: true } : {}), ...(o.unasked ? { unasked: true } : {}), ...(o.withoutProject ? { withoutProject: true } : {}) });
           if ('error' in r) {
             io.err(`error: ${r.error}`);
             process.exitCode = 2;
             return;
           }
+          if (r.capped.length > 0) io.err(`note: ${r.capped.join(', ')} hold${r.capped.length === 1 ? 's' : ''} more than 1000 tasks; only the 1000 most recently changed were searched`);
           emit(io, o.json, { ok: true, tasks: r.rows }, () => {
             if (r.rows.length === 0) io.out('no tasks');
             for (const t of r.rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${oneLine(t.title, 80)}`);

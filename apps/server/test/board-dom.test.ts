@@ -70,10 +70,10 @@ describe('the board screen', () => {
     const dom = boot();
     await signIn(dom);
     const d = dom.window.document;
-    expect(d.querySelector('.kw-toolbar .kw-cli')!.textContent).toBe('Same in the CLI: kim ls --state all');
+    expect(d.querySelector('.kw-toolbar .kw-cli')!.textContent).toBe('Same in the CLI: kim ls --state backlog,ready,running,waiting,held --limit 1000, kim ls --state done --limit 20');
     typeInto(dom, d.querySelector('input[type=search]')!, 'web');
     change(dom, select(d, 'Sort by'), 'priority');
-    expect(d.querySelector('.kw-toolbar .kw-cli')!.textContent).toBe('Same in the CLI: kim ls --state all --search web --sort priority');
+    expect(d.querySelector('.kw-toolbar .kw-cli')!.textContent).toBe('Same in the CLI: kim ls --state backlog,ready,running,waiting,held --limit 1000 --search web --sort priority, kim ls --state done --limit 20 --search web --sort priority');
   });
 
   it('searches by number, title or project while typing, and says how many match; clearing brings everything back', async () => {
