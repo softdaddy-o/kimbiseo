@@ -303,7 +303,7 @@ export const PAGES_VIEW_SCRIPT = `
   }
   function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.fixed ? T(w.name) : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
   function rpRow(r) {
-    return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
+    return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) ? ref(r.id) : '', refHref: r.id && /^[0-9]+$/.test(r.id) ? '#/item/' + encodeURIComponent(r.id) : undefined, links: r.link ? [{ href: r.link.href || undefined, text: r.link.text }] : [], mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
   }
   /** A list shows at most RP_SHOW rows; the rest open in place with one button. Rows the server did not send are counted only (and N more). */
   var RP_SHOW = 5;

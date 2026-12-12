@@ -233,12 +233,13 @@ export const WIDGETS_SCRIPT = String.raw`
   function subhead(label, count) { return h('p', { cls: 'kw-sub' }, [h('span', { text: label }), h('span', { text: count === undefined ? '' : String(count) })]); }
 
   /**
-   * One line per item. o: { href, lead (node, e.g. a pill), ref ('#12'), title, lines: [text], who (node), side (text), sideTitle, mark (text) }.
-   * With href the row is a link, otherwise a plain block.
+   * One line per item. o: { href, lead (node, e.g. a pill), ref ('#12'), refHref, title, lines: [text], links: [{ href, text }], who (node), side (text), sideTitle, mark (text) }.
+   * With href the row is a link, otherwise a plain block; in a plain block refHref makes the ref a link and links are lines that are links.
    */
   function row(o) {
-    var main = h('span', { cls: 'kw-row__main' }, [h('span', { cls: 'kw-row__title', attrs: { title: o.title } }, [o.ref ? h('span', { cls: 'kw-row__id', text: o.ref }) : null, o.mark ? h('span', { cls: 'kw-row__mark', text: o.mark }) : null, o.title])]);
+    var main = h('span', { cls: 'kw-row__main' }, [h('span', { cls: 'kw-row__title', attrs: { title: o.title } }, [o.ref ? h(o.refHref && !o.href ? 'a' : 'span', { cls: 'kw-row__id', text: o.ref, attrs: { href: o.href ? undefined : o.refHref } }) : null, o.mark ? h('span', { cls: 'kw-row__mark', text: o.mark }) : null, o.title])]);
     (o.lines || []).forEach(function (t) { if (t) main.appendChild(h('span', { cls: 'kw-row__meta', text: t, attrs: { title: t } })); });
+    (o.links || []).forEach(function (l) { main.appendChild(h(o.href ? 'span' : 'a', { cls: 'kw-row__meta', text: l.text, attrs: { title: l.text, href: o.href ? undefined : l.href, rel: o.href ? undefined : 'noopener noreferrer', target: o.href ? undefined : '_blank' } })); });
     var side = h('span', { cls: 'kw-row__side' }, [o.who || null, o.side ? h('span', { cls: 'kw-row__time', text: o.side, attrs: { title: o.sideTitle } }) : null]);
     return h(o.href ? 'a' : 'div', { cls: 'kw-row' + (o.lead ? ' kw-row--lead' : ''), attrs: { href: o.href } }, [o.lead || null, main, side]);
   }

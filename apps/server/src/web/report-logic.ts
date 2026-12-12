@@ -20,7 +20,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   function oneLine(s, max) { var t = String(s || '').replace(/\s+/g, ' ').trim(); return t.length > max ? t.slice(0, max - 3) + '...' : t; }
 
   /** One row: a task (or a change list) with the lines the CLI prints after its title and one time on the right. */
-  function row(id, title, o) { return { id: id ? String(id) : '', title: title || '', state: stateOf(o.state), who: o.who || null, lines: o.lines || [], side: o.side || null, href: o.href === undefined ? itemHref(id) : o.href, isNew: false, cl: o.cl }; }
+  function row(id, title, o) { return { id: id ? String(id) : '', title: title || '', state: stateOf(o.state), who: o.who || null, lines: o.lines || [], side: o.side || null, href: o.href === undefined ? itemHref(id) : o.href, isNew: false, cl: o.cl, link: o.link || null }; }
   /** A list of the document mapped to rows: { rows, total }; an absent list is null (the CLI prints "not read (see warnings)"). */
   function mapList(list, fn) { return list ? { rows: rowsOf(list).map(fn), total: totalOf(list) } : null; }
   /** A labelled list of a section, as the CLI prints "label (total):" and its rows. label null: the section's only list. */
@@ -81,7 +81,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   // 3. Waiting on the owner: the change lists registered as ready, the results, the questions, the things only the owner can do
   function ownerSection(doc) {
     var o = doc.owner || {};
-    function change(c) { return row(c.taskId, c.change + (c.description ? ' ' + oneLine(c.description, 80) : ''), { href: c.link || null, cl: c.change, lines: (c.taskId ? [m('#{id}', { id: c.taskId })] : []).concat(c.link ? [m('{l}', { l: c.link })] : []) }); }
+    function change(c) { return row(c.taskId, c.change + (c.description ? ' ' + oneLine(c.description, 80) : ''), { href: null, cl: c.change, link: c.link ? { href: /^https?:[/][/]/i.test(c.link) ? c.link : null, text: c.link } : null }); }
     // a question shows the line the CLI prints; never its options or the state of its task (the text has neither)
     function review(a) { var lines = a.summary ? [m('{q}', { q: oneLine(a.summary, 100) })] : []; lines.push(m('waiting since {t}', { t: at(a.since) })); return row(a.taskId, a.title, { lines: lines }); }
     function question(a) { return row(a.taskId, a.title, { lines: [m('{q}', { q: oneLine(a.question, 100) })] }); }

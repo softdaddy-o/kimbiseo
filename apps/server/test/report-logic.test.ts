@@ -27,7 +27,7 @@ const doc2 = (over: object = {}) => ({
     wakes: L([{ taskId: '189', title: 'Night build', state: 'held', wakeAt: '2026-12-12T18:00:00.000Z', everySec: 86400, note: 'run it', effect: 'resume', external: true }]),
     waits: L([{ taskId: '9', title: 'Timer', kind: 'build', label: 'a build', until: '2026-12-12T12:00:00.000Z', onExpire: 'escalate_user', escalateAfter: '2026-12-12T13:00:00.000Z' }]),
   },
-  owner: { submit: L([{ change: 'CL 73620', description: 'streaming fix', taskId: '8', link: 'https://swarm/73620' }, { change: 'CL 2', description: '', taskId: null, link: null }]),
+  owner: { submit: L([{ change: 'CL 73620', description: 'streaming fix', taskId: '8', link: 'https://swarm/73620' }, { change: 'CL 2', description: '', taskId: null, link: null }, { change: 'CL 3', description: 'odd', taskId: '9', link: 'javascript:alert(1)' }]),
     review: L([{ askId: 'a1', taskId: '3', title: 'Check it', state: 'waiting', summary: 'built it', since: '2026-12-12T11:01:38.489Z', options: ['approve', 'changes'] }]),
     decide: L([{ askId: 'b', taskId: '7', title: 'Pick', state: 'held', kind: 'decision', question: 'Which way?', options: ['A', 'B'], since: '2026-12-12T09:00:00.000Z' }]), act: L([]) },
   blocked: L([{ taskId: '30', title: 'Stuck', kind: 'judgment-wait', reason: 'two runs failed', since: '2026-12-12T08:00:00.000Z', next: { code: 'judgment-at', at: '2026-12-12T13:00:00.000Z' } },
@@ -46,7 +46,7 @@ describe('the report page: the CLI sections of kim report progress', () => {
     const by = bySection(m);
     expect(parts(by.now)).toEqual([['runs', null, 3]]);
     expect(parts(by.next)).toEqual([['queue', 'Ready queue', 7], ['wakes', 'Scheduled wakes', 1], ['waits', 'Waits', 1]]);
-    expect(parts(by.owner)).toEqual([['submit', 'Change lists registered as ready', 2], ['review', 'Results waiting for the owner', 1], ['decide', 'Questions waiting for the owner', 1], ['act', 'Things only the owner can do', 0]]);
+    expect(parts(by.owner)).toEqual([['submit', 'Change lists registered as ready', 3], ['review', 'Results waiting for the owner', 1], ['decide', 'Questions waiting for the owner', 1], ['act', 'Things only the owner can do', 0]]);
     expect(parts(by.blocked)).toEqual([['stuck', null, 2]]);
     expect(parts(by.held)).toEqual([['rows', 'Held on purpose', 2]]);
     expect(m.kpis).toBeUndefined();
@@ -92,9 +92,11 @@ describe('the report page: the CLI sections of kim report progress', () => {
 
   it('prints a change list as change, description, task and its link (none when the document has none), and an ask without its state or options', () => {
     const o = bySection(plain(R.model(doc2()))).owner;
-    expect(o.parts[0].list.rows.map((r: any) => [r.title, r.href, r.lines])).toEqual([
-      ['CL 73620 streaming fix', 'https://swarm/73620', [{ en: '#{id}', vals: { id: '8' } }, { en: '{l}', vals: { l: 'https://swarm/73620' } }]],
-      ['CL 2', null, []],
+    // the row itself is no link: its task number links to the task, its submit link (http or https only) is a line of its own
+    expect(o.parts[0].list.rows.map((r: any) => [r.id, r.title, r.href, r.lines, r.link])).toEqual([
+      ['8', 'CL 73620 streaming fix', null, [], { href: 'https://swarm/73620', text: 'https://swarm/73620' }],
+      ['', 'CL 2', null, [], null],
+      ['9', 'CL 3 odd', null, [], { href: null, text: 'javascript:alert(1)' }],
     ]);
     expect(o.parts[1].list.rows[0]).toMatchObject({ state: null, lines: [{ en: '{q}', vals: { q: 'built it' } }, { en: 'waiting since {t}' }] });
     expect(o.parts[2].list.rows[0]).toMatchObject({ state: null, lines: [{ en: '{q}', vals: { q: 'Which way?' } }] });
@@ -131,7 +133,7 @@ describe('the report page: the CLI sections of kim report progress', () => {
 
 describe('the owner number of the board head', () => {
   it('adds up the lists of Waiting on the owner; an unread list makes it a lower bound, none read gives no number', () => {
-    expect(plain(R.ownerCount(doc2()))).toEqual({ n: 4, more: false });
+    expect(plain(R.ownerCount(doc2()))).toEqual({ n: 5, more: false });
     expect(plain(R.ownerCount(doc2({ owner: { submit: L([], 2), decide: L([]) } })))).toEqual({ n: 2, more: true });
     expect(plain(R.ownerCount(doc2({ owner: undefined })))).toEqual({ n: null, more: false });
     expect(plain(R.ownerCount({ schema: 'x' }))).toEqual({ n: null, more: false });
@@ -165,7 +167,7 @@ describe('the page against the CLI text', () => {
   const LABEL: Record<string, string> = { 'ready queue': 'queue', 'scheduled wakes': 'wakes', waits: 'waits', 'change lists registered as ready': 'submit', 'results waiting for the owner': 'review',
     'questions waiting for the owner': 'decide', 'things only the owner can do': 'act', stuck: 'stuck', 'held on purpose': 'rows' };
   function check(d: any) {
-    const lines: string[] = renderProgress(d);
+    const lines: string[] = renderProgress(d).flatMap((l: string) => l.split('\n'));
     const m = plain(R.model(d));
     const partsByKey: Record<string, any> = {}; m.sections.forEach((s: any) => s.parts.forEach((p: any) => { partsByKey[p.key] = p; }));
     let seen = 0;
@@ -177,9 +179,14 @@ describe('the page against the CLI text', () => {
       if (x[3] === 'none') { expect(p.list.total, x[1]).toBe(0); return; }
       if (x[3]) { expect(p.list, x[1]).toBeNull(); return; }
       expect(p.list.total, x[1]).toBe(Number(x[2]));
-      const rows = []; for (let j = i + 1; j < lines.length && lines[j].startsWith('    '); j++) if (!/^ {4}and \d+ more$/.test(lines[j]) && !/^ {5}/.test(lines[j])) rows.push(lines[j]);
+      // a row is a line at four spaces; a line at six under it is the link the CLI prints for a change list
+      const rows: Array<{ text: string; link: string | null }> = [];
+      for (let j = i + 1; j < lines.length && lines[j].startsWith('    '); j++) {
+        if (/^ {4}and \d+ more$/.test(lines[j])) continue;
+        if (/^ {6}/.test(lines[j])) rows[rows.length - 1].link = lines[j].trim(); else rows.push({ text: lines[j], link: null });
+      }
       expect(rows.length, x[1]).toBe(p.list.rows.length);
-      rows.forEach((r, k) => expect(r, x[1]).toContain(p.list.rows[k].title.slice(0, 40)));
+      rows.forEach((r, k) => { expect(r.text, x[1]).toContain(p.list.rows[k].title.slice(0, 40)); expect(r.link, x[1]).toBe(p.list.rows[k].link ? p.list.rows[k].link.text : null); });
     });
     expect(seen).toBe(9);
     const run = lines.slice(lines.indexOf('1. Running now') + 1, lines.indexOf('2. Next') - 1);

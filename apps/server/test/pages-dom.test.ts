@@ -329,6 +329,22 @@ describe('module pages in a DOM', () => {
     expect(row.textContent).toContain('none');
   });
 
+  it('report: a task number is always a link to the task, and a change list shows its submit link only when it is http or https', async () => {
+    const L = (rows: unknown[], total = rows.length) => ({ total, rows });
+    const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [],
+      now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
+      owner: { submit: L([{ change: '73620', description: 'fix', taskId: '8', link: 'https://swarm/73620' }, { change: '73621', description: 'odd', taskId: '9', link: 'javascript:alert(1)' }, { change: '73622', description: 'none', taskId: null, link: null }]), review: L([]), decide: L([]), act: L([]) } };
+    const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
+    const rows = [...d.getElementById('rp-owner')!.querySelectorAll('.kw-sec__body > .kw-row')];
+    expect(rows.map((r) => r.tagName)).toEqual(['DIV', 'DIV', 'DIV']);
+    expect(rows.map((r) => r.querySelector('.kw-row__id')?.getAttribute('href') ?? null)).toEqual(['#/item/8', '#/item/9', null]);
+    const link = rows[0].querySelector('a.kw-row__meta')!;
+    expect([link.getAttribute('href'), link.getAttribute('target'), link.textContent]).toEqual(['https://swarm/73620', '_blank', 'https://swarm/73620']);
+    expect(rows[1].querySelector('a.kw-row__meta')!.hasAttribute('href')).toBe(false);
+    expect(rows[1].textContent).toContain('javascript:alert(1)');
+    expect(rows[2].querySelector('a.kw-row__meta')).toBeNull();
+  });
+
   it('report: a failing query shows its reason under the title', async () => {
     const { d } = await open('#/report', ANSWERS, ['server.reportProgress']);
     expect(text(d)).toContain('boom server.reportProgress');

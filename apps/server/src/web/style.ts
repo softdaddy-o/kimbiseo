@@ -247,6 +247,8 @@ a.kw-row:hover { background: var(--surface-2); }
 .kw-row__id { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; margin-right: 6px; }
 .kw-row__mark { font-size: .72rem; font-weight: 700; color: var(--accent); border: 1px solid var(--accent); border-radius: var(--r-sm); padding: 0 5px; margin-right: 6px; vertical-align: 1px; }
 .kw-row__meta { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; white-space: normal; }
+a.kw-row__id[href], a.kw-row__meta[href] { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+a.kw-row__id[href]:focus-visible, a.kw-row__meta[href]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .kw-row__side { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); color: var(--muted); font-size: .8125rem; white-space: nowrap; }
 .kw-pill { --c: var(--s-backlog); display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px 0 8px; border-radius: 999px; font-size: .8125rem; font-weight: 600; color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); white-space: nowrap; }
 .kw-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); flex: none; box-sizing: border-box; }
