@@ -57,7 +57,7 @@ One source of truth per fact. Everything else is derived at read time.
 |---|---|---|---|
 | `executor` | text, nullable | `kim`, `session`, null | `tasks` row, written only by X1 |
 
-`TaskView.executor` is the **effective** value, computed by the ledger view and never stored: `tasks.executor`, else `project.settings.executor`, else `kim`. `TaskView.executorSet` (the raw value, null when inherited) is also returned so a screen can show "inherited". The new column is nullable, so rows written before it read as null (the same rule as `kind`, `milestone` and `spec`).
+`TaskView.executor` is the **raw** value (null when inherited), so a screen can show "inherited". The **effective** value is derived by the contracts helper `effectiveExecutor(task, project)` (the task's value, else `project.settings.executor`, else `kim`) and never stored. The ledger view has no project at hand, so the dispatcher and the screens call the helper with the project they already read. In code the ledger rule is **V25** (the X1 of section 4); unit 1 is built. The new column is nullable, so rows written before it read as null (the same rule as `kind`, `milestone` and `spec`).
 
 ### 3.2 `ProjectSettings.executor` (contracts)
 
