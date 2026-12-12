@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { InstructionsSchema, ProfileContextSchema } from '../profile.js';
-import { RunFailSchema, RunOutcomeKind, RunResultSchema, RunStatus, RunStep } from '../provider.js';
+import { RunConflictResultSchema, RunFailSchema, RunOutcomeKind, RunResultSchema, RunStatus, RunStep } from '../provider.js';
+import { OwnedUnitSchema } from '../vcs-conflicts.js';
 
 export const RunSpecSchema = z.object({
   prompt: z.string(),
@@ -29,7 +30,7 @@ export const RunSpecSchema = z.object({
 });
 
 /** Where a run starts: a workspace plugin id with the options of its `machines.json` entry (core 4.15.1). */
-export const RunWorkspaceSchema = z.object({ plugin: z.string().min(1), options: z.record(z.string(), z.unknown()).default({}), project: z.string().nullable().default(null) });
+export const RunWorkspaceSchema = z.object({ plugin: z.string().min(1), options: z.record(z.string(), z.unknown()).default({}), project: z.string().nullable().default(null), /** The units the task owns on this machine (vcs-conflicts.md 5); the dispatcher fills it. */ units: z.array(OwnedUnitSchema).optional() });
 
 /** Who works an `external` run (dual-execution.md section 13): a local `session`, an outside `person` or the `owner`. */
 export const WorkerKind = z.enum(['session', 'person', 'owner']);
@@ -68,7 +69,7 @@ export const RunView = z.object({
   attempt: z.number().int(),
   outcome: RunOutcomeKind.nullable(),
   /** Result object for `result` outcomes, failure object for `fail`/`invalid`/`lost`. */
-  result: z.union([RunResultSchema, RunFailSchema]).nullable(),
+  result: z.union([RunResultSchema, RunFailSchema, RunConflictResultSchema]).nullable(),
   usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable(),
   modelsUsed: z.array(z.string()),
   sessionId: z.string().nullable(),
@@ -95,7 +96,7 @@ export const workerOf = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'worke
 
 export const sessionsContract = defineContract({
   module: 'sessions',
-  version: '1.2.0',
+  version: '1.3.0',
   commands: {
     reserveRun: {
       req: z.object({

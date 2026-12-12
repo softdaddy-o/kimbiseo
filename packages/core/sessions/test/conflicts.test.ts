@@ -1,0 +1,179 @@
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WorkspaceConflictError, conflictKey, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
+import type { ContractClient, InspectResult, OwnedUnit, Provider, ProviderLookup, RunView, Storage, TraceEvent, VcsConflict, WorkspaceInstance, WorkspaceLookup } from '@kimbiseo/contracts';
+import { sessionsContract } from '@kimbiseo/contracts';
+import { client, createLocalLink, createInprocTransport, createTestStorage, loadFakeProvider, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createSessions } from '@kimbiseo/sessions';
+
+// The VCS conflict outcome of a run (vcs-conflicts.md 3.2 to 4.5): a typed prepare error, the claim of a run and its confirmation by `inspect`.
+
+let storage: Storage;
+let dir: string;
+let sessions: ContractClient<typeof sessionsContract>;
+const dirs: string[] = [];
+const emptyGuards = { hooks: [], allowTools: [], denyCommands: [], allowModels: [] };
+
+function conflict(over: Partial<Omit<VcsConflict, 'key'>> = {}): VcsConflict {
+  const c = {
+    vcs: 'p4' as const,
+    kind: 'opened-in-other-unit' as const,
+    resource: { type: 'path' as const, id: '//depot/a.cpp' },
+    holder: { unit: { type: 'change' as const, ref: '72471' }, sameIdentity: true },
+    phase: 'run' as const,
+    at: '2026-12-12T00:00:00.000Z',
+    ...over,
+  };
+  return { ...c, key: conflictKey(c) };
+}
+
+/** What the fake workspace does; each test sets it. */
+const behaviour: { prepare?: () => Promise<void>; inspect?: (claim: { paths: string[]; units: string[] } | null) => Promise<InspectResult>; seenUnits?: OwnedUnit[] | undefined; withInspect: boolean } = { withInspect: true };
+
+function workspaces(): WorkspaceLookup {
+  return {
+    open: async () => {
+      const inst: WorkspaceInstance = {
+        prepare: async (task) => {
+          behaviour.seenUnits = task.units;
+          await behaviour.prepare?.();
+          return { cwd: join(dir, 'work'), ref: { dir: join(dir, 'work') } };
+        },
+        finalize: async () => ({ kept: true }),
+        classify: async () => [],
+        ...(behaviour.withInspect ? { inspect: async (_ref: unknown, claim: { paths: string[]; units: string[] } | null) => (behaviour.inspect ? behaviour.inspect(claim) : { violations: [], conflicts: [], notes: [] }) } : {}),
+      };
+      return inst;
+    },
+  } as unknown as WorkspaceLookup;
+}
+
+beforeEach(async () => {
+  behaviour.prepare = undefined;
+  behaviour.inspect = undefined;
+  behaviour.seenUnits = undefined;
+  behaviour.withInspect = true;
+  storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
+  dir = mkdtempSync(join(tmpdir(), 'kb-vcs-'));
+  dirs.push(dir);
+  mkdirSync(join(dir, 'work'), { recursive: true });
+  const strict = await loadFakeProvider({ id: 'p1' });
+  const fake: Provider = { ...strict, command: (spec) => strict.command({ ...spec, guards: emptyGuards, context: undefined, instructions: undefined }) };
+  const providers: ProviderLookup = { get: (id) => (id === 'p1' ? fake : undefined), list: () => [{ id: 'p1', capabilities: fake.capabilities }] };
+  const mod = await createSessions({ storage: storage.namespace('sessions'), providers, runRoot: join(dir, 'runs'), link: await createLocalLink(join(dir, 'runs')), ids: sequentialIds('run'), receiptTimeoutMs: 20_000, workspaces: workspaces() });
+  const t = createInprocTransport({ validateResponses: true });
+  t.mount(sessionsContract, mod.handlers);
+  sessions = client(sessionsContract, t);
+});
+afterEach(async () => {
+  await storage.close();
+  for (const d of dirs.splice(0)) await removeDirPatiently(d);
+});
+
+let n = 0;
+async function reserve(prompt: string, units?: OwnedUnit[]) {
+  n++;
+  const { run } = await sessions.reserveRun({
+    commandId: `vc${n}`,
+    runKey: `vtask${n}:1:0`,
+    taskId: String(n),
+    taskRev: 1,
+    provider: 'p1',
+    model: 'test-model',
+    profile: 'worker-small',
+    attempt: 1,
+    spec: { prompt, cwd: join(dir, 'work'), model: 'test-model', profile: 'worker-small', guards: emptyGuards, timeoutSec: 30, runId: 'x' } as never,
+    workspace: { plugin: 'ws', options: {}, project: null, ...(units ? { units } : {}) },
+  });
+  return run;
+}
+async function until(runId: string, pred: (r: RunView) => boolean, ms = 40_000): Promise<RunView> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const { run } = await sessions.refresh({ runId });
+    if (run && pred(run)) return run;
+    if (Date.now() > end) throw new Error(`run ${runId} stuck in ${run?.status}`);
+    await sleep(50);
+  }
+}
+const finished = (r: RunView) => ['ended', 'lost', 'cancelled'].includes(r.status);
+const named = async (name: string) => ((await sessions.traceOutbox({ afterSeq: 0, limit: 500 })) as unknown as TraceEvent[]).filter((e) => e.name === name);
+
+describe('prepare', () => {
+  it('a typed conflict ends the run as conflict at once: not lost, no process, the plugin got the units', async () => {
+    const unit: OwnedUnit = { unitKey: '1111111111111111', vcs: 'p4', type: 'change', ref: '73620' };
+    behaviour.prepare = async () => {
+      throw new WorkspaceConflictError([conflict({ kind: 'unit-gone', phase: 'prepare' })]);
+    };
+    const run = await reserve('hi', [unit]);
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started.ok).toBe(false);
+    expect(started.run).toMatchObject({ status: 'ended', outcome: 'conflict', result: { phase: 'prepare', conflicts: [{ kind: 'unit-gone' }] } });
+    expect(behaviour.seenUnits).toEqual([unit]);
+    expect((await named('sessions.run.lost')).length).toBe(0);
+    expect((await named('sessions.run.ended'))[0]).toMatchObject({ reason: 'workspace-conflict' });
+  });
+
+  it('any other prepare error is still a lost run', async () => {
+    behaviour.prepare = async () => {
+      throw new Error('p4 is down');
+    };
+    const run = await reserve('hi');
+    const started = await sessions.start({ commandId: 's', runId: run.id });
+    expect(started.run.status).toBe('lost');
+    expect((await named('sessions.run.lost'))[0]).toMatchObject({ reason: 'workspace-prepare-failed' });
+  });
+});
+
+describe('a run that claims a conflict', () => {
+  it('ends conflict when inspect confirms it, with the conflicts and notes in its result', async () => {
+    behaviour.inspect = async (claim) => ({ violations: [], conflicts: claim ? [conflict()] : [], notes: ['a note'] });
+    const run = await reserve('[claim] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    const done = await until(run.id, finished);
+    expect(done).toMatchObject({ outcome: 'conflict', result: { phase: 'run', conflicts: [{ kind: 'opened-in-other-unit' }], notes: ['a note'] } });
+  });
+
+  it('passes the claimed paths to inspect', async () => {
+    let seen: { paths: string[]; units: string[] } | null = null;
+    behaviour.inspect = async (claim) => {
+      seen = claim;
+      return { violations: [], conflicts: [], notes: [] };
+    };
+    const run = await reserve('[claim] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    await until(run.id, finished);
+    expect(seen).toEqual({ paths: ['//depot/a.cpp'], units: [] });
+  });
+
+  it('an unconfirmed claim is a retryable failure, so a model cannot skip work by claiming', async () => {
+    const run = await reserve('[claim] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    const done = await until(run.id, finished);
+    expect(done).toMatchObject({ outcome: 'fail', result: { reason: 'other', retryable: true } });
+    expect((done.result as { detail: string }).detail).toContain('conflict-unconfirmed');
+  });
+
+  it('a plugin without inspect cannot confirm: the claim is unconfirmed', async () => {
+    behaviour.withInspect = false;
+    const run = await reserve('[claim] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    expect(await until(run.id, finished)).toMatchObject({ outcome: 'fail', result: { retryable: true } });
+  });
+
+  it('violations beat conflicts: the run ends policy whatever it claimed', async () => {
+    behaviour.inspect = async () => ({ violations: ['a file was moved out of a foreign change'], conflicts: [conflict()], notes: [] });
+    const run = await reserve('[claim] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    expect(await until(run.id, finished)).toMatchObject({ outcome: 'policy' });
+  });
+
+  it('a run with no claim is judged as before, and notes do not change the outcome', async () => {
+    behaviour.inspect = async () => ({ violations: [], conflicts: [conflict()], notes: ['only a note'] });
+    const run = await reserve('hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    expect(await until(run.id, finished)).toMatchObject({ outcome: 'result' });
+  });
+});

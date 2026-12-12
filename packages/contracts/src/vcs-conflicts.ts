@@ -49,6 +49,37 @@ export const VcsConflictSchema = z
   });
 export type VcsConflict = z.infer<typeof VcsConflictSchema>;
 
+export const OwnedUnitSchema = z.object({ unitKey: Hex16, vcs: VcsName, type: UnitType, ref: z.string().min(1).max(200) }).strict();
+
+/** What the run says it needed when the VCS refused it (3.3): the run claims, only the plugin's `inspect` confirms. */
+export const RunConflictClaimSchema = z
+  .object({
+    paths: z.array(z.string().min(1).max(1000)).max(200).default([]),
+    units: z.array(z.string().min(1).max(200)).max(20).default([]),
+    note: z.string().max(500).default(''),
+  })
+  .refine((c) => c.paths.length + c.units.length > 0, { message: 'a conflict claim names at least one path or unit' });
+export type RunConflictClaim = z.infer<typeof RunConflictClaimSchema>;
+
+/**
+ * The claim in a run's final answer: `{ "outcome": "conflict", "conflict": { paths, units, note } }`, as a JSON object (the answer itself, or a JSON object found in it).
+ * Anything else, including a conflict object that does not fit, is not a claim: the run is then judged by its other outcome.
+ */
+export function parseConflictClaim(value: unknown): RunConflictClaim | null {
+  if (typeof value !== 'object' || value === null || (value as { outcome?: unknown }).outcome !== 'conflict') return null;
+  const r = RunConflictClaimSchema.safeParse((value as { conflict?: unknown }).conflict);
+  return r.success ? r.data : null;
+}
+
+/** What a run that ended `conflict` stores as its result: the confirmed conflicts (with `detail`; only a run's own result keeps it) and where they were found. */
+export const RunConflictResultSchema = z.object({
+  summary: z.string(),
+  phase: z.enum(['prepare', 'run']),
+  conflicts: z.array(VcsConflictSchema).min(1),
+  notes: z.array(z.string()).default([]),
+});
+export type RunConflictResult = z.infer<typeof RunConflictResultSchema>;
+
 /** What a plugin gives for a unit the task owns (section 5). */
 export interface OwnedUnit {
   unitKey: string;

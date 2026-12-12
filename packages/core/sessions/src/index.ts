@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, parseConflictClaim } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -40,7 +40,7 @@ import {
   traceOutboxSchema,
   withoutNames,
 } from '@kimbiseo/contracts';
-import type { DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
+import type { OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
 export { resolveExecutable, ExecutableNotFound } from './exe.js';
@@ -82,7 +82,7 @@ export const sessionsSchema: CollectionSchema[] = [
       bornAt: { type: 'timestamp', nullable: true },
       childBornAt: { type: 'timestamp', nullable: true },
       attempt: { type: 'int' },
-      outcome: { type: 'string', nullable: true, enum: ['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy'] },
+      outcome: { type: 'string', nullable: true, enum: ['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy', 'conflict'] },
       result: { type: 'json', nullable: true },
       usage: { type: 'json', nullable: true },
       modelsUsed: { type: 'json' },
@@ -290,6 +290,7 @@ interface RunWorkspace {
   plugin: string;
   options: Record<string, unknown>;
   project: string | null;
+  units?: OwnedUnit[];
 }
 
 const sha256 = (data: Uint8Array): string => createHash('sha256').update(data).digest('hex');
@@ -516,20 +517,26 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   }
 
   /** Asks the workspace plugin what the run changed that it must not have. Fail-closed on purpose: a check that cannot run is a violation. */
-  async function workspaceViolation(row: Rec): Promise<string | null | typeof HOLD> {
+  async function workspaceViolation(row: Rec, claim: RunConflictClaim | null = null): Promise<{ bad: string | null; conflicts: VcsConflict[]; notes: string[] } | typeof HOLD> {
+    const clean = { bad: null, conflicts: [] as VcsConflict[], notes: [] as string[] };
     const rec = readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json'));
-    if (!rec) return null;
+    if (!rec) return clean;
     try {
       const inst = await openWorkspace(row, rec.plugin, rec.options);
       // A run on a machine whose link is gone has nothing to check it with: that is a violation, not a pass.
-      if (!inst && row.machine) return `workspace integrity: the machine ${String(row.machine)} has no usable link or remote workspace plugin to check the run with`;
-      if (!inst?.verify) return null;
+      if (!inst && row.machine) return { ...clean, bad: `workspace integrity: the machine ${String(row.machine)} has no usable link or remote workspace plugin to check the run with` };
+      // `inspect` is `verify` plus the confirmation of the claim (vcs-conflicts.md 3.1); a plugin without it keeps `verify`, and a claim then stays unconfirmed.
+      if (inst?.inspect) {
+        const r = await inst.inspect(rec.ref, claim ? { paths: claim.paths, units: claim.units } : null);
+        return { bad: r.violations.length ? `workspace integrity: ${r.violations.join('; ')}` : null, conflicts: r.conflicts, notes: r.notes };
+      }
+      if (!inst?.verify) return clean;
       const bad = await inst.verify(rec.ref);
-      return bad.length ? `workspace integrity: ${bad.join('; ')}` : null;
+      return { ...clean, bad: bad.length ? `workspace integrity: ${bad.join('; ')}` : null };
     } catch (e) {
       // A machine that cannot be reached is not a violation: the check is retried (the caller holds the run).
       if (row.machine && (e as { kind?: string }).kind === 'unreachable') return HOLD;
-      return `workspace integrity: the check failed to run: ${(e as Error).message}`;
+      return { ...clean, bad: `workspace integrity: the check failed to run: ${(e as Error).message}` };
     }
   }
 
@@ -654,9 +661,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const hookBad = parsed && !parseError ? hookViolation(spec, parsed) : null;
 
     // Checked first and whatever the run reported: a timed-out or failed run may also have escaped its folder.
-    const workspaceBad = await workspaceViolation(row);
+    // The claim in the answer goes to the check with it: only the plugin's `inspect` turns a claim into typed conflicts (vcs-conflicts.md 4.5).
+    const claim = parsed && !parseError && !parsed.error && exit.code === 0 && !exit.timedOut ? parseConflictClaim(parsed.structured ?? (parsed.text ? extractJson(parsed.text) : undefined)) : null;
+    const checked = await workspaceViolation(row, claim);
     // The machine cannot be reached to check the workspace: the run is held (step `finalizing`) and the check is made again at the next poll.
-    if (workspaceBad === HOLD) return null;
+    if (checked === HOLD) return null;
+    const workspaceBad = checked.bad;
 
     let outcome: RunView['outcome'];
     let result: Rec;
@@ -691,6 +701,13 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else if (schemaProblems) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: `the answer does not match the required schema after one re-request: ${schemaProblems.join('; ')}` };
+    } else if (claim && checked.conflicts.length > 0) {
+      outcome = 'conflict';
+      result = { summary: `workspace conflict: ${checked.conflicts.slice(0, 3).map((c) => `${c.kind} ${c.resource.id}`).join('; ')}`, phase: 'run', conflicts: checked.conflicts, notes: checked.notes };
+    } else if (claim) {
+      // The run said it was blocked and the plugin found no conflict (or has no `inspect`): a model cannot use the claim to skip work. A race that cleared costs one backoff.
+      outcome = 'fail';
+      result = { reason: 'other', retryable: true, detail: `conflict-unconfirmed: ${claim.note || [...claim.paths, ...claim.units].slice(0, 3).join(', ')}` };
     } else if (!parsed.text.trim()) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: 'provider returned no result text' };
@@ -1756,7 +1773,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
           return { ok: false, reason: row.machine ? `workspace plugin ${ws.plugin} is not loaded or cannot work on machine ${String(row.machine)}` : `workspace plugin ${ws.plugin} is not loaded`, run: toView((lost ?? row) as Rec) };
         }
         try {
-          const prepared = await inst.prepare({ id: row.taskId as string | null, project: ws.project }, { id: row.id });
+          const prepared = await inst.prepare({ id: row.taskId as string | null, project: ws.project, ...(ws.units ? { units: ws.units } : {}) }, { id: row.id });
           spec = { ...spec, cwd: prepared.cwd };
           workspaceEnv = confinementEnv(prepared.env);
           workspaceUnset = confinementUnset(prepared.unsetEnv);
@@ -1772,6 +1789,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
           writeFileSync(join(runDir, 'workspace.json'), JSON.stringify(record));
           await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'action', name: 'sessions.workspace.prepared', reason: 'prepared', inputs: { plugin: ws.plugin }, outcome: 'prepared' })));
         } catch (e) {
+          // An expected conflict (a unit owned by another, busy or gone) is a typed answer, not a failure of the start: nothing was prepared and no process started.
+          if (e instanceof WorkspaceConflictError) {
+            const result = { summary: e.message.slice(0, 300), phase: 'prepare' as const, conflicts: e.conflicts, notes: [] as string[] };
+            const ended = await advance(row.id, ['reserved'], { status: 'ended', outcome: 'conflict', result, endedAt: iso(clock.now()) }, traceFor(row, { kind: 'failure', name: 'sessions.run.ended', reason: 'workspace-conflict', inputs: { phase: 'prepare', conflicts: e.conflicts.map((c) => ({ kind: c.kind, resource: c.resource.id })) }, outcome: 'conflict' }));
+            return { ok: false, reason: 'workspace-conflict', run: toView((ended ?? row) as Rec) };
+          }
           const lost = await markLost(row, 'workspace-prepare-failed');
           return { ok: false, reason: (e as Error).message, run: toView((lost ?? row) as Rec) };
         }

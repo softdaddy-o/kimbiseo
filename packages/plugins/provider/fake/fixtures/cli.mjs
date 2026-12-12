@@ -6,6 +6,7 @@
 //   [fail]          report a failed run and exit 1
 //   [rate]          report a rate limit error and exit 1
 //   [crash]         exit 3 without any output
+//   [claim]         answer with a conflict claim (the run says the VCS refused it)
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const args = process.argv.slice(2);
@@ -50,7 +51,7 @@ emit({
   type: 'result',
   subtype: 'success',
   is_error: false,
-  result: 'hello',
+  result: prompt.includes('[claim]') ? JSON.stringify({ outcome: 'conflict', conflict: { paths: ['//depot/a.cpp'], units: [], note: 'held' } }) : 'hello',
   session_id: 'fake-session-1',
   total_cost_usd: 0.0012,
   usage: { input_tokens: 10, output_tokens: 3, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 },

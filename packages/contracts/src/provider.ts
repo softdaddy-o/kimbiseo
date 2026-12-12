@@ -5,6 +5,7 @@ import { TrackerManifestSchema } from './tracker.js';
 import { PolicyManifestSchema } from './policy.js';
 import { CONTEXT_ITEMS } from './profile.js';
 import { WorkspaceManifestSchema } from './workspace.js';
+import { RunConflictResultSchema } from './vcs-conflicts.js';
 import type { ContextItem, Instructions, ProfileContext } from './profile.js';
 import { ResourceManifestSchema } from './resource.js';
 import { JudgmentManifestSchema } from './judgment.js';
@@ -229,7 +230,7 @@ export const ACTIVE_RUN_STATUSES: RunStatus[] = ['reserved', 'launching', 'runni
 export const RunStep = z.enum(['staging', 'spawning', 'awaiting-receipt', 'collecting', 'finalizing']);
 export type RunStep = z.infer<typeof RunStep>;
 
-export const RunOutcomeKind = z.enum(['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy']);
+export const RunOutcomeKind = z.enum(['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy', 'conflict']);
 export type RunOutcomeKind = z.infer<typeof RunOutcomeKind>;
 
 export const RunResultSchema = z.object({
@@ -240,6 +241,8 @@ export const RunResultSchema = z.object({
   /** A worker outside the dispatcher that parks its task: the wait the run ends with (outcome `wait`, V8). */
   wait: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).optional(),
 });
+
+export { RunConflictResultSchema };
 
 export const RunFailSchema = z.object({
   reason: z.enum(['quota', 'rate', 'auth', 'api', 'tool', 'crash', 'timeout', 'policy', 'other']),
