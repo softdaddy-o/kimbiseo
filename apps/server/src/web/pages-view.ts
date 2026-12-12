@@ -344,7 +344,8 @@ export const PAGES_VIEW_SCRIPT = `
     box.appendChild(UI.row({ href: p.id ? '#/roadmap/' + encodeURIComponent(p.id) : undefined, title: p.id ? p.title : T('No project'), mark: RP_PSTATUS[p.status] || '', lines: lines, side: p.milestones && p.milestones.total ? T('Milestones {a}/{b}', { a: p.milestones.done, b: p.milestones.total }) : '' }));
     if (!p.top) return;
     var sub = el('div', 'kw-subrows');
-    p.top.rows.forEach(function (t) { sub.appendChild(UI.row({ href: '#/item/' + encodeURIComponent(t.id), lead: t.state ? UI.pill(t.state, RP_STATE[t.state]) : null, ref: ref(t.id), title: t.title })); });
+    // the server's label says more than the state when a question is open (In review, Question open)
+    p.top.rows.forEach(function (t) { sub.appendChild(UI.row({ href: '#/item/' + encodeURIComponent(t.id), lead: t.state ? UI.pill(t.label === 'In review' ? 'review' : t.state, t.label ? T(t.label) : RP_STATE[t.state]) : null, ref: ref(t.id), title: t.title })); });
     if (p.top.total > p.top.rows.length) sub.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: p.top.total - p.top.rows.length })));
     box.appendChild(sub);
   }

@@ -231,3 +231,14 @@ describe('project progress: group order', () => {
     expect(plain(R.projectsOf({ projects: L([p('a', 'Zed'), p('b', 'Alpha')]) })).groups.map((g: any) => g.name)).toEqual(['Zed', 'Alpha']);
   });
 });
+
+describe('project progress from projectProgress', () => {
+  it('prefers projectProgress (every project) to projects, reads its array top with labels, and counts the rest from the counts', () => {
+    const pp = { id: 'P-h', title: 'Hold me', status: 'planned', group: 'Work', rank: 3, milestones: { done: 1, total: 4 }, current: null,
+      counts: { backlog: 10, ready: 0, running: 0, waiting: 1, held: 2, done: 5 },
+      top: [{ taskId: '8', title: 'Look', priority: 900, state: 'waiting', stateLabel: 'In review' }, { taskId: '9', title: 'Stop', priority: 500, state: 'held', stateLabel: 'Held' }] };
+    const pm = plain(R.projectsOf({ projects: L([{ id: 'P-a', title: 'Active only' }]), projectProgress: L([pp]) }));
+    expect(pm.total).toBe(1);
+    expect(pm.groups[0]).toMatchObject({ name: 'Work', projects: [{ id: 'P-h', status: 'planned', open: 13, top: { total: 13, rows: [{ id: '8', state: 'waiting', label: 'In review' }, { id: '9', state: 'held', label: 'Held' }] } }] });
+  });
+});

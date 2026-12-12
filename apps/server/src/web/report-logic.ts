@@ -301,17 +301,20 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
    * server's order (groupRank, from its configuration; without it the order the rows came in); the first one is shown open. Inside a group active projects
    * come first, then by roadmap rank. Fields a server does not send yet are left out: counts (open tasks by state), top (the first open tasks), group,
    * groupRank, status, rank. Without top the running and ready rows stand in.
-   * Returns null when the document has no projects.
+   * The document's projectProgress (every project of any status, with counts and top) is read when it is there, else its projects (active ones only).
+   * Returns null when the document has neither.
    */
   var OPEN_STATES = ['running', 'waiting', 'held', 'ready', 'backlog'];
   function projectsOf(doc) {
-    var pr = doc && doc.projects; if (!pr) return null;
+    var pr = doc && (doc.projectProgress || doc.projects); if (!pr) return null;
     var byGroup = Object.create(null); var order = [];
     rowsOf(pr).forEach(function (p) {
       var counts = p.counts && typeof p.counts === 'object' ? p.counts : null;
       var open = counts ? OPEN_STATES.reduce(function (a, k) { return a + (typeof counts[k] === 'number' ? counts[k] : 0); }, 0) : null;
       var top;
-      if (p.top) top = { rows: rowsOf(p.top).slice(0, 3).map(function (t) { return { id: String(t.taskId), title: t.title, state: stateOf(t.state) }; }), total: totalOf(p.top) };
+      // top is a list ({ total, rows }) or, in projectProgress, an array of at most three; its total is then the open tasks of the counts
+      var topRows = Array.isArray(p.top) ? p.top : p.top ? rowsOf(p.top) : null;
+      if (topRows) top = { rows: topRows.slice(0, 3).map(function (t) { return { id: String(t.taskId), title: t.title, state: stateOf(t.state), label: t.stateLabel || null }; }), total: Array.isArray(p.top) ? Math.max(open === null ? 0 : open, topRows.length) : totalOf(p.top) };
       else {
         var some = rowsOf(p.running).concat(rowsOf(p.candidates)).slice(0, 3);
         top = some.length ? { rows: some.map(function (t) { return { id: String(t.id || t.taskId), title: t.title, state: stateOf(t.state) }; }), total: some.length } : null;
