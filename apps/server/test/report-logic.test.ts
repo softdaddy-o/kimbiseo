@@ -203,10 +203,10 @@ describe('the owner section of progress/2', () => {
         decide: L([{ askId: 'b', taskId: '7', title: 'Pick', kind: 'decision', question: 'Which way?', options: ['A', 'B'], since: null }]), act: L([]) },
     }));
     const o = m.sections.find((x: any) => x.key === 'owner');
-    expect(o.groups.map((g: any) => [g.key, g.label.en, g.rows.length])).toEqual([['submit', 'Registered CLs ready to submit', 1], ['outside', 'My CLs that passed the P4 check', 3], ['review', 'Result waiting for review', 1], ['decide', 'Waiting for your answer', 1], ['act', 'Your action', 0], ['notReady', 'Not ready to hand in', 1]]);
+    expect(o.groups.map((g: any) => [g.key, g.label.en, g.rows.length])).toEqual([['submit', 'Registered CLs ready to submit', 1], ['outside', 'My CLs that passed the P4 check', 3], ['review', 'Result waiting for review', 1], ['decide', 'Waiting for your answer', 1], ['act', 'Your action', 0], ['notReady', 'CLs not ready', 1]]);
     expect(o.total).toBe(6); // a change list that is not ready is listed, not counted
     expect(o.groups[5]).toMatchObject({ total: 9, uncounted: true });
-    expect(o.groups[1].rows.map((r: any) => [r.lines.map((l: any) => l.en), r.side && r.side.en])).toEqual([[['Not registered: made outside KimBiseo', '{w}'], '1 file'], [['#{id}', '{w}'], null], [['Not registered: made outside KimBiseo', '{w}'], '{n} files']]);
+    expect(o.groups[1].rows.map((r: any) => [r.lines.map((l: any) => l.en), r.side && r.side.en])).toEqual([[['Not registered: made outside KimBiseo'], '1 file'], [['#{id}'], null], [['Not registered: made outside KimBiseo'], '{n} files']]);
     expect(o.groups[2].rows[0]).toMatchObject({ state: 'review', lines: [{ en: '{q}', vals: { q: 'built' } }] });
     expect(o.groups[3].rows[0]).toMatchObject({ state: 'waiting', lines: [{ en: '{q}', vals: { q: 'Which way?' } }] });
     expect(JSON.stringify(o)).not.toMatch(/approve|changes|"A"|"B"/);

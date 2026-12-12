@@ -278,8 +278,28 @@ export const PAGES_VIEW_SCRIPT = `
     return T(msg.en, vals);
   }
   function rpWho(w) { if (!w) return null; var name = !w.name || w.name === 'Owner' || w.name === 'KimBiseo' ? RP_WHO[w.kind] || w.name || w.kind || '' : w.fixed ? T(w.name) : w.name; return UI.who(w.kind, name, w.kind === 'session' ? '>' : name.charAt(0)); }
-  function rpRow(r) {
-    return UI.row({ href: r.href || undefined, lead: r.state ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
+  function rpRow(r, noPill) {
+    return UI.row({ href: r.href || undefined, lead: r.state && !noPill ? UI.pill(r.state, RP_STATE[r.state]) : null, ref: r.id && /^[0-9]+$/.test(r.id) && !r.cl ? ref(r.id) : '', mark: r.isNew ? T('New') : '', title: r.title, lines: r.lines.map(rpMsg), who: rpWho(r.who), side: rpMsg(r.side), sideTitle: r.side && r.side.at ? r.side.at : undefined });
+  }
+  /** A list shows at most RP_SHOW rows; the rest open in place with one button. Rows the server did not send are counted only. */
+  var RP_SHOW = 5;
+  function rpRows(box, rows, total) {
+    // when every row of a list has the same state, its title already says it: the pill would only repeat it
+    var same = rows.length > 1 && rows.every(function (r) { return r.state === rows[0].state; });
+    rows.slice(0, RP_SHOW).forEach(function (r) { box.appendChild(rpRow(r, same)); });
+    if (rows.length > RP_SHOW) {
+      var rest = rows.slice(RP_SHOW); var more = el('div', 'kw-more');
+      more.appendChild(UI.button({ variant: 'ghost', label: T('Show {n} more', { n: rest.length }), onClick: function () { rest.forEach(function (r) { box.insertBefore(rpRow(r, same), more); }); box.removeChild(more); } }));
+      box.appendChild(more);
+    }
+    if (total > rows.length) box.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: total - rows.length })));
+  }
+  /** A group that is listed but not counted: a closed disclosure with its count; its rows are built when it is opened. */
+  function rpFold(label, count, rows, listed) {
+    var d = el('details', 'kw-fold'); var sum = el('summary', 'kw-fold__sum', T('{label}: {n}', { label: label, n: count })); d.appendChild(sum);
+    var built = false;
+    d.addEventListener('toggle', function () { if (!d.open || built) return; built = true; rpRows(d, rows, listed); });
+    return d;
   }
   function rpSection(s, opened) {
     var empty = s.total === 0 && !s.cut;
@@ -289,8 +309,14 @@ export const PAGES_VIEW_SCRIPT = `
     var sec = UI.section({ id: 'rp-' + s.key, title: RP_TITLE[s.key], count: !s.read ? '?' : s.cut ? s.total + '+' : s.total, summary: summary, open: open, quiet: empty || !s.read, tone: empty ? null : RP_TONE[s.key], onToggle: function (o) { rpSetOpen(s.key, o); } });
     if (!s.read) sec.body.appendChild(el('p', 'kw-sec__empty', T('Not read (see warnings)')));
     else if (empty) sec.body.appendChild(el('p', 'kw-sec__empty', s.emptyNote ? T(s.emptyNote) : RP_EMPTY[s.key]));
-    else if (s.groups) s.groups.forEach(function (g) { if (g.total === 0) return; sec.body.appendChild(UI.subhead(rpMsg(g.label), g.total)); g.rows.forEach(function (r) { sec.body.appendChild(rpRow(r)); }); var listed = g.listed === undefined ? g.total : g.listed; if (listed > g.rows.length) sec.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: listed - g.rows.length }))); if (g.note) sec.body.appendChild(el('p', 'kw-sec__empty', rpMsg(g.note))); });
-    else { s.rows.forEach(function (r) { sec.body.appendChild(rpRow(r)); });  if (s.total > s.rows.length) sec.body.appendChild(el('p', 'kw-sec__empty', T('and {n} more', { n: s.total - s.rows.length }))); }
+    else if (s.groups) s.groups.forEach(function (g) {
+      if (g.total === 0) return;
+      var listed = g.listed === undefined ? g.total : g.listed;
+      if (g.uncounted) { sec.body.appendChild(rpFold(rpMsg(g.label), g.total, g.rows, listed)); return; }
+      sec.body.appendChild(UI.subhead(rpMsg(g.label), g.total)); rpRows(sec.body, g.rows, listed);
+      if (g.note) sec.body.appendChild(el('p', 'kw-sec__empty', rpMsg(g.note)));
+    });
+    else rpRows(sec.body, s.rows, s.total);
     if (cutNote && s.read) sec.body.appendChild(cutNote);
     return sec.el;
   }

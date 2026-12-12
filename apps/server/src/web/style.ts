@@ -228,16 +228,20 @@ button.kw-kpi:hover:not(:disabled) { background: var(--surface-2); }
 .kw-sec__sum { color: var(--muted); font-size: .8125rem; text-align: right; }
 .kw-sec__body { padding: var(--sp-1) 0; }
 .kw-sec__empty { padding: var(--sp-3) var(--sp-4); color: var(--muted); margin: 0; }
+.kw-more { padding: var(--sp-1) var(--sp-4) var(--sp-2); border-top: 1px solid var(--line); }
+.kw-fold { border-top: 1px solid var(--line); }
+.kw-fold__sum { padding: var(--sp-3) var(--sp-4); color: var(--muted); font-size: .8125rem; font-weight: 600; cursor: pointer; }
+.kw-fold__sum:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .kw-sub { display: flex; justify-content: space-between; gap: var(--sp-2); margin: 0; padding: var(--sp-3) var(--sp-4) var(--sp-1); color: var(--muted); font-size: .8125rem; font-weight: 600; }
 .kw-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-3); align-items: center; min-height: 48px; padding: var(--sp-2) var(--sp-4); border-top: 1px solid var(--line); color: var(--fg); text-decoration: none; }
 .kw-row--lead { grid-template-columns: auto minmax(0, 1fr) auto; }
 .kw-sec__body > .kw-row:first-child, .kw-sub + .kw-row { border-top: 0; }
 a.kw-row:hover { background: var(--surface-2); }
 .kw-row__main { display: grid; gap: 2px; min-width: 0; }
-.kw-row__title { font-weight: 500; overflow-wrap: anywhere; }
+.kw-row__title { font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .kw-row__id { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; margin-right: 6px; }
 .kw-row__mark { font-size: .72rem; font-weight: 700; color: var(--accent); border: 1px solid var(--accent); border-radius: var(--r-sm); padding: 0 5px; margin-right: 6px; vertical-align: 1px; }
-.kw-row__meta { color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; white-space: normal; }
+.kw-row__meta { color: var(--muted); font-size: .8125rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kw-row__side { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-2); color: var(--muted); font-size: .8125rem; white-space: nowrap; }
 .kw-pill { --c: var(--s-backlog); display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px 0 8px; border-radius: 999px; font-size: .8125rem; font-weight: 600; color: var(--c); background: color-mix(in srgb, var(--c) 12%, transparent); white-space: nowrap; }
 .kw-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--c); flex: none; box-sizing: border-box; }

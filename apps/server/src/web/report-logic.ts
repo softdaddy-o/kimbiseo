@@ -201,7 +201,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
 
     // 3. the owner: change lists to hand in first, then the questions, named by the state of their task
     var o = doc.owner || {};
-    function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, side: typeof c.files === 'number' ? m(c.files === 1 ? '1 file' : '{n} files', { n: c.files }) : null, lines: [!c.registered ? m('Not registered: made outside KimBiseo') : c.taskId ? m('#{id}', { id: c.taskId }) : m('Registered')].concat(c.workspace ? [m('{w}', { w: c.workspace })] : []).concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
+    function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, side: typeof c.files === 'number' ? m(c.files === 1 ? '1 file' : '{n} files', { n: c.files }) : null, lines: [!c.registered ? m('Not registered: made outside KimBiseo') : c.taskId ? m('#{id}', { id: c.taskId }) : m('Registered')].concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
     // an ask shows the state its task reached the owner in and its question (or the result's first line); never its options
     function ask(state) { return function (a) { var q = a.summary || a.question; return row2(a.taskId, a.title, { state: state, who: { kind: 'owner', name: 'Owner' }, lines: q ? [m('{q}', { q: q })] : [], side: at(a.since) }); }; }
     // submit: the ledger's change lists ready to hand in; outside: every other pending change list that passes the P4 check (never cut)
@@ -212,7 +212,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
       { key: 'decide', label: m('Waiting for your answer'), list: mapList(o.decide, ask('waiting')) },
       { key: 'act', label: m('Your action'), list: mapList(o.act, ask('waiting')) },
     ]);
-    if (o.notReady) ownerGroups.push({ key: 'notReady', label: m('Not ready to hand in'), list: mapList(o.notReady, change), uncounted: true });
+    if (o.notReady) ownerGroups.push({ key: 'notReady', label: m('CLs not ready'), list: mapList(o.notReady, change), uncounted: true });
     var owner = grouped('owner', ownerGroups);
 
     // 4. blocked: why, since when, what happens next

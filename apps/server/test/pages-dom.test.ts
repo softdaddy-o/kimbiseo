@@ -205,6 +205,30 @@ describe('module pages in a DOM', () => {
     expect(calls).toContain('server.reportAway');
   });
 
+  it('report: a long list shows five rows and opens the rest in place; change lists that are not ready are a closed count', async () => {
+    const L = (rows: unknown[], total = rows.length) => ({ total, rows });
+    const cl = (n: number) => ({ change: String(73600 + n), description: 'change ' + n, files: 1, link: null, registered: false, taskId: null, workspace: 'ws' });
+    const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [],
+      now: { runs: L([]), empty: 'no-live-run' }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
+      owner: { submit: L([]), outside: L([1, 2, 3, 4, 5, 6, 7].map(cl)), notReady: L([8, 9].map((n) => ({ ...cl(n), notReady: ['description'] })), 52), review: L([]), decide: L([]), act: L([]) } };
+    const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
+    const owner = d.getElementById('rp-owner')!;
+    expect(owner.querySelector('.kw-sec__n')!.textContent).toBe('7');
+    expect(owner.querySelectorAll('.kw-sec__body > .kw-row').length).toBe(5);
+    const more = owner.querySelector('.kw-more button') as HTMLButtonElement;
+    expect(more.textContent).toBe('Show 2 more');
+    more.click();
+    expect(owner.querySelectorAll('.kw-sec__body > .kw-row').length).toBe(7);
+    expect(owner.querySelector('.kw-more')).toBeNull();
+    const fold = owner.querySelector('details.kw-fold') as HTMLDetailsElement;
+    expect(fold.open).toBe(false);
+    expect(fold.querySelector('summary')!.textContent).toBe('CLs not ready: 52');
+    expect(fold.querySelectorAll('.kw-row').length).toBe(0);
+    fold.open = true; fold.dispatchEvent(new d.defaultView!.Event('toggle'));
+    expect(fold.querySelectorAll('.kw-row').length).toBe(2);
+    expect(fold.textContent).toContain('and 50 more');
+  });
+
   it('report: a failing query shows its reason under the title', async () => {
     const { d } = await open('#/report', ANSWERS, ['server.reportProgress']);
     expect(text(d)).toContain('boom server.reportProgress');
