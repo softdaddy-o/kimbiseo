@@ -6,7 +6,7 @@ import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts,
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
-import { unitOwner } from './invariants.js';
+import { latestOfUnit, unitOwner } from './invariants.js';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
 import { evaluateTaskGate, pinFor } from './specs.js';
@@ -815,14 +815,19 @@ async function claimUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reje
     // A session gets a unit KimBiseo made for it (`--new`) and never claims an existing one. It must be the claimer of the task's live run: read here, in the transaction.
     if (u.via !== 'new') return reject('not-owner');
     if (task.state !== 'running' || task.runId === null) return reject('not-live-claimer');
-    const rows = (await tx.find('transitions', { where: { taskId: task.id }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 50 })) as unknown as Array<{ event: string; evidence: Rec | null }>;
-    const lastStart = rows.findIndex((r) => r.event === 'run-start');
-    if (lastStart < 0 || rows.slice(0, lastStart).some((r) => r.event.startsWith('run-end:')) || rows[lastStart]!.evidence?.claimedBy !== u.requestedBy || rows[lastStart]!.evidence?.runId !== task.runId) return reject('not-live-claimer');
+    const starts = (await tx.find('transitions', { where: { taskId: task.id, event: 'run-start' }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 })) as unknown as Array<{ seq: number; evidence: Rec | null }>;
+    const start = starts[0];
+    if (!start || start.evidence?.claimedBy !== u.requestedBy || start.evidence?.runId !== task.runId) return reject('not-live-claimer');
+    const ended = await tx.find('transitions', { where: { taskId: task.id, event: { in: RUN_END_EVENTS }, seq: { gte: start.seq + 1 } }, limit: 1 });
+    if (ended.length > 0) return reject('not-live-claimer');
     runId = task.runId;
   }
   const rows = await tx.find('artifacts', { where: { kind: 'change' } });
   const owner = unitOwner(rows, u.unitKey);
   if (owner !== null && owner !== task.id) return reject('unit-owned');
+  if (owner === task.id) return reject('already-owned');
+  // A unit KimBiseo made for a session is new: no registration of it exists yet.
+  if (u.via === 'new' && latestOfUnit(rows, u.unitKey) !== undefined) return reject('unit-exists');
   const art = await unitRegistration(env, task, u, 'opened', { via: u.via === 'new' ? 'new' : 'claim', requestedBy: u.requestedBy, runId });
   const p = plan('V31', 'V31', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: u.unitKey, ref: u.ref, state: 'opened', via: u.via } }] });
   p.thread.push({ by: 'dispatcher', kind: 'note', text: `unit ${oneLine(u.ref)} claimed` });
@@ -848,7 +853,11 @@ async function adoptUnits(env: Env, task: TaskView, actor: string, ask: AskView,
   const from = ask.fromWait as { on: { machine: string | null; project: string | null; conflicts: StoredConflict[] } };
   if (!isOwnerActor(String(answered.patch.answeredBy ?? actor))) return reject('not-owner');
   const holders = new Map<string, { type: string; ref: string; vcs: string }>();
-  for (const c of from.on.conflicts) if (c.holder.unit && c.holder.unitKey) holders.set(c.holder.unitKey, { type: c.holder.unit.type, ref: c.holder.unit.ref, vcs: c.vcs });
+  for (const c of from.on.conflicts) {
+    // Every holder must be a unit the plugin can name; taking some of them would leave the next run in conflict again.
+    if (!c.holder.unit || !c.holder.unitKey) return reject('adopt-unverified');
+    holders.set(c.holder.unitKey, { type: c.holder.unit.type, ref: c.holder.unit.ref, vcs: c.vcs });
+  }
   if (holders.size === 0) return reject('adopt-no-unit');
   // The plugin's `describeUnit` was asked before this call; its answer is in the evidence and must say yes for every unit.
   const described = Array.isArray(ans.describe) ? (ans.describe as Array<Rec>) : [];

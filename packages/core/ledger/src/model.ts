@@ -385,7 +385,7 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'run-end:policy': ['dispatcher'],
   'run-end:conflict': ['dispatcher'],
   'conflict-cleared': ['dispatcher'],
-  // V31: the dispatcher alone writes it, on behalf of the caller it names in the evidence (`requestedBy`); a session's own call is refused `not-dispatcher` by this list.
+  // V31: the dispatcher alone writes it, on behalf of the caller it names in the evidence (`requestedBy`); a session's own call is refused `actor-not-allowed` by this list.
   'claim-unit': ['dispatcher'],
   'release-unit': ['dispatcher'],
   'wait-met': ['dispatcher'],

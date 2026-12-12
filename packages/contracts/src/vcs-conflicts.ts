@@ -249,7 +249,7 @@ export function buildConflictQuestion(conflicts: ReadonlyArray<ConflictWithHolde
   const text = ['The work meets a version-control conflict that code cannot settle. What should happen with this task?', ...lines, ...more].join('\n');
   const options: string[] = [];
   if (caps.supportsRecheck) options.push('keep-waiting');
-  if (caps.adopt && conflicts.length > 0 && conflicts.every((c) => c.holderKind === 'unclaimed' && c.holder.unit !== undefined)) options.push('adopt');
+  if (caps.adopt && conflicts.length > 0 && conflicts.every((c) => c.holderKind === 'unclaimed' && c.holder.unit !== undefined && c.holder.unitKey !== undefined)) options.push('adopt');
   options.push('hold', 'proceed', 'close');
   const kinds = new Set(conflicts.map((c) => c.kind));
   const handOver = conflicts.some((c) => c.kind === 'unit-owned-by-other' || c.kind === 'dirty-path' || c.holderKind === 'lock' || c.holderKind === 'unknown');

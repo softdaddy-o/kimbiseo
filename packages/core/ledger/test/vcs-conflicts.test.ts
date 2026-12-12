@@ -332,3 +332,42 @@ describe('V30: adopt', () => {
     expect(row.evidence).toMatchObject({ reason: expect.stringMatching(/^vcs-handover:[0-9a-f]{16}$/) });
   });
 });
+
+describe('review fixes for V30/V31/I13', () => {
+  const reg = (h: H, taskId: string, meta: Record<string, unknown>) => h.c.registerArtifact({ commandId: h.cid(), taskId, kind: 'change', path: 'c', meta });
+
+  it('a registration that leaves unitKey out still sees the unit, and a later one carries a rev', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const b = await mk(h);
+    await ok(tr(h, a.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    expect(await reg(h, b.id, { vcs: 'p4', ref: '73620', state: 'opened' })).toMatchObject({ ok: false, reason: 'unit-owned' });
+    expect(await reg(h, a.id, { vcs: 'p4', ref: '73620', state: 'withdrawn' }, )).toMatchObject({ ok: true });
+    await ok(tr(h, b.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    const g = await mk(h);
+    expect(await reg(h, g.id, { vcs: 'git', ref: 'feat/x', state: 'opened', unitKey: 'aaaaaaaaaaaaaaaa' })).toMatchObject({ ok: true });
+    expect(await reg(h, g.id, { vcs: 'git', ref: 'feat/x', state: 'released' })).toMatchObject({ ok: true });
+    const other = await mk(h);
+    expect(await reg(h, other.id, { vcs: 'git', ref: 'feat/x', state: 'opened' })).toMatchObject({ ok: true });
+  });
+
+  it('claiming a unit the task already owns is refused, and a session cannot make a unit that exists', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    expect(await tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('user'))).toMatchObject({ ok: false, reason: 'already-owned' });
+    await ok(tr(h, t.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '2222222222222222' }));
+    await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'r1', claimedBy: 'declared:s1' }));
+    expect(await tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s1', { via: 'new' }))).toMatchObject({ ok: false, reason: 'unit-exists' });
+  });
+
+  it('the live claimer is found however many transitions came after the run started', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'r1', claimedBy: 'declared:s1' }));
+    for (let i = 0; i < 4; i++) {
+      await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('user', { unitKey: String(i).repeat(16), ref: String(900 + i) })));
+    }
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s1', { via: 'new', unitKey: '7777777777777777', ref: '977' })));
+  });
+});

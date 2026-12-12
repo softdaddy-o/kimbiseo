@@ -970,14 +970,24 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (req.kind === 'change' && !(typeof meta.vcs === 'string' && typeof meta.ref === 'string' && typeof meta.state === 'string')) {
           return { ok: false as const, reason: 'change-meta-invalid', state: null, rev: null };
         }
-        // I13: a registration that keeps or takes a unit (`unitKey`) is refused when another task owns it.
-        if (req.kind === 'change' && typeof meta.unitKey === 'string' && OWNED_UNIT_STATES.includes(String(meta.state))) {
-          const owner = unitOwner(await tx.find('artifacts', { where: { kind: 'change' } }), meta.unitKey);
-          if (owner !== null && owner !== (req.taskId ?? null)) return { ok: false as const, reason: 'unit-owned', state: null, rev: null };
-        }
+        // A change registration of a ref that already has a unit keeps that unit's key, so a registration that leaves `unitKey` out cannot hide the unit from I13.
         let stored: Rec = meta;
+        if (req.kind === 'change') {
+          const rows = await tx.find('artifacts', { where: { kind: 'change' } });
+          const same = rows.filter((r) => (r.meta as Rec).vcs === meta.vcs && (r.meta as Rec).ref === meta.ref);
+          if (typeof meta.unitKey !== 'string') {
+            const known = same.map((r) => (r.meta as Rec).unitKey).find((k) => typeof k === 'string');
+            if (known !== undefined) stored = { ...meta, unitKey: known };
+          }
+          // I13: a registration that keeps or takes a unit (`unitKey`) is refused when another task owns it.
+          if (typeof stored.unitKey === 'string' && OWNED_UNIT_STATES.includes(String(meta.state))) {
+            const owner = unitOwner(rows, stored.unitKey);
+            if (owner !== null && owner !== (req.taskId ?? null)) return { ok: false as const, reason: 'unit-owned', state: null, rev: null };
+          }
+          if (meta.vcs !== 'p4') stored = { ...stored, rev: same.length + 1 };
+        }
         if (req.kind === 'change' && meta.vcs === 'p4') {
-          const judged = await p4ChangeRules(tx, meta, req.by ?? 'unknown', excluded, unreadable);
+          const judged = await p4ChangeRules(tx, stored, req.by ?? 'unknown', excluded, unreadable);
           if (!judged.ok) return { ok: false as const, reason: judged.reason, state: null, rev: null };
           stored = judged.meta;
         }
