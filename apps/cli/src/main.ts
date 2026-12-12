@@ -367,6 +367,41 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  // V25: the owner (or a coordinator) sets who works a task. `inherit` clears the task's own value, so its project's value (else `kim`) applies.
+  taskCmd
+    .command('executor')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('<executor>', 'kim (the dispatcher runs it), session (a local session claims it) or inherit (the project value, else kim)')
+    .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)', '')
+    .option('--json', 'print one JSON document')
+    .description('set who works a task: KimBiseo\'s dispatcher or a local session (owner or coordinator; refused while a run holds the task)')
+    .action(async (taskId: string, executorText: string, o: { reason: string; json?: boolean }) => {
+      if (executorText !== 'kim' && executorText !== 'session' && executorText !== 'inherit') {
+        io.err('error: the executor must be kim, session or inherit');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.reason.trim().length > 500) {
+        io.err('error: --reason must be at most 500 characters');
+        process.exitCode = 2;
+        return;
+      }
+      const executor = executorText === 'inherit' ? null : executorText;
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          // Through the dispatcher: it also refuses while any run of the task is live, which the ledger cannot see.
+          const r = await b.dispatcher.setExecutor({ commandId: newCommandId('exec'), actor: 'user', taskId: id, executor, reason: o.reason.trim() });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`executor of ${formatTaskId(id)}: ${executorText}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   defineList(program.command('ls'));
   defineList(program.command('list', { hidden: true }));
 

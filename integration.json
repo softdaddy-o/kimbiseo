@@ -16,6 +16,7 @@
     "apps/cli/test/server-mode.test.ts",
     "apps/cli/test/starting-marker.test.ts",
     "apps/cli/test/take.test.ts",
+    "apps/cli/test/task-executor.test.ts",
     "apps/cli/test/task-priority.test.ts",
     "apps/cli/test/third-party-provider.test.ts",
     "apps/cli/test/tokens.test.ts",
