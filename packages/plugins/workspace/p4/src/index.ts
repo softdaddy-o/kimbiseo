@@ -156,7 +156,7 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       for (const c of listed) {
         const change = c.change ?? '';
         const text = (c.desc ?? '').trim();
-        if (!/^[1-9][0-9]*$/.test(change) || (o.descriptionPrefix && !text.startsWith(o.descriptionPrefix))) continue;
+        if (!/^[1-9][0-9]*$/.test(change) || text.startsWith(DESCRIPTION) || (o.descriptionPrefix && !text.startsWith(o.descriptionPrefix))) continue;
         const notReady: string[] = [];
         let files = 0;
         try {
@@ -167,7 +167,7 @@ export function create(ctx: PluginContext): WorkspaceInstance {
         } catch {
           notReady.push('check-failed');
         }
-        out.push({ change, description: text.split(/\r?\n/)[0] ?? '', files, ready: notReady.length === 0, notReady, link: o.submitLink ? o.submitLink.replace('{change}', change) : null });
+        out.push({ change, description: text.split(/\r?\n/)[0] ?? '', files, ready: notReady.length === 0, notReady, link: o.submitLink ? o.submitLink.split('{change}').join(change) : null });
       }
       return out.sort((a, b) => Number(b.change) - Number(a.change));
     },

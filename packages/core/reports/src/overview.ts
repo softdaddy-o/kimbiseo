@@ -300,7 +300,8 @@ export const PASS_OVER: Record<string, string> = {
 
 type Leases = { machines?: Array<{ queued: Array<{ id: string; resourceId: string; taskId: string | null; requestedAt: string; blockedReason: string | null }> }> };
 function buildBlocked(data: OverviewData & Leases, tasks: TaskView[] | undefined, waits: WaitView[] | undefined, limit: number): List<BlockedRow> | undefined {
-  if (!tasks || !waits) return undefined;
+  // A part that was not read must not look like 'nothing is stuck'.
+  if (!tasks || !waits || !data.queue || !data.holds) return undefined;
   const titles = new Map(tasks.map((t) => [t.id, t.title]));
   const rows: BlockedRow[] = [];
   for (const w of waits) {
@@ -385,7 +386,7 @@ export function overviewLines(o: Overview): string[] {
   out.push('', '3. Waiting on the owner');
   const changeLine = (c: ChangeRow): string => `${c.change} ${oneLine(c.description, 80)}${c.files === null ? '' : ` (${c.files} file${c.files === 1 ? '' : 's'})`}${c.registered ? ' - registered' : ' - not registered'}${c.link ? `\n      ${c.link}` : ''}`;
   out.push(...section('change lists registered as ready', o.owner.submit, changeLine, '  '));
-  if (o.owner.outside) out.push(...section('my pending change lists that pass the P4 check', o.owner.outside, changeLine, '  '));
+  out.push(...section('my pending change lists that pass the P4 check', o.owner.outside, changeLine, '  '));
   if (o.owner.notReady && o.owner.notReady.total > 0) out.push(...section('change lists not ready', o.owner.notReady, (c) => `${c.change} ${oneLine(c.description, 60)} - ${c.notReady.join(', ')}`, '  '));
   out.push(...section('results waiting for the owner', o.owner.review, (r) => `${taskTag(r.taskId, r.title)}${r.summary ? ` - ${oneLine(r.summary, 100)}` : ''} - waiting since ${r.since}`, '  '));
   out.push(...section('questions waiting for the owner', o.owner.decide, (d) => `${taskTag(d.taskId, d.title)} - ${oneLine(d.question, 100)}`, '  '));

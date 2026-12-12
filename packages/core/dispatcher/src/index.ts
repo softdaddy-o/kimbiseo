@@ -201,6 +201,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   };
 
   /** What the last round that reached a ready task did with it when it did not start it: the reason code, the sentence and the time (`queue` reads it; never stored). */
+  let lastStartRoundAt: string | null = null;
   const passedOver = new Map<string, { reason: string; detail: string; at: string }>();
   const passOver = (taskId: string, reason: string, detail: string): void => {
     passedOver.set(taskId, { reason, detail, at: iso(clock.now()) });
@@ -534,6 +535,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       else due.push(t);
     }
     roundCandidates = due.length;
+    lastStartRoundAt = iso(clock.now());
     // A reason is kept only while the task is still waiting here: one that left `ready` (claimed, held, done) loses it.
     {
       const waiting = new Set(ready.map((t) => t.id));
@@ -1127,11 +1129,14 @@ ${history.text}` : basePrompt;
       const rows = ready.map((t) => {
         const executor = effectiveExecutor(t, t.project ? projects.get(t.project) : null);
         const notBefore = t.nextRunAt !== null && t.nextRunAt > nowIso ? t.nextRunAt : null;
-        const passed = passedOver.get(t.id);
+        // A reason older than the last round that looked at the ready tasks is not shown: no round has tried the task since.
+        const seen = passedOver.get(t.id);
+        const passed = seen && lastStartRoundAt !== null && seen.at >= lastStartRoundAt ? seen : undefined;
         const status = executor !== 'kim' ? ('external' as const) : notBefore ? ('not-due' as const) : passed ? ('skipped' as const) : ('next' as const);
         return { t, executor, notBefore, passed, status };
       });
-      rows.sort((a, b) => (a.status === 'external' ? 1 : 0) - (b.status === 'external' ? 1 : 0) || (a.t.lane === b.t.lane ? 0 : a.t.lane === 'fast' ? -1 : 1) || b.t.priority - a.t.priority || a.t.createdAt.localeCompare(b.t.createdAt));
+      const rank = (s: string): number => (s === 'external' ? 2 : s === 'not-due' ? 1 : 0);
+      rows.sort((a, b) => rank(a.status) - rank(b.status) || (a.t.lane === b.t.lane ? 0 : a.t.lane === 'fast' ? -1 : 1) || b.t.priority - a.t.priority || a.t.createdAt.localeCompare(b.t.createdAt));
       return {
         total: rows.length,
         rows: rows.slice(0, limit).map(({ t, executor, notBefore, passed, status }) => ({

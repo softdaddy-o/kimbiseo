@@ -299,6 +299,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   // Every change list that was ever registered, to tell the ones made outside KimBiseo.
   const registered = await attempt(failures, 'ledger.changes', async () => {
     const rows = await src.ledger.artifactsList({ kind: 'change', limit: 1000 });
+    if (rows.length >= 1000) throw new Error('1000 or more registered change lists; the query cannot page, so rows may be missing');
     const m = new Map<string, string | null>();
     for (const r of rows) {
       const ref = (r.meta as { ref?: unknown } | null)?.ref;
