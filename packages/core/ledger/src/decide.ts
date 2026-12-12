@@ -2,7 +2,8 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { canonicalJson } from '@kimbiseo/contracts';
+import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts } from '@kimbiseo/contracts';
+import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
 import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
@@ -297,6 +298,12 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (env.cfg.exhaustion === 'reject') return reject('retry-exhausted');
       return runEndEscalate(env, task, ev, retryable ? 'retries-exhausted' : 'not-retryable');
     }
+
+    case 'run-end:conflict':
+      return runEndConflict(env, task, ev);
+
+    case 'conflict-cleared':
+      return conflictCleared(env, task, ev);
 
     case 'wait-met':
       return waitMet(env, task, ev);
@@ -647,6 +654,113 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
 async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string): Promise<Plan | Reject> {
   const row = await judgmentWait(env, task, task.rev + 1, `run ${String(ev.runId)} ended: ${why}`);
   return plan('V11', 'V11', 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string } });
+}
+
+// ---------------------------------------------------------------------------------------------
+// V29: a run ended on a version-control conflict (vcs-conflicts.md 4.2). The disposition is one pure function of the conflicts and of the task's own history, read here in the transaction.
+
+const VCS_ASK_PREFIX = 'vcs-conflict:';
+
+const conflictLine = (c: StoredConflict): string => `${c.kind} ${c.resource.id} (holder ${c.holderKind})`;
+
+async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx, now, cfg } = env;
+  const phase = ev.phase as 'prepare' | 'run';
+  // At `prepare` the task is still `ready` (no run holds it yet); after a run it is the running task of that run (NOD 8).
+  if (phase === 'prepare') {
+    if (task.state !== 'ready') return reject('not-ready');
+  } else {
+    const gate = runGate(task, ev);
+    if (gate) return reject(gate);
+  }
+  const conflicts = ev.conflicts as StoredConflict[];
+  const setKey = conflictSetKey(conflicts);
+  const rows = (await tx.find('transitions', { where: { taskId: task.id }, orderBy: [{ field: 'seq' }] })) as unknown as Array<{ rule: string; event: string; evidence: Rec | null }>;
+  const mine = rows.filter((r) => r.rule === 'V29' && r.event === 'run-end:conflict' && r.evidence?.setKey === setKey);
+  const lastRunEnd = [...rows].reverse().find((r) => r.event.startsWith('run-end:'));
+  const previousRunKeys = lastRunEnd?.event === 'run-end:conflict' ? ((lastRunEnd.evidence?.conflictKeys as string[] | undefined) ?? []) : [];
+  const supportsRecheck = ev.supportsRecheck === true;
+  const disposition = disposeConflicts(conflicts, {
+    previousRunKeys,
+    replanCount: mine.filter((r) => r.evidence?.disposition === 'replan').length,
+    waitCount: mine.filter((r) => r.evidence?.disposition === 'wait').length,
+    supportsRecheck,
+  });
+  const logEvidence: Rec = { setKey, disposition, conflictKeys: conflicts.map((c) => c.key), holderKinds: [...new Set(conflicts.map((c) => c.holderKind))].sort() };
+  const lines = conflicts.slice(0, 5).map(conflictLine);
+  const summary = `${lines.join('; ')}${conflicts.length > 5 ? `; and ${conflicts.length - 5} more` : ''}`;
+  const system = (text: string) => ({ by: 'dispatcher', kind: 'system' as const, text, runId: phase === 'run' ? task.runId : null });
+  const spanMs = cfg.waits.spanMinMs;
+
+  switch (disposition) {
+    case 'retry': {
+      // As V10: back-off, and the attempt cap ends in a judgment wait as for any other failure.
+      const attempt = ev.attempt as number;
+      if (attempt >= cfg.retry.maxAttempts) {
+        if (cfg.exhaustion === 'reject') return reject('retry-exhausted');
+        return runEndEscalate(env, task, ev, 'retries-exhausted');
+      }
+      const delay = Math.min(cfg.retry.capMs, cfg.retry.baseMs * 2 ** (attempt - 1));
+      const p = plan('V29', 'V29t', 'ready', { runId: null, nextRunAt: iso(now + delay) }, { logEvidence });
+      p.thread.push(system(`A busy version-control lock stopped the run; it is retried: ${summary}`));
+      return p;
+    }
+    case 'wait': {
+      const on = { machine: ev.machine ?? null, project: ev.project ?? null, plugin: ev.plugin, conflicts };
+      const built = await buildWait(env, task, { kind: 'vcs', on, until: iso(now + spanMs), label: 'waiting for the version-control holder' } as WaitSpec, task.rev + 1);
+      if (!built.ok) return reject(built.reason);
+      const p = plan('V29', 'V29w', 'waiting', { runId: null, nextRunAt: null }, { newWait: built.row, extra: { waitId: built.row.id as string }, logEvidence });
+      p.thread.push(system(`Waiting for the version-control holder: ${summary}`));
+      return p;
+    }
+    case 'replan': {
+      const paths = [...new Set(conflicts.map((c) => c.resource.id))].slice(0, 5).join(', ');
+      const p = plan('V29', 'V29r', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, `re-plan: the base changed the same paths: ${paths}`, 'dispatcher', now) }, { logEvidence });
+      p.thread.push(system(`The base changed the same paths; the next step is a re-plan: ${summary}`));
+      return p;
+    }
+    default: {
+      // ask: one question per set and wait cycle; a set that comes back after its wait cap gets a new one (`<n>` counts the earlier ones).
+      const earlier = (await tx.find('asks', { where: { taskId: task.id }, limit: 500 })).filter((a) => typeof a.subject === 'string' && a.subject.startsWith(`${VCS_ASK_PREFIX}${setKey}:`)).length;
+      const q = buildConflictQuestion(conflicts, { supportsRecheck, adopt: ev.adopt === true });
+      const askId = env.ids();
+      const on = { machine: ev.machine ?? null, project: ev.project ?? null, plugin: ev.plugin, conflicts };
+      const p = plan('V29', 'V29a', 'running', { runId: null, nextRunAt: null }, {
+        logEvidence,
+        newAsk: {
+          id: askId,
+          taskId: task.id,
+          kind: 'decision',
+          subject: `${VCS_ASK_PREFIX}${setKey}:${earlier + 1}`,
+          question: q.text,
+          options: q.options,
+          recommend: q.recommend,
+          reversible: true,
+          status: 'open',
+          createdAt: iso(now),
+          answeredAt: null,
+          answer: null,
+          answeredBy: null,
+          fromWait: { kind: 'vcs', on, span: Math.ceil(spanMs / 1000) },
+        },
+        extra: { askId },
+      });
+      p.thread.push(system(`A version-control conflict needs a decision: ${summary}`));
+      return p;
+    }
+  }
+}
+
+/** V29c: the VCS says the conflict is gone before the owner answered. The dispatcher checked it with the plugin; the ledger checks the question. */
+async function conflictCleared(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  if (task.state !== 'running') return reject('not-running');
+  const ask = await openAskOf(env.tx, task.id);
+  if (!ask) return reject('no-open-ask');
+  if (ask.id !== ev.askId) return reject('ask-mismatch');
+  if (!ask.subject.startsWith(VCS_ASK_PREFIX)) return reject('not-a-conflict-question');
+  const p = plan('V29', 'V29c', 'ready', { runId: null, nextRunAt: null }, { askUpdates: [{ id: ask.id, patch: { status: 'cancelled', answeredAt: iso(env.now), answer: { cleared: true }, answeredBy: 'dispatcher' } }], extra: { askId: ask.id } });
+  p.thread.push({ by: 'dispatcher', kind: 'system', text: 'The version-control conflict cleared before an answer.' });
+  return p;
 }
 
 // ---------------------------------------------------------------------------------------------

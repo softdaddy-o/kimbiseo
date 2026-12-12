@@ -2,7 +2,7 @@
 // this file walks it, runs each row's scenario, and then checks the stored transition against the row.
 import { describe, expect, it } from 'vitest';
 import { TRANSITION_TABLE } from '@kimbiseo/ledger';
-import { HOUR, MIN, artifact, boot, extWait, get, lastTransition, mk, ok, start, toAsking, toWaiting, tr } from './helpers.js';
+import { HOUR, MIN, artifact, boot, conflictEvidence, vcsConflict, extWait, get, lastTransition, mk, ok, start, toAsking, toWaiting, tr } from './helpers.js';
 import type { H } from './helpers.js';
 
 type Scenario = (h: H) => Promise<string>;
@@ -152,6 +152,51 @@ const scenarios: Record<string, Scenario> = {
     expect(after).toMatchObject({ extendCount: 1, escalateAfter: before.escalateAfter, resolvedAt: null });
     expect((await get(h, w.id)).state).toBe('waiting');
     return w.id;
+  },
+  V29t: async (h) => {
+    const { id, runId } = await running(h);
+    const lock = vcsConflict('lock', { kind: 'unit-busy', holder: { unit: { type: 'lock-file', ref: 'index.lock' }, sameIdentity: true } });
+    await ok(tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [lock])));
+    expect(await get(h, id)).toMatchObject({ state: 'ready', runId: null });
+    expect((await get(h, id)).nextRunAt).not.toBeNull();
+    return id;
+  },
+  V29w: async (h) => {
+    const { id, runId } = await running(h);
+    const r = await ok(tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [vcsConflict('task')])));
+    expect(await get(h, id)).toMatchObject({ state: 'waiting', runId: null });
+    const w = (await h.c.waits({ taskId: id, open: true }))[0]!;
+    expect(w).toMatchObject({ id: r.waitId, kind: 'vcs', onExpire: 'recheck_extend', span: 900 });
+    expect(w.on).toMatchObject({ plugin: 'workspace-x', conflicts: [{ holderKind: 'task' }] });
+    return id;
+  },
+  V29a: async (h) => {
+    const { id, runId } = await running(h);
+    await ok(tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [vcsConflict('other-identity')])));
+    expect(await get(h, id)).toMatchObject({ state: 'running', runId: null });
+    const ask = (await h.c.asks({ taskId: id, status: 'open' }))[0]!;
+    expect(ask.subject).toMatch(/^vcs-conflict:[0-9a-f]{16}:1$/);
+    expect(ask).toMatchObject({ kind: 'decision', options: ['keep-waiting', 'hold', 'proceed', 'close'], recommend: 'keep-waiting', reversible: true });
+    expect(ask.fromWait).toMatchObject({ kind: 'vcs', span: 900 });
+    return id;
+  },
+  V29r: async (h) => {
+    const { id, runId } = await running(h);
+    const d = vcsConflict('unknown', { kind: 'content-diverged', holder: { sameIdentity: true } });
+    await ok(tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [d])));
+    const t = await get(h, id);
+    expect(t).toMatchObject({ state: 'ready', runId: null });
+    expect(t.nextStep).toMatchObject({ kind: 'work', by: 'dispatcher' });
+    expect((t.nextStep as { text: string }).text).toContain('re-plan');
+    return id;
+  },
+  V29c: async (h) => {
+    const { id, runId } = await running(h);
+    const r = await ok(tr(h, id, 'run-end:conflict', 'dispatcher', conflictEvidence(runId, [vcsConflict('other-identity')])));
+    await ok(tr(h, id, 'conflict-cleared', 'dispatcher', { askId: r.askId }));
+    expect(await get(h, id)).toMatchObject({ state: 'ready', runId: null });
+    expect((await h.c.asks({ taskId: id }))[0]).toMatchObject({ status: 'cancelled', answer: { cleared: true } });
+    return id;
   },
   V13e: async (h) => {
     const e = await escalated(h);

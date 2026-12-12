@@ -22,7 +22,7 @@ export const VcsName = z.enum(['p4', 'git', 'svn', 'hg']);
 
 const Hex16 = z.string().regex(/^[0-9a-f]{16}$/);
 
-export const VcsConflictSchema = z
+const ConflictShape = z
   .object({
     /** See `conflictKey`. */
     key: Hex16,
@@ -42,12 +42,21 @@ export const VcsConflictSchema = z
     /** The plugin's raw facts for people (redacted, at most 500 characters per value). Kept only in a run's result; `storedConflict` strips it. */
     detail: z.record(z.string(), z.string().transform((v) => v.slice(0, 500))).optional(),
   })
-  .strict()
-  // The key is derived here, never trusted: the wait cap, the re-plan cap, the lock retry and the question number all count by it.
-  .superRefine((c, ctx) => {
-    if (c.key !== conflictKey(c)) ctx.addIssue({ code: 'custom', path: ['key'], message: 'the key is not the one derived from the conflict' });
-  });
+  .strict();
+
+// The key is derived here, never trusted: the wait cap, the re-plan cap, the lock retry and the question number all count by it.
+const keyMatches = (c: z.infer<typeof ConflictShape>, ctx: z.RefinementCtx): void => {
+  if (c.key !== conflictKey(c)) ctx.addIssue({ code: 'custom', path: ['key'], message: 'the key is not the one derived from the conflict' });
+};
+
+export const VcsConflictSchema = ConflictShape.superRefine(keyMatches);
 export type VcsConflict = z.infer<typeof VcsConflictSchema>;
+
+export const HolderKindSchema = z.enum(['task', 'run', 'unclaimed', 'other-identity', 'lock', 'unknown']);
+
+/** What the ledger keeps of a conflict (`waits.on`, `asks.fromWait`, transition evidence): no `detail`, and the holder kind the core derived. */
+export const StoredConflictSchema = ConflictShape.omit({ detail: true }).extend({ holderKind: HolderKindSchema }).superRefine(keyMatches);
+export type StoredConflict = z.infer<typeof StoredConflictSchema>;
 
 export const OwnedUnitSchema = z.object({ unitKey: Hex16, vcs: VcsName, type: UnitType, ref: z.string().min(1).max(200) }).strict();
 
@@ -107,7 +116,7 @@ export interface OwnedUnit {
 }
 
 /** Derived by the core (3.4). Never written by a plugin, never stored as its own fact. */
-export type HolderKind = 'task' | 'run' | 'unclaimed' | 'other-identity' | 'lock' | 'unknown';
+export type HolderKind = z.infer<typeof HolderKindSchema>;
 
 export type ConflictWithHolder = VcsConflict & { holderKind: HolderKind };
 

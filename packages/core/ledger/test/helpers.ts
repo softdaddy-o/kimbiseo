@@ -1,5 +1,6 @@
 import type { ContractClient, Storage } from '@kimbiseo/contracts';
-import { ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { conflictKey, ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
+import type { HolderKind, StoredConflict } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createLedger } from '@kimbiseo/ledger';
 import type { LedgerOptions } from '@kimbiseo/ledger';
@@ -94,7 +95,7 @@ export async function artifact(h: H, taskId: string, kind: 'result' | 'review' |
 }
 
 export interface WaitIn {
-  kind: 'time' | 'task' | 'lease' | 'file' | 'external' | 'judgment' | 'composite';
+  kind: 'time' | 'task' | 'lease' | 'file' | 'external' | 'judgment' | 'composite' | 'vcs';
   on: Record<string, unknown>;
   until?: string;
   label?: string;
@@ -127,4 +128,23 @@ export async function ns(h: H, collection: string, where?: Record<string, unknow
 export async function lastTransition(h: H, id: string) {
   const rows = await h.c.transitions({ taskId: id });
   return rows[rows.length - 1];
+}
+
+/** A conflict as the ledger stores it (holder kind attributed, no detail). */
+export function vcsConflict(holderKind: HolderKind, over: Partial<Omit<StoredConflict, 'key' | 'holderKind'>> = {}): StoredConflict {
+  const base = {
+    vcs: 'p4' as const,
+    kind: 'opened-in-other-unit' as const,
+    resource: { type: 'path' as const, id: '//depot/a.cpp' },
+    holder: { unit: { type: 'change' as const, ref: '72471' }, sameIdentity: holderKind !== 'other-identity' },
+    phase: 'run' as const,
+    at: '2030-01-01T00:00:00.000Z',
+    ...over,
+  };
+  return { ...base, key: conflictKey(base), holderKind };
+}
+
+/** The evidence of `run-end:conflict`. */
+export function conflictEvidence(runId: string, conflicts: StoredConflict[], over: Record<string, unknown> = {}): Record<string, unknown> {
+  return { runId, attempt: 1, phase: 'run', machine: null, project: null, plugin: 'workspace-x', supportsRecheck: true, adopt: false, conflicts, ...over };
 }

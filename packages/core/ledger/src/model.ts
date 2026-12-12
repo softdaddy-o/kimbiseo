@@ -3,6 +3,7 @@
 // repeat their facts. Every row of TRANSITION_TABLE has at least one test (test/transitions.test.ts).
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
+import { StoredConflictSchema } from '@kimbiseo/contracts';
 import { ExecutorInput, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent } from '@kimbiseo/contracts';
@@ -305,8 +306,13 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V8', rule: 'V8', event: 'run-end:wait', from: ['running'], to: ['waiting'], summary: 'the run asks to wait' },
   { id: 'V9', rule: 'V9', event: 'run-end:ask', from: ['running'], to: ['running', 'ready'], summary: 'the run asks the user (a stored answer makes it ready)' },
   { id: 'V10', rule: 'V10', event: 'run-end:fail', from: ['running'], to: ['ready'], summary: 'retry with back-off' },
-  { id: 'V11', rule: 'V11', event: 'run-end:policy', from: ['running'], to: ['waiting'], summary: 'no retry left, not retryable or forbidden: a judgment wait' },
+  { id: 'V11', rule: 'V11', event: 'run-end:policy', from: ['running', 'ready'], to: ['waiting'], summary: 'no retry left, not retryable or forbidden: a judgment wait' },
   { id: 'V12', rule: 'V12', event: 'wait-met', from: ['waiting'], to: ['ready'], summary: 'the open wait is met' },
+  { id: 'V29t', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['ready'], summary: 'a run ended on a version-control conflict that is retried (a lock seen for the first time): back-off as V10' },
+  { id: 'V29w', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['waiting'], summary: 'the holder is another task or run: a vcs wait that the plugin rechecks' },
+  { id: 'V29a', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['running'], summary: 'the conflict needs a person: one vcs-conflict question with the standard options' },
+  { id: 'V29r', rule: 'V29', event: 'run-end:conflict', from: ['running', 'ready'], to: ['ready'], summary: 'the base changed the same paths: a re-plan next step' },
+  { id: 'V29c', rule: 'V29', event: 'conflict-cleared', from: ['running'], to: ['ready'], summary: 'the VCS says the conflict is gone before an answer: the question is cancelled' },
   { id: 'V12h', rule: 'V12', event: 'wait-met', from: ['held'], to: ['held'], summary: 'a wait met while held is closed; the state stays' },
   { id: 'V13r', rule: 'V13r', event: 'wait-expired', from: ['waiting'], to: ['waiting'], summary: 'recheck: until moves by one span, at most escalateAfter' },
   { id: 'V13e', rule: 'V13e', event: 'wait-expired', from: ['waiting'], to: ['running'], summary: 'escalate: the wait closes and the user is asked' },
@@ -374,6 +380,8 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'run-end:invalid': ['dispatcher'],
   'run-end:lost': ['dispatcher'],
   'run-end:policy': ['dispatcher'],
+  'run-end:conflict': ['dispatcher'],
+  'conflict-cleared': ['dispatcher'],
   'wait-met': ['dispatcher'],
   'wait-expired': ['dispatcher'],
   'resolve-judgment': ['judgment', 'dispatcher'],
@@ -413,6 +421,8 @@ const leaseOn = z.object({ leaseIds: z.array(z.string().min(1)).min(1) }).strict
 const fileOn = z.object({ path: z.string().min(1), after: iso }).strict();
 const externalOn = z.object({ source: z.string().min(1), key: z.string().min(1) }).strict();
 const judgmentOn = z.object({ question: z.string().min(1) }).strict();
+/** The VCS fact a task waits on (vcs-conflicts.md 4.1): where to ask and what is held. */
+export const VcsWaitOn = z.object({ machine: z.string().nullable(), project: z.string().nullable(), plugin: z.string().min(1), conflicts: z.array(StoredConflictSchema).min(1) }).strict();
 
 /** `on` shape per wait kind. `composite` is checked in decide.ts (its parts use the other entries). */
 export const WAIT_ON: Record<Exclude<WaitKind, 'composite'>, z.ZodType> = {
@@ -422,6 +432,7 @@ export const WAIT_ON: Record<Exclude<WaitKind, 'composite'>, z.ZodType> = {
   file: fileOn,
   external: externalOn,
   judgment: judgmentOn,
+  vcs: VcsWaitOn,
 };
 
 export const CompositeOn = z
@@ -440,6 +451,7 @@ export const DEFAULT_ON_EXPIRE: Record<WaitKind, z.infer<typeof OnExpire>> = {
   external: 'recheck_extend',
   judgment: 'judgment',
   composite: 'recheck_extend',
+  vcs: 'recheck_extend',
 };
 
 /** The wait a run asks for (result schema `wait`, 09 4.3). */
@@ -485,6 +497,9 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   'run-end:invalid': z.object({ runId, attempt: z.number().int().min(1) }).passthrough(),
   'run-end:lost': z.object({ runId, attempt: z.number().int().min(1) }).passthrough(),
   'run-end:policy': z.object({ runId, attempt: z.number().int().min(1).optional(), reason: z.string().optional() }).passthrough(),
+  // V29: the conflicts as the core attributed them (holder kinds included). The disposition is decided here, in the transaction, from the task's own history.
+  'run-end:conflict': z.object({ runId, attempt: z.number().int().min(1), phase: z.enum(['prepare', 'run']), machine: z.string().nullable(), project: z.string().nullable(), plugin: z.string().min(1), supportsRecheck: z.boolean(), adopt: z.boolean().default(false), conflicts: z.array(StoredConflictSchema).min(1).max(50) }).passthrough(),
+  'conflict-cleared': z.object({ askId: z.string().min(1) }).passthrough(),
   'wait-met': z.object({ waitId: z.string().min(1) }).passthrough(),
   'wait-expired': z.object({ waitId: z.string().min(1) }).passthrough(),
   'resolve-judgment': z.object({ waitId: z.string().min(1), verdict: z.enum(['met', 'extend', 'escalate']), until: iso.nullable().optional() }).passthrough(),

@@ -89,7 +89,7 @@ export const TaskView = z.object({
 });
 export type TaskView = z.infer<typeof TaskView>;
 
-export const WaitKind = z.enum(['time', 'task', 'lease', 'file', 'external', 'judgment', 'composite']);
+export const WaitKind = z.enum(['time', 'task', 'lease', 'file', 'external', 'judgment', 'composite', 'vcs']);
 export type WaitKind = z.infer<typeof WaitKind>;
 export const OnExpire = z.enum(['recheck_extend', 'escalate_user', 'judgment', 'fail']);
 
@@ -302,6 +302,8 @@ export const TransitionEvent = z.enum([
   'run-end:invalid',
   'run-end:lost',
   'run-end:policy',
+  'run-end:conflict',
+  'conflict-cleared',
   'wait-met',
   'wait-expired',
   'resolve-judgment',
@@ -530,7 +532,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.9.0',
+  version: '2.10.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
