@@ -160,7 +160,7 @@ const OPTION_LABELS: Record<string, string> = {
 };
 
 /** One line of at most 200 characters: a newline in a path or a ref must not forge a line of the question. */
-const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f]+/g, ' ').slice(0, 200);
+const oneLine = (v: string): string => v.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, ' ').slice(0, 200);
 
 /** Built by code from typed fields only: never a `detail` value, a worker name or a principal. */
 export function buildConflictQuestion(conflicts: ReadonlyArray<ConflictWithHolder>, caps: { supportsRecheck: boolean; adopt: boolean }): ConflictQuestion {

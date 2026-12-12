@@ -182,7 +182,7 @@ export interface WorkspaceInstance {
 | `holder.unit` is the unit of a live run of another task | `run` |
 | `holder.sameIdentity` and no task owns the unit | `unclaimed` |
 | `holder.sameIdentity = false` | `other-identity` |
-| otherwise (no unit, no key) | `unknown` |
+| otherwise (no unit and no key, a unit with no key, or a key only this task owns) | `unknown` |
 
 A unit the task itself owns is never a holder: `inspect` accepts files in owned units, so no conflict names one.
 
