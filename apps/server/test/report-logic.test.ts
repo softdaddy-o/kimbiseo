@@ -27,7 +27,7 @@ const doc2 = (over: object = {}) => ({
     wakes: L([{ taskId: '189', title: 'Night build', state: 'held', wakeAt: '2026-12-12T18:00:00.000Z', everySec: 86400, note: 'run it', effect: 'resume', external: true }]),
     waits: L([{ taskId: '9', title: 'Timer', kind: 'build', label: 'a build', until: '2026-12-12T12:00:00.000Z', onExpire: 'escalate_user', escalateAfter: '2026-12-12T13:00:00.000Z' }]),
   },
-  owner: { submit: L([{ change: 'CL 73620', description: 'streaming fix', taskId: '8' }, { change: 'CL 2', description: '', taskId: null }]),
+  owner: { submit: L([{ change: 'CL 73620', description: 'streaming fix', taskId: '8', link: 'https://swarm/73620' }, { change: 'CL 2', description: '', taskId: null, link: null }]),
     review: L([{ askId: 'a1', taskId: '3', title: 'Check it', state: 'waiting', summary: 'built it', since: '2026-12-12T11:01:38.489Z', options: ['approve', 'changes'] }]),
     decide: L([{ askId: 'b', taskId: '7', title: 'Pick', state: 'held', kind: 'decision', question: 'Which way?', options: ['A', 'B'], since: '2026-12-12T09:00:00.000Z' }]), act: L([]) },
   blocked: L([{ taskId: '30', title: 'Stuck', kind: 'judgment-wait', reason: 'two runs failed', since: '2026-12-12T08:00:00.000Z', next: { code: 'judgment-at', at: '2026-12-12T13:00:00.000Z' } },
@@ -90,14 +90,14 @@ describe('the report page: the CLI sections of kim report progress', () => {
     expect(nx.parts[2].list.rows[0].lines).toEqual([{ en: '{kind} wait: {label}', vals: { kind: 'build', label: 'a build' } }, { en: 'The owner is asked at {t}.', vals: { t: { at: '2026-12-12T13:00:00.000Z' } } }]);
   });
 
-  it('prints a change list as change, description and task, and an ask with its state but never its options', () => {
+  it('prints a change list as change, description, task and its link (none when the document has none), and an ask without its state or options', () => {
     const o = bySection(plain(R.model(doc2()))).owner;
     expect(o.parts[0].list.rows.map((r: any) => [r.title, r.href, r.lines])).toEqual([
-      ['CL 73620 streaming fix', '#/item/8', [{ en: '#{id}', vals: { id: '8' } }]],
+      ['CL 73620 streaming fix', 'https://swarm/73620', [{ en: '#{id}', vals: { id: '8' } }, { en: '{l}', vals: { l: 'https://swarm/73620' } }]],
       ['CL 2', null, []],
     ]);
-    expect(o.parts[1].list.rows[0]).toMatchObject({ state: 'waiting', lines: [{ en: '{q}', vals: { q: 'built it' } }, { en: 'waiting since {t}' }] });
-    expect(o.parts[2].list.rows[0]).toMatchObject({ state: 'held', lines: [{ en: '{q}', vals: { q: 'Which way?' } }] });
+    expect(o.parts[1].list.rows[0]).toMatchObject({ state: null, lines: [{ en: '{q}', vals: { q: 'built it' } }, { en: 'waiting since {t}' }] });
+    expect(o.parts[2].list.rows[0]).toMatchObject({ state: null, lines: [{ en: '{q}', vals: { q: 'Which way?' } }] });
     expect(JSON.stringify(o)).not.toMatch(/approve|changes|"A"|"B"|Not registered|files/);
   });
 
@@ -177,7 +177,7 @@ describe('the page against the CLI text', () => {
       if (x[3] === 'none') { expect(p.list.total, x[1]).toBe(0); return; }
       if (x[3]) { expect(p.list, x[1]).toBeNull(); return; }
       expect(p.list.total, x[1]).toBe(Number(x[2]));
-      const rows = []; for (let j = i + 1; j < lines.length && lines[j].startsWith('    '); j++) if (!/^ {4}and \d+ more$/.test(lines[j])) rows.push(lines[j]);
+      const rows = []; for (let j = i + 1; j < lines.length && lines[j].startsWith('    '); j++) if (!/^ {4}and \d+ more$/.test(lines[j]) && !/^ {5}/.test(lines[j])) rows.push(lines[j]);
       expect(rows.length, x[1]).toBe(p.list.rows.length);
       rows.forEach((r, k) => expect(r, x[1]).toContain(p.list.rows[k].title.slice(0, 40)));
     });

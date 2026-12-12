@@ -81,10 +81,10 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   // 3. Waiting on the owner: the change lists registered as ready, the results, the questions, the things only the owner can do
   function ownerSection(doc) {
     var o = doc.owner || {};
-    function change(c) { return row(c.taskId, c.change + (c.description ? ' ' + oneLine(c.description, 80) : ''), { cl: c.change, lines: c.taskId ? [m('#{id}', { id: c.taskId })] : [] }); }
-    // a question shows the state its task is in (a field of the document) and the line the CLI prints; never its options
-    function review(a) { var lines = a.summary ? [m('{q}', { q: oneLine(a.summary, 100) })] : []; lines.push(m('waiting since {t}', { t: at(a.since) })); return row(a.taskId, a.title, { state: a.state, lines: lines }); }
-    function question(a) { return row(a.taskId, a.title, { state: a.state, lines: [m('{q}', { q: oneLine(a.question, 100) })] }); }
+    function change(c) { return row(c.taskId, c.change + (c.description ? ' ' + oneLine(c.description, 80) : ''), { href: c.link || null, cl: c.change, lines: (c.taskId ? [m('#{id}', { id: c.taskId })] : []).concat(c.link ? [m('{l}', { l: c.link })] : []) }); }
+    // a question shows the line the CLI prints; never its options or the state of its task (the text has neither)
+    function review(a) { var lines = a.summary ? [m('{q}', { q: oneLine(a.summary, 100) })] : []; lines.push(m('waiting since {t}', { t: at(a.since) })); return row(a.taskId, a.title, { lines: lines }); }
+    function question(a) { return row(a.taskId, a.title, { lines: [m('{q}', { q: oneLine(a.question, 100) })] }); }
     return sec('owner', 'Waiting on the owner', [
       part('submit', 'Change lists registered as ready', mapList(o.submit, change)),
       part('review', 'Results waiting for the owner', mapList(o.review, review)),
