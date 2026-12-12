@@ -236,8 +236,8 @@ export const WIDGETS_SCRIPT = String.raw`
    * With href the row is a link, otherwise a plain block.
    */
   function row(o) {
-    var main = h('span', { cls: 'kw-row__main' }, [h('span', { cls: 'kw-row__title' }, [o.ref ? h('span', { cls: 'kw-row__id', text: o.ref }) : null, o.mark ? h('span', { cls: 'kw-row__mark', text: o.mark }) : null, o.title])]);
-    (o.lines || []).forEach(function (t) { if (t) main.appendChild(h('span', { cls: 'kw-row__meta', text: t })); });
+    var main = h('span', { cls: 'kw-row__main' }, [h('span', { cls: 'kw-row__title', attrs: { title: o.title } }, [o.ref ? h('span', { cls: 'kw-row__id', text: o.ref }) : null, o.mark ? h('span', { cls: 'kw-row__mark', text: o.mark }) : null, o.title])]);
+    (o.lines || []).forEach(function (t) { if (t) main.appendChild(h('span', { cls: 'kw-row__meta', text: t, attrs: { title: t } })); });
     var side = h('span', { cls: 'kw-row__side' }, [o.who || null, o.side ? h('span', { cls: 'kw-row__time', text: o.side, attrs: { title: o.sideTitle } }) : null]);
     return h(o.href ? 'a' : 'div', { cls: 'kw-row' + (o.lead ? ' kw-row--lead' : ''), attrs: { href: o.href } }, [o.lead || null, main, side]);
   }
