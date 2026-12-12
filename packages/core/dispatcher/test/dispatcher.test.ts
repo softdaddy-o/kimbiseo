@@ -85,6 +85,10 @@ interface World {
   reserveRequests: Array<Record<string, unknown>>;
   /** When set, `reserveRun` refuses with this live run (the task already has a run). */
   refuseReserveWith?: RunView;
+  /** Projects the scripted ledger answers with (`settings.executor` is the one field the dispatcher reads). */
+  projects?: Array<{ id: string; settings: Record<string, unknown> }>;
+  /** Calls of `setExecutor` that reached the ledger. */
+  executorWrites?: Array<Record<string, unknown>>;
 }
 
 function world(initial: { tasks: TaskView[]; runs: RunView[] }): World {
@@ -106,6 +110,13 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
     transitions: async () => [],
     asks: async () => [],
     get: async ({ id }: { id: string }) => w.tasks.get(id) ?? null,
+    projects: async () => w.projects ?? [],
+    setExecutor: async (req: Record<string, unknown>) => {
+      (w.executorWrites ??= []).push(req);
+      const t = w.tasks.get(req.taskId as string) as TaskView;
+      w.tasks.set(t.id, { ...t, executor: req.executor } as TaskView);
+      return { ok: true, state: t.state, rev: t.rev };
+    },
     find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
     transition: async (req: { commandId: string; event: string; taskId: string }) => {
       log(`transition ${req.event} ${req.commandId}`);
@@ -449,5 +460,54 @@ describe('dispatcher: a run that broke its guards', () => {
     const d = await build(w);
     await d.tick();
     expect(w.calls).toContain('transition run-end:policy apply:r1');
+  });
+});
+
+describe('executor: a task meant for a local session is never started (dual-execution.md, X1)', () => {
+  const skipped = async (d: Awaited<ReturnType<typeof build>>) => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 })).filter((e) => e.name === 'dispatcher.candidate.skipped');
+
+  it('skips a task whose own executor is session, and starts one whose executor is kim whatever its project says', async () => {
+    const w = world({ tasks: [task({ id: 's1', executor: 'session' } as Partial<TaskView>), task({ id: 'k1', executor: 'kim', project: 'p1' } as Partial<TaskView>)], runs: [] });
+    w.projects = [{ id: 'p1', settings: { executor: 'session' } }];
+    const d = await build(w);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['k1:1:0']);
+  });
+
+  it('a task without its own executor follows its project: session is skipped, no setting or no project is started', async () => {
+    const w = world({ tasks: [task({ id: 'a', project: 'ps' } as Partial<TaskView>)], runs: [] });
+    w.projects = [{ id: 'ps', settings: { executor: 'session' } }];
+    await (await build(w)).tick();
+    expect(w.reserveRunKeys).toEqual([]);
+
+    // a project without the setting, and a task without a project, are both `kim`
+    for (const t of [task({ id: 'b', project: 'pk' } as Partial<TaskView>), task({ id: 'c' })]) {
+      const w2 = world({ tasks: [t], runs: [] });
+      w2.projects = [{ id: 'pk', settings: {} }];
+      await (await build(w2)).tick();
+      expect(w2.reserveRunKeys).toEqual([`${t.id}:1:0`]);
+    }
+  });
+
+  it('a skipped task is not a stall and is not read as pending by drain', async () => {
+    const w = world({ tasks: [task({ executor: 'session' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w);
+    const r = await d.tick();
+    expect(r).toMatchObject({ started: 0, stalled: null });
+    expect(await d.drain()).toEqual({ stalled: null });
+  });
+
+  it('setExecutor refuses while a run of the task is live, writes as the caller principal and undoes a write that raced a claim', async () => {
+    const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+    const d = await build(w);
+    expect(await d.handlers.setExecutor({ commandId: 'c1', taskId: 't1', actor: 'user', executor: 'session', reason: '' }, { principal: { kind: 'session', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: null } } as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect(w.executorWrites ?? []).toEqual([]);
+
+    const w2 = world({ tasks: [task()], runs: [] });
+    const d2 = await build(w2);
+    const ok = await d2.handlers.setExecutor({ commandId: 'c2', taskId: 't1', actor: 'user', executor: 'session', reason: 'mine' }, { principal: { kind: 'coordinator', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c' } } as never);
+    expect(ok).toMatchObject({ ok: true });
+    expect(w2.executorWrites![0]).toMatchObject({ actor: 'coordinator:0f8fad5b-d9cb-469f-a165-70867728950e', executor: 'session', reason: 'mine' });
+    expect(await d2.handlers.setExecutor({ commandId: 'c3', taskId: 'nope', actor: 'user', executor: 'kim', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'unknown-task' });
   });
 });

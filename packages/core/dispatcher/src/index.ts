@@ -3,7 +3,7 @@ import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, Pr
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
 import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -447,8 +447,22 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     return undefined;
   }
 
+  /** The settings of every project, by id, for the executor rule. */
+  async function projectsById(tasks: ReadonlyArray<{ executor?: unknown; project: string | null }>): Promise<Map<string, { settings: { executor?: 'kim' | 'session' } }>> {
+    // Only a task with a project and no executor of its own needs the project's value.
+    if (!tasks.some((t) => !t.executor && t.project)) return new Map();
+    return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { executor?: 'kim' | 'session' } }]));
+  }
+
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
-    const due = [...(await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 }))];
+    // A task meant for a local session (its own executor, else its project's) is never started here (docs/architecture/dual-execution.md).
+    const ready = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 });
+    const projects = await projectsById(ready);
+    const due = [];
+    for (const t of ready) {
+      if (effectiveExecutor(t, t.project ? projects.get(t.project) : null) === 'session') countSkip('executor-session');
+      else due.push(t);
+    }
     roundCandidates = due.length;
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
     due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
@@ -954,7 +968,10 @@ ${history.text}` : basePrompt;
     let stalledRounds = 0;
     for (;;) {
       const t = await tick();
-      const pending = await ledger.find({ states: ['ready', 'running'], limit: 500 });
+      const found = await ledger.find({ states: ['ready', 'running'], limit: 500 });
+      const projects = await projectsById(found);
+      // A task meant for a session is not this dispatcher's to finish: leaving it in `pending` would report a stall for ever.
+      const pending = found.filter((t) => effectiveExecutor(t, t.project ? projects.get(t.project) : null) !== 'session');
       const active = (await sessions.active({})).filter((r) => r.kind !== 'judgment');
       if (pending.length === 0 && active.length === 0) {
         await batch?.idle();
@@ -996,6 +1013,21 @@ ${history.text}` : basePrompt;
         inconsistencies: found.map((f) => ({ row: f.row, taskId: f.taskId, runId: f.runId, ageSec: Math.round(f.ageMs / 1000), assignmentId: f.assignmentId ?? null })),
         oldestInconsistencyAgeSec: oldest === null ? null : Math.round(oldest / 1000),
       };
+    },
+    async setExecutor(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      // `system` is the host itself and keeps the name it gives; any other caller acts as its principal.
+      const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
+      const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+      if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      const res = await ledger.setExecutor({ commandId: req.commandId, taskId: req.taskId, actor, executor: req.executor, reason: req.reason });
+      // A claim may start between the check and the write. If a run is live now, the value goes back and the caller is told.
+      if (res.ok && (await live())) {
+        await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: 'undo: a run started at the same time' });
+        return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      }
+      return res.ok ? { ok: true, reason: null, state: res.state, rev: res.rev } : { ok: false, reason: res.reason, state: res.state, rev: res.rev };
     },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;

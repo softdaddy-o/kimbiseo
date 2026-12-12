@@ -97,6 +97,7 @@ describe('dispatcher run prompt', () => {
     const ledger = {
       get: async () => task,
       find: async () => [task],
+      projects: async () => [],
       transitions: async () => [],
       asks: async () => [],
       registerArtifact: async () => ({ ok: true, id: 'a' }),
