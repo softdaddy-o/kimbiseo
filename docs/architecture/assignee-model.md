@@ -18,7 +18,7 @@ What of dual-execution.md is already on main: section 3.1 and 3.2 (the executor 
 2. **Two facts, two places, no copy, and no stored copy of what can be derived.** `tasks.assignees` says who is asked (a preference that may be null and inherited). The live run says who is doing it; its actor is **derived** from the run's own columns, never stored a second time (section 1.3). `running` is still "a live run holds the task" (core NOD 28).
 3. **One actor per run.** Several people on a task are several assignees; whoever of them claims opens the run, and when that actor releases, another may claim. This keeps every run rule (lease, lapse, submit, opener, self-review) a single-actor rule, as built.
 4. **The autonomous actor is exclusive.** The dispatcher starts runs by itself, so an assignee set that contains an autonomous actor contains only that actor (I14), and a class form is refused on an autonomous kind. This removes the race between a worker and a person on one task.
-5. **A KimBiseo-run LLM is `kimbiseo:<profile>`.** The id is the name of a configured profile (the value the run already keeps in `runs.profile`); the dispatcher serves the profiles in its configuration. A different model or provider for a task is a different profile, so `kimbiseo:*` is not needed and is refused.
+5. **A KimBiseo-run LLM is `kimbiseo:auto` or `kimbiseo:<profile>`.** `kimbiseo:auto` means the dispatcher picks the profile exactly as it does today (by tier and project, the `worker-large@<project>` rule); no profile name is frozen into the ledger. `kimbiseo:<profile>` is an explicit pin to a configured profile (the value a run keeps in `runs.profile`). Both are one autonomous actor, so the start rule is the same. `kimbiseo:*` is not needed and is refused.
 6. **A class assignee is allowed for non-autonomous kinds (`session:*`).** The old value `external` meant "any session or person may claim"; it is kept as the set `session:*, llm:*, person:*`.
 7. **The principal string stays the proof; the actor is the label.** `claimedBy` keeps its name and meaning (the exact principal string that may renew and submit; V31 and `sessions.touch` read it). A `declared:` principal is never treated as the proven `session:` principal of the same guid: acting needs the exact string.
 8. **Migration is one table and one setting; the old field is a labelled derived cache for one release.**
@@ -39,15 +39,15 @@ What of dual-execution.md is already on main: section 3.1 and 3.2 (the executor 
 
 | kind | Meaning | `autonomous` | `lease` | `proxy` | `proof` (who may act for a run of this kind, `principalsOf`) |
 |---|---|---|---|---|---|
-| `kimbiseo` | KimBiseo's own worker, by profile: id = a profile name from the configuration | yes | no (run supervision applies) | no | no external principal: only the dispatcher module opens, ends and applies it |
+| `kimbiseo` | KimBiseo's own worker: id `auto` (the dispatcher chooses the profile as it does today) or a profile name from the configuration (an explicit pin) | yes | no (run supervision applies) | no | no external principal: only the dispatcher module opens, ends and applies it |
 | `session` | a local agent session (Claude Code, Codex, any terminal agent) | no | yes (default 3600 s) | no | exactly the run's `claimedBy`, the principal string (`session:<guid>` proven by a credential, or `declared:<guid>` declared); the id of the actor is that guid. The two forms are different principals: a run opened as `declared:<g>` is not acted on as `session:<g>` |
 | `llm` | a local model run by the owner outside KimBiseo's providers (the id is a label of the model) | no | yes (renewed by calls of the driving session) | no | exactly the run's `claimedBy`, which is the principal of the **calling session** that drives the model; the actor id is the label given with `--as llm:<label>` |
 | `person` | a named person; the owner is `person:owner` | no | no (a `due` time instead) | yes, for `user` only (the owner's principal), as built (`dispatcher/src/index.ts`, `mayAct`) | the principal `user`, through `proxy`; no credential of its own |
 
 - `autonomous`: a run of this kind starts without a call from the actor. Only `kimbiseo`.
 - `lease`: the run is kept alive by calls of its principal and lapses when they stop (dual-execution.md 13.4).
-- `proxy`: the principal class that may open, renew, submit and hand back for an actor that has no credential. It stays `user` only; a coordinator does not gain it. Open question 1 asks whether a person should later get a credential; the table allows it (the `proof` of `person` becomes a `session:<guid>` principal).
-- `kimbiseo` ids: the default profile is read from configuration (today the name `default`); the helper `servedActors(config)` returns `kimbiseo:<p>` for every configured profile.
+- `proxy`: the principal class that may open, renew, submit and hand back for an actor that has no credential. It stays `user` only; a coordinator does not gain it. The coordinator decided a person gets no credential now (section 5); the table allows a later change (the `proof` of `person` becomes a `session:<guid>` principal).
+- `kimbiseo` ids: `servedActors(config)` returns `kimbiseo:auto` and `kimbiseo:<p>` for every configured profile. The run's `profile` column is what the dispatcher actually chose; for `auto` it is the chosen profile, for a pin it is the pinned one.
 
 ### 1.2 `tasks.assignees` (ledger)
 
@@ -55,7 +55,7 @@ What of dual-execution.md is already on main: section 3.1 and 3.2 (the executor 
 |---|---|---|---|
 | `assignees` | JSON array of `ActorRef`, nullable | 1 to 8 distinct entries; null means "inherit" | `tasks` row, written only by A1 |
 
-- The **effective** set is derived by `effectiveAssignees(task, project)`: the task's value, else `project.settings.assignees`, else `[kimbiseo:<default profile>]`. Never stored. `TaskView.assignees` is the raw value (null when inherited).
+- The **effective** set is derived by `effectiveAssignees(task, project)`: the task's value, else `project.settings.assignees`, else `[kimbiseo:auto]`. Never stored. `TaskView.assignees` is the raw value (null when inherited).
 - `ProjectSettings.assignees`: the same type, optional. It replaces `ProjectSettings.executor`.
 - **I14** (checked in the ledger transaction with I1 to I13, and by `putProject` for the project value): a set that contains an `autonomous` actor contains exactly that one entry and no class form of any kind (`autonomous-exclusive`); the class form `kind:*` is refused for an `autonomous` kind (`class-on-autonomous`); every entry has a known kind (`unknown-actor-kind`); an empty array is refused (use null).
 - The cap of 8: the set is read every round for every ready task, printed on cards, and written to the thread. Eight covers a team of five named people plus the three classes of the migrated `external` set; more people than that is a class, not a list. The cap is a constant in `contracts`.
@@ -67,7 +67,7 @@ No column is added to `runs`. `actorOf(run)` is a pure function of columns the r
 
 | Run | `actorOf(run)` |
 |---|---|
-| kind `work` or `judgment` | `kimbiseo:<run.profile>` |
+| kind `work` or `judgment` | `kimbiseo:<run.profile>` (the profile the dispatcher chose; the assignee that caused it, `auto` or a pin, is on the task, not on the run) |
 | kind `external`, `workerKind` null or `session` | `session:<guid>`, the guid taken from `claimedBy` (a `session:` or `declared:` principal) |
 | kind `external`, `workerKind` `llm` | `llm:<workerId label>` (`workerId` is stored, as for `person`) |
 | kind `external`, `workerKind` `person` | `person:<name>` (`workerId` is stored) |
@@ -87,8 +87,8 @@ Rule P (`mayActFor(principal, run)`, one function): the principal string equals 
 |---|---|---|---|---|---|---|
 | A1 `assign` (absolute set like V24; `rev` not raised; event `task.assignees.changed`) | any but `running` | none | `kim assign <id> <actor>... \| inherit` | owner (`isOwnerActor`, as V25 today) | task is not `running` (`running-task`); no live run of any kind (`task-has-live-run`, rechecked after the event as X1 does); the set satisfies I14 | `tasks.assignees` set |
 | A2 `claim` (dispatcher saga `dispatcher.claim`; ledger step V4) | `ready` -> `running` | new `external` run | `kim claim <id> [--as <person:...>\|<llm:...>]` | the principal of the claiming actor | task `ready`; no live run; the claiming actor is in `effectiveAssignees` or matches a class entry (`not-assignee`); the effective set is not one autonomous actor (`autonomous-task`: use A1 first); `--as person:<name>` needs the `user` principal (rule P), `--as llm:<label>` is made by the driving session whose principal becomes `claimedBy`; the review rule R1 when the next step is a review; the V4 evidence is `{ runId, claimedBy }` as built | run opened with the actor's lease rules; V4 as today |
-| A2d `start` (the dispatcher saga `startOne`, guard changed only) | `ready` -> `running` | `work` or `judgment` run, `profile` = the actor's id | the dispatcher round | code | **`autonomousOf(task, project)` is an actor in `servedActors(config)`** (else the candidate is skipped with reason `assignee-not-served`; a task with a person or class set is `assignee-elsewhere`); every other start condition as today | as today |
-| A5 `release` | `running` -> `ready` (V7) | `ended`, outcome `next` | `kim release <id> [--to <actor>... \| --to inherit] [--note <text>]` (aliases `kim unclaim`, and `kim handback [--to kim]` as `--to` the default autonomous actor) | rule P; with `--to`, the owner or the principal `claimedBy` | as X5 (V7 ends the run, `nextStep` = the note). With `--to`, a second step A1 sets the given set, command id `release:<runId>:assign`; a crash between the steps leaves the task `ready` with the old assignees and the retry resumes at the second step (the first answers from its receipt), as X11 does. The old and new sets go in the thread entry | the task is `ready` with the given set. **A ready gap exists here**: any assignee may claim before the intended one. Use A5h when the person must get the task |
+| A2d `start` (the dispatcher saga `startOne`, guard changed only) | `ready` -> `running` | `work` or `judgment` run, `profile` = the actor's id | the dispatcher round | code | **`autonomousOf(task, project)` is an actor in `servedActors(config)`**; for `kimbiseo:auto` the profile is chosen by the existing tier and project rule, for `kimbiseo:<p>` it is `p` and a profile the configuration no longer has is `assignee-not-served` (else the candidate is skipped with reason `assignee-not-served`; a task with a person or class set is `assignee-elsewhere`); every other start condition as today | as today |
+| A5 `release` | `running` -> `ready` (V7) | `ended`, outcome `next` | `kim release <id> [--to <actor>... \| --to inherit] [--note <text>]` (aliases `kim unclaim`, and `kim handback [--to kim]` as `--to kimbiseo:auto`) | rule P; with `--to`, the owner or the principal `claimedBy` | as X5 (V7 ends the run, `nextStep` = the note). With `--to`, a second step A1 sets the given set, command id `release:<runId>:assign`; a crash between the steps leaves the task `ready` with the old assignees and the retry resumes at the second step (the first answers from its receipt), as X11 does. The old and new sets go in the thread entry | the task is `ready` with the given set. **A ready gap exists here**: any assignee may claim before the intended one. Use A5h when the person must get the task |
 | A5h `handover` (built X12, kept) | `running` -> `ready` -> `running` | old run ended (`next`), new `external` run opened for the target | `kim handover <id> --to <actor>` | rule P on the old run, or the owner for any run | the target is a `person` or an `llm` actor (a session claims for itself; handing to a session is A5 then that session's A2) and is in the effective set or matches a class entry (`not-assignee`); both steps are checked before the first one; steps keyed as built (`handover:<actor>:<commandId>:end`, `claim:<actor>:handover:<commandId>`); no ready gap; the dispatcher skips the task between the steps because the effective set is not autonomous | new run for the target; `nextStep` text as built |
 | R1 review claim rule | `ready`, next step `review` | none | a claim (A2) of a review step | code | **authors** are the actors recorded on the reviewed result artifact: at submit time (X4) the dispatcher writes `meta.authors = [actorOf(run)]` on the `result` artifact (single record, written once with the artifact). A review claim is refused `self-review` when the claiming actor is in `meta.authors`. **Who may claim a review step**: any actor eligible under A2, **plus** `person:owner` through the `user` principal, minus the authors. When no actor is left (the only assignee wrote the result and the owner is also the author, or the set is one autonomous author), the task stays `ready` with the derived flag `no-eligible-reviewer` on the board and in reports; the owner clears it with A1 (adds an assignee). It is a visible state of the data, never a deadlock | as X2; the review artifact is registered as built |
 
@@ -114,7 +114,7 @@ Dispatcher candidate rule (the single place the dispatcher reads assignees): a `
 | Today | New |
 |---|---|
 | `tasks.executor = null` | `tasks.assignees = null` |
-| `tasks.executor = 'kim'` | `tasks.assignees = [kimbiseo:<default profile>]` |
+| `tasks.executor = 'kim'` | `tasks.assignees = [kimbiseo:auto]` |
 | `tasks.executor = 'external'` or the legacy `'session'` | `['session:*', 'llm:*', 'person:*']` |
 | `ProjectSettings.executor = 'kim'` or absent | `ProjectSettings.assignees` absent (the default applies) |
 | `ProjectSettings.executor = 'external'` or `'session'` (one project today) | `['session:*', 'llm:*', 'person:*']` |
@@ -122,10 +122,10 @@ Dispatcher candidate rule (the single place the dispatcher reads assignees): a `
 | `kim task executor <id> kim\|external\|inherit` | `kim assign` with the mapped set; the old command stays an alias until ledger schema 11 |
 | `runs.claimedBy`, `workerKind`, `workerId`, `profile` | unchanged; `actorOf(run)` reads them (section 1.3). A row with kind `external` and no `workerKind` is a `session` run (as `workerOf` reads it today) |
 | `kim claim <id> --for person:<name>` / `--for owner` | `kim claim --as person:<name>` / `--as person:owner` (`--for` stays an alias) |
-| `kim handback <id> [--to kim]` | A5 `release` (`--to kim` is `--to` the default autonomous actor) |
+| `kim handback <id> [--to kim]` | A5 `release` (`--to kim` is `--to kimbiseo:auto`) |
 | `kim handover <id> --to person:<name>` | A5h, unchanged |
 | `kim sessions --by kim\|elsewhere\|<id>` | `kim` = `actorOf` kind `kimbiseo`; `elsewhere` = every other actor; `<id>` exact or `kind:*` |
-| screens: `by kimbiseo` / `by session:<id8>` / `by person:<name>` | the printed `actorOf(run)` (a `kimbiseo` run prints `kimbiseo:<profile>`) |
+| screens: `by kimbiseo` / `by session:<id8>` / `by person:<name>` | the printed `actorOf(run)` (a `kimbiseo` run prints the profile that ran, `kimbiseo:<profile>`) |
 
 ### 3.2 What stays exactly as it is
 
@@ -159,9 +159,13 @@ Alias retirement (each alias has the schema that removes it): the `set-executor`
 
 Tests per row: each refusal of section 2 (one test each), the old-to-new mapping of section 3.1, R1 for a lone assignee that wrote the result (owner can review; flag when the owner is the author), `declared:` against `session:` of the same guid, an `llm` run driven by a session, a person with a non-Latin name, and the candidate filter for every shape of set (null, one served actor, one unserved actor, class set, mixed, which I14 refuses).
 
-## 5. Questions for the owner (at most two; recommendations given)
+## 5. Decisions and open questions
 
-1. **Should an outside person ever get a credential of their own?** Recommended: **not now.** The `user` principal acts for a person (`proxy`), as built; the kind table already allows the later change.
-2. **Which profile is the default autonomous actor?** The migration maps `kim` to `kimbiseo:<the configured default profile>`. Recommended: the profile the dispatcher uses today, so nothing changes in behaviour; other profiles become assignable by `kim assign <id> kimbiseo:<profile>`.
+Decisions already taken by the coordinator (2026-12-13), recorded so they are not asked again:
 
-Decisions already taken by the coordinator (2026-12-13), recorded here so they are not asked again: one actor per run; the old `external` value maps to the class set `session:*, llm:*, person:*`.
+- One actor per run; several people are several assignees.
+- The old `external` value maps to the class set `session:*, llm:*, person:*`.
+- A person gets no credential now; people act through the owner (`user`) proxy, as built. The kind table allows a later change.
+- The default autonomous actor is `kimbiseo:auto`: the dispatcher picks the profile exactly as today, by tier and project (the `worker-large@<project>` rule), and no profile name is frozen into the ledger. Migrated `kim` tasks get `kimbiseo:auto`. `kimbiseo:<profile>` stays for an explicit pin and is the same single autonomous actor for the start rule and I14.
+
+Open questions for the owner: none.
