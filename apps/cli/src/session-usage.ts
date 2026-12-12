@@ -13,16 +13,17 @@ export interface SessionUsage {
 export function parseUsageFlag(text: string): SessionUsage | null {
   const parts = text.split(',').map((x) => x.trim());
   if (parts.length < 3 || parts.length > 4) return null;
+  if (parts.length === 4 && !/^\d+(\.\d+)?$/.test(parts[3]!)) return null;
   const n = parts.slice(0, 3).map((x) => (/^\d+$/.test(x) ? Number(x) : NaN));
   if (n.some((x) => !Number.isFinite(x))) return null;
   return { input: n[0]!, cachedInput: n[1]!, output: n[2]! };
 }
 
 /** Lines of a file read in chunks: a transcript can be larger than a string can hold. */
-function* fileLines(path: string): Generator<string> {
+export function* fileLines(path: string, chunkBytes = 8 * 1024 * 1024): Generator<string> {
   const fd = openSync(path, 'r');
   try {
-    const buf = Buffer.allocUnsafe(8 * 1024 * 1024);
+    const buf = Buffer.allocUnsafe(chunkBytes);
     let rest: Buffer = Buffer.alloc(0);
     for (;;) {
       const got = readSync(fd, buf, 0, buf.length, null);
@@ -85,6 +86,7 @@ export function readClaudeUsage(text: string | Iterable<string>, sinceMs: number
 export function readCodexUsage(text: string | Iterable<string>, sinceMs: number): SessionUsage | null {
   let before: SessionUsage = { input: 0, cachedInput: 0, output: 0 };
   let last: SessionUsage | null = null;
+  let inWindow = false;
   for (const line of linesOf(text)) {
     if (!line.includes('token_count')) continue;
     let o: { timestamp?: unknown; payload?: { type?: unknown; info?: { total_token_usage?: Record<string, unknown> } | null } };
@@ -99,9 +101,10 @@ export function readCodexUsage(text: string | Iterable<string>, sinceMs: number)
     const cur = { input: Math.max(0, num(total.input_tokens) - cached), cachedInput: cached, output: num(total.output_tokens) };
     const t = at(o.timestamp);
     if (Number.isFinite(t) && t < sinceMs) before = cur;
+    else inWindow = true;
     last = cur;
   }
-  if (!last) return null;
+  if (!last || !inWindow) return null;
   const diff = { input: last.input - before.input, cachedInput: last.cachedInput - before.cachedInput, output: last.output - before.output };
   return diff.input < 0 || diff.cachedInput < 0 || diff.output < 0 ? null : diff;
 }

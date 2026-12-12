@@ -1405,20 +1405,21 @@ ${history.text}` : basePrompt;
       if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? null : req.to))) return refusedClaim('self-review');
       const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text.split('\n')[0]!.slice(0, 300)})` : '';
       const note = `handed over to ${req.to}${req.note.trim() ? `: ${req.note.trim()}` : ''}${prevText}`;
-      const endIt = (r: RunView) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage: req.usage });
+      const endIt = (r: RunView, usage: typeof req.usage = null) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage });
       // Step 1 ends the old run. Its receipt is keyed by the command (and the caller), so a repeat gets the old answer and never touches a newer run.
       if (live) {
         const holds = mayAct(actor, live);
         if (!holds && !owner) return refusedClaim('not-claimer');
         if (toOwner && who !== 'user' && !holds) return refusedClaim('not-owner');
-        const ended = await endIt(live);
+        // The numbers belong to the run's own worker: an owner ending someone else's run records none.
+        const ended = await endIt(live, holds ? req.usage : null);
         if (!ended.run || ended.run.taskId !== task.id) return refusedClaim(ended.run ? 'command-id-reused' : 'no-claim');
         if (!ended.ended) return refusedClaim(`status-${ended.run.status}`);
         if (ended.run.status === 'ended') await applyRun(ended.run);
       } else {
         // No live run: a repeat after step 1 (the receipt exists), or the owner delegating a task that is ready.
         const last = externals[externals.length - 1];
-        const probe = last ? await endIt(last) : null;
+        const probe = last ? await endIt(last, null) : null;
         // The stored answer of step 1 is a repeat of the same handover only when it is about this task and the run that is still the last one.
         const retry = probe?.ended === true && probe.run?.taskId === task.id && probe.run.id === last?.id;
         if (retry && probe?.run?.status === 'ended') await applyRun(probe.run);

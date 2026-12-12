@@ -286,7 +286,7 @@ No hook of any kind (chair, 2026-12-12: hooks make sessions slow). Everything be
 - `kim grant request` takes the caller's single live claimed task as default `--task`, so the machines section can show "who works the task that holds this editor" from the task's live run, without a stored name.
 - `kim grant request --for person:<name>|owner` is for the owner or a coordinator (as X2d): the holder key is the worker id, the run is the person's live run.
 - `kim claim --grant` asks for the task's `needs` in the same call (all or none) and prints the grant or the queue place; without the flag a claim prints the `needs` as advice (section 8).
-- `kim submit`, `kim handback` and `kim handover` print the grants the caller still holds for the task; `--release-grants` releases them with the caller's own principal (section 8). Lapse and force release still release nothing.
+- `kim submit`, `kim handback` and `kim handover` print the grants the caller still holds for the task; `--release-grants` releases them with the caller's own principal (section 8). Lapse and force release still release nothing. Known limits of this stage: the note and release look only at leases held under the caller's own session id (grants made for a person or the owner are given back with `kim grant release`); a session that submits two overlapping claims with `--transcript` counts the overlap in both, so such a session should give `--usage`.
 
 ### 13.8 Questions for the owner (at most two; recommendations given)
 

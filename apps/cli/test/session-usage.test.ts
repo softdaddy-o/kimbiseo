@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseUsageFlag, readClaudeUsage, readCodexUsage, readTranscript } from '../src/session-usage.js';
+import { parseUsageFlag, readClaudeUsage, readCodexUsage, fileLines, readTranscript } from '../src/session-usage.js';
 
 // The usage a worker reports for a claim (dual-execution.md 13.9): numbers as given, or read from its own transcript once; unreadable is null, never zero.
 
@@ -43,6 +43,9 @@ describe('codex rollout', () => {
     const text = [ev(1, 1000, 400, 100), ev(9, 2000, 900, 300), ev(12, 3000, 1500, 450)].join('\n');
     expect(readCodexUsage(text, SINCE)).toEqual({ input: 400, cachedInput: 600, output: 150 });
   });
+  it('events only before the claim are unmeasured, not zero', () => {
+    expect(readCodexUsage([ev(1, 1000, 400, 100), ev(9, 2000, 900, 300)].join('\n'), SINCE)).toBeNull();
+  });
   it('a file with no token count is null', () => {
     expect(readCodexUsage('{"a":1}', SINCE)).toBeNull();
   });
@@ -56,5 +59,18 @@ describe('readTranscript', () => {
     const f = join(dir, 't.jsonl');
     writeFileSync(f, JSON.stringify({ timestamp: T(11), message: { id: 'a', usage: { input_tokens: 1, output_tokens: 2 } } }));
     expect(readTranscript('claude:' + f, SINCE)).toEqual({ usage: { input: 1, cachedInput: 0, output: 2 }, warning: null });
+  });
+});
+
+describe('usage flag and chunked lines', () => {
+  it('a fourth value must be a number', () => {
+    expect(parseUsageFlag('1,2,3,0.5')).toEqual({ input: 1, cachedInput: 2, output: 3 });
+    expect(parseUsageFlag('1,2,3,xyz')).toBeNull();
+  });
+  it('a character split by a chunk edge and a last line without a newline come out whole', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-su-'));
+    const f = join(dir, 'u.txt');
+    writeFileSync(f, 'a\u00e9\u4e2d\nbb\r\n\u4e2dend', 'utf8');
+    for (const size of [1, 2, 3, 5, 64]) expect([...fileLines(f, size)]).toEqual(['a\u00e9\u4e2d', 'bb\r', '\u4e2dend']);
   });
 });

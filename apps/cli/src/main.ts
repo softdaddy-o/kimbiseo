@@ -741,7 +741,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     if (o.transcript === undefined) return { usage: null };
     const run = (await b.sessions.byTask({ taskId })).filter((r) => r.kind === 'external' && r.status === 'running').pop();
     const since = Date.parse(run?.startedAt ?? run?.reservedAt ?? '');
-    const r = readTranscript(o.transcript, Number.isFinite(since) ? since : 0);
+    if (!Number.isFinite(since)) {
+      io.err('warning: no live claim of this task to read the usage of; the usage stays unmeasured');
+      return { usage: null };
+    }
+    const r = readTranscript(o.transcript, since);
     if (r.warning) io.err(`warning: ${r.warning}`);
     return { usage: r.usage };
   };
@@ -836,10 +840,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           }
           // The task's machine and editor needs (13.9): asked for together with `--grant`, else shown as advice. A claim never takes a grant by itself.
           const needs = ((await b.ledger.get({ id }))?.needs ?? []) as Array<{ resource?: string; kind?: string; mode: 'exclusive' | 'shared' }>;
-          if (needs.length === 0 || o.json) return;
+          if (needs.length === 0) return;
           const label = needs.map((n) => `${n.resource ?? `any ${n.kind}`} (${n.mode})`).join(', ');
           if (!o.grant) {
-            io.out(`this task needs ${label}; ask with kim grant request or claim with --grant`);
+            if (!o.json) io.out(`this task needs ${label}; ask with kim grant request or claim with --grant`);
             return;
           }
           const key = process.env.KIM_SESSION_ID?.toLowerCase();
@@ -853,7 +857,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             io.err(`grant refused: ${g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0])}`);
             return;
           }
-          showGrant(await b.resources.requestStatus({ requestKey }));
+          const status = await b.resources.requestStatus({ requestKey });
+          if (o.json) io.out(JSON.stringify({ grant: status }));
+          else showGrant(status);
         },
         { quiet: true, json: o.json ?? false },
       );

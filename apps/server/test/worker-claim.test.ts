@@ -348,6 +348,19 @@ describe('handover (X12)', () => {
     expect(await h.handover(S1, id2, { commandId: 'ho9', to: 'person:Bob' })).toMatchObject({ ok: false, reason: 'no-claim' });
   });
 
+  it('the usage of a handover belongs to the run\'s own worker: the owner ending a session run records none', async () => {
+    const h = await boot();
+    const usage = { input: 10, cachedInput: 20, output: 5 };
+    const a = await h.mk();
+    await h.claim(S1, a);
+    await h.handover(USER, a, { to: 'person:Mina', usage });
+    expect((await h.s.byTask({ taskId: a }))[0]!.usage ?? null).toBeNull();
+    const b = await h.mk();
+    await h.claim(S1, b);
+    await h.handover(S1, b, { to: 'person:Mina', usage });
+    expect((await h.s.byTask({ taskId: b }))[0]!.usage).toMatchObject(usage);
+  });
+
   it('the handover keeps the earlier next step in the new worker note', async () => {
     const h = await boot();
     const id = await h.mk();
