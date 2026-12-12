@@ -89,5 +89,13 @@ describe('kim task after', () => {
     const r = await kim(h, ['task', 'after', id, a, '--reason', 'r']);
     expect(r.code).toBe(2);
     expect(r.stderr).toMatch(/refused: already-waiting/);
+    // a wait that is not a wake needs --clear --reason (V35); a task wait with an open predecessor stays
+    const c = await seedTask(h, 'c');
+    await kim(h, ['task', 'after', c, a, '--reason', 'r']);
+    expect((await kim(h, ['task', 'wait', c, '--clear'])).stderr).toMatch(/the open wait is a task wait; end it with --clear --reason/);
+    expect((await kim(h, ['task', 'wait', c, '--clear', '--reason', 'r'])).stderr).toMatch(/refused: still-blocked/);
+    // held with the wait kept: resume first
+    await kim(h, ['hold', c, '--reason', 'pause']);
+    expect((await kim(h, ['task', 'wait', c, '--clear', '--reason', 'r'])).stderr).toMatch(/the task is held with an open task wait; resume it first/);
   });
 });

@@ -117,6 +117,39 @@ describe('claim', () => {
   });
 });
 
+describe('a judgment wait that nothing else ends (#1993)', () => {
+  it('after a policy stop: wake refused, hold and resume return to waiting, claim refused; the owner clears the wait and the task is claimed again', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const r = await h.claim(S1, id);
+    expect(r).toMatchObject({ ok: true, state: 'running' });
+    const rev = async () => (await h.l.get({ id }))!.rev;
+    // the run ends with a policy or guard violation; the dispatcher's next round applies it: V11 puts the task in a judgment wait
+    expect(await h.s.endExternal({ commandId: h.cid(), runId: r.run!.id, outcome: 'policy', result: null })).toMatchObject({ ended: true });
+    await h.d.handlers.tick({});
+    expect(await h.l.get({ id })).toMatchObject({ state: 'waiting' });
+    expect((await h.l.transitions({ taskId: id })).at(-1)).toMatchObject({ rule: 'V11', event: 'run-end:policy', actor: 'dispatcher' });
+    expect((await h.l.waits({ taskId: id, open: true }))[0]).toMatchObject({ kind: 'judgment' });
+    // the ways out tried on the live tasks
+    expect(await h.l.setWake({ commandId: h.cid(), taskId: id, actor: 'user', at: '2030-01-02T00:00:00.000Z' })).toMatchObject({ ok: false, reason: 'already-waiting' });
+    expect(await h.l.transition({ commandId: h.cid(), taskId: id, event: 'hold', rev: await rev(), actor: 'user', evidence: { reason: 'look at it' } })).toMatchObject({ ok: true, state: 'held' });
+    expect(await h.l.transition({ commandId: h.cid(), taskId: id, event: 'resume', rev: await rev(), actor: 'user', evidence: {} })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'not-ready:waiting' });
+    // V35: a session may not end it; the owner (or a coordinator) does, in one transition waiting -> ready
+    expect(await h.l.clearWait({ commandId: h.cid(), taskId: id, actor: SN1, reason: 'mine' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    const before = (await h.l.transitions({ taskId: id })).length;
+    expect(await h.l.clearWait({ commandId: h.cid(), taskId: id, actor: `coordinator:${G2}`, reason: 'the guard was a false alarm' })).toMatchObject({ ok: true, state: 'ready' });
+    const all = await h.l.transitions({ taskId: id });
+    expect(all).toHaveLength(before + 1);
+    expect(all.at(-1)).toMatchObject({ rule: 'V35', event: 'clear-wait', from: 'waiting', to: 'ready', actor: `coordinator:${G2}`, evidence: { reason: 'the guard was a false alarm' } });
+    expect(await h.l.waits({ taskId: id, open: true })).toHaveLength(0);
+    const trace = (await h.l.traceOutbox({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.name === 'ledger.transition.applied');
+    expect(trace.at(-1)).toMatchObject({ actor: `coordinator:${G2}`, inputs: { event: 'clear-wait', evidence: { reason: 'the guard was a false alarm' } } });
+    // the next claim (or dispatcher round) picks it up
+    expect(await h.claim(S1, id)).toMatchObject({ ok: true, state: 'running' });
+  });
+});
+
 describe('submit', () => {
   it('a result ends the run and finishes the task; another caller cannot submit; the user submits for a person', async () => {
     const h = await boot();

@@ -564,7 +564,22 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           emit(io, o.json, { ok: true, taskId: id, wake: l }, () => io.out(`wake of ${formatTaskId(id)}: ${l ? describeLine(l) : 'none'}`));
           return;
         }
-        // --clear with a reason cancels whatever wait is open (V35); without one it clears the wake only (V26c, or the old fields)
+        // --clear with a reason cancels whatever wait is open (V35: a judgment wait too, #1993); without one it clears the wake only (V26c, or the old fields)
+        if (o.clear) {
+          const open = (await b.ledger.waits({ taskId: id, open: true }))[0];
+          const task = open ? await b.ledger.get({ id }) : null;
+          // a held task keeps its wait (V15): V35 ends a wait of a waiting task only
+          const oldWake = !!task && (task.wakeAt !== null || task.wakeEverySec !== null);
+          const refuse = !open || !task ? null
+            : task.state === 'held' && (o.reason !== undefined || (open.kind !== 'time' && !oldWake)) ? { reason: 'held', text: `the task is held with an open ${open.kind} wait; resume it first (kim resume ${formatTaskId(id)}), then clear the wait` }
+            : o.reason === undefined && open.kind !== 'time' && !oldWake ? { reason: 'reason-required', text: `the open wait is a ${open.kind} wait; end it with --clear --reason <text>` }
+            : null;
+          if (refuse) {
+            emit(io, o.json, { ok: false, reason: refuse.reason, taskId: id, waitKind: open!.kind }, () => io.err(`refused: ${refuse.text}`));
+            process.exitCode = 2;
+            return;
+          }
+        }
         const r = o.clear && o.reason !== undefined
           ? await b.ledger.clearWait({ commandId: newCommandId('wait'), taskId: id, actor: 'user', reason: o.reason.trim() })
           : await b.ledger.setWake({ commandId: newCommandId('wake'), taskId: id, actor: 'user', ...(at !== undefined ? { at } : {}), ...(o.note !== undefined && o.note.trim() !== '' ? { note: o.note.trim() } : {}), ...(o.clear ? { clear: true } : {}) });
@@ -574,7 +589,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           return;
         }
         const l = o.clear ? null : await wakeLine(b, id);
-        emit(io, o.json, { ...r, wake: l }, () => io.out(l ? `wake of ${formatTaskId(id)}: ${describeLine(l)} (${r.state})` : `${name === 'wake' ? 'wake' : 'wait'} of ${formatTaskId(id)} cleared (${r.state})`));
+        // a bare --clear next to another wait clears only an old wake in the task fields (V26l): say what stays open
+        const still = o.clear ? (await b.ledger.waits({ taskId: id, open: true }))[0] : undefined;
+        emit(io, o.json, { ...r, wake: l, ...(still ? { openWait: still.kind } : {}) }, () => io.out(l ? `wake of ${formatTaskId(id)}: ${describeLine(l)} (${r.state})` : still ? `old wake of ${formatTaskId(id)} cleared; the ${still.kind} wait is still open (${r.state})` : `${name === 'wake' ? 'wake' : 'wait'} of ${formatTaskId(id)} cleared (${r.state})`));
       },
       { quiet: true, json: o.json ?? false },
     );
@@ -586,7 +603,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       .option('--in <duration>', 'wake after this long: 30m, 2h, 1d, 1w')
       .option('--note <text>', 'why: it becomes the next step of the task when it wakes (at most 500 characters)')
       .option('--every <duration>', 'removed: repeating wakes are refused')
-      .option('--clear', 'end the wait: with --reason any open wait (V35), without it only the wake')
+      .option('--clear', 'end the wait: with --reason any open wait, a judgment wait included (V35); without it only the wake')
       .option('--reason <text>', 'why the wait is cleared (kept on the task thread)')
       .option('--json', 'print one JSON document');
   waitOptions(taskCmd.command('wait'), '--until')
