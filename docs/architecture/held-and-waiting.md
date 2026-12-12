@@ -162,6 +162,8 @@ Readers of the removed fields that W2 changes: `packages/contracts/src/modules/l
 
 ## 10. Open questions for the chair
 
-1. **Reverse NOD 6, so a task that waits for your answer is `waiting` instead of `running` (stage W3)?** Recommendation: yes. The board then reads the way you described ("most are waiting"), and `running` means only "someone is working on it now" (NOD 28). Cost: about 2 days, after kim-dual's stage 2.
-2. **Who may resume a task held for a `person:<name>` decider?** Recommendation: the owner or a coordinator records it (a person has no credential yet); the name stays a label, as in dual-execution.md 13.8.
-3. **Drop repeating wakes (`every 1d`) and use schedules for recurring work?** Recommendation: yes. No task uses one today, schedules already create a task per slot, and a repeating wake cannot be a single `time` wait.
+Status (2026-12-12): the recommendations below are the **defaults pending the chair**; the design and its stages assume them until the chair answers (task 1977).
+
+1. **Reverse NOD 6, so a task that waits for your answer is `waiting` instead of `running` (stage W3)?** Recommendation: yes. The board then reads the way you described ("most are waiting"), and `running` means only "someone is working on it now" (NOD 28). Cost: about 2 days, after kim-dual's stage 2. (Default: yes.)
+2. **Who may resume a task held for a `person:<name>` decider?** Recommendation: the owner or a coordinator records it (a person has no credential yet); the name stays a label, as in dual-execution.md 13.8. (Default: the owner or a coordinator records it.)
+3. **Drop repeating wakes (`every 1d`) and use schedules for recurring work?** Recommendation: yes. No task uses one today, schedules already create a task per slot, and a repeating wake cannot be a single `time` wait. (Default: yes.)
