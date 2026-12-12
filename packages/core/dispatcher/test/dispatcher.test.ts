@@ -572,6 +572,17 @@ describe('dispatcher: provider limits and workspace patterns (placement.md)', ()
     expect(w.reserveRunKeys.length).toBe(0);
   });
 
+  it('without providerLimits and machine caps nothing changes: one live run at a time, and placement says no limits', async () => {
+    const busy = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => two, profiles: both, placement: { machineId: 'm1', machines: machinesWith({}) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(0);
+    const p = await d.handlers.placement({});
+    expect(p.providers.every((x) => x.maxRuns === null)).toBe(true);
+    expect(p.machines[0]).toMatchObject({ id: 'm1', local: true, maxRuns: null, effectiveMax: 1 });
+  });
+
   it('placement reports provider limits with live counts and the machine cap in force', async () => {
     const w = world({ tasks: [], runs: [run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' })] });
     const d = await build(w, 3, { providers: () => two, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 3 } } }, { 'P-acme-*': { plugin: 'workspace-p4' } }) } });
