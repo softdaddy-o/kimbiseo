@@ -1,0 +1,188 @@
+# Dual execution: a task is worked by KimBiseo or by a local session
+
+Status: design proposal for task #1964 (nothing here is built). The owner asked for it on 2026-12-12 (thread entry 14531 of #1964): "put work in the ledger, and either KimBiseo does it, or only the ledger is used and a local session does it; KimBiseo's own fixes are done in the session, everything else by KimBiseo".
+
+## Executive Summary
+
+- Goal: one ledger, two ways to execute a task. Mode A (exists): the dispatcher starts a worker run. Mode B (new): a local interactive session (Claude Code or Codex in a terminal) claims the task, works it by itself, and submits the result. Both modes end in the same ledger transitions (V5, V6, V7r, V7c, V7, V10), so review, acknowledgement, thread, token record and priority rules are written once.
+- Change: (1) a task has an `executor` (`kim` or `session`), inheriting from its project, and the dispatcher skips tasks whose effective executor is `session`; (2) a local session's work is a **run of a new kind `session`** (no process), created by `kim claim` and ended by `kim submit` or `kim unclaim`, so the existing "one live run per task" rule keeps the dispatcher off the task; (3) liveness is a heartbeat on that run with a time-to-live, renewed by any call the session makes to the server; when it lapses the run is `lost` and the task goes back to `ready`, still marked for sessions.
+- Scope: `ledger` (one new field, one new event), `contracts` (run kind, project setting), `sessions` (run kind, touch, end, lapse), `dispatcher` (two sagas, skip rule, apply branch), `cli` (`kim claim|ping|submit|unclaim|claims`, `kim task executor`), a usage reader for session transcripts.
+- Verdict on the proposed direction: **confirmed with three changes** (section 2): the session never writes `run-start` or `run-end` itself (the dispatcher stays their only actor, as a saga step); renewal is done by the server on any call of the principal, with a hook as an option; and the "who executes" default is a task and project field, not a run property.
+- Cost: about 6 working days in five review units (section 11). Unit 1 alone already lets the owner park KimBiseo's own tasks for sessions.
+- Risks: a session that dies in the middle of a half-made edit leaves files, not just ledger state (the ledger cannot undo it; section 9); every agent runs as the same operating system user, so identity stays "declared" until per-session credentials are issued (section 6).
+
+## Non-Obvious Decisions
+
+1. **A session's work is a run row, not a new task state or a task field.** The ledger has one place that says "somebody works this task": `tasks.runId` plus a live row in `runs`. `sessions.reserveRun` already refuses a second live run of a task (`packages/core/sessions/src/index.ts:1533-1536`), `runGate` already binds every `run-end:*` to `task.runId` (`decide.ts:401-405`), and `reconcile` already repairs a task whose run vanished. A `claimedBy` field on the task would be a second source of truth for the same fact and would need its own lapse logic.
+2. **The dispatcher stays the only writer of `run-start` and `run-end:*`.** `EVENT_ACTORS` allows only `dispatcher` for those events (`model.ts:334-342`), and every connection principal (`session`, `declared`, `coordinator`) acts in the `user` class (caller-identity.md, ID1b). Giving the session class those events would let any caller end any run. Instead `kim claim` and `kim submit` call new `dispatcher` commands; the dispatcher checks the principal against the run's `claimedBy`, then performs the same saga steps it performs for a worker. The ledger's actor table does not change.
+3. **A lapsed claim returns the task to `ready` with the executor still `session`.** It never falls back to KimBiseo on its own. A dead session may have left half-made edits in a worktree; letting a worker start over in the same place is the collision this feature exists to avoid. The owner (or a later session) decides; the owner can flip the executor to `kim`.
+4. **"Alive" means "called the server lately", not "heartbeats".** An interactive session cannot run a timer. The server renews the lease whenever the session's principal makes any call (any `kim` command, a chat comment, a grant call). A hook that runs `kim ping` after each tool use is optional and makes the lease exact. Default time-to-live is 60 minutes, long enough for a session that waits for the owner's answer.
+5. **The executor is a preference of the task, the claim is a fact of a run.** Changing the executor of a task that has a live run is refused, so the two can never disagree (section 4, X1).
+6. **Session usage is recorded by the session, because only the session can see it.** The server never reads the owner's transcript folders. The CLI reads the transcript and sends the numbers; the existing `tokens.record` stores them once per run id.
+
+## 1. Evidence from the code (commit 8fcc231)
+
+| Fact | Where | Consequence |
+|---|---|---|
+| No field or state means "a local session works this task". A `ready` task is taken by the dispatcher: `ledger.find({states:['ready'], dueBy})`, then profile, workspace and budget checks, then `sessions.reserveRun`. | `dispatcher/src/index.ts:451`, `:560-600` | The only skip points are in candidate selection; a new skip reason needs no change to the start path. |
+| One live run per task, checked inside the reserve transaction. | `sessions/src/index.ts:1533-1536` | Two claimers, or a claimer and the dispatcher, are arbitrated by one transaction. The loser gets `task-has-live-run`, which the dispatcher already handles (`:595-600`). |
+| `run-start` (V4) needs `task.state === 'ready'` and an exact `rev`; `run-end:*` need `task.runId === ev.runId`. | `decide.ts:233-236`, `:401-405` | A claim is a V4 with `rev` as a compare-and-set; a stale claim is rejected by the ledger. |
+| Only `dispatcher` may send `run-start` and `run-end:*`. | `model.ts:334-342` | Decision 2. |
+| `runs.kind` is `work` or `judgment`; `RunView.kind` repeats it. The dispatcher skips `judgment` runs in `settle` and in four counts. | `sessions/src/index.ts:65`, `contracts/src/modules/sessions.ts:40`, `dispatcher/src/index.ts:362, 423, 889, 958` | A third kind needs the same filters. `:658`, `:989` and `judgment-batch.ts:652` read `sessions.active` unfiltered and need a check. |
+| `refreshRow` judges every live run by its wrapper: exit file, receipt, pid, child. A run with none of these is marked `lost` (`no-receipt`, `wrapper-gone`). | `sessions/src/index.ts:866-925` | A `session` run must branch at the top of `refreshRow`; otherwise the first refresh kills it. |
+| `runs` already has `heartbeatAt`, `startedAt`, `endedAt`, `usage`, `result`, `sessionId`, nullable `account` and `reservationId`; `provider`, `model`, `profile`, `runDir`, `spec` are required. | `sessions/src/index.ts:60-94` | Only one column is new (`claimedBy`). Required strings get fixed values for a session run. |
+| `attempt = runs.length + 1` and `neverStarted` counts runs with `pid === null` that are lost or cancelled, at the same `taskRev`. | `dispatcher/src/index.ts:521-526` | Session runs must not count, or three lapsed claims would make the first worker failure of that task `retry-exhausted` and hold it. |
+| `applyRun` turns an ended run into a ledger event by outcome: `result`, `fail`, `policy`, else `invalid`; `next` is not handled, so an `ended` run with outcome `next` would be sent as `run-end:invalid`. | `dispatcher/src/index.ts:280-300` | A `next` branch is new (X5). |
+| `applyRun` starts with `recordUsage(run)`, which calls `tokens.record` with the run's provider, model and account. `tokens.record` accepts any strings and stores one row per run id. | `dispatcher/src/index.ts:240-251`, `tokens/src/index.ts:381-385` | Session usage needs no new storage, only a source. Today nothing records a session's tokens. |
+| CLI callers are `declared:<guid>` when `KIM_SESSION_ID` is set (the thread of #1964 shows it), `unknown` when not. `kim auth issue --kind session` exists (ID1a). | `caller-identity.md`, `apps/cli/src/ext.ts:434-470` | Identity needs no new mechanism, only a rule for what a claim accepts (section 6). |
+| `kim grant request|heartbeat|release` already gives a session an `external` holder with its own heartbeat. | `contracts/src/modules/resources.ts:269-326`, `main.ts:1280` | Resource leases for session work need no new code (section 8). |
+
+## 2. Review of the proposed direction
+
+| Proposal | Verdict | Reason |
+|---|---|---|
+| A session's work is a run of a new kind with no process, created by `kim claim`, ended by `kim submit` / `kim unclaim` | Confirmed | Decision 1. The run row carries the heartbeat, the usage and the owner; `task.runId` carries the link. |
+| Then the one-live-run rule keeps the dispatcher off, and the V-rules for run-end, result and acknowledgement apply unchanged | Confirmed for the rule; changed for the actor | The one-live-run rule only helps *after* a claim. Before it, the dispatcher would start the task itself, so a skip rule is also needed (the `executor` field). The session must not be the actor of the V-rules (decision 2). |
+| Liveness by ttl renewed by any `kim` command or a hook | Confirmed, made server side | Renewal on any call of the principal needs no cooperation of the client; the hook only sharpens it. |
+| On lapse: run `lost`, task back to `ready` or `held` | `ready`, executor unchanged | Decision 3. `held` is for a task that needs a human decision; a lapse is expected and cheap. |
+| A default "who executes" per task or project | Confirmed, required | Without it every task of KimBiseo's own project races the dispatcher at creation. |
+
+## 3. Schema
+
+One source of truth per fact. Everything else is derived at read time.
+
+### 3.1 `tasks.executor` (ledger)
+
+| Field | Type | Range | Canonical place |
+|---|---|---|---|
+| `executor` | text, nullable | `kim`, `session`, null | `tasks` row, written only by X1 |
+
+`TaskView.executor` is the **effective** value, computed by the ledger view and never stored: `tasks.executor`, else `project.settings.executor`, else `kim`. `TaskView.executorSet` (the raw value, null when inherited) is also returned so a screen can show "inherited". The new column is nullable, so rows written before it read as null (the same rule as `kind`, `milestone` and `spec`).
+
+### 3.2 `ProjectSettings.executor` (contracts)
+
+`executor: z.enum(['kim', 'session'])`, optional, written by `putProject`. Absent means `kim`. The owner sets `session` on the project that holds KimBiseo's own fixes.
+
+### 3.3 `runs` rows of kind `session` (sessions)
+
+| Field | Value for kind `session` |
+|---|---|
+| `kind` | `session` (enum gains it in `sessions/src/index.ts:65` and `RunView`) |
+| `status` | `running` from the first write (there is no `reserved`, `launching` or `unknown`), then `ended`, `lost` or `cancelled` |
+| `claimedBy` (**new column**, text, nullable; null for kind `work` and `judgment`) | the stored principal string of the claimer: `session:<guid>`, `declared:<guid>`, `coordinator:<guid>` or `user` (caller-identity.md). The single source of "who holds it" |
+| `sessionId` | the GUID part of `claimedBy` (the field exists; for a worker it holds the provider's own session id) |
+| `provider`, `model`, `account` | as declared by `kim claim --provider claude|codex|other --model <name> --account <name>`; defaults `other`, `unknown`, `default`. Used only for the usage row |
+| `profile` | `session` |
+| `reservationId`, `pid`, `childPid`, `bornAt`, `childBornAt`, `machine`, `step` | null |
+| `runDir` | empty string (no files; every code path that reads `runDir` branches on kind first) |
+| `spec` | `{ leaseTtlSec, host, cwd }`: the time-to-live asked for (default 3600, range 300 to 86400), the machine name and the working folder the session says it uses (shown on the board; not trusted) |
+| `heartbeatAt` | the last renewal; set at claim |
+| `attempt` | always 1 |
+| `runKey` | `<taskId>:<taskRev>:session:<claimedBy>` (a repeated claim of the same revision by the same caller finds the same row) |
+| `outcome`, `result`, `usage`, `modelsUsed` | set by `kim submit` (section 4, X4 to X6) |
+
+The expiry time is **derived**: `heartbeatAt + spec.leaseTtlSec`. It is never stored.
+
+## 4. Transitions
+
+"Who" is the class of actor in the sense of the data-driven rule: `code` (a module acting on its own rule), `session` (a local session, as a bound principal), `owner` (the user or a coordinator), `judgment`. Every row is decidable from stored data. Existing rows are listed only where they take a new input.
+
+| Row | Task state | Run | When | Who | Conditions (all in code) | Result |
+|---|---|---|---|---|---|---|
+| X1 `set-executor` (new ledger event, absolute set like V24, `rev` not raised, event `task.executor.changed`) | any but `running` | none | `kim task executor <id> kim|session|inherit` | owner (`isOwnerActor`) | task is not `running` (else `running-task`); task is not `done` (else `done-task`) | `tasks.executor` set |
+| X2 `claim` (dispatcher saga `dispatcher.claim`; the ledger step is the existing V4) | `ready` -> `running` | new `session` run, `running` | `kim claim <id>` | session, declared, coordinator, owner | effective executor is `session` (else `not-session-task`); `rev` matches the one read at the start (else `stale`); no live run (else `task-has-live-run`); `nextRunAt` is ignored (it is a worker retry delay); if `nextStep.kind` is `review`, the claimer's principal differs from the principal of the author run (`claimedBy` of `authorRunId`; else `self-review`) | run created; V4 with evidence `{runId, session: true, claimedBy}`; `task.runId` set |
+| X3 `renew` (`sessions.touch`) | none | `running` | any call by the principal `claimedBy` (throttled to one write per 30 s per run), `kim ping`, `kim claim` again | code | run is live and `claimedBy` equals the caller | `heartbeatAt` = now |
+| X4 `submit-result` (`dispatcher.submit`) | `running` -> V5, V6, V7r or V7c, unchanged | `ended`, outcome `result` | `kim submit <id> --result <file>` | session (the claimer) | caller equals `claimedBy`, else `not-claimer`; run is live, else `claim-lapsed`; artifact registered by the same call | `applyRun` runs at once (`apply:<runId>`) and the command returns the new task state |
+| X5 `submit-next` / `unclaim` | `running` -> `ready` (V7) | `ended`, outcome `next` | `kim unclaim <id> [--note <text>]` or `kim submit --next <text>` | session (the claimer) | as X4 | `nextStep` = the note (default: `released by <principal>`) |
+| X6 `submit-fail` | `running` -> `held` (V10 with `retryable: false`, then V15 as the dispatcher does today) | `ended`, outcome `fail` | `kim submit <id> --fail <reason>` | session (the claimer) | as X4 | task `held`; the owner resumes it |
+| X7 `lapse` (`sessions.refresh`) | `running` -> `ready` (V10) | `running` -> `lost`, reason `lease-expired` | a refresh finds `now > heartbeatAt + spec.leaseTtlSec` | code | run kind `session`, status `running` | `applyRun` sends `run-end:lost` with `attempt` 1; V10 puts the task in `ready` (with the worker retry delay in `nextRunAt`, which X2 ignores) |
+| X8 `force-release` | `running` -> `ready` | `cancelled` | `kim unclaim <id> --force` | owner | caller is the owner | `sessions.cancel`; `applyRun` sends `run-end:lost` (detail `cancelled`) |
+| X9 `server-start` | none | `running` | the host starts | code | every live `session` run | `heartbeatAt` = now (downtime of the server is not the session's fault) |
+| X10 `repair` (reconcile row S1, extended) | `ready` -> `running` | `running` (session) | a task is `ready`, `rev` equals `run.taskRev`, the run is live and older than the grace time | code | for kind `session` the test `run.pid !== null` is replaced by `kind === 'session'` | V4 is sent again with the same command id `v4:<runKey>`; the client retry of `kim claim` then gets the same run |
+
+Dispatcher candidate rule (new skip, no state change): a `ready` task whose effective executor is `session` is skipped with reason `executor-session` (counted in the round window like the other skips).
+
+Existing rows that take a new input only:
+- V7r and V7c (review): the review of a session's result is itself a claim (X2 with `nextStep.kind` `review`) by a different principal, and the review artifact is registered by that claim's submit.
+- V15, V10, V9, V8 are untouched. A session asks the owner with a thread comment and `kim submit --next`; `ask` and `wait` outcomes of a session are not in the first version.
+
+## 5. CLI surface
+
+| Command | Does | Notes |
+|---|---|---|
+| `kim claim <id> [--ttl <dur>] [--provider <p>] [--model <m>] [--account <a>]` | X2; prints the task, its `needs`, the next step and the same history block a worker gets (`buildTaskContext`) | idempotent: a repeat by the claimer returns the same run and renews it (X3) |
+| `kim ping [<id>]` | X3 for one task or for all claims of the caller | silent on success; used by a hook |
+| `kim submit <id> (--result <file> \| --next <text> \| --fail <reason>) [--summary <text>] [--usage <in,cached,out[,usd]> \| --transcript <kind>:<path>]` | X4 to X6; registers the result file as an artifact, ends the run, applies it, prints the new state | `--result -` reads standard input |
+| `kim unclaim <id> [--note <text>] [--force]` | X5, or X8 with `--force` (owner) | |
+| `kim claims [--mine] [--stale]` | live and lapsed session runs: task, claimer, host, age of `heartbeatAt`, time left | read-only; also shown by `kim show` and the web board as a run of kind `session` |
+| `kim task executor <id> <kim\|session\|inherit>` | X1 | the project value is set with the existing project command (`settings.executor`) |
+
+Contract additions: `dispatcher.claim`, `dispatcher.submit`; `sessions.openSession`, `sessions.touch`, `sessions.endSession` (internal, called by the dispatcher); `ledger.setExecutor`. Versions: ledger, sessions, dispatcher and contracts minor bumps; two data migrations (nullable column `tasks.executor`, nullable column `runs.claimedBy`).
+
+## 6. Identity
+
+- What a local session shows today: `declared:<guid>` when `KIM_SESSION_ID` is set (as the owner's current sessions do), `unknown` when it is not. No credential is issued to local sessions; `kim auth issue --kind session --session <guid>` exists but nobody runs it for them.
+- Rule for claims: **fail open for recording, fail closed for ownership.** A claim accepts `session`, `declared`, `coordinator` and `user`. It refuses `unknown` (`identity-required`: set `KIM_SESSION_ID` or a credential), because a submit could never be matched to a claim. The stored `claimedBy` carries the kind, so the board shows which claims are proven (`session:`) and which are declared (`declared:`).
+- Submit, unclaim and renew require the same principal string as `claimedBy`. A `declared` claim can be taken over by any process that knows the GUID; the same is true of every `declared` act today (caller-identity.md, "Remaining risk"). It is not made worse.
+- What is needed to make it proven: the launcher of a session (Orca, or the owner by hand) runs `kim auth issue --kind session --session <guid>` and puts the token in the session's environment as `KIM_TOKEN`. It is not a precondition of this design.
+- Not changed: only `owner` may set the executor (X1) and force-release (X8).
+
+## 7. Token accounting for session work
+
+- Today a session's tokens are recorded nowhere: `tokens.record` is fed only from `run.usage`, which the wrapper writes from a worker's output (`sessions/src/index.ts:691-725`, `dispatcher/src/index.ts:240-251`).
+- New: `kim submit --usage` or `--transcript` fills `run.usage` (`{input, cachedInput, output, costUsd?}`). `applyRun` then records it with `recordUsage`, unchanged, under the run's provider, model and account. Dedupe by run id is already in `tokens.record`.
+- `--transcript claude:<path>` and `--transcript codex:<path>` are read by the **CLI**, not the server, by a small reader in each provider package (`readSessionUsage(file, sinceIso)`): sum the usage of the entries from the claim time to now. The reader reports `null` for an unreadable or unknown format; the submit goes on with `usage: null` and a warning. A missing usage is "unmeasured", never zero.
+- `--usage` with the claim time window left out is trusted as given (it is the session's own report).
+- Budget: no reservation exists for a session run (`reservationId` null), so `tokens.reserve` is not involved and the owner's account windows are not reduced by KimBiseo's own accounting. The windows are measured from the real account by `tokens.refresh`/`observe`, so the budget decision of the dispatcher sees the session's consumption anyway. This is stated so nobody adds a reservation for a session.
+
+## 8. Resource leases (editor GRANT)
+
+- A claim takes **no** resource lease and a lease never extends a claim. The two have separate holders, heartbeats and expiries: the claim lease is a run row; a grant is a `leases` row with an `external` holder (`kim grant`, ID1c: the holder is the principal's id).
+- `kim claim` prints the task's `needs` as advice. The session requests the grants it needs with `kim grant request`, as it does today.
+- `kim submit` and `kim unclaim` print the grants the same principal still holds and say so (a reminder, not an action). `--release-grants` releases them through the grant API with the caller's own principal.
+- Lapse (X7) and force release (X8) do not release grants: the grant module's own heartbeat expiry and the owner's `kim release` apply. Reason: the session may only have lost its link to the server while it still uses the editor.
+- Worker tasks with `needs` keep waiting on leases in the dispatcher (V8 `lease` wait); a session task skips that path because no worker starts.
+
+## 9. Failure cases
+
+| Case | What happens | Stored evidence |
+|---|---|---|
+| The session dies or stops calling the server | X7 after the time-to-live: run `lost`, task `ready`, executor still `session`. The owner sees it in `kim claims --stale` and in the next report; files the session left are the owner's to review | `runs` row (`lost`, `lease-expired`), V10 transition, trace `sessions.run.lapsed` |
+| The session returns after a lapse and runs `kim submit` | refused with `claim-lapsed`; the session runs `kim claim` again (the task is `ready`, so it succeeds) and submits | the refusal is in the command result |
+| Two sessions claim at once | `reserveRun` is one transaction: one creates the run, the other gets `task-has-live-run`. The ledger step (V4 with `rev`) would also refuse a stale one | one live run |
+| A claim and the dispatcher at once | the dispatcher skips `session` tasks (`executor-session`); if the owner flipped the executor to `kim` in the same instant, the one-live-run rule decides and the loser is skipped | as above |
+| The server stops between creating the run and V4 | on restart X9 renews the run; reconcile S1 (X10) sends V4 again with the same command id; if the session already retried `kim claim`, the retry got the same run | `v4:<runKey>` receipt |
+| The server restarts while a claim is live | X9: no lapse caused by downtime | `heartbeatAt` |
+| The server is down while the session calls | `kim claim|submit` fail with the usual "no server" error; nothing is half done. A session keeps working and submits later (within the time-to-live counted from the restart) | none |
+| Two submits of the same result | the second finds the run `ended`; `commandId` makes the repeat return the first answer | `commands` |
+| A session claims a task of executor `kim` | refused `not-session-task`; the owner uses `kim task executor <id> session` first (a convenience flag `kim claim --take-over` for the owner may be added later) | none |
+| Executor flipped to `kim` while a session holds the task | refused `running-task` (X1); `kim unclaim --force` first | none |
+| Review of a session's result is claimed by the same session | refused `self-review` | none |
+| The same task keeps lapsing | each lapse is one run; no `held` is reached because `attempt` is fixed to 1 and session runs do not count in the worker attempt count. `kim claims --stale` and the report show the repeat count (runs of the task of kind `session` with `lost`) | runs |
+
+## 10. Reused and new
+
+| Reused as is | Changed | New |
+|---|---|---|
+| ledger transitions V4, V5, V6, V7, V7r, V7c, V10, V15; `runGate`; `EVENT_ACTORS` | `sessions.refreshRow` (branch for kind `session`), `RunView.kind`, run schema (`claimedBy`), `dispatcher` skip rule, `settle`/counts/attempt filters by kind, `applyRun` (`next` branch; uses the artifact the session registered), reconcile S1 (X10), `ProjectSettings`, `TaskView` | `tasks.executor`, `ledger.setExecutor` (X1), `sessions.openSession|touch|endSession`, `dispatcher.claim|submit`, throttled renew on principal calls, `kim claim|ping|submit|unclaim|claims`, `kim task executor`, `readSessionUsage` in the claude and codex provider packages |
+| `one live run per task` rule, `tokens.record`, `kim grant`, `buildTaskContext`, principal binding (ID1), `heartbeatAt`, trace events, `commands` idempotency | | |
+
+The renewal on principal calls is one wrapper at the handler boundary (the place where `bindCaller` already runs): after the call, `sessions.touch({principal})` is sent without waiting, at most once per 30 seconds per principal. A failure of the touch never fails the call (fail open).
+
+## 11. Order of work
+
+Each unit is one review unit and leaves main working. Estimates are working days including tests.
+
+1. **Executor field** (1 day): `tasks.executor`, `ProjectSettings.executor`, `TaskView.executor`, X1, `kim task executor`, the dispatcher skip rule and its round counter. Alone it lets the owner stop the dispatcher from touching chosen tasks.
+2. **Session run kind** (1.5 days): enum and `claimedBy` column with migration, `openSession`, `touch`, `endSession`, `refreshRow` branch (X7), start-time renewal (X9), filters by kind in the dispatcher and the judgment batch, attempt and `neverStarted` counts by kind, tests for every row of section 4 that touches `sessions`.
+3. **Sagas** (1.5 days): `dispatcher.claim`, `dispatcher.submit`, `applyRun` `next` branch and artifact reuse, reconcile X10, X8, review rule (`self-review`), tests against the fakes for each failure case of section 9.
+4. **CLI and renewal** (1 day): the six commands, the throttled renew wrapper, `kim show` and board rows for session runs.
+5. **Usage and hook** (1 day): `readSessionUsage` for Claude and Codex transcripts, `--usage`, the optional hook snippet for `kim ping`, docs of the owner's working flow.
+
+Not in scope: per-session credentials (section 6), `ask` and `wait` outcomes for a session, a fallback to KimBiseo after a lapse, a project-wide limit on claims per session.
+
+## 12. Questions for the owner
+
+1. **Time-to-live and the fallback.** Is 60 minutes the right default before an unseen session loses its claim, and may a lapsed task ever be started by KimBiseo itself? Recommended: 60 minutes, never automatic (decision 3).
+2. **Which projects start as `session`?** Recommended: only the project of KimBiseo's own fixes; everything else keeps `kim`. The default for a new project stays `kim`.
+3. **Proven identity now or later?** Recommended: accept `declared` for claims now (nothing gets worse than today) and issue session credentials when the launcher can do it. If the owner wants proof first, add a step before unit 4 for the launcher.
