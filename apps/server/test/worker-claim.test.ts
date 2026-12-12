@@ -298,6 +298,7 @@ describe('review fixes', () => {
     expect(claimed.ok).toBe(true);
     expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00+09:00' } } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
     expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z', note: 'x' } } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' }, until: 'x' } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
     expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' } } })).toMatchObject({ ok: true, state: 'waiting' });
   });

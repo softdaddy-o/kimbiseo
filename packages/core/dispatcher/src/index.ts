@@ -1387,10 +1387,11 @@ ${history.text}` : basePrompt;
         if (last && left && (owner || mayAct(actor, last)) && (byHandback || (owner && last.status === 'cancelled'))) live = last;
         else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       }
-      if (req.waitFor && req.waitFor.kind === 'task' && !req.waitFor.until) req.waitFor.until = iso(new Date(clock.now().getTime() + 86_400_000));
-      if (req.waitFor && !resumed) {
+      const waitFor = req.waitFor && req.waitFor.kind === 'task' && !req.waitFor.until ? { ...req.waitFor, until: iso(new Date(clock.now().getTime() + 86_400_000)) } : req.waitFor;
+      if (waitFor && !resumed) {
         // Checked before the run ends: a wait the ledger would refuse must not cost the claim.
-        const w = req.waitFor;
+        const w = waitFor;
+        if (w.until !== undefined && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(w.until)) return { ok: false, reason: 'wait-on-invalid', state: task.state, rev: task.rev };
         if (w.kind === 'time') {
           const atText = String(w.on.at);
           const at = Date.parse(atText);
@@ -1413,7 +1414,7 @@ ${history.text}` : basePrompt;
         const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
         if (cancelled.run) await applyRun(cancelled.run);
       } else {
-        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(req.waitFor ? { wait: req.waitFor } : {}) } as never, usage: null });
+        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: waitFor } : {}) } as never, usage: null });
         if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
       }
       let after = (await ledger.get({ id: task.id })) as TaskView;
