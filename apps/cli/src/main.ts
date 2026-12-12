@@ -523,7 +523,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .action(async (taskId: string, words: string[], o: { reason?: string; http?: string; json?: boolean }) => {
       const title = words.join(' ').trim();
       const reason = o.reason?.trim();
-      if (title === '' || title.length > 200 || /[\r\n]/.test(title)) {
+      if (title === '' || title.length > 200 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(title)) {
         io.err('error: the title must be one line of 1 to 200 characters');
         process.exitCode = 2;
         return;

@@ -81,7 +81,7 @@ describe('V36 set-title', () => {
   it('refuses an empty, a long or a multi-line title and a long reason; nothing changes', async () => {
     const h = await boot();
     const id = await h.mk();
-    for (const title of ['', '   ', 'x'.repeat(201), 'two\nlines', 'cr\rhere']) expect(await h.set(USER, id, title), JSON.stringify(title)).toMatchObject({ ok: false, reason: 'evidence-invalid:title' });
+    for (const title of ['', '   ', 'x'.repeat(201), 'two\nlines', 'cr\rhere', 'tab\there', 'sep\u2028here']) expect(await h.set(USER, id, title), JSON.stringify(title)).toMatchObject({ ok: false, reason: 'evidence-invalid:title' });
     expect(await h.set(USER, id, 'ok', 'r'.repeat(501))).toMatchObject({ ok: false, reason: 'evidence-invalid:reason' });
     expect((await h.host.get({ id }))!.title).toBe('Old title');
     expect(await h.set(USER, id, 'x'.repeat(200))).toMatchObject({ ok: true });

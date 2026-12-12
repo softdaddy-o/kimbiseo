@@ -217,6 +217,33 @@ describe('the chat page in a DOM', () => {
     expect(d.querySelector('#item-head h2')!.textContent).toContain('Second task');
   });
 
+  it('a refresh while the rename form is open (focus on Save) keeps the form, the typed text and the refusal', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    (dom.window as any).fetch = ((orig) => async (path: string, init: { body: string }) => {
+      if (path.endsWith('/setTitle')) return { ok: true, status: 200, json: async () => ({ ok: true, res: { ok: false, reason: 'not-owner', state: null, rev: null } }) };
+      return orig(path, init);
+    })((dom.window as any).fetch);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    const input = d.getElementById('item-title-input') as HTMLInputElement;
+    input.value = 'Typed';
+    input.dispatchEvent(new dom.window.Event('input'));
+    const save = d.querySelector('#item-title-form button[type="submit"]') as HTMLButtonElement;
+    save.focus();
+    d.getElementById('item-title-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(60);
+    const form = d.getElementById('item-title-form');
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBe(form); // not redrawn
+    expect((d.getElementById('item-title-input') as HTMLInputElement).value).toBe('Typed');
+    expect(d.getElementById('item-title-form')!.textContent).toContain('Refused: not-owner');
+  });
+
   it('a rename that the ledger accepts closes the form and shows the new title', async () => {
     const fake = fresh();
     const dom = boot(fake);

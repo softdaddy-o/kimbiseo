@@ -544,7 +544,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   'clear-wait': z.object({ reason: z.string().trim().min(1).max(500), clearBlockedBy: z.boolean().optional() }),
   wake: z.object({ wakeAt: iso }).passthrough(),
   'set-priority': z.object({ priority: z.number().int().min(0).max(1000), reason: z.string().trim().min(1).max(500) }),
-  'set-title': z.object({ title: z.string().trim().min(1).max(200).regex(/^[^\r\n]*$/), reason: z.string().trim().max(500).default('') }),
+  'set-title': z.object({ title: z.string().trim().min(1).max(200).regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/), reason: z.string().trim().max(500).default('') }),
 };
 
 /** The options of an escalated-wait question (09 5.2 `escalate_user`). */

@@ -489,7 +489,8 @@ ${PAGES_VIEW_SCRIPT}
       } else if (r.name === 'page') {
         renderPage(r.key, res[2], r.arg);
       } else if (r.name === 'item') {
-        if (!typingIn('item-asks') && !typingIn('item-head')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
+        // the open rename form is not redrawn (its pending call and its refusal stay where the person looks); Save, Cancel and Escape end it
+        if (!typingIn('item-asks') && titleEdit !== r.id) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
       } else {
         renderConversation(state);
       }
