@@ -200,11 +200,12 @@ describe('the owner section of progress/2', () => {
       now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
       owner: { submit: L([cl('CL 1', true, '8', 2)]), outside: L([cl('CL 2', false, null, 1), cl('CL 3', true, '8', null), cl('CL 4', false, null, 3)]), notReady: L([{ ...cl('CL 5', false, null, 1), notReady: ['description'] }], 9),
         review: L([{ askId: 'a', taskId: '6', title: 'Look', summary: 'built', since: null, options: ['approve', 'changes'] }]),
-        decide: L([{ askId: 'b', taskId: '7', title: 'Pick', kind: 'decision', question: 'Which way?', options: ['A', 'B'], since: null }]), act: L([]) },
+        decide: L([{ askId: 'b', taskId: '7', title: 'Pick', kind: 'decision', question: 'Which way?', options: ['A', 'B'], since: null }, { askId: 'c', taskId: '11', title: 'Held one', kind: 'decision', question: 'Go?', options: [], since: null, state: 'held' }]), act: L([]) },
     }));
     const o = m.sections.find((x: any) => x.key === 'owner');
-    expect(o.groups.map((g: any) => [g.key, g.label.en, g.rows.length])).toEqual([['submit', 'Registered CLs ready to submit', 1], ['outside', 'My CLs that passed the P4 check', 3], ['review', 'Result waiting for review', 1], ['decide', 'Waiting for your answer', 1], ['act', 'Your action', 0], ['notReady', 'CLs not ready', 1]]);
-    expect(o.total).toBe(6); // a change list that is not ready is listed, not counted
+    expect(o.groups.map((g: any) => [g.key, g.label.en, g.rows.length])).toEqual([['submit', 'Registered CLs ready to submit', 1], ['outside', 'My CLs that passed the P4 check', 3], ['review', 'Result waiting for review', 1], ['decide', 'Waiting for your answer', 2], ['act', 'Your action', 0], ['notReady', 'CLs not ready', 1]]);
+    expect(o.groups[3].rows[1].state).toBe('held'); // the row's own state wins over the list's
+    expect(o.total).toBe(7); // a change list that is not ready is listed, not counted
     expect(o.groups[5]).toMatchObject({ total: 9, uncounted: true });
     expect(o.groups[1].rows.map((r: any) => [r.lines.map((l: any) => l.en), r.side && r.side.en])).toEqual([[['Not registered: made outside KimBiseo'], '1 file'], [['#{id}'], null], [['Not registered: made outside KimBiseo'], '{n} files']]);
     expect(o.groups[2].rows[0]).toMatchObject({ state: 'review', lines: [{ en: '{q}', vals: { q: 'built' } }] });

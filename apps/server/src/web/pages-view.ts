@@ -302,7 +302,7 @@ export const PAGES_VIEW_SCRIPT = `
     return d;
   }
   function rpSection(s, opened) {
-    var empty = s.total === 0 && !s.cut;
+    var empty = s.total === 0 && !s.cut && !(s.groups && s.groups.some(function (g) { return g.total > 0 || g.rows.length > 0; }));
     var cutNote = s.cut ? el('p', 'kw-sec__empty', s.partRead ? T('Part of this was not read (see warnings), so there may be more.') : s.key === 'next' ? T('This report lists only part of the open tasks, so more may be ready.') : T('This report lists only part of the tasks, so there may be more.')) : null;
     var summary = s.key === 'next' && !empty && s.timed === false ? T('in the order the dispatcher takes them') : s.total > s.rows.length && !s.groups ? T('{n} shown', { n: s.rows.length }) : '';
     var open = !s.read ? false : opened[s.key] === undefined ? !empty : !!opened[s.key];

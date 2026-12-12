@@ -202,8 +202,8 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
     // 3. the owner: change lists to hand in first, then the questions, named by the state of their task
     var o = doc.owner || {};
     function change(c) { return row2(c.taskId, c.change + (c.description ? ' ' + c.description : ''), { href: c.link || itemHref(c.taskId), cl: c.change, side: typeof c.files === 'number' ? m(c.files === 1 ? '1 file' : '{n} files', { n: c.files }) : null, lines: [!c.registered ? m('Not registered: made outside KimBiseo') : c.taskId ? m('#{id}', { id: c.taskId }) : m('Registered')].concat(c.notReady ? [m('Missing: {what}', { what: c.notReady.join(', ') })] : []) }); }
-    // an ask shows the state its task reached the owner in and its question (or the result's first line); never its options
-    function ask(state) { return function (a) { var q = a.summary || a.question; return row2(a.taskId, a.title, { state: state, who: { kind: 'owner', name: 'Owner' }, lines: q ? [m('{q}', { q: q })] : [], side: at(a.since) }); }; }
+    // an ask shows the state of its task (the row's state; without one, the state its list implies) and its question (or the result's first line); never its options
+    function ask(state) { return function (a) { var q = a.summary || a.question; return row2(a.taskId, a.title, { state: a.state || state, who: { kind: 'owner', name: 'Owner' }, lines: q ? [m('{q}', { q: q })] : [], side: at(a.since) }); }; }
     // submit: the ledger's change lists ready to hand in; outside: every other pending change list that passes the P4 check (never cut)
     var ownerGroups = [{ key: 'submit', label: m('Registered CLs ready to submit'), list: mapList(o.submit, change) }, { key: 'outside', label: m('My CLs that passed the P4 check'), list: mapList(o.outside, change) }];
     if (o.tasks) ownerGroups = ownerGroups.concat(ownerTasks(doc).groups.filter(function (g) { return g.key !== 'submit'; }).map(function (g) { return { key: g.key, label: g.label, list: { rows: g.rows, total: g.total, cut: false } }; }));

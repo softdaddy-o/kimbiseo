@@ -229,6 +229,18 @@ describe('module pages in a DOM', () => {
     expect(fold.textContent).toContain('and 50 more');
   });
 
+  it('report: an owner section with only change lists that are not ready is not shown as empty: the closed count is there', async () => {
+    const L = (rows: unknown[], total = rows.length) => ({ total, rows });
+    const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [],
+      now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
+      owner: { submit: L([]), outside: L([]), notReady: L([{ change: '1', description: 'd', files: 1, link: null, registered: false, taskId: null, workspace: 'ws', notReady: ['x'] }], 3), review: L([]), decide: L([]), act: L([]) } };
+    const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
+    const owner = d.getElementById('rp-owner') as HTMLDetailsElement;
+    expect(owner.querySelector('.kw-sec__n')!.textContent).toBe('0');
+    expect(owner.open).toBe(true);
+    expect(owner.querySelector('details.kw-fold summary')!.textContent).toBe('CLs not ready: 3');
+  });
+
   it('report: a failing query shows its reason under the title', async () => {
     const { d } = await open('#/report', ANSWERS, ['server.reportProgress']);
     expect(text(d)).toContain('boom server.reportProgress');
