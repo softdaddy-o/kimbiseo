@@ -796,7 +796,7 @@ describe('progress: the five questions', () => {
     expect(d.blocked?.rows.map((b) => [b.kind, b.taskId])).toEqual(expect.arrayContaining([['judgment-wait', 't1'], ['passed-over', 't1']]));
   });
 
-  it('3. owner: change lists made outside KimBiseo are marked, a result is a review and a decision is an approval', async () => {
+  it('3. owner: pending change lists that pass the check are listed with whether they are registered; results and questions are named by state', async () => {
     const d = await doc(
       { dispatcher: { pendingChanges: async () => ({ available: true, error: null, rows: [{ workspace: 'p4-read', change: '9', description: 'mine', files: 2, ready: true, notReady: [], link: 'http://x/9' }, { workspace: 'p4-read', change: '8', description: 'old', files: 0, ready: false, notReady: ['no-files'], link: null }] }) } },
       { asks: [ask('r1', { taskId: 't1', kind: 'result_review' }), ask('d1', { taskId: 't1', kind: 'decision' })] },
@@ -808,7 +808,7 @@ describe('progress: the five questions', () => {
     expect(d.owner.review?.rows.map((r) => r.askId)).toEqual(['r1']);
     expect(d.owner.decide?.rows.map((r) => r.askId)).toEqual(['d1']);
     const text = renderProgress(d).join('\n');
-    expect(text).toContain('made outside KimBiseo, not registered');
+    expect(text).toContain('not registered');
     expect(text).toContain('results waiting for the owner');
     expect(text).toContain('questions waiting for the owner');
   });
