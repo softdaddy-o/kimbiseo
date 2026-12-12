@@ -5,6 +5,7 @@ import {
   attributeHolder,
   buildConflictQuestion,
   callRemoteWorkspace,
+  readConflictClaim,
   conflictKey,
   conflictSetKey,
   disposeConflicts,
@@ -189,6 +190,28 @@ describe('buildConflictQuestion (4.3)', () => {
   });
   it('shows hold as a hand-over to a person', () => {
     expect(buildConflictQuestion([withKind(conflict(), 'unclaimed')], caps).labels.hold).toBe('hand over to a person');
+  });
+});
+
+describe('readConflictClaim', () => {
+  const good = { outcome: 'conflict', conflict: { paths: ['//depot/a'], note: 'held' } };
+  it('the whole answer, or one fenced block that is the whole answer, is a claim', () => {
+    expect(readConflictClaim(JSON.stringify(good))).toMatchObject({ kind: 'claim', claim: { paths: ['//depot/a'], units: [], note: 'held' } });
+    expect(readConflictClaim(`  ${JSON.stringify(good)}\n`).kind).toBe('claim');
+    expect(readConflictClaim('```json\n' + JSON.stringify(good) + '\n```').kind).toBe('claim');
+    expect(readConflictClaim('ignored', good).kind).toBe('claim');
+  });
+  it('an answer that only quotes the example, or says nothing of it, is not a claim', () => {
+    expect(readConflictClaim(`The format is ${JSON.stringify(good)} as designed.`).kind).toBe('none');
+    expect(readConflictClaim('Here it is:\n```json\n' + JSON.stringify(good) + '\n```\nDone.').kind).toBe('none');
+    expect(readConflictClaim('hello').kind).toBe('none');
+    expect(readConflictClaim('{"outcome":"result"}').kind).toBe('none');
+    expect(readConflictClaim('{not json').kind).toBe('none');
+  });
+  it('a conflict object that does not fit is malformed, not a result', () => {
+    for (const bad of [{ outcome: 'conflict' }, { outcome: 'conflict', conflict: { paths: [] } }, { outcome: 'conflict', conflict: { paths: ['a'], note: 'x'.repeat(501) } }, { outcome: 'conflict', conflict: { paths: Array(201).fill('a') } }]) {
+      expect(readConflictClaim(JSON.stringify(bad)).kind, JSON.stringify(bad).slice(0, 60)).toBe('malformed');
+    }
   });
 });
 

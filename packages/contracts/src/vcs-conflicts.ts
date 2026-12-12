@@ -71,6 +71,34 @@ export function parseConflictClaim(value: unknown): RunConflictClaim | null {
   return r.success ? r.data : null;
 }
 
+export type ClaimRead = { kind: 'none' } | { kind: 'claim'; claim: RunConflictClaim } | { kind: 'malformed'; problem: string };
+
+/**
+ * Reads the claim from a run's final answer. It is a claim only when the whole answer is the JSON object (or one fenced block that is the whole answer), or when the
+ * provider's structured output is it: an answer that merely quotes the example is a result. An object that says `outcome: "conflict"` but does not fit is `malformed`
+ * (the run meant to say it was blocked; it must not complete the task).
+ */
+export function readConflictClaim(text: string, structured?: unknown): ClaimRead {
+  const candidates: unknown[] = [];
+  if (structured !== undefined) candidates.push(structured);
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```$/.exec(trimmed);
+  for (const body of fenced ? [fenced[1]!] : [trimmed]) {
+    if (!body.startsWith('{')) continue;
+    try {
+      candidates.push(JSON.parse(body));
+    } catch {
+      // not JSON: not a claim
+    }
+  }
+  for (const c of candidates) {
+    if (typeof c !== 'object' || c === null || (c as { outcome?: unknown }).outcome !== 'conflict') continue;
+    const r = RunConflictClaimSchema.safeParse((c as { conflict?: unknown }).conflict);
+    return r.success ? { kind: 'claim', claim: r.data } : { kind: 'malformed', problem: r.error.issues[0]?.message ?? 'does not fit' };
+  }
+  return { kind: 'none' };
+}
+
 /** What a run that ended `conflict` stores as its result: the confirmed conflicts (with `detail`; only a run's own result keeps it) and where they were found. */
 export const RunConflictResultSchema = z.object({
   summary: z.string(),

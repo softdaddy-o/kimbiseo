@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, parseConflictClaim } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, readConflictClaim } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -286,6 +286,9 @@ interface WorkspaceRecord {
   unsetEnv?: string[];
 }
 
+/** What the workspace is told when a run ends: `conflict` keeps the unit, like a wait (vcs-conflicts.md 3.1). */
+type FinalizeOutcome = 'done' | 'fail' | 'conflict';
+
 interface RunWorkspace {
   plugin: string;
   options: Record<string, unknown>;
@@ -424,7 +427,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   }
 
   /** A run is over, however it ended: its credential is revoked first, then the workspace is closed. */
-  async function runEnded(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
+  async function runEnded(row: Rec, outcome: FinalizeOutcome): Promise<void> {
     // An external run has no credential, workspace or process to close.
     if (row.kind === 'external') return;
     await revokeWorker(row.id as string);
@@ -437,7 +440,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
    * restart does not forget it: `retryPendingFinalize` asks again at each poll that reaches the machine and at the host's periodic sweep.
    */
   const pendingDir = join(runRoot, '.finalize-pending');
-  const setPending = (runId: string, outcome: 'done' | 'fail'): void => {
+  const setPending = (runId: string, outcome: FinalizeOutcome): void => {
     try {
       mkdirSync(pendingDir, { recursive: true });
       writeFileSync(join(pendingDir, runId), outcome);
@@ -452,9 +455,12 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // not pending
     }
   };
-  const pendingRuns = (): Array<{ runId: string; outcome: 'done' | 'fail' }> => {
+  const pendingRuns = (): Array<{ runId: string; outcome: FinalizeOutcome }> => {
     try {
-      return readdirSync(pendingDir).map((runId) => ({ runId, outcome: readFileSync(join(pendingDir, runId), 'utf8') === 'done' ? ('done' as const) : ('fail' as const) }));
+      return readdirSync(pendingDir).map((runId) => {
+        const text = readFileSync(join(pendingDir, runId), 'utf8');
+        return { runId, outcome: text === 'done' || text === 'conflict' ? text : ('fail' as const) };
+      });
     } catch {
       return [];
     }
@@ -491,7 +497,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   const finalizingNow = new Set<string>();
 
   /** Tells the workspace plugin the run is over (once). Never deletes anything: leftovers are classified, not removed. */
-  async function closeWorkspace(row: Rec, outcome: 'done' | 'fail'): Promise<void> {
+  async function closeWorkspace(row: Rec, outcome: FinalizeOutcome): Promise<void> {
     const runDir = row.runDir as string;
     const rec = readJson<WorkspaceRecord>(join(runDir, 'workspace.json'));
     if (!rec || existsSync(join(runDir, 'workspace.finalized'))) return;
@@ -642,11 +648,16 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       parseError = (e as Error).message;
     }
 
+    // A claim of a conflict is read from a run that ended cleanly, before the schema check: a run that says it is blocked has no answer to validate.
+    const answered = parsed !== null && !parseError && !parsed.error && exit.code === 0 && !exit.timedOut;
+    const claimRead = answered && parsed ? readConflictClaim(parsed.text, parsed.structured) : ({ kind: 'none' } as const);
+    const claim = claimRead.kind === 'claim' ? claimRead.claim : null;
+
     // A provider whose structured output is only validated here gets one re-request when the answer does not match the schema.
     let structured: unknown;
     let schemaProblems: string[] | null = null;
     const revalidatedFile = join(runDir, 'revalidated');
-    if (provider && parsed && spec.schema && provider.capabilities.structuredOutput === 'validated' && !exit.timedOut && !exit.error && !parsed.error && exit.code === 0) {
+    if (provider && parsed && spec.schema && claimRead.kind === 'none' && provider.capabilities.structuredOutput === 'validated' && !exit.timedOut && !exit.error && !parsed.error && exit.code === 0) {
       structured = parsed.structured ?? (parsed.text ? extractJson(parsed.text) : undefined);
       schemaProblems = structured === undefined ? ['no JSON object found in the answer'] : validateAgainstSchema(structured, spec.schema);
       if (schemaProblems.length === 0) schemaProblems = null;
@@ -661,8 +672,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     const hookBad = parsed && !parseError ? hookViolation(spec, parsed) : null;
 
     // Checked first and whatever the run reported: a timed-out or failed run may also have escaped its folder.
-    // The claim in the answer goes to the check with it: only the plugin's `inspect` turns a claim into typed conflicts (vcs-conflicts.md 4.5).
-    const claim = parsed && !parseError && !parsed.error && exit.code === 0 && !exit.timedOut ? parseConflictClaim(parsed.structured ?? (parsed.text ? extractJson(parsed.text) : undefined)) : null;
+    // The claim goes to the check with it: only the plugin's `inspect` turns a claim into typed conflicts (vcs-conflicts.md 4.5).
     const checked = await workspaceViolation(row, claim);
     // The machine cannot be reached to check the workspace: the run is held (step `finalizing`) and the check is made again at the next poll.
     if (checked === HOLD) return null;
@@ -701,6 +711,10 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
     } else if (schemaProblems) {
       outcome = 'invalid';
       result = { reason: 'other', retryable: true, detail: `the answer does not match the required schema after one re-request: ${schemaProblems.join('; ')}` };
+    } else if (claimRead.kind === 'malformed') {
+      // The run meant "blocked" but the claim does not fit: it is not an answer, and it must not complete the task as a result.
+      outcome = 'invalid';
+      result = { reason: 'other', retryable: true, detail: `the conflict claim is not valid: ${claimRead.problem}` };
     } else if (claim && checked.conflicts.length > 0) {
       outcome = 'conflict';
       result = { summary: `workspace conflict: ${checked.conflicts.slice(0, 3).map((c) => `${c.kind} ${c.resource.id}`).join('; ')}`, phase: 'run', conflicts: checked.conflicts, notes: checked.notes };
@@ -746,14 +760,16 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       traceFor(row, {
         kind: outcome === 'result' ? 'action' : 'failure',
         name: 'sessions.run.ended',
-        reason: outcome === 'result' ? 'exit-file' : ((result.reason as string | undefined) ?? 'invalid'),
+        reason: outcome === 'result' ? 'exit-file' : outcome === 'conflict' ? 'workspace-conflict' : ((result.reason as string | undefined) ?? 'invalid'),
         inputs: {
           exitCode: exit.code,
           timedOut: exit.timedOut,
           // Time from the start to the end, the share of it without output, how the run ended, and the tokens it used.
           wallMs: row.startedAt ? Math.max(0, Date.parse(exit.endedAt) - Date.parse(row.startedAt as string)) : null,
           idleMs: idleTotal(row.id, Date.parse(exit.endedAt)),
-          exit: exit.timedOut ? 'timeout' : outcome === 'policy' ? 'policy' : outcome === 'result' ? 'result' : 'error',
+          exit: exit.timedOut ? 'timeout' : outcome === 'policy' ? 'policy' : outcome === 'result' ? 'result' : outcome === 'conflict' ? 'conflict' : 'error',
+          // What `inspect` noted besides the outcome; the dispatcher turns it into one thread entry.
+          ...(checked.notes.length > 0 ? { workspaceNotes: checked.notes.slice(0, 20) } : {}),
           tokens: usage ? usage.input + usage.output : null,
           usage,
           models: parsed?.modelsUsed ?? [],
@@ -768,7 +784,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // An alert: the run used something its profile forbids. It is not retried and goes to a judgment wait.
       await storage.transaction((tx) => outbox.record(tx, traceFor(row, { kind: 'failure', name: 'sessions.run.policy', reason: 'guard-violated', inputs: { detail: (result as { detail: string }).detail, models: parsed?.modelsUsed ?? [] }, outcome: 'policy' })));
     }
-    if (ended) await runEnded(row, outcome === 'result' ? 'done' : 'fail');
+    if (ended) await runEnded(row, outcome === 'result' ? 'done' : outcome === 'conflict' ? 'conflict' : 'fail');
     return ended;
   }
 

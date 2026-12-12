@@ -30,7 +30,7 @@ function conflict(over: Partial<Omit<VcsConflict, 'key'>> = {}): VcsConflict {
 }
 
 /** What the fake workspace does; each test sets it. */
-const behaviour: { prepare?: () => Promise<void>; inspect?: (claim: { paths: string[]; units: string[] } | null) => Promise<InspectResult>; seenUnits?: OwnedUnit[] | undefined; withInspect: boolean } = { withInspect: true };
+const behaviour: { finalized: string[]; prepare?: () => Promise<void>; inspect?: (claim: { paths: string[]; units: string[] } | null) => Promise<InspectResult>; seenUnits?: OwnedUnit[] | undefined; withInspect: boolean } = { withInspect: true, finalized: [] };
 
 function workspaces(): WorkspaceLookup {
   return {
@@ -41,7 +41,10 @@ function workspaces(): WorkspaceLookup {
           await behaviour.prepare?.();
           return { cwd: join(dir, 'work'), ref: { dir: join(dir, 'work') } };
         },
-        finalize: async () => ({ kept: true }),
+        finalize: async (_ref, outcome) => {
+          behaviour.finalized.push(outcome);
+          return { kept: true };
+        },
         classify: async () => [],
         ...(behaviour.withInspect ? { inspect: async (_ref: unknown, claim: { paths: string[]; units: string[] } | null) => (behaviour.inspect ? behaviour.inspect(claim) : { violations: [], conflicts: [], notes: [] }) } : {}),
       };
@@ -55,6 +58,7 @@ beforeEach(async () => {
   behaviour.inspect = undefined;
   behaviour.seenUnits = undefined;
   behaviour.withInspect = true;
+  behaviour.finalized = [];
   storage = await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger });
   dir = mkdtempSync(join(tmpdir(), 'kb-vcs-'));
   dirs.push(dir);
@@ -134,6 +138,39 @@ describe('a run that claims a conflict', () => {
     await sessions.start({ commandId: 's', runId: run.id });
     const done = await until(run.id, finished);
     expect(done).toMatchObject({ outcome: 'conflict', result: { phase: 'run', conflicts: [{ kind: 'opened-in-other-unit' }], notes: ['a note'] } });
+  });
+
+  it('the workspace is told conflict, which keeps the unit', async () => {
+    behaviour.inspect = async () => ({ violations: [], conflicts: [conflict()], notes: [] });
+    const run = await reserve('[claim] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    await until(run.id, finished);
+    await until(run.id, () => behaviour.finalized.length > 0);
+    expect(behaviour.finalized).toEqual(['conflict']);
+    expect((await named('sessions.run.ended'))[0]).toMatchObject({ reason: 'workspace-conflict', inputs: { exit: 'conflict' } });
+  });
+
+  it('an answer that only quotes a claim is a result, and its work is kept', async () => {
+    behaviour.inspect = async () => ({ violations: [], conflicts: [conflict()], notes: [] });
+    const run = await reserve('[claim=prose] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    expect(await until(run.id, finished)).toMatchObject({ outcome: 'result' });
+  });
+
+  it('a claim that does not fit is invalid and retryable, never a result', async () => {
+    const run = await reserve('[claim=bad] hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    const done = await until(run.id, finished);
+    expect(done).toMatchObject({ outcome: 'invalid', result: { retryable: true } });
+    expect((done.result as { detail: string }).detail).toContain('conflict claim is not valid');
+  });
+
+  it('notes of inspect are kept in the trace of a run that ended as a result', async () => {
+    behaviour.inspect = async () => ({ violations: [], conflicts: [], notes: ['opened in another client'] });
+    const run = await reserve('hi');
+    await sessions.start({ commandId: 's', runId: run.id });
+    await until(run.id, finished);
+    expect((await named('sessions.run.ended'))[0]).toMatchObject({ inputs: { workspaceNotes: ['opened in another client'] } });
   });
 
   it('passes the claimed paths to inspect', async () => {
