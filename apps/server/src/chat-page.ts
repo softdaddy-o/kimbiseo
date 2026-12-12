@@ -152,7 +152,7 @@ export const CHAT_SCRIPT = `
       var list = [];
       results[3].concat(results[4]).forEach(function (t) {
         var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
-        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt };
+        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote };
         (groups[g] || (groups[g] = [])).push(row);
         list.push(row);
       });
@@ -292,6 +292,19 @@ export const CHAT_SCRIPT = `
     if (box.lastChild) box.lastChild.scrollIntoView({ block: 'nearest' });
   }
 
+  // The wake of a task, in the words of kim wake / kim ls: local time YYYY-MM-DD HH:MM, then  every 1d and the note. Empty when the task has no wake.
+  function wakeText(t, withNote) {
+    if (!t || !t.wakeAt) return '';
+    var d = new Date(t.wakeAt);
+    if (!isFinite(d.getTime())) return '';
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    var s = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    var e = t.wakeEverySec;
+    if (e) { var u = [['w', 604800], ['d', 86400], ['h', 3600], ['m', 60]].filter(function (x) { return e % x[1] === 0; })[0]; s += ' ' + T('every') + ' ' + (u ? e / u[1] + u[0] : e + 's'); }
+    if (withNote && t.wakeNote) s += ' - ' + t.wakeNote;
+    return s;
+  }
+
   function when(iso) {
     var t = Date.parse(iso);
     if (!isFinite(t)) return '';
@@ -310,6 +323,8 @@ ${PAGES_VIEW_SCRIPT}
     var t = d.task;
     var review = asks.some(function (a) { return a.kind === 'result_review'; });
     box.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
+    var wakeLine = wakeText(t, true);
+    if (wakeLine) box.appendChild(el('p', 'meta', T('Wake: ') + wakeLine));
     box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
     box.appendChild(UI.cliLine(T('Same in the CLI:'), ['kim show ' + t.id]));
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';

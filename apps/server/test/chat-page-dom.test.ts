@@ -165,6 +165,22 @@ describe('the chat page in a DOM', () => {
     expect(d.getElementById('item')!.textContent).not.toContain('priority');
   });
 
+  it('shows the wake of a task as kim wake does, on the board card and in the opened task, read only', async () => {
+    const fake = fresh();
+    const at = new Date(2030, 1, 1, 9, 0, 0).toISOString();
+    fake.tasks['t2'] = { ...fake.tasks['t2'], wakeAt: at, wakeEverySec: 86400, wakeNote: 'check the build' };
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.getElementById('board')!.textContent).toContain('wake 2030-02-01 09:00 every 1d');
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('Wake: 2030-02-01 09:00 every 1d - check the build');
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).not.toContain('Wake:');
+  });
+
   it('falls back to the board on a malformed hash and keeps the page alive', async () => {
     const dom = boot(fresh());
     await signIn(dom);

@@ -1034,16 +1034,16 @@ Schema (`tasks`, one source of truth; the web page and `kim ls` only read it):
 | Field | Type | Range | Meaning |
 |---|---|---|---|
 | `wakeAt` | timestamp, nullable, indexed | any future time when set | the next wake; null means no wake |
-| `wakeEvery` | int, nullable | 300000 to 31536000000 (5 minutes to 365 days), in ms | repeat interval; null means once |
+| `wakeEverySec` | int, nullable | 300 to 31536000 (5 minutes to 365 days), in seconds | repeat interval; null means once |
 | `wakeNote` | text, nullable | at most 500 characters | why; copied to the next step and the thread at each wake |
 
-A repeating wake always has `wakeAt` (the next time). `wakeEvery` without `wakeAt` is invalid. Schema version of `ledger` 8; old rows read as null.
+A repeating wake always has `wakeAt` (the next time); `setWake` with only an interval starts the first wake one interval from now. Schema version of `ledger` 8; old rows read as null.
 
 Transitions (the rows are V26 and V27 of core-schema; both keep `rev`, like V24; both are decided by code from the stored row):
 
 | Row | Event | When | Who | Conditions | Result |
 |---|---|---|---|---|---|
-| V26 set | `set-wake` | `kim wake <id> --at/--in/--every [--note]` or `--clear` | owner or coordinator (as V24, `isOwnerActor`, else `not-owner`); a wake set by the dispatcher is V27 only | any state; `wakeAt` is later than now (else `wake-in-past`); `wakeEvery` in range (else `evidence-invalid:every`); `--every` without `--at` means now + every | the three fields are set or all cleared; one thread `note` (`wake <time>[ every <interval>]: <note>` or `wake cleared`), event `task.wake.changed` |
+| V26 set | `set-wake` | `kim wake <id> --at/--in/--every [--note]` or `--clear` | any caller of the user class (owner, coordinator, session, declared) and a judgment run: a wake only says when to look again and `--clear` undoes it, so there is no owner check; the dispatcher acts only through V27 | any state; `wakeAt` is later than now (else `wake-in-past`); `everySec` in range (else `evidence-invalid:everySec`); an interval without a time means now + interval | the three fields are set or all cleared; one thread `note` (`wake <time>[ every <interval>]: <note>` or `wake cleared`), event `task.wake.changed` |
 | V27 fire | `wake` | the dispatcher round finds `wakeAt <= now` | dispatcher only | task is not `running` (else `not-due`; it is tried again each round, so a wake never fires inside a run); `wakeAt` still equals the value in the evidence (a change in between wins) | by state, below; then the next wake or clear, in the same transaction |
 
 V27 by state (one transaction, one thread `system` entry `woken: <note>`):
@@ -1052,21 +1052,21 @@ V27 by state (one transaction, one thread `system` entry `woken: <note>`):
 |---|---|
 | `done` | to `ready` like V18 (reopen), `nextStep` = `{kind: work, text: <note or "Woken on schedule">}` |
 | `held` | as V16 (resume), then the same `nextStep` when the result is `ready` |
-| `backlog` | to `ready` through the specification gate of V2; a refusal leaves `backlog`, writes the refusal in the entry, and the wake is still consumed |
+| `backlog` | to `ready` through the specification gate of V2 (the gate's own patch and events apply); a refusal leaves `backlog`, writes the refusal in the entry, and the wake is still consumed (a repeating one moves to its next time) |
 | `ready` | `nextStep` is set when it is empty, otherwise only the entry is written |
 | `waiting` | only the entry is written; the wait and its question go on |
 
-After the change: `wakeEvery` null: all three fields cleared. `wakeEvery` set: `wakeAt` = the first `wakeAt + k * every` (k at least 1) later than now (a long outage fires once, not once per missed slot, "catch up one"), `wakeNote` kept. A closed (`done`, V17) task keeps a repeating wake: it is reopened at each wake until the owner clears it. Reopening and `close` do not touch the fields.
+After the change: `wakeEverySec` null: all three fields cleared. `wakeEverySec` set: `wakeAt` = the first `wakeAt + k * interval` (k at least 1) later than now (a long outage fires once, not once per missed slot, "catch up one"), `wakeNote` kept. A closed (`done`, V17) task keeps a repeating wake: it is reopened at each wake until the owner clears it. Reopening and `close` do not touch the fields.
 
-The dispatcher reads due wakes with a new filter of `ledger.find` (`wakeDue: <time>`), at most 50 per round, inside the `schedules` step. Command id `wake:<taskId>:<wakeAt>` makes a repeat harmless.
+The dispatcher reads due wakes with a new filter of `ledger.find` (`wakeDue: <time>`), at most 50 per round, in the first step of the round (`settle`, next to the waits); it adds no round step. A failure never stops the round. Command id `wake:<taskId>:<wakeAt>` makes a repeat harmless.
 
-CLI first: `kim wake <id> (--at <time> | --in <n><m|h|d> | --every <n><m|h|d> [--at <first time>]) [--note <text>]`, `kim wake <id> --clear`, `kim wake <id>` (shows), and a `WAKE` column in `kim ls` and a `wake` block in `kim show`. `--at` takes `2030-01-01T09:00` (local time of this machine) or a full ISO time. The web page shows the same fields and has no write path of its own.
+CLI first: `kim wake <id> (--at <time> | --in <n><m|h|d> | --every <n><m|h|d> [--at <first time>]) [--note <text>]`, `kim wake <id> --clear`, `kim wake <id>` (shows), and a `WAKE` column in `kim ls` and a `wake:` line in `kim show`. `--at` takes `2030-01-01T09:00` (local time of this machine) or a full ISO time. The web page shows the same fields and has no write path of its own.
 
 Review and integration units:
 
 WK1. Ledger: fields, V26, V27, `find` filter, contract and schema 8, golden fixture, tests for every row above (restart: a stored wake fires after a new ledger is created over the same storage).
 WK2. Dispatcher round step and its trace events (`dispatcher.wake.fired`, `dispatcher.wake.refused`), tests with a fake clock including a long outage and a running task.
-WK3. CLI (`kim wake`, `kim ls`, `kim show`) and the 1:1 read view in the web page.
+WK3. CLI (`kim wake`, `kim ls`, `kim show`) and the 1:1 read view in the web page (board card and opened task).
 
 Success definition: a task set to wake in one minute is `done`, and after the minute and a round it is `ready` with the note as its next step; the same after a stop and start of the server in between; a repeating wake is `ready` again at each interval and is cleared by `--clear`; no wake fires while the task runs.
 
