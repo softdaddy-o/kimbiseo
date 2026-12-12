@@ -1,4 +1,4 @@
-import { effectiveExecutor, formatTaskId } from '@kimbiseo/contracts';
+import { effectiveExecutor, formatTaskId, workerOf } from '@kimbiseo/contracts';
 import type { RunView, TaskView, WaitView } from '@kimbiseo/contracts';
 
 /**
@@ -196,7 +196,7 @@ function buildNow(data: OverviewData, tasks: TaskView[] | undefined, limit: numb
   const rows = [...data.runs]
     .sort((a, b) => (a.startedAt ?? a.reservedAt).localeCompare(b.startedAt ?? b.reservedAt) || a.id.localeCompare(b.id))
     .map((r): NowRow => {
-      const worker: NowRow['worker'] = r.kind !== 'external' ? { kind: 'kimbiseo', id: r.id } : r.workerKind === 'person' ? { kind: 'person', id: r.workerId ?? r.id } : r.workerKind === 'owner' ? { kind: 'owner', id: r.workerId ?? r.id } : { kind: 'session', id: r.claimedBy ?? r.id };
+      const worker: NowRow['worker'] = workerOf(r);
       return { runId: r.id, taskId: r.taskId, title: r.taskId ? (titles.get(r.taskId) ?? formatTaskId(r.taskId)) : '(no task)', kind: r.kind, worker, machine: r.machine, since: r.startedAt ?? r.reservedAt, overdue: r.due !== null && r.kind === 'external' && ms(r.due) < ms(data.at ?? new Date().toISOString()) };
     });
   return { runs: list(rows, limit), empty: rows.length === 0 ? 'no-live-run' : null };
