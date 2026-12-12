@@ -1350,7 +1350,20 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async milestones({ projectId }) {
-      return (await storage.transaction((tx) => tx.find('milestones', { where: { projectId }, orderBy: [{ field: 'order' }] }))).map(milestoneView) as never;
+      return (await storage.transaction((tx) => tx.find('milestones', { ...(projectId !== undefined ? { where: { projectId } } : {}), orderBy: [{ field: 'projectId' }, { field: 'order' }], limit: 100000 }))).map(milestoneView) as never;
+    },
+
+    async counts() {
+      const tasks = await storage.transaction((tx) => tx.find('tasks', { limit: 1000000 }));
+      const seen = new Map<string, { project: string | null; state: string; n: number }>();
+      for (const t of tasks) {
+        const project = (t.project as string | null | undefined) ?? null;
+        const key = `${project ?? ''}\u0000${t.state as string}`;
+        const row = seen.get(key);
+        if (row) row.n += 1;
+        else seen.set(key, { project, state: t.state as string, n: 1 });
+      }
+      return { rows: [...seen.values()].sort((a, b) => (a.project ?? '').localeCompare(b.project ?? '') || a.state.localeCompare(b.state)) } as never;
     },
 
     async markStaleSpecGaps() {

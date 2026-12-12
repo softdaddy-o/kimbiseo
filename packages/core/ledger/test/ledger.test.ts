@@ -206,8 +206,16 @@ describe('collections', () => {
     expect(await h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'p', order: 1, dependsOn: ['m2'] })).toMatchObject({ ok: false, reason: 'dependsOn-cycle' });
     expect(await h.c.putMilestone({ commandId: h.cid(), id: 'm3', projectId: 'none', order: 1 })).toMatchObject({ ok: false, reason: 'no-such-project' });
     expect((await h.c.milestones({ projectId: 'p' })).map((m) => m.id)).toEqual(['m1', 'm2']);
+    // without a project: the milestones of every project in one call, by project then order
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'a', title: 'A', status: 'active' }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'a1', projectId: 'a', order: 1 }));
+    expect((await h.c.milestones({})).map((m) => m.id)).toEqual(['a1', 'm1', 'm2']);
 
     const t = await mk(h);
+    // counts: a row per project and state, made inside the module
+    expect((await h.c.counts({})).rows.reduce((n, r) => n + r.n, 0)).toBeGreaterThanOrEqual(1);
+    const row = (await h.c.counts({})).rows.find((r) => r.project === (t.project ?? null));
+    expect(row?.n).toBeGreaterThanOrEqual(1);
     const change = await artifact(h, t.id, 'change', { vcs: 'git', ref: 'abc123', state: 'committed' });
     const review = await artifact(h, t.id, 'review', { verdict: 'approve' });
     expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'change', path: 'x', meta: { vcs: 'git' } })).toMatchObject({ ok: false, reason: 'change-meta-invalid' });

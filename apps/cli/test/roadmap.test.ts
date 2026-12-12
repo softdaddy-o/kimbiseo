@@ -60,7 +60,7 @@ describe('the list (roadmap-view.md)', () => {
       proj('e', 'active', { group: ' ', tags: ['x', 3, ''], order: 'no' }),
     ],
     new Map([['a', [mm('a/1', 'a', 1, 'done'), mm('a/2', 'a', 2, 'active', 'Two'), mm('a/3', 'a', 3, 'dropped'), mm('a/4', 'a', 4, 'pending')]]]),
-    new Map([['a', [{ state: 'ready' }, { state: 'held' }, { state: 'done' }, { state: 'running' }] as never]]),
+    [{ project: 'a', state: 'ready', n: 1 }, { project: 'a', state: 'held', n: 1 }, { project: 'a', state: 'done', n: 1 }, { project: 'a', state: 'running', n: 1 }, { project: null, state: 'ready', n: 4 }],
   );
   const opt = (o: Partial<ListOptions> = {}): ListOptions => ({ groupBy: 'group', sort: 'rank', status: [], all: false, ...o });
 

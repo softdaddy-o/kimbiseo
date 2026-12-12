@@ -27,7 +27,7 @@ describe('module pages: what each reads', () => {
     const seen: string[] = [];
     const call = async (m: string, op: string, req: any) => {
       seen.push(`${m}.${op}`);
-      if (m === 'ledger') return [{}, {}];
+      if (m === 'ledger') return op === 'counts' ? { rows: [{ project: null, state: 'backlog', n: 2 }, { project: 'P', state: 'ready', n: 1 }, { project: 'P', state: 'ready', n: 1 }, { project: null, state: 'running', n: 2 }, { project: null, state: 'waiting', n: 2 }, { project: null, state: 'held', n: 2 }, { project: null, state: 'done', n: 9 }] } : [{}, {}];
       if (m === 'dispatcher') return { activeRuns: 1, ready: 2, running: 3, inconsistencies: [] };
       return [];
     };
@@ -37,7 +37,7 @@ describe('module pages: what each reads', () => {
     const d = await P.load('dispatcher', call);
     await P.load('resources', call);
     expect(seen.sort()).toEqual([
-      'dispatcher.status', 'health.report', 'ledger.find', 'ledger.find', 'ledger.find', 'ledger.find', 'ledger.find', 'resources.directives', 'resources.machines', 'server.info', 'sessions.active', 'tokens.status',
+      'dispatcher.status', 'health.report', 'ledger.counts', 'resources.directives', 'resources.machines', 'server.info', 'sessions.active', 'tokens.status',
     ]);
     expect(d.tasks).toEqual({ backlog: 2, ready: 2, running: 2, waiting: 2, held: 2 });
     await expect(P.load('x', call)).rejects.toThrow('no such page');
@@ -47,6 +47,7 @@ describe('module pages: what each reads', () => {
     const call = async (m: string, op: string) => {
       if (m === 'server' || op === 'directives') throw new Error('nope');
       if (m === 'dispatcher') return { activeRuns: 0, ready: 0, running: 0, inconsistencies: [] };
+      if (op === 'counts') return { rows: [] };
       return [];
     };
     expect((await P.load('dispatcher', call)).server).toBeNull();
@@ -70,22 +71,23 @@ describe('module pages: roadmap', () => {
   const fake = (seen: string[]) => async (m: string, op: string, req: any) => {
     seen.push(`${m}.${op}:${JSON.stringify(req)}`);
     if (op === 'projects') return req.id ? PROJECTS.filter((p) => p.id === req.id) : PROJECTS;
-    if (op === 'milestones') return MS[req.projectId];
+    if (op === 'milestones') return req.projectId === undefined ? Object.entries(MS).flatMap(([projectId, l]) => l.map((m) => ({ ...m, projectId }))) : MS[req.projectId];
+    if (op === 'counts') {
+      const rows: any[] = [];
+      for (const [project, l] of Object.entries(TS)) for (const state of new Set(l.map((t) => t.state))) rows.push({ project, state, n: l.filter((t) => t.state === state).length });
+      return { rows };
+    }
     return TS[req.project];
   };
 
-  it('the list reads ledger.projects, ledger.milestones and ledger.find (open states) per project, the queries of kim roadmap; the detail reads every state, as kim roadmap show', async () => {
+  it('the list reads ledger.projects, ledger.milestones (all in one call) and ledger.counts, three calls as kim roadmap; the detail reads every state, as kim roadmap show', async () => {
     P.resetRoadmapCache();
     const seen: string[] = [];
     const list = await P.load('roadmap', fake(seen), '');
     expect(list.list).toHaveLength(3);
     expect(seen.sort()).toEqual([
-      'ledger.find:{"states":["backlog","ready","running","waiting"],"project":"P-1","limit":1000}',
-      'ledger.find:{"states":["backlog","ready","running","waiting"],"project":"P-2","limit":1000}',
-      'ledger.find:{"states":["backlog","ready","running","waiting"],"project":"P-3","limit":1000}',
-      'ledger.milestones:{"projectId":"P-1"}',
-      'ledger.milestones:{"projectId":"P-2"}',
-      'ledger.milestones:{"projectId":"P-3"}',
+      'ledger.counts:{}',
+      'ledger.milestones:{}',
       'ledger.projects:{}',
     ]);
     seen.length = 0;

@@ -38,7 +38,7 @@ async function open(hash: string, answers: Record<string, unknown> = ANSWERS, fa
         const key = `${mod}.${op}`;
         if (failing.includes(key)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom ' + key } }) };
         if (key in answers) return { ok: true, status: 200, json: async () => ({ ok: true, res: answers[key] }) };
-        return { ok: true, status: 200, json: async () => ({ ok: true, res: mod === 'ledger' && op === 'find' ? [] : [] }) };
+        return { ok: true, status: 200, json: async () => ({ ok: true, res: mod === 'ledger' && op === 'counts' ? { rows: [] } : [] }) };
       };
     },
   });
@@ -61,6 +61,8 @@ describe('module pages in a DOM', () => {
       { id: 'P-3', title: 'Three', status: 'planned', goal: { track: 'personal', order: 1 }, settings: {} },
     ],
     'ledger.find': ROADMAP_FIND,
+    'ledger.milestones': [{ id: 'P-1/M2', projectId: 'P-1', order: 2, status: 'pending', goal: { title: 'Second' }, dependsOn: ['P-1/M1'] }, { id: 'P-1/M1', projectId: 'P-1', order: 1, status: 'done', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] }],
+    'ledger.counts': { rows: [{ project: 'P-1', state: 'ready', n: 1 }, { project: 'P-1', state: 'done', n: 1 }] },
   };
 
   it('roadmap list: one row per project in groups ordered by rank, ended ones hidden, with progress and the current milestone; the CLI line names the command of the view; a row opens the project', async () => {

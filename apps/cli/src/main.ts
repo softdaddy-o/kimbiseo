@@ -611,7 +611,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const counts: Record<string, number> = {};
-          for (const state of ['backlog', 'ready', 'running', 'waiting', 'held'] as const) counts[state] = (await b.ledger.find({ states: [state], limit: 1000 })).length;
+          for (const state of ['backlog', 'ready', 'running', 'waiting', 'held'] as const) counts[state] = 0;
+          for (const r of (await b.ledger.counts({})).rows) if (r.state in counts) counts[r.state] = (counts[r.state] ?? 0) + r.n;
           const server = b.server ? await b.server.info({}) : null;
           const queued = listOutbox(b.home).length;
           const ds = await b.dispatcher.status({});
@@ -726,16 +727,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const projects = await b.ledger.projects({});
-          const milestones = new Map<string, Awaited<ReturnType<typeof b.ledger.milestones>>>();
-          const tasks = new Map<string, Awaited<ReturnType<typeof b.ledger.find>>>();
-          await Promise.all(
-            projects.map(async (p) => {
-              const [ms, ts] = await Promise.all([b.ledger.milestones({ projectId: p.id }), b.ledger.find({ states: [...OPEN_TASK_STATES], project: p.id, limit: FIND_LIMIT })]);
-              milestones.set(p.id, ms);
-              tasks.set(p.id, ts);
-            }),
-          );
-          const arranged = arrangeList(buildList(projects, milestones, tasks), opts);
+          // three calls however many projects there are: the projects, all milestones, the task counts
+          const [allMs, counted] = await Promise.all([b.ledger.milestones({}), b.ledger.counts({})]);
+          const milestones = new Map<string, typeof allMs>();
+          for (const m of allMs) milestones.set(m.projectId, [...(milestones.get(m.projectId) ?? []), m]);
+          const arranged = arrangeList(buildList(projects, milestones, counted.rows), opts);
           emit(io, o.json, { groupBy: opts.groupBy, sort: opts.sort, shown: arranged.shown, hidden: arranged.hidden, groups: arranged.groups }, () => {
             for (const line of listLines(arranged, opts)) io.out(line);
           });

@@ -39,7 +39,9 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var ENDED = ['retired', 'done'];
   function byId(a, b) { return a.id < b.id ? -1 : a.id > b.id ? 1 : 0; }
   /** One row per project (buildList of the CLI): group, tags, rank, milestones done/total (dropped left out), the current milestone, open tasks. */
-  function buildList(projects, milestones, tasks) {
+  function buildList(projects, milestones, counts) {
+    var open = {};
+    counts.forEach(function (c) { if (c.project !== null && OPEN_TASK_STATES.indexOf(c.state) >= 0) open[c.project] = (open[c.project] || 0) + c.n; });
     return projects.map(function (p) {
       var ms = (milestones[p.id] || []).slice().sort(function (a, b) { return a.order - b.order || byId(a, b); });
       var live = ms.filter(function (m) { return m.status !== 'dropped'; });
@@ -48,7 +50,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var a = attrsOf(p);
       return { id: p.id, title: p.title, status: p.status, group: a.group, tags: a.tags, rank: a.rank,
         done: live.filter(function (m) { return m.status === 'done'; }).length, total: live.length, current: cur ? (text(cg.title) || cur.id) : null,
-        openTasks: (tasks[p.id] || []).filter(function (t) { return OPEN_TASK_STATES.indexOf(t.state) >= 0; }).length };
+        openTasks: open[p.id] || 0 };
     });
   }
   function byRank(a, b) { return (a.rank === null ? (b.rank === null ? 0 : 1) : b.rank === null ? -1 : a.rank - b.rank) || byId(a, b); }
@@ -137,11 +139,11 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       if (roadmapCache.key === ck && Date.now() - roadmapCache.at < 15000) return wantList ? { project: null, list: roadmapCache.rows } : { project: arg, projects: roadmapCache.rows };
       var projects = await call('ledger', 'projects', arg ? { id: arg } : {});
       if (wantList) {
-        var lm = {}, lt = {};
-        await Promise.all(projects.map(function (p) {
-          return Promise.all([call('ledger', 'milestones', { projectId: p.id }), call('ledger', 'find', { states: OPEN_TASK_STATES, project: p.id, limit: FIND_LIMIT })]).then(function (r) { lm[p.id] = r[0]; lt[p.id] = r[1]; });
-        }));
-        var list = buildList(projects, lm, lt);
+        // the same calls as kim roadmap: the projects, every milestone in one call, the task counts in one call
+        var lr = await Promise.all([call('ledger', 'milestones', {}), call('ledger', 'counts', {})]);
+        var lm = {};
+        lr[0].forEach(function (m) { (lm[m.projectId] = lm[m.projectId] || []).push(m); });
+        var list = buildList(projects, lm, lr[1].rows);
         roadmapCache = { key: ck, at: Date.now(), rows: list };
         return { project: null, list: list };
       }
@@ -158,8 +160,9 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (key === 'health') return { report: await call('health', 'report', {}) };
     if (key === 'tokens') return { accounts: await call('tokens', 'status', {}) };
     if (key === 'dispatcher') {
-      var parts = await Promise.all([call('dispatcher', 'status', {}), soft(call('server', 'info', {})), Promise.all(STATES.map(function (s) { return call('ledger', 'find', { states: [s], limit: 1000 }).then(function (r) { return r.length; }); }))]);
-      var counts = {}; STATES.forEach(function (s, i) { counts[s] = parts[2][i]; });
+      var parts = await Promise.all([call('dispatcher', 'status', {}), soft(call('server', 'info', {})), call('ledger', 'counts', {})]);
+      var counts = {}; STATES.forEach(function (s) { counts[s] = 0; });
+      parts[2].rows.forEach(function (r) { if (r.state in counts) counts[r.state] += r.n; });
       return { dispatcher: parts[0], server: parts[1], tasks: counts };
     }
     if (key === 'resources') {

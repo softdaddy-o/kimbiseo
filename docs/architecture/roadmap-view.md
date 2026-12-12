@@ -41,7 +41,7 @@ Transition: read the project (`ledger.projects`), change only those keys in a co
 
 | Surface | What | Source |
 |---|---|---|
-| `kim roadmap [--group-by group\|tag\|status\|none] [--sort rank\|title\|progress\|tasks] [--status s,..] [--group g] [--tag t] [--all] [--json]` | the list: one line per project: rank, title, group, tags, status, milestones done/total, the current milestone, open tasks | `ledger.projects`, `ledger.milestones`, `ledger.find` (open states) |
+| `kim roadmap [--group-by group\|tag\|status\|none] [--sort rank\|title\|progress\|tasks] [--status s,..] [--group g] [--tag t] [--all] [--json]` | the list: one line per project: rank, title, group, tags, status, milestones done/total, the current milestone, open tasks | `ledger.projects`, `ledger.milestones` (all projects, one call), `ledger.counts` (open states) |
 | `kim roadmap show <project>` | the detail: goal text, milestones with goal, deliverable, success, state and linked task counts | the same three queries |
 | web `#/roadmap` | the list with the same options as controls: group-by (group, tag, status, none), sort, status filter, search; the "Same in the CLI" line names the command of the current choice | the same three queries |
 | web `#/roadmap/<project>` | the detail | the same three queries |

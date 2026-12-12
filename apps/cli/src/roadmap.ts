@@ -136,12 +136,14 @@ export interface ListRow {
   openTasks: number;
 }
 
-/** One row per project: what the list shows. `tasks` holds, per project, the tasks of the open states (anything else is not counted). */
+/** One row per project: what the list shows. `counts` is the answer of `ledger.counts` (a row per project and state); only the open states are counted. */
 export function buildList(
   projects: readonly ProjectView[],
   milestones: ReadonlyMap<string, readonly MilestoneView[]>,
-  tasks: ReadonlyMap<string, readonly Pick<TaskView, 'state'>[]>,
+  counts: readonly { project: string | null; state: string; n: number }[],
 ): ListRow[] {
+  const open = new Map<string, number>();
+  for (const c of counts) if (c.project !== null && (OPEN_TASK_STATES as readonly string[]).includes(c.state)) open.set(c.project, (open.get(c.project) ?? 0) + c.n);
   return projects.map((p) => {
     const attrs = attrsOf(p);
     const ms = [...(milestones.get(p.id) ?? [])].sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -156,7 +158,7 @@ export function buildList(
       done: live.filter((m) => m.status === 'done').length,
       total: live.length,
       current: cur ? text(curGoal.title) || cur.id : null,
-      openTasks: (tasks.get(p.id) ?? []).filter((t) => (OPEN_TASK_STATES as readonly string[]).includes(t.state)).length,
+      openTasks: open.get(p.id) ?? 0,
     };
   });
 }

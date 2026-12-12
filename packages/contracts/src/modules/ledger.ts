@@ -520,7 +520,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.5.0',
+  version: '2.6.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -655,6 +655,8 @@ export const ledgerContract = defineContract({
       }),
       res: z.array(TaskView),
     },
+    /** How many tasks there are per project and state (a row for each pair that has tasks; `project` null for tasks without one). The count is made inside the module, so no task rows travel. */
+    counts: { req: z.object({}).default({}), res: z.object({ rows: z.array(z.object({ project: z.string().nullable(), state: TaskState, n: z.number().int().min(1) })) }) },
     transitions: { req: z.object({ taskId: z.string() }), res: z.array(TransitionRow) },
     events: { req: z.object({ afterSeq: z.number().int(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(LedgerEventRow) },
     waits: {
@@ -729,7 +731,8 @@ export const ledgerContract = defineContract({
         })
         .nullable(),
     },
-    milestones: { req: z.object({ projectId: z.string() }), res: z.array(MilestoneView) },
+    /** The milestones of one project, or of every project when `projectId` is left out (one call for a list of projects). */
+    milestones: { req: z.object({ projectId: z.string().optional() }), res: z.array(MilestoneView) },
     /**
      * SV20: writes one `spec_gap.stale` event for each `spec_gap` question that has been open longer than the project setting `specGapStaleDays` (default 3) and has none yet.
      * The question stays open and no state moves. The dispatcher calls it once a round; calling it again writes nothing new.
