@@ -25,6 +25,12 @@ const readControl = () => {
   }
 };
 const control = readControl();
+// The names (never the values) of the environment this call was started with, for the test of the allowlist.
+try {
+  writeFileSync(join(home, '.fake-ssh-env.json'), JSON.stringify(Object.keys(process.env)));
+} catch {
+  // a test aid only
+}
 if (!host || control.unreachable) {
   process.stderr.write('ssh: connect to host failed: Connection refused\n');
   process.exit(255);

@@ -215,3 +215,23 @@ describe('link-ssh operations', () => {
     expect(readFileSync(join(back, 'a.txt'), 'utf8')).toBe('hello');
   });
 });
+
+describe('link-ssh environment (machine-transport.md, 4.2 item 7)', () => {
+  it('hands ProgramData to ssh (Windows OpenSSH needs it) and nothing else of the server environment', async () => {
+    const saved = { programData: process.env.ProgramData, secret: process.env.KB_SSH_TEST_SECRET };
+    process.env.ProgramData = 'C:\\ProgramData';
+    process.env.KB_SSH_TEST_SECRET = 'not-for-ssh';
+    try {
+      const { link, home } = await open();
+      await link.probe();
+      const names = (JSON.parse(readFileSync(join(home, '.fake-ssh-env.json'), 'utf8')) as string[]).map((n) => n.toLowerCase());
+      expect(names).toContain('programdata');
+      expect(names).not.toContain('kb_ssh_test_secret');
+    } finally {
+      if (saved.programData === undefined) delete process.env.ProgramData;
+      else process.env.ProgramData = saved.programData;
+      if (saved.secret === undefined) delete process.env.KB_SSH_TEST_SECRET;
+      else process.env.KB_SSH_TEST_SECRET = saved.secret;
+    }
+  });
+});

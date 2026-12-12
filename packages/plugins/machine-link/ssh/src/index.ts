@@ -65,7 +65,8 @@ export interface SshLinkOptions {
 
 const HOST = /^[A-Za-z0-9][A-Za-z0-9._@-]*$/;
 const NODE_NAME = /^[A-Za-z0-9._/-]+$/;
-const ENV_ALLOW = new Set(['systemroot', 'userprofile', 'home', 'path', 'temp', 'tmp']);
+// `programdata`: Windows OpenSSH ends at once with 255 and no message when it is missing (measured), so every link looked unreachable.
+const ENV_ALLOW = new Set(['systemroot', 'userprofile', 'home', 'path', 'temp', 'tmp', 'programdata']);
 const OUTPUT_CAP = 4 * 1024 * 1024;
 const OPS_TIMEOUT_SEC = 90;
 const COPY_TIMEOUT_SEC = 120;
