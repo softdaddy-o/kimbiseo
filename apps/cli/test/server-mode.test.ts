@@ -221,6 +221,11 @@ describe('caller identity over the socket', { timeout: 180_000 }, () => {
       const refused = await kim(home, ['auth', 'issue', '--kind', 'session', '--session', guid, '--json']);
       expect(refused.code).toBe(1);
       expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, refusal: 'not-allowed' });
+      // a runner credential needs a machine id, and is the owner's to issue
+      expect((await kim(home, ['auth', 'issue', '--kind', 'runner', '--json'])).code).toBe(2);
+      const runnerRefused = await kim(home, ['auth', 'issue', '--kind', 'runner', '--machine', 'mac', '--json']);
+      expect(runnerRefused.code).toBe(1);
+      expect(JSON.parse(runnerRefused.stdout)).toMatchObject({ ok: false, refusal: 'not-allowed' });
       expect(JSON.parse((await kim(home, ['auth', 'list', '--json'])).stdout)).toEqual([]);
     } finally {
       delete home.env.KIM_SESSION_ID;
