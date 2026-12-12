@@ -2,10 +2,10 @@
 // (`cli` lists them; the page prints that line), and reads only contract queries that the CLI also reads, so the web adds no state and no function of its own:
 //
 //   sessions    kim sessions                      sessions.active
-//   dispatcher  kim status                        dispatcher.status, server.info, ledger.find (per state)
+//   dispatcher  kim status                        dispatcher.status, server.info, ledger.counts
 //   health      kim health                        health.report
 //   tokens      kim tokens status                 tokens.status
-//   roadmap     kim roadmap, kim roadmap show <id>  ledger.projects, ledger.milestones, ledger.find (per project): the list (#/roadmap) and one project (#/roadmap/<id>)
+//   roadmap     kim roadmap, kim roadmap show <id>  ledger.projects, ledger.milestones, ledger.counts: the list (#/roadmap) and one project (#/roadmap/<id>)
 //   resources   kim machines (= the Machines part of kim report away), kim grant directives
 //               resources.machines, resources.directives
 //
@@ -140,7 +140,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var projects = await call('ledger', 'projects', arg ? { id: arg } : {});
       if (wantList) {
         // the same calls as kim roadmap: the projects, every milestone in one call, the task counts in one call
-        var lr = await Promise.all([call('ledger', 'milestones', {}), call('ledger', 'counts', {})]);
+        var lr = await Promise.all([call('ledger', 'milestones', {}), call('ledger', 'counts', { states: OPEN_TASK_STATES })]);
         var lm = {};
         lr[0].forEach(function (m) { (lm[m.projectId] = lm[m.projectId] || []).push(m); });
         var list = buildList(projects, lm, lr[1].rows);
@@ -160,7 +160,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (key === 'health') return { report: await call('health', 'report', {}) };
     if (key === 'tokens') return { accounts: await call('tokens', 'status', {}) };
     if (key === 'dispatcher') {
-      var parts = await Promise.all([call('dispatcher', 'status', {}), soft(call('server', 'info', {})), call('ledger', 'counts', {})]);
+      var parts = await Promise.all([call('dispatcher', 'status', {}), soft(call('server', 'info', {})), call('ledger', 'counts', { states: STATES })]);
       var counts = {}; STATES.forEach(function (s) { counts[s] = 0; });
       parts[2].rows.forEach(function (r) { if (r.state in counts) counts[r.state] += r.n; });
       return { dispatcher: parts[0], server: parts[1], tasks: counts };

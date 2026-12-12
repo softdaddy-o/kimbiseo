@@ -612,7 +612,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         async (b) => {
           const counts: Record<string, number> = {};
           for (const state of ['backlog', 'ready', 'running', 'waiting', 'held'] as const) counts[state] = 0;
-          for (const r of (await b.ledger.counts({})).rows) if (r.state in counts) counts[r.state] = (counts[r.state] ?? 0) + r.n;
+          try {
+            for (const r of (await b.ledger.counts({ states: ['backlog', 'ready', 'running', 'waiting', 'held'] })).rows) if (r.state in counts) counts[r.state] = (counts[r.state] ?? 0) + r.n;
+          } catch {
+            // a server older than ledger 2.6 has no `counts`: `kim status` must still show that server, so it counts by listing (capped at 1000 a state)
+            for (const state of ['backlog', 'ready', 'running', 'waiting', 'held'] as const) counts[state] = (await b.ledger.find({ states: [state], limit: 1000 })).length;
+          }
           const server = b.server ? await b.server.info({}) : null;
           const queued = listOutbox(b.home).length;
           const ds = await b.dispatcher.status({});
@@ -728,7 +733,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         async (b) => {
           const projects = await b.ledger.projects({});
           // three calls however many projects there are: the projects, all milestones, the task counts
-          const [allMs, counted] = await Promise.all([b.ledger.milestones({}), b.ledger.counts({})]);
+          const [allMs, counted] = await Promise.all([b.ledger.milestones({}), b.ledger.counts({ states: [...OPEN_TASK_STATES] })]);
           const milestones = new Map<string, typeof allMs>();
           for (const m of allMs) milestones.set(m.projectId, [...(milestones.get(m.projectId) ?? []), m]);
           const arranged = arrangeList(buildList(projects, milestones, counted.rows), opts);

@@ -214,8 +214,10 @@ describe('collections', () => {
     const t = await mk(h);
     // counts: a row per project and state, made inside the module
     expect((await h.c.counts({})).rows.reduce((n, r) => n + r.n, 0)).toBeGreaterThanOrEqual(1);
-    const row = (await h.c.counts({})).rows.find((r) => r.project === (t.project ?? null));
-    expect(row?.n).toBeGreaterThanOrEqual(1);
+    const all = (await h.c.counts({})).rows;
+    expect(all.filter((r) => r.project === (t.project ?? null)).length).toBeGreaterThanOrEqual(1);
+    expect(all.reduce((n, r) => n + r.n, 0)).toBe((await h.c.find({ limit: 1000 })).length);
+    expect((await h.c.counts({ states: ['done'] })).rows.every((r) => r.state === 'done')).toBe(true);
     const change = await artifact(h, t.id, 'change', { vcs: 'git', ref: 'abc123', state: 'committed' });
     const review = await artifact(h, t.id, 'review', { verdict: 'approve' });
     expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'change', path: 'x', meta: { vcs: 'git' } })).toMatchObject({ ok: false, reason: 'change-meta-invalid' });

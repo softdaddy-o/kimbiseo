@@ -656,7 +656,7 @@ export const ledgerContract = defineContract({
       res: z.array(TaskView),
     },
     /** How many tasks there are per project and state (a row for each pair that has tasks; `project` null for tasks without one). The count is made inside the module, so no task rows travel. */
-    counts: { req: z.object({}).default({}), res: z.object({ rows: z.array(z.object({ project: z.string().nullable(), state: TaskState, n: z.number().int().min(1) })) }) },
+    counts: { req: z.object({ /** Only tasks in these states (the database filters, so tasks of other states are not read). */ states: z.array(TaskState).optional() }).default({}), res: z.object({ rows: z.array(z.object({ project: z.string().nullable(), state: TaskState, n: z.number().int().min(1) })) }) },
     transitions: { req: z.object({ taskId: z.string() }), res: z.array(TransitionRow) },
     events: { req: z.object({ afterSeq: z.number().int(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(LedgerEventRow) },
     waits: {

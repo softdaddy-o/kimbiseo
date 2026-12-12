@@ -1,7 +1,7 @@
 import type { MilestoneView, ProjectView, TaskView } from '@kimbiseo/contracts';
 
 // `kim roadmap show`: the projects of the ledger, their milestones, and the tasks linked to each milestone. Pure: the command reads
-// ledger.projects, ledger.milestones and ledger.find (queries that exist for the CLI anyway) and this file shapes the answer. The web page
+// ledger.projects, ledger.milestones and ledger.counts (queries that exist for the CLI anyway) and this file shapes the answer. The web page
 // reads the same three queries and shows the same facts.
 
 /** The most tasks one `ledger.find` returns; a project with this many tasks may have more, and its counts then cover the most recently changed ones only. */

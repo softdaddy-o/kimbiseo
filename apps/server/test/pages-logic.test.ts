@@ -86,7 +86,7 @@ describe('module pages: roadmap', () => {
     const list = await P.load('roadmap', fake(seen), '');
     expect(list.list).toHaveLength(3);
     expect(seen.sort()).toEqual([
-      'ledger.counts:{}',
+      'ledger.counts:{"states":["backlog","ready","running","waiting"]}',
       'ledger.milestones:{}',
       'ledger.projects:{}',
     ]);
