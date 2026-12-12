@@ -75,8 +75,10 @@ describe('the board screen', () => {
     const kpis = [...head.querySelectorAll('button.kw-kpi')] as HTMLButtonElement[];
     expect(kpis.map((k) => k.textContent)).toEqual(['0For you', '1Running', '1Next', '1Waiting', '0Held']);
     expect(kpis.map((k) => k.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'false', 'false']);
+    kpis[1].focus();
     kpis[1].click();
     expect(cards(d)).toEqual(['#1 Fix login page']);
+    expect(d.activeElement!.textContent).toBe('1Running'); // the focus stays on the pressed number
     const again = [...d.querySelectorAll('#board-head button.kw-kpi')] as HTMLButtonElement[];
     expect(again[1].getAttribute('aria-pressed')).toBe('true');
     expect(head.querySelector('.kw-status')!.textContent).toBe('Nothing for you, 1 running, 1 next in line, 1 waiting or held.'); // the head counts every task, not the filtered ones

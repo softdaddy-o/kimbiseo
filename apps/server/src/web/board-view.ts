@@ -147,12 +147,15 @@ export const BOARD_VIEW_SCRIPT = `
     var sig = JSON.stringify([sum, view.states]);
     if (sig === boardUi.headSig) return; // unchanged: not written again (a screen reader would repeat it)
     boardUi.headSig = sig;
+    // a pressed number is rebuilt with the head: the focus goes back to the same number
+    var kp = Array.prototype.slice.call(box.querySelectorAll('button.kw-kpi')); var fi = kp.indexOf(document.activeElement);
     box.textContent = '';
     box.appendChild(UI.statusLine(sum.status.map(function (p, i) { var t = T(p.en, p.vals); if (i === 0) t = t.charAt(0).toUpperCase() + t.slice(1); return { text: t + (i === sum.status.length - 1 ? '.' : ''), strong: !!p.strong }; })));
     box.appendChild(UI.kpiStrip(sum.kpis.map(function (k) {
       var alone = view.states.length === 1 && view.states[0] === k.key;
       return { label: T(k.label), n: k.n, tone: k.tone, pressed: alone, onClick: function () { changed({ states: alone ? [] : [k.key] }); } };
     }), T('Board at a glance')));
+    if (fi >= 0) { var nb = box.querySelectorAll('button.kw-kpi')[fi]; if (nb) nb.focus({ preventScroll: true }); }
   }
 
   function renderBoard(tasks) {
