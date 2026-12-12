@@ -106,6 +106,7 @@ export const dispatcherContract = defineContract({
       req: z.object({}).default({}),
       res: z.object({
         activeRuns: z.number().int(),
+        /** Ready tasks this dispatcher is responsible for (effective executor kim); tasks for an external worker are not counted. */
         ready: z.number().int(),
         running: z.number().int(),
         /** Cross-module inconsistencies found by the last reconciliation step (09 4.14); the source of `saga.inconsistency_age`. */

@@ -1266,14 +1266,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async find({ states, dueBy, limit, order, project, wakeDue, summary }) {
       const base = { ...(states ? { state: { in: states } } : {}), ...(project !== undefined ? { project } : {}), ...(wakeDue !== undefined ? { wakeAt: { lte: wakeDue } } : {}) };
-      const orderBy = [wakeDue !== undefined ? { field: 'wakeAt' } : order === 'updated_desc' ? { field: 'updatedAt', dir: 'desc' as const } : { field: 'createdAt', dir: 'asc' as const }];
+      // One rule for the order, used by the query and by the merge below.
+      const sortField = wakeDue !== undefined ? 'wakeAt' : order === 'updated_desc' ? 'updatedAt' : 'createdAt';
+      const desc = wakeDue === undefined && order === 'updated_desc';
+      const orderBy = [{ field: sortField, dir: desc ? ('desc' as const) : ('asc' as const) }];
       // `dueBy` is part of the query (a task with no retry time, or one that is due), so the limit counts due tasks only: no task is hidden behind ones that are not due yet.
       // The storage has no OR: the two halves are read with the same limit and merged in the same order.
       const rows = await storage.transaction(async (tx) => {
         if (!dueBy) return tx.find('tasks', { where: Object.keys(base).length > 0 ? base : undefined, orderBy, limit });
         const [noTime, due] = await Promise.all([tx.find('tasks', { where: { ...base, nextRunAt: { isNull: true } }, orderBy, limit }), tx.find('tasks', { where: { ...base, nextRunAt: { lte: dueBy } }, orderBy, limit })]);
-        const key = (r: Record<string, unknown>) => String(order === 'updated_desc' ? r.updatedAt : wakeDue !== undefined ? r.wakeAt : r.createdAt);
-        const merged = [...noTime, ...due].sort((a, b) => (order === 'updated_desc' ? key(b).localeCompare(key(a)) : key(a).localeCompare(key(b))));
+        const cmp = (a: Record<string, unknown>, b: Record<string, unknown>): number => {
+          const x = String(a[sortField]);
+          const y = String(b[sortField]);
+          return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1);
+        };
+        const merged = [...noTime, ...due].sort(cmp);
         return merged.slice(0, limit);
       });
       return rows.map(view).map((t) => (summary ? { ...t, body: {}, spec: null, pin: null } : t)).filter((t) => wakeDue === undefined || t.wakeAt !== null);

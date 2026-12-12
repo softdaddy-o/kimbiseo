@@ -1247,7 +1247,7 @@ ${history.text}` : basePrompt;
         ledger.find({ states: ['running'], limit: 1000 }),
         sessions.active({}),
       ]);
-      // `ready` counts what this dispatcher would start: a task for an external worker waits for its worker, not for a slot here.
+      // `ready` counts the ready tasks this dispatcher is responsible for (executor kim): a task for an external worker waits for its worker, not for a slot here.
       const readyProjects = await projectsById(readyAll);
       const ready = readyAll.filter((t) => effectiveExecutor(t, t.project ? readyProjects.get(t.project) : null) === 'kim');
       const oldest = found.length ? Math.max(...found.map((f) => f.ageMs)) : null;
