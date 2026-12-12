@@ -36,6 +36,10 @@ describe('kim ls filters of the board line', () => {
     expect(await ids({ state: 'done', search: 'deploy' }, done as never)).toEqual(['10']);
     expect(await ids({ state: 'done', search: 'deploy', recent: 20 }, done as never)).toEqual([]);
     expect(await ids({ state: 'done', recent: 20 }, done as never)).toHaveLength(20);
+    // the project filter comes after the read, as on the board: the 20 newest done tasks overall, then the project
+    const mixed = [...done.slice(0, 5).map((t) => ({ ...t, project: 'old' })), ...done.slice(5).map((t) => ({ ...t, project: 'web' }))];
+    expect(await ids({ state: 'done', project: 'old', recent: 20 }, mixed as never)).toEqual([]);
+    expect(await ids({ state: 'done', project: 'old' }, mixed as never)).toHaveLength(5);
   });
 
   it('says which states hold 1000 tasks when a filter reads whole pages, and nothing otherwise', async () => {

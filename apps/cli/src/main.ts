@@ -191,7 +191,7 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
   // A filter or an order that the ledger does not apply needs every task of the state (the ledger cuts by last change), so it reads the full page then.
   const wide = o.search !== undefined || o.minPriority !== undefined || o.asked === true || o.unasked === true || o.withoutProject === true || (o.sort !== undefined && o.sort !== 'updated');
   const [found, asks] = await Promise.all([
-    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined ? { project: o.project } : {}) }))),
+    Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined && o.recent === undefined ? { project: o.project } : {}) }))),
     b.ledger.asks({ status: 'open', limit: 1000 }),
   ]);
   const tasks = found.flat();
