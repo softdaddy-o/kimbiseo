@@ -103,6 +103,19 @@ describe('the board screen', () => {
     expect(dom.window.location.hash).toBe('#/report');
   });
 
+  it('forgets the owner number at sign-out: the next sign-in asks the report again and never shows the old number', async () => {
+    const doc = JSON.parse(JSON.stringify(PROGRESS2));
+    const dom = boot(TASKS, undefined, doc);
+    await signIn(dom);
+    const d = dom.window.document;
+    const mine = () => (d.querySelector('#board-head button.kw-kpi') as HTMLButtonElement).textContent;
+    expect(mine()).toBe('3For you');
+    (d.getElementById('forget') as HTMLButtonElement).click();
+    doc.owner.outside = { total: 0, rows: [] }; // the next account: only the result waits
+    await signIn(dom);
+    expect(mine()).toBe('1For you');
+  });
+
   it('shows the kim ls command of the current view', async () => {
     const dom = boot();
     await signIn(dom);
