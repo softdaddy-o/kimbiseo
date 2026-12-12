@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 const PROGRESS2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [], now: { runs: { total: 0, rows: [] }, empty: null }, next: { queue: { total: 0, rows: [] }, wakes: { total: 0, rows: [] }, waits: { total: 0, rows: [] } }, blocked: { total: 0, rows: [] }, held: { total: 0, groups: [], rows: { total: 0, rows: [] } },
-  owner: { submit: { total: 0, rows: [] }, outside: { total: 2, rows: [{ change: '73600', description: 'a', files: 1, link: null, registered: false, taskId: null, workspace: 'ws' }, { change: '73601', description: 'b', files: 1, link: null, registered: false, taskId: null, workspace: 'ws' }] }, review: { total: 1, rows: [{ askId: 'a', taskId: '1', title: 'Fix login page', summary: null, since: '2026-12-12T00:00:00.000Z', options: [], state: 'running' }] }, decide: { total: 0, rows: [] }, act: { total: 0, rows: [] } } };
+  owner: { submit: { total: 2, rows: [{ change: '73600', description: 'a', taskId: '1' }, { change: '73601', description: 'b', taskId: null }] }, review: { total: 1, rows: [{ askId: 'a', taskId: '1', title: 'Fix login page', summary: null, since: '2026-12-12T00:00:00.000Z', options: [], state: 'running' }] }, decide: { total: 0, rows: [] }, act: { total: 0, rows: [] } } };
 function boot(tasks = TASKS, saved?: object, progress: unknown = PROGRESS2) {
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(String(e.message)));
@@ -111,7 +111,7 @@ describe('the board screen', () => {
     const mine = () => (d.querySelector('#board-head button.kw-kpi') as HTMLButtonElement).textContent;
     expect(mine()).toBe('3For you');
     (d.getElementById('forget') as HTMLButtonElement).click();
-    doc.owner.outside = { total: 0, rows: [] }; // the next account: only the result waits
+    doc.owner.submit = { total: 0, rows: [] }; // the next account: only the result waits
     await signIn(dom);
     expect(mine()).toBe('1For you');
   });

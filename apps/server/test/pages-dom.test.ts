@@ -138,10 +138,15 @@ describe('module pages in a DOM', () => {
 
   const L = (rows: unknown[]) => ({ total: rows.length, rows });
   const PROGRESS = {
-    schema: 'kim.report.progress/1', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
-    projects: L([{ id: 'P-1', title: 'One', milestones: { done: 1, total: 2 }, current: { id: 'P-1/M2', order: 2, title: 'Second', status: 'active' }, next: null, running: L([{ id: '7', title: 'Run me', state: 'running', priority: 1 }]), candidates: L([]), blocked: L([{ id: '8', title: 'Blocked', state: 'waiting', priority: 1, why: 'owner', askId: 'a', askKind: 'decision' }]), recent: L([]) }]),
-    owner: { decide: L([{ askId: 'a', taskId: '8', ownerKind: 'task', ownerId: '8', title: 'Blocked', kind: 'decision', question: 'Which way?', options: [], createdAt: '2026-12-11T00:00:00Z' }]), submit: L([]), act: L([]), review: L([]) },
-    machines: [{ id: 'pc', resources: L([]), held: L([]), queued: L([]) }],
+    schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
+    now: { runs: L([{ runId: 'r1', taskId: '7', title: 'Run me', kind: 'work', worker: { kind: 'kimbiseo', id: 'kim' }, machine: 'pc', since: '2026-12-11T23:00:00.000Z', overdue: false }]), empty: null },
+    next: { queue: L([]), wakes: L([]), waits: L([]) },
+    owner: { submit: L([]), review: L([]), decide: L([{ askId: 'a', taskId: '8', title: 'Blocked', state: 'waiting', kind: 'decision', question: 'Which way?', options: [], since: '2026-12-11T00:00:00Z' }]), act: L([]) },
+    blocked: L([{ taskId: '8', title: 'Blocked', kind: 'passed-over', reason: 'The machine is at its limit of live runs.', since: null, next: { code: 'each-round', at: null } }]),
+    held: { total: 0, groups: [], rows: L([]) },
+    projects: L([{ id: 'P-1', title: 'One', milestones: { done: 1, total: 2 }, current: { id: 'P-1/M2', order: 2, title: 'Second', status: 'active' }, next: null, running: L([{ id: '7', title: 'Run me', state: 'running', priority: 1 }]), candidates: L([]), blocked: L([]), recent: L([]) }]),
+    projectProgress: L([{ id: 'P-1', title: 'One', status: 'active', group: 'Work', groupRank: 0, rank: 1, milestones: { done: 1, total: 2 }, current: { id: 'P-1/M2', order: 2, title: 'Second', status: 'active' }, counts: { backlog: 0, ready: 0, running: 1, waiting: 1, held: 0, done: 3 }, top: L([{ taskId: '7', title: 'Run me', priority: 1, state: 'running', stateLabel: 'Running' }]) }]),
+    machines: [{ id: 'pc', resources: L([{ id: 'gpu', kind: 'gpu', present: true, available: true, busyReason: null, observedAt: '2026-12-11T23:00:00.000Z' }]), held: L([]), queued: L([]) }],
   };
   const AWAY = {
     schema: 'kim.report.away/1', at: '2026-12-12T00:00:00.000Z', partial: true, warnings: [{ source: 'health', message: 'down' }],
@@ -154,22 +159,28 @@ describe('module pages in a DOM', () => {
     expect(d.querySelector('#page h2')!.textContent).toBe('Report');
     expect(d.getElementById('nav-report')!.className).toBe('navlink on');
     expect(d.querySelector('#page .kw-cli')!.textContent).toBe('Same in the CLI: kim report progress --limit 50 --projects 100');
-    // the five sections in order, each with its count; the empty one is closed and says why
-    expect([...d.querySelectorAll('#page .kw-sec__title')].map((x) => x.textContent)).toEqual(['Running now', 'Next to run', 'For the owner', 'Blocked', 'Waiting and held', 'Project progress', 'Machines']);
-    expect((d.getElementById('rp-projects') as HTMLDetailsElement).open).toBe(true); // project progress is open by default
-    expect([...d.querySelectorAll('#page .kw-sec__n')].map((x) => x.textContent)).toEqual(['1', '0', '1', '1', '0', '1', '1']);
+    // the CLI sections in order; a section of one list counts it, a section of several lists counts each list under its label
+    expect([...d.querySelectorAll('#page .kw-sec__title')].map((x) => x.textContent)).toEqual(['Running now', 'Next', 'Waiting on the owner', 'Stuck', 'Held', 'Projects', 'All projects', 'Machines']);
+    expect([...d.querySelectorAll('#page .kw-sec__n')].map((x) => x.textContent)).toEqual(['1', '', '', '1', '0', '1 of 1', '1', '1']);
+    expect((d.getElementById('rp-projects') as HTMLDetailsElement).open).toBe(true); // all projects is open by default
+    expect((d.getElementById('rp-busy') as HTMLDetailsElement).open).toBe(false);
     expect((d.getElementById('rp-now') as HTMLDetailsElement).open).toBe(true);
     expect((d.getElementById('rp-next') as HTMLDetailsElement).open).toBe(false);
-    expect(d.getElementById('rp-next')!.textContent).toContain('Nothing is ready to run.');
+    expect([...d.getElementById('rp-next')!.querySelectorAll('.kw-sub')].map((x) => x.textContent)).toEqual(['Ready queue0', 'Scheduled wakes0', 'Waits0']);
     expect(d.getElementById('rp-now')!.textContent).toContain('Run me');
+    expect(d.getElementById('rp-now')!.textContent).toContain('on pc');
     expect(d.getElementById('rp-now')!.querySelector('.kw-who')!.textContent).toContain('KimBiseo');
-    expect(d.getElementById('rp-blocked')!.textContent).toContain('Waits for the owner: Decision');
+    expect(d.getElementById('rp-blocked')!.textContent).toContain('The machine is at its limit of live runs.');
+    expect(d.getElementById('rp-blocked')!.textContent).toContain('Tried again every round; it starts when the reason is gone.');
     expect(d.getElementById('rp-owner')!.textContent).toContain('Which way?');
-    expect(d.querySelector('#page .kw-status')!.textContent).toBe('1 for you, 1 running, 1 blocked.');
-    expect([...d.querySelectorAll('#page .kw-kpi__n')].map((x) => x.textContent)).toEqual(['1', '0', '1', '1', '0']);
-    // a KPI opens its section; the open or closed state of a section is kept for the next visit
-    ([...d.querySelectorAll('#page button.kw-kpi')][1] as HTMLButtonElement).click();
-    expect((d.getElementById('rp-next') as HTMLDetailsElement).open).toBe(true);
+    expect(d.getElementById('rp-held')!.textContent).toContain('0 held: none');
+    expect(d.getElementById('rp-machines')!.textContent).toContain('gpu (gpu): free');
+    // the CLI has no status line and no key numbers, so the report page has none
+    expect(d.querySelector('#page .kw-status')).toBeNull();
+    expect(d.querySelector('#page .kw-kpi')).toBeNull();
+    // the open or closed state of a section is kept for the next visit
+    const next = d.getElementById('rp-next') as HTMLDetailsElement;
+    next.open = true; next.dispatchEvent(new dom.window.Event('toggle'));
     expect(JSON.parse(dom.window.localStorage.getItem('kim.reportOpen')!)).toEqual({ next: true });
     expect(d.getElementById('rp-now')!.querySelector('a.kw-row')!.getAttribute('href')).toBe('#/item/7');
     expect(calls).toContain('server.reportProgress');
@@ -207,71 +218,67 @@ describe('module pages in a DOM', () => {
     expect(calls).toContain('server.reportAway');
   });
 
-  it('report: a long list shows five rows and opens the rest in place; change lists that are not ready are a closed count', async () => {
+  it('report: a long list shows five rows and opens the rest in place, and says how many the server did not send', async () => {
     const L = (rows: unknown[], total = rows.length) => ({ total, rows });
-    const cl = (n: number) => ({ change: String(73600 + n), description: 'change ' + n, files: 1, link: null, registered: false, taskId: null, workspace: 'ws' });
+    const cl = (n: number) => ({ change: String(73600 + n), description: 'change ' + n, taskId: String(n) });
     const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [],
       now: { runs: L([]), empty: 'no-live-run' }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
-      owner: { submit: L([]), outside: L([1, 2, 3, 4, 5, 6, 7].map(cl)), notReady: L([8, 9].map((n) => ({ ...cl(n), notReady: ['description'] })), 52), review: L([]), decide: L([]), act: L([]) } };
+      owner: { submit: L([1, 2, 3, 4, 5, 6, 7].map(cl), 52), review: L([]), decide: L([]), act: L([]) } };
     const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const owner = d.getElementById('rp-owner')!;
-    expect(owner.querySelector('.kw-sec__n')!.textContent).toBe('7');
+    expect(owner.querySelector('.kw-sub')!.textContent).toBe('Change lists registered as ready52');
     expect(owner.querySelectorAll('.kw-sec__body > .kw-row').length).toBe(5);
+    expect(owner.querySelector('.kw-sec__body > .kw-row')!.textContent).toContain('73601 change 1');
     const more = owner.querySelector('.kw-more button') as HTMLButtonElement;
     expect(more.textContent).toBe('Show 2 more');
     more.click();
     expect(owner.querySelectorAll('.kw-sec__body > .kw-row').length).toBe(7);
     expect(owner.querySelector('.kw-more')).toBeNull();
-    const fold = owner.querySelector('details.kw-fold') as HTMLDetailsElement;
-    expect(fold.open).toBe(false);
-    expect(fold.querySelector('summary')!.textContent).toBe('CLs not ready: 52');
-    expect(fold.querySelectorAll('.kw-row').length).toBe(0);
-    fold.open = true; fold.dispatchEvent(new d.defaultView!.Event('toggle'));
-    expect(fold.querySelectorAll('.kw-row').length).toBe(2);
-    expect(fold.textContent).toContain('and 50 more');
+    expect(owner.textContent).toContain('and 45 more');
+    expect(d.getElementById('rp-now')!.textContent).toContain('None. No KimBiseo run is live.');
   });
 
-  it('report: an owner section with only change lists that are not ready is not shown as empty: the closed count is there', async () => {
+  it('report: a list the document does not carry is not read, never none', async () => {
     const L = (rows: unknown[], total = rows.length) => ({ total, rows });
-    const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [],
-      now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
-      owner: { submit: L([]), outside: L([]), notReady: L([{ change: '1', description: 'd', files: 1, link: null, registered: false, taskId: null, workspace: 'ws', notReady: ['x'] }], 3), review: L([]), decide: L([]), act: L([]) } };
+    const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: true, warnings: [{ source: 'asks', message: 'down' }],
+      next: { queue: L([]) }, owner: { submit: L([]) } };
     const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
-    const owner = d.getElementById('rp-owner') as HTMLDetailsElement;
-    expect(owner.querySelector('.kw-sec__n')!.textContent).toBe('0');
-    expect(owner.open).toBe(true);
-    expect(owner.querySelector('details.kw-fold summary')!.textContent).toBe('CLs not ready: 3');
+    const now = d.getElementById('rp-now') as HTMLDetailsElement;
+    expect(now.querySelector('.kw-sec__n')!.textContent).toBe('?');
+    expect(now.open).toBe(false);
+    const owner = d.getElementById('rp-owner')!;
+    expect([...owner.querySelectorAll('.kw-sub')].map((x) => x.textContent)).toEqual(['Change lists registered as ready0', 'Results waiting for the owner?', 'Questions waiting for the owner?', 'Things only the owner can do?']);
+    expect(owner.textContent).toContain('Not read (see warnings)');
+    expect(d.getElementById('rp-held')!.textContent).toContain('Not read (see warnings)');
+    expect(d.getElementById('rp-machines')!.textContent).toContain('Not read (see warnings)');
   });
 
-  it('report: project progress lists every project by group, the busiest group open, each with its counts and first open tasks', async () => {
+  it('report: all projects in the order of the document, by group, each with the CLI fields and first open tasks', async () => {
     const L = (rows: unknown[], total = rows.length) => ({ total, rows });
-    const proj = (id: string, group: string, status: string, rank: number, counts: object, top: unknown[], topTotal = top.length) => ({ id, title: 'Title ' + id, group, groupRank: group === 'Work' ? 1 : 2, status, rank, milestones: { done: 1, total: 4 }, current: { id: id + '/M2', order: 2, title: 'Milestone of ' + id, status: 'active' }, next: null, running: L([]), candidates: L([]), blocked: L([]), recent: L([]), counts, top: L(top, topTotal) });
-    const t = (taskId: string, state: string) => ({ taskId, title: 'Task ' + taskId, state, priority: 500 });
+    const proj = (id: string, group: string, status: string, rank: number, counts: object, top: unknown[], topTotal = top.length) => ({ id, title: 'Title ' + id, group, groupRank: group === 'Work' ? 0 : 1, status, rank, milestones: { done: 1, total: 4 }, current: { id: id + '/M2', order: 2, title: 'Milestone of ' + id, status: 'active' }, counts: { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 0, ...counts }, top: L(top, topTotal) });
+    const t = (taskId: string, state: string, stateLabel: string) => ({ taskId, title: 'Task ' + taskId, state, priority: 500, stateLabel });
     const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [], machines: [],
       now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) },
-      owner: { submit: L([]), outside: L([]), review: L([]), decide: L([]), act: L([]) },
-      projects: L([
-        proj('P-small', 'Home', 'active', 1, { running: 0, waiting: 0, held: 0, ready: 1, backlog: 0 }, [t('5', 'ready')]),
-        proj('P-empty', 'Home', 'active', 2, { running: 0, waiting: 0, held: 0, ready: 0, backlog: 0 }, []),
-        proj('P-parked', 'Work', 'parked', 1, { running: 0, waiting: 0, held: 1, ready: 0, backlog: 0 }, [t('6', 'held')]),
-        proj('P-busy', 'Work', 'active', 2, { running: 1, waiting: 0, held: 4, ready: 0, backlog: 12 }, [t('7', 'running'), t('8', 'held'), t('9', 'held')], 17),
+      owner: { submit: L([]), review: L([]), decide: L([]), act: L([]) },
+      projects: L([{ id: 'P-busy', title: 'Title P-busy', milestones: { done: 1, total: 4 }, current: null, next: null, running: L([{ id: '7', title: 'Task 7', state: 'running', priority: 500 }]), candidates: L([]), blocked: L([]), recent: L([]) }], 4),
+      projectProgress: L([
+        proj('P-parked', 'Work', 'parked', 1, { held: 1 }, [t('6', 'held', 'Held')]),
+        proj('P-busy', 'Work', 'active', 2, { running: 1, held: 4, backlog: 12 }, [t('7', 'running', 'Running'), t('8', 'waiting', 'In review'), t('9', 'held', 'Held')], 17),
+        proj('P-small', 'Home', 'active', 1, { ready: 1 }, [t('5', 'ready', 'Ready')]),
+        proj('P-empty', 'Home', 'active', 2, {}, []),
       ]) };
     const { dom, d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const sec = d.getElementById('rp-projects')!;
     expect(sec.querySelector('.kw-sec__n')!.textContent).toBe('4');
-    // the server's first group (groupRank) is open, though its rows came second; inside it active projects first, then the roadmap rank
-    expect(sec.querySelector('.kw-sub')!.textContent).toContain('Work');
-    const first = [...sec.querySelectorAll('.kw-sec__body > a.kw-row')].map((r) => r.getAttribute('href'));
-    expect(first).toEqual(['#/roadmap/P-busy', '#/roadmap/P-parked']);
-    const busy = sec.querySelector('.kw-sec__body > a.kw-row')!;
-    expect(busy.textContent).toContain('Now: Milestone of P-busy');
-    expect(busy.textContent).toContain('Running 1, waiting 0, held 4, backlog 12');
-    expect(busy.textContent).not.toContain('ready');
-    expect(busy.textContent).toContain('Milestones 1/4');
-    const subs = [...sec.querySelectorAll('.kw-sec__body > .kw-subrows')[0].querySelectorAll('a.kw-row')].map((r) => r.getAttribute('href'));
-    expect(subs).toEqual(['#/item/7', '#/item/8', '#/item/9']);
-    expect(sec.querySelectorAll('.kw-sec__body > .kw-subrows')[0].textContent).toContain('and 14 more');
-    expect(sec.querySelectorAll('.kw-sec__body > a.kw-row')[1].textContent).toContain('Parked');
+    expect(sec.querySelector('.kw-sub')!.textContent).toBe('Work2');
+    expect([...sec.querySelectorAll('.kw-sec__body > a.kw-row')].map((r) => r.getAttribute('href'))).toEqual(['#/roadmap/P-parked', '#/roadmap/P-busy']); // the document's order
+    const busy = sec.querySelectorAll('.kw-sec__body > a.kw-row')[1];
+    for (const s of ['Active', 'Rank 2', 'Now: Milestone of P-busy', 'Backlog 12, ready 0, running 1, waiting 0, held 4, done 0', 'Milestones 1/4']) expect(busy.textContent).toContain(s);
+    expect(sec.querySelectorAll('.kw-sec__body > a.kw-row')[0].textContent).toContain('Parked');
+    const subs = sec.querySelectorAll('.kw-sec__body > .kw-subrows')[1];
+    expect([...subs.querySelectorAll('a.kw-row')].map((r) => r.getAttribute('href'))).toEqual(['#/item/7', '#/item/8', '#/item/9']);
+    expect(subs.textContent).toContain('In review');
+    expect(subs.textContent).toContain('and 14 more tasks that are not done');
     // the other groups are closed, with their count, and built when opened
     const fold = sec.querySelector('details.kw-fold') as HTMLDetailsElement;
     expect(fold.open).toBe(false);
@@ -280,6 +287,11 @@ describe('module pages in a DOM', () => {
     expect(fold.querySelector('a.kw-row')!.getAttribute('href')).toBe('#/roadmap/P-small');
     expect(fold.querySelectorAll('.kw-subrows')).toHaveLength(1); // a project with no open task gets no empty task box
     expect(JSON.parse(dom.window.localStorage.getItem('kim.reportOpen')!)['pg:Home']).toBe(true); // kept, so a redraw opens it again
+    // Projects: the busiest ones as the CLI prints them, each with its lists in a disclosure
+    const busySec = d.getElementById('rp-busy')!;
+    expect(busySec.querySelector('.kw-sec__n')!.textContent).toBe('1 of 4');
+    expect(busySec.querySelector('details.kw-fold summary')!.textContent).toBe('Running 1, Candidates 0, Blocked 0, Recent 0');
+    expect(busySec.textContent).toContain('and 3 more projects');
   });
 
   it('report: a failing query shows its reason under the title', async () => {
