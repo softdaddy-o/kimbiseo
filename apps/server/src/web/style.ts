@@ -201,6 +201,9 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-kpi { position: relative; flex: 1; display: grid; gap: 2px; align-content: center; min-height: 64px; padding: var(--sp-2) var(--sp-4); color: var(--fg); text-decoration: none; }
 button.kw-kpi { border: 0; border-radius: 0; background: transparent; text-align: left; min-height: 64px; padding: var(--sp-2) var(--sp-4); }
 button.kw-kpi:hover:not(:disabled) { background: var(--surface-2); }
+button.kw-kpi[aria-pressed="true"] { background: var(--surface-2); box-shadow: inset 0 -3px 0 var(--accent); }
+.kw-board-head { margin-bottom: var(--sp-4); }
+.kw-board-head:empty { display: none; }
 .kw-kpi__n { font-size: 1.6rem; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .kw-kpi__label { font-size: .8125rem; color: var(--muted); }
 .kw-kpi--zero .kw-kpi__n { color: var(--muted); font-weight: 600; }

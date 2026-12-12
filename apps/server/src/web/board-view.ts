@@ -30,6 +30,7 @@ export const BOARD_VIEW_SCRIPT = `
     boardUi.shown = {};
     saveView();
     syncToolbar();
+    drawBoardHead(boardUi.lastTasks);
     drawBoard();
   }
 
@@ -139,10 +140,26 @@ export const BOARD_VIEW_SCRIPT = `
     if (fk) { var again = Array.prototype.filter.call(box.querySelectorAll('[data-fk]'), function (n) { return n.getAttribute('data-fk') === fk; })[0]; if (!again && fk.charAt(0) === 'm') again = Array.prototype.filter.call(box.querySelectorAll('[data-fk]'), function (n) { return n.getAttribute('data-fk') === 'h:' + fk.slice(2); })[0]; if (again) again.focus({ preventScroll: true }); }
   }
 
+  /** The one-glance head: the status line and the key numbers. A number is a toggle that shows only its column (pressed when that is the only state shown). */
+  function drawBoardHead(tasks) {
+    var box = $('board-head'); if (!box) return;
+    var sum = BD.summary(tasks);
+    var sig = JSON.stringify([sum, view.states]);
+    if (sig === boardUi.headSig) return; // unchanged: not written again (a screen reader would repeat it)
+    boardUi.headSig = sig;
+    box.textContent = '';
+    box.appendChild(UI.statusLine(sum.status.map(function (p, i) { var t = T(p.en, p.vals); if (i === 0) t = t.charAt(0).toUpperCase() + t.slice(1); return { text: t + (i === sum.status.length - 1 ? '.' : ''), strong: !!p.strong }; })));
+    box.appendChild(UI.kpiStrip(sum.kpis.map(function (k) {
+      var alone = view.states.length === 1 && view.states[0] === k.key;
+      return { label: T(k.label), n: k.n, tone: k.tone, pressed: alone, onClick: function () { changed({ states: alone ? [] : [k.key] }); } };
+    }), T('Board at a glance')));
+  }
+
   function renderBoard(tasks) {
     boardUi.lastTasks = tasks;
     if (!boardUi.built) { boardUi.built = buildToolbar(); $('board-controls').appendChild(boardUi.built.root); }
     syncToolbar();
+    drawBoardHead(tasks);
     drawBoard();
   }
 `;

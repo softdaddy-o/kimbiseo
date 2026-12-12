@@ -197,12 +197,13 @@ export const WIDGETS_SCRIPT = String.raw`
     return p;
   }
 
-  /** A strip of key numbers. items: [{ label, n, tone ('bad' | 'warn' | 'accent' | null), onClick }]. With onClick a number is a button (e.g. it opens its section). */
+  /** A strip of key numbers. items: [{ label, n, tone ('bad' | 'warn' | 'accent' | null), onClick, pressed }]. With onClick a number is a button (e.g. it opens its section);
+   * pressed (true or false) makes it a toggle button that says whether it is on. */
   function kpiStrip(items, label) {
     var box = h('div', { cls: 'kw-kpis', attrs: { role: 'list', 'aria-label': label } });
     items.forEach(function (x) {
       var cls = 'kw-kpi' + (x.tone ? ' kw-kpi--' + x.tone : x.n === 0 ? ' kw-kpi--zero' : '');
-      var k = h(x.onClick ? 'button' : 'div', { cls: cls, attrs: { type: x.onClick ? 'button' : undefined }, on: x.onClick ? { click: x.onClick } : {} }, [h('span', { cls: 'kw-kpi__n', text: String(x.n) }), h('span', { cls: 'kw-kpi__label', text: x.label })]);
+      var k = h(x.onClick ? 'button' : 'div', { cls: cls, attrs: { type: x.onClick ? 'button' : undefined, 'aria-pressed': x.onClick && typeof x.pressed === 'boolean' ? String(x.pressed) : undefined }, on: x.onClick ? { click: x.onClick } : {} }, [h('span', { cls: 'kw-kpi__n', text: String(x.n) }), h('span', { cls: 'kw-kpi__label', text: x.label })]);
       box.appendChild(h('div', { cls: 'kw-kpis__item', attrs: { role: 'listitem' } }, [k]));
     });
     return box;

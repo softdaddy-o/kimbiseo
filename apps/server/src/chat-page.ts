@@ -546,11 +546,12 @@ const BODY = `
   <div id="app" hidden>
     <p id="flash" class="note" role="status"></p>
     <section id="view-board">
+      <h2>Task board</h2>
+      <div id="board-head" class="kw-board-head"></div>
       <h2 id="handin-head" hidden>Ready to hand in</h2>
       <ul id="handin"></ul>
       <h2 id="questions-head" hidden>Questions for you</h2>
       <ul id="questions"></ul>
-      <h2>Task board</h2>
       <div id="board-controls"></div>
       <div id="board" class="kw-board"></div>
     </section>

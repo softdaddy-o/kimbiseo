@@ -192,3 +192,17 @@ describe('board logic: the command line of a view', () => {
     for (const s of (B as any).OPEN_KEYS) expect(CHAT_SCRIPT).toContain("'" + s + "'");
   });
 });
+
+describe('board logic: the one-glance head', () => {
+  it('counts every loaded task by column and says first what waits for the user', () => {
+    const tasks = [row('1', 'a', { state: 'running', group: 'running' }), row('2', 'b', { state: 'review', group: 'review' }), row('3', 'c', { state: 'waiting', group: 'waiting' }), row('4', 'd', { state: 'held', group: 'held' }), row('5', 'e'), row('6', 'f'), row('7', 'g', { state: 'backlog', group: 'backlog' })];
+    const s = JSON.parse(JSON.stringify((B as any).summary(tasks)));
+    expect(s.kpis.map((k: any) => [k.key, k.label, k.n, k.tone])).toEqual([['mine', 'For you', 1, 'accent'], ['running', 'Running', 1, null], ['ready', 'Next', 2, null], ['waiting', 'Waiting', 1, 'warn'], ['held', 'Held', 1, 'warn']]);
+    expect(s.status).toEqual([{ en: '{n} for you', vals: { n: 1 }, strong: true }, { en: '{n} running', vals: { n: 1 } }, { en: '{n} next in line', vals: { n: 2 } }, { en: '{n} waiting or held', vals: { n: 2 } }]);
+  });
+  it('says nothing waits for the user, and marks an idle board when work is ready', () => {
+    const s = JSON.parse(JSON.stringify((B as any).summary([row('5', 'e')])));
+    expect(s.status).toEqual([{ en: 'Nothing for you', vals: {} }, { en: 'nothing running', vals: {}, strong: true }, { en: '{n} next in line', vals: { n: 1 } }]);
+    expect(s.kpis.map((k: any) => k.tone)).toEqual([null, null, null, null, null]);
+  });
+});

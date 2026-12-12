@@ -128,6 +128,22 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
     };
   }
 
+  /**
+   * The one-glance head of the board, from every task loaded (a search or filter does not change it): the key numbers by state column and a status
+   * line that says first what waits for the user. Texts are message keys ({ en, vals }) for the page's T. The same words as the report page.
+   */
+  var HEAD_KEYS = [['mine', 'For you', 'accent'], ['running', 'Running', null], ['ready', 'Next', null], ['waiting', 'Waiting', 'warn'], ['held', 'Held', 'warn']];
+  function summary(tasks) {
+    var s = facets(tasks).states;
+    var kpis = HEAD_KEYS.map(function (k) { return { key: k[0], label: k[1], n: s[k[0]], tone: s[k[0]] ? k[2] : null }; });
+    var status = [];
+    status.push(s.mine ? { en: '{n} for you', vals: { n: s.mine }, strong: true } : { en: 'Nothing for you', vals: {} });
+    status.push(s.running ? { en: '{n} running', vals: { n: s.running } } : { en: 'nothing running', vals: {}, strong: s.ready > 0 });
+    if (s.ready) status.push({ en: '{n} next in line', vals: { n: s.ready } });
+    if (s.waiting + s.held) status.push({ en: '{n} waiting or held', vals: { n: s.waiting + s.held } });
+    return { kpis: kpis, status: status };
+  }
+
   /** Quotes a value for the command line only when it needs it. */
   function arg(v) { return /^[A-Za-z0-9_.:@\/-]+$/.test(v) ? v : "'" + v.replace(/'/g, "'\\''") + "'"; }
 
@@ -161,6 +177,6 @@ export const BOARD_LOGIC_SCRIPT = String.raw`
     return base;
   }
 
-  root.KimBoard = { cliCommands: cliCommands, OPEN_KEYS: OPEN_KEYS, DONE_LOADED: DONE_LOADED, STATE_KEYS: STATE_KEYS, GROUP_BY: GROUP_BY, SORT_BY: SORT_BY, LAYOUTS: LAYOUTS, NO_PROJECT: NO_PROJECT, defaults: defaults, normalize: normalize, stateKey: stateKey, matches: matches, isFiltered: isFiltered, apply: apply, facets: facets };
+  root.KimBoard = { cliCommands: cliCommands, OPEN_KEYS: OPEN_KEYS, DONE_LOADED: DONE_LOADED, STATE_KEYS: STATE_KEYS, GROUP_BY: GROUP_BY, SORT_BY: SORT_BY, LAYOUTS: LAYOUTS, NO_PROJECT: NO_PROJECT, defaults: defaults, normalize: normalize, stateKey: stateKey, matches: matches, isFiltered: isFiltered, apply: apply, facets: facets, summary: summary };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

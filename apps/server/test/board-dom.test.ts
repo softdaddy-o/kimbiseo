@@ -66,6 +66,25 @@ describe('the board screen', () => {
     expect(d.getElementById('board')!.className).toContain('kw-board--columns');
   });
 
+  it('opens with a one-glance head: the status line and the key numbers, and a number shows only its column until pressed again', async () => {
+    const dom = boot();
+    await signIn(dom);
+    const d = dom.window.document;
+    const head = d.getElementById('board-head')!;
+    expect(head.querySelector('.kw-status')!.textContent).toBe('Nothing for you, 1 running, 1 next in line, 1 waiting or held.');
+    const kpis = [...head.querySelectorAll('button.kw-kpi')] as HTMLButtonElement[];
+    expect(kpis.map((k) => k.textContent)).toEqual(['0For you', '1Running', '1Next', '1Waiting', '0Held']);
+    expect(kpis.map((k) => k.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'false', 'false']);
+    kpis[1].click();
+    expect(cards(d)).toEqual(['#1 Fix login page']);
+    const again = [...d.querySelectorAll('#board-head button.kw-kpi')] as HTMLButtonElement[];
+    expect(again[1].getAttribute('aria-pressed')).toBe('true');
+    expect(head.querySelector('.kw-status')!.textContent).toBe('Nothing for you, 1 running, 1 next in line, 1 waiting or held.'); // the head counts every task, not the filtered ones
+    again[1].click();
+    expect(cards(d)).toHaveLength(4);
+    expect((d.querySelector('#board-head button.kw-kpi[aria-pressed="true"]'))).toBeNull();
+  });
+
   it('shows the kim ls command of the current view', async () => {
     const dom = boot();
     await signIn(dom);
