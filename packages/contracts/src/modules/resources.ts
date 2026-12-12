@@ -257,9 +257,24 @@ export const HealthSignal = z.object({
   reason: z.string(),
 });
 
+/**
+ * One machine with its resources, the grants it holds and the requests waiting for it. A resource belongs to the machine named in its definition, else
+ * to the part of its id before the first dot. This is the one place that groups; `kim machines`, `kim report away` and the web read it.
+ */
+export const MachineView = z.object({
+  id: z.string(),
+  /** By resource id. */
+  resources: z.array(ResourceView),
+  /** Granted leases, oldest grant first. */
+  held: z.array(LeaseView),
+  /** Requested leases, oldest request first. */
+  queued: z.array(LeaseView),
+});
+export type MachineView = z.infer<typeof MachineView>;
+
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.3.0',
+  version: '2.4.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -429,6 +444,8 @@ export const resourcesContract = defineContract({
     /** The waiter's view of one request id (R14): its leases, its place in the queue, and the event that ended the wait. */
     requestStatus: { req: z.object({ requestKey: z.string().min(1) }), res: RequestStatus },
     resources: { req: z.object({}).default({}), res: z.array(ResourceView) },
+    /** The resources, held grants and waiting requests grouped by machine, by machine id. Read only; since 2.4. */
+    machines: { req: z.object({}).default({}), res: z.array(MachineView) },
     directives: { req: z.object({ state: DirectiveState.optional(), resourceId: z.string().optional() }).default({}), res: z.array(DirectiveView) },
     /** Escalated directives that have no user question yet. */
     escalations: { req: z.object({}).default({}), res: z.array(EscalationView) },

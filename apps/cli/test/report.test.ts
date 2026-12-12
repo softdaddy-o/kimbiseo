@@ -66,8 +66,19 @@ function fake(w: Partial<World> = {}): ReportSource {
       inbox: q('inbox', () => world.inbox),
     },
     resources: {
-      resources: q('resources', () => world.resources),
-      leases: async ({ state }: Any) => q('leases', () => world.leases.filter((l) => l.state === state))(),
+      // what the resources module answers (its own tests cover the grouping); this fake groups in the simplest way so the report has rows to print
+      machines: q('machines', () => {
+        const prefix = (id: string): string => id.split('.')[0] ?? id;
+        const machineOf = new Map(world.resources.map((r) => [r.id, r.machine ?? prefix(r.id)]));
+        const ids = new Set<string>([...machineOf.values(), ...world.leases.map((l) => machineOf.get(l.resourceId) ?? prefix(l.resourceId))]);
+        const at = (l: Any): string => machineOf.get(l.resourceId) ?? prefix(l.resourceId);
+        return [...ids].sort((a, b) => a.localeCompare(b)).map((id) => ({
+          id,
+          resources: world.resources.filter((r) => machineOf.get(r.id) === id).sort((a, b) => a.id.localeCompare(b.id)),
+          held: world.leases.filter((l) => l.state === 'granted' && at(l) === id).sort((a, b) => (a.grantedAt ?? '').localeCompare(b.grantedAt ?? '') || a.id.localeCompare(b.id)),
+          queued: world.leases.filter((l) => l.state === 'requested' && at(l) === id).sort((a, b) => a.requestedAt.localeCompare(b.requestedAt) || a.id.localeCompare(b.id)),
+        }));
+      }),
     },
     dispatcher: { status: q('status', () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: world.inconsistencies, oldestInconsistencyAgeSec: null })) },
   };
@@ -586,7 +597,7 @@ describe('a failing source', () => {
     expect(noAsks.owner.submit).toEqual({ total: 0, rows: [] }); // a source that was read and is empty is empty
     expect(noAsks.projects?.rows[0] && 'blocked' in noAsks.projects.rows[0]).toBe(false);
 
-    const noLeases = await progress({ ...world, fail: ['leases'] });
+    const noLeases = await progress({ ...world, fail: ['machines'] });
     expect(noLeases.partial).toBe(true);
     expect('machines' in noLeases).toBe(false);
 
@@ -654,11 +665,11 @@ describe('sources', () => {
       return { ok: true, status: 200, json: async () => ({ ok: true, res: [] }) };
     });
     const src = sourceFromHttp('http://127.0.0.1:9', 'tok');
-    await src.resources.resources({});
+    await src.resources.machines({});
     await src.dispatcher.status({});
     await src.health?.report({});
     const major = (c: { version: string }): number => Number.parseInt(c.version.split('.')[0] ?? '', 10);
-    expect(urls).toEqual([`/api/resources/v${major(resourcesContract)}/resources`, `/api/dispatcher/v${major(dispatcherContract)}/status`, `/api/health/v${major(healthContract)}/report`]);
+    expect(urls).toEqual([`/api/resources/v${major(resourcesContract)}/machines`, `/api/dispatcher/v${major(dispatcherContract)}/status`, `/api/health/v${major(healthContract)}/report`]);
   });
 });
 

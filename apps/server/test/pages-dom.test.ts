@@ -10,8 +10,7 @@ const ANSWERS: Record<string, unknown> = {
   'server.info': { pid: 42, version: '0.0.0', startedAt: '2026-12-12T00:00:00Z', rounds: 5, roundErrors: 0, lastRoundMs: 100, roundP95Ms: 200, draining: false },
   'health.report': { overall: { level: 'yellow', score: 80 }, computedAt: '2026-12-12T00:00:00Z', modules: { ledger: { level: 'green', score: 100, signals: [{ id: 'ledger.x', level: 'green', value: 1.234, unit: 'n', note: null }] } } },
   'tokens.status': [{ account: 'main', provider: 'claude', status: 'available', ceilingPct: 100, windows: [{ kind: '5h', state: 'measured', usedPct: 10.04, heldPct: 0, headroomPct: 89.96, resetAt: null, source: 'manual' }] }],
-  'resources.resources': [{ id: 'pc.editor', kind: 'editor', machine: null, present: true, available: false, busyReason: 'in use', observedAt: null }],
-  'resources.leases': [{ id: 'l1', resourceId: 'pc.editor', state: 'granted', holder: 'sess', taskId: '7', grantedAt: '2026-12-12T00:00:00Z', requestedAt: '2026-12-12T00:00:00Z', expiresAt: '2020-01-01T00:00:00Z' }],
+  'resources.machines': [{ id: 'pc', resources: [{ id: 'pc.editor', kind: 'editor', machine: null, present: true, available: false, busyReason: 'in use', observedAt: null }], held: [{ id: 'l1', resourceId: 'pc.editor', state: 'granted', holder: 'sess', taskId: '7', grantedAt: '2026-12-12T00:00:00Z', requestedAt: '2026-12-12T00:00:00Z', expiresAt: '2020-01-01T00:00:00Z' }], queued: [] }],
   'resources.directives': [{ id: 'd1', resourceId: 'pc.editor', state: 'requested', requestedAt: '2026-12-12T00:00:00Z', reason: 'free it' }],
 };
 const opened: JSDOM[] = [];
@@ -52,7 +51,7 @@ const text = (d: Document) => d.getElementById('page')!.textContent!;
 
 describe('module pages in a DOM', () => {
   it('each page shows its title and the CLI command that shows the same, and marks its menu entry', async () => {
-    for (const [hash, title, cli] of [['resources', 'Resources', 'kim grant list'], ['sessions', 'Sessions', 'kim sessions'], ['dispatcher', 'Dispatcher', 'kim status'], ['health', 'Health', 'kim health'], ['tokens', 'Tokens', 'kim tokens status']] as const) {
+    for (const [hash, title, cli] of [['resources', 'Resources', 'kim machines'], ['sessions', 'Sessions', 'kim sessions'], ['dispatcher', 'Dispatcher', 'kim status'], ['health', 'Health', 'kim health'], ['tokens', 'Tokens', 'kim tokens status']] as const) {
       const { d } = await open(`#/${hash}`);
       expect(d.getElementById('view-page')!.hidden).toBe(false);
       expect(d.getElementById('view-board')!.hidden).toBe(true);
@@ -78,7 +77,7 @@ describe('module pages in a DOM', () => {
     expect(text(d)).toContain('in use');
     expect(text(d)).toContain('overdue');
     expect(text(d)).toContain('free it');
-    expect(calls).toEqual(expect.arrayContaining(['resources.resources', 'resources.leases', 'resources.directives']));
+    expect(calls).toEqual(expect.arrayContaining(['resources.machines', 'resources.directives']));
   });
 
   it('dispatcher, health and tokens show their numbers', async () => {

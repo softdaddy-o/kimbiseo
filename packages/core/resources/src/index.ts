@@ -28,6 +28,7 @@ import { DIRECTIVE_OPEN, directiveNext, escalationOptions, leaseNext } from './t
 import type { DirectiveEvent, LeaseEvent } from './tables.js';
 import { queueOrder } from './grant.js';
 import { waiterView } from './status.js';
+import { groupMachines } from './machines.js';
 import {
   admit,
   approvalWaitOver,
@@ -59,6 +60,7 @@ export * from './decisions.js';
 export * from './request-family.js';
 import { supersedes } from './request-family.js';
 export * from './review-note.js';
+export * from './machines.js';
 
 /** Version 3: the lease row carries `evidenceSource`; a row written before it stays null (unknown), which a reader treats as substituted (the safe side: no made-up use). */
 /** Version 2: the three modes (`shared` became `read`), the typed request and lease properties of grant-decisions.md section 3, `ttlSec` 0 for a lease with no time limit of its own. */
@@ -1599,6 +1601,13 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         }
         return out;
       });
+    },
+
+    async machines() {
+      const defs = await handlers.resources({}, SYSTEM_CONTEXT);
+      const granted = await handlers.leases({ state: 'granted' }, SYSTEM_CONTEXT);
+      const requested = await handlers.leases({ state: 'requested' }, SYSTEM_CONTEXT);
+      return groupMachines(defs, [...granted, ...requested]);
     },
 
     async directives({ state, resourceId }) {

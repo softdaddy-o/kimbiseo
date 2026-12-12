@@ -18,7 +18,7 @@ import { bareChatArgv, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
-import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
+import { buildAway, buildProgress, machineLinesOf, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode, sourceFromBackend, sourceFromHttp } from './report.js';
 import type { ReportSource } from './report.js';
 import type { Backend, OpenOptions } from './backend.js';
 
@@ -432,6 +432,23 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           });
         },
         { quiet: true, json: o.json ?? false, ...(o.server ? { serverOnly: true } : {}) },
+      );
+    });
+
+  program
+    .command('machines')
+    .description('the resources, the grants held and the requests waiting, by machine (read-only): the grouping the report and the web show')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const machines = await b.resources.machines({});
+          emit(io, o.json, machines, () => {
+            for (const line of machineLinesOf(machines, new Date().toISOString())) io.out(line);
+          });
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
       );
     });
 

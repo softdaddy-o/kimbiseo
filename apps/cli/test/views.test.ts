@@ -50,3 +50,14 @@ describe('kim grant directives', () => {
     expect(bad.stderr).toContain('--state is one of');
   });
 });
+
+describe('kim machines', () => {
+  it('prints the machines of the report and gives the same as json', async () => {
+    const home = fresh();
+    const text = await kim(home, ['machines']);
+    expect(text.code, text.stderr).toBe(0);
+    expect(text.stdout).toContain('Machines');
+    const json = await kim(home, ['machines', '--json']);
+    expect(Array.isArray(JSON.parse(json.stdout))).toBe(true);
+  });
+});

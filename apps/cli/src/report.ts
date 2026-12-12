@@ -1,5 +1,5 @@
 import { client, compareTaskIds, contractMajors, dispatcherContract, formatTaskId, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
-import type { AskView, ContractClient, HealthReport, HealthScoreSignal, LeaseView, MilestoneView, ProjectView, ResourceView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
+import type { AskView, ContractClient, HealthReport, HealthScoreSignal, MachineView, MilestoneView, ProjectView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 import type { Backend } from './backend.js';
 import { parseSince } from './export-since.js';
 
@@ -21,7 +21,7 @@ type LedgerClient = ContractClient<typeof ledgerContract>;
 
 export interface ReportSource {
   ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox'>;
-  resources: Pick<ContractClient<typeof resourcesContract>, 'resources' | 'leases'>;
+  resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
   dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status'>;
   /** Only with a server: the health report is measured by the running server. */
   health?: Pick<ContractClient<typeof healthContract>, 'report'>;
@@ -210,9 +210,8 @@ interface BaseData {
   waits?: WaitView[];
   asks?: AskView[];
   submits?: SubmitView[];
-  resources?: ResourceView[];
-  /** Leases in `granted` and in `requested`. */
-  leases?: LeaseView[];
+  /** Resources, granted and waiting leases by machine: the one grouping the resource module makes (`resources.machines`). */
+  machines?: MachineView[];
 }
 export interface ProgressData extends BaseData {
   /** Thread entries of the last 24 hours. */
@@ -302,17 +301,14 @@ async function collectBase(src: ReportSource, failures: Warning[]): Promise<Omit
   const waits = await attempt(failures, 'ledger.waits', async () => full(await src.ledger.waits({ open: true, limit: PAGE }), PAGE, 'open waits'));
   const asks = await attempt(failures, 'ledger.asks', async () => full(await src.ledger.asks({ status: 'open', limit: PAGE }), PAGE, 'open questions'));
   const submits = await attempt(failures, 'ledger.submit', async () => full(await src.ledger.submitRequests({ limit: 500 }), 500, 'change lists'));
-  const res = await attempt(failures, 'resources', async () => ({
-    resources: await src.resources.resources({}),
-    leases: [...(await src.resources.leases({ state: 'granted' })), ...(await src.resources.leases({ state: 'requested' }))],
-  }));
+  const machines = await attempt(failures, 'resources.machines', () => src.resources.machines({}));
   return {
     ...(t ? { tasks: t.tasks } : {}),
     ...(pm ? { projects: pm.projects, milestones: pm.milestones } : {}),
     ...(waits ? { waits } : {}),
     ...(asks ? { asks } : {}),
     ...(submits ? { submits } : {}),
-    ...(res ? { resources: res.resources, leases: res.leases } : {}),
+    ...(machines ? { machines } : {}),
     doneCutAt: t?.doneCutAt ?? null,
   };
 }
@@ -454,32 +450,20 @@ function buildOwner(data: BaseData, limit: number, isNew: ((time: string) => boo
   return out;
 }
 
+/** The machines of `resources.machines` as the report prints them (no task titles: `kim machines` does not read the ledger). */
+export function machineLinesOf(machines: MachineView[], at: string): string[] {
+  return machineLines(buildMachines({ machines } as BaseData, at, 1000));
+}
+
 function buildMachines(data: BaseData, at: string, limit: number): MachineState[] | undefined {
-  if (!data.resources || !data.leases) return undefined;
+  if (!data.machines) return undefined;
   const titleOf = new Map((data.tasks ?? []).map((t) => [t.id, t.title]));
-  const prefix = (id: string): string => id.split('.')[0] ?? id;
-  const machineOf = new Map(data.resources.map((r) => [r.id, r.machine ?? prefix(r.id)]));
-  const groups = new Map<string, { res: ResourceView[]; held: LeaseView[]; queued: LeaseView[] }>();
-  const group = (id: string) => {
-    let g = groups.get(id);
-    if (!g) groups.set(id, (g = { res: [], held: [], queued: [] }));
-    return g;
-  };
-  for (const r of data.resources) group(machineOf.get(r.id) as string).res.push(r);
-  for (const l of data.leases) {
-    const g = group(machineOf.get(l.resourceId) ?? prefix(l.resourceId));
-    if (l.state === 'granted') g.held.push(l);
-    else if (l.state === 'requested') g.queued.push(l);
-  }
   const atMs = ms(at);
-  return [...groups.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([id, g]) => ({
-      id,
-      resources: { total: g.res.length, rows: g.res.sort((a, b) => a.id.localeCompare(b.id)).map((r) => ({ id: r.id, kind: r.kind, present: r.present, available: r.available, busyReason: r.busyReason, observedAt: r.observedAt })) },
+  return data.machines.map((g) => ({
+      id: g.id,
+      resources: { total: g.resources.length, rows: g.resources.map((r) => ({ id: r.id, kind: r.kind, present: r.present, available: r.available, busyReason: r.busyReason, observedAt: r.observedAt })) },
       held: list(
         g.held
-          .sort((a, b) => (a.grantedAt ?? '').localeCompare(b.grantedAt ?? '') || a.id.localeCompare(b.id))
           .map((l) => ({
             leaseId: l.id,
             resourceId: l.resourceId,
@@ -494,7 +478,6 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
       ),
       queued: list(
         g.queued
-          .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt) || a.id.localeCompare(b.id))
           .map((l) => ({ leaseId: l.id, resourceId: l.resourceId, holder: l.holder, taskId: l.taskId, title: l.taskId ? (titleOf.get(l.taskId) ?? null) : null, requestedAt: l.requestedAt, blockedReason: l.blockedReason, etaMin: l.etaMin })),
         limit,
       ),
@@ -783,7 +766,7 @@ function ownerLines(o: OwnerTurn): string[] {
   ];
 }
 
-function machineLines(machines: MachineState[] | undefined): string[] {
+export function machineLines(machines: MachineState[] | undefined): string[] {
   if (!machines) return ['Machines: not read (see warnings)'];
   const out = ['Machines (disk and memory: not measured)'];
   if (machines.length === 0) out.push('  none');

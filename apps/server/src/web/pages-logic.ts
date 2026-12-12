@@ -5,8 +5,8 @@
 //   dispatcher  kim status                        dispatcher.status, server.info, ledger.find (per state)
 //   health      kim health                        health.report
 //   tokens      kim tokens status                 tokens.status
-//   resources   kim grant list, kim grant directives, kim report away (Machines)
-//               resources.resources, resources.leases, resources.directives
+//   resources   kim machines (= the Machines part of kim report away), kim grant directives
+//               resources.machines, resources.directives
 //
 // `load(key, call)` takes `call(module, op, request)` from the page; a test gives it a fake.
 
@@ -16,37 +16,13 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   'use strict';
   var STATES = ['backlog', 'ready', 'running', 'waiting', 'held'];
   var PAGES = [
-    { key: 'resources', title: 'Resources', cli: ['kim grant list', 'kim grant directives', 'kim report away'] },
+    { key: 'resources', title: 'Resources', cli: ['kim machines', 'kim grant directives', 'kim grant list'] },
     { key: 'sessions', title: 'Sessions', cli: ['kim sessions'] },
     { key: 'dispatcher', title: 'Dispatcher', cli: ['kim status'] },
     { key: 'health', title: 'Health', cli: ['kim health'] },
     { key: 'tokens', title: 'Tokens', cli: ['kim tokens status'] }
   ];
   function pageOf(key) { return PAGES.filter(function (p) { return p.key === key; })[0] || null; }
-
-  /**
-   * Resources, held leases and waiting requests grouped by machine: the machine named on the resource, else the part of its id before the first dot
-   * (the same rule as the "Machines" part of kim report away). Sorted by machine, then resource id; held by grant time; queued by request time.
-   */
-  function machines(resources, leases) {
-    var machineOf = Object.create(null);
-    resources.forEach(function (r) { machineOf[r.id] = r.machine !== null && r.machine !== undefined ? r.machine : String(r.id).split('.')[0]; });
-    var groups = Object.create(null);
-    function group(id) { return groups[id] || (groups[id] = { id: id, resources: [], held: [], queued: [] }); }
-    resources.forEach(function (r) { group(machineOf[r.id]).resources.push(r); });
-    leases.forEach(function (l) {
-      var g = group(machineOf[l.resourceId] || String(l.resourceId).split('.')[0]);
-      if (l.state === 'granted') g.held.push(l); else if (l.state === 'requested') g.queued.push(l);
-    });
-    function byText(f) { return function (a, b) { return String(f(a)).localeCompare(String(f(b))) || String(a.id).localeCompare(String(b.id)); }; }
-    return Object.keys(groups).sort(function (a, b) { return a.localeCompare(b); }).map(function (k) {
-      var g = groups[k];
-      g.resources.sort(byText(function (r) { return r.id; }));
-      g.held.sort(byText(function (l) { return l.grantedAt || ''; }));
-      g.queued.sort(byText(function (l) { return l.requestedAt || ''; }));
-      return g;
-    });
-  }
 
   /** True when a lease is past its expiry at the given time (ms). */
   function overdue(lease, nowMs) { var t = Date.parse(lease.expiresAt); return lease.expiresAt !== null && lease.expiresAt !== undefined && isFinite(t) && t < nowMs; }
@@ -69,13 +45,13 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       return { dispatcher: parts[0], server: parts[1], tasks: counts };
     }
     if (key === 'resources') {
-      // the live leases only (granted, requested), as the machines part of kim report away reads them
-      var all = await Promise.all([call('resources', 'resources', {}), call('resources', 'leases', { state: 'granted' }), call('resources', 'leases', { state: 'requested' }), soft(call('resources', 'directives', {}))]);
-      return { machines: machines(all[0], all[1].concat(all[2])), directives: all[3] || [], directivesRead: all[3] !== null };
+      // the machines come grouped by the resources module (resources.machines): the same answer as kim machines and the report
+      var all = await Promise.all([call('resources', 'machines', {}), soft(call('resources', 'directives', {}))]);
+      return { machines: all[0], directives: all[1] || [], directivesRead: all[1] !== null };
     }
     throw new Error('no such page: ' + key);
   }
 
-  root.KimPages = { PAGES: PAGES, pageOf: pageOf, machines: machines, overdue: overdue, levelTone: levelTone, pct: pct, load: load };
+  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, levelTone: levelTone, pct: pct, load: load };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
