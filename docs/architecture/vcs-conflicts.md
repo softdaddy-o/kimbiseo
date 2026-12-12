@@ -198,6 +198,8 @@ A unit the task itself owns is never a holder: `inspect` accepts files in owned 
 | every `holderKind` in `task`, `run`, the plugin on that machine supports `recheck`, and fewer than 3 earlier V29w rows have the same `setKey` | `wait` |
 | otherwise | `ask` |
 
+A `content-diverged` conflict has no holder, so its `holderKind` (`unknown`) is ignored by the rows that read holder kinds (2 to 4 and 6); only its kind counts (rows 1, 5 and 7). Implemented in `packages/contracts/src/vcs-conflicts.ts`.
+
 The function is total and has no I/O, so each row is one unit test.
 
 ## 4. Transitions

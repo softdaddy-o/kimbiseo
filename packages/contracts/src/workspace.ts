@@ -4,6 +4,8 @@ import type { PluginContext } from './provider.js';
 import { LinkError } from './machine-link.js';
 import type { MachineLink } from './machine-link.js';
 import { MachineId } from './modules/runner-v2.js';
+import { ConflictKind, VcsConflictSchema } from './vcs-conflicts.js';
+import type { OwnedUnit, UnitType, VcsConflict } from './vcs-conflicts.js';
 
 // The workspace slot (core 4.15.1): where a run does its work. A workspace is a property of a machine, so the one
 // source of truth is `machines.json`, keyed by (machine id, project id). Tasks and projects have no folder field.
@@ -11,13 +13,32 @@ import { MachineId } from './modules/runner-v2.js';
 export interface TaskRef {
   id: string | null;
   project: string | null;
+  /** The units the task owns on this machine and project (vcs-conflicts.md 5), for a plugin that declares `capabilities.conflicts.adopt`. */
+  units?: OwnedUnit[];
 }
 
 export interface RunRef {
   id: string;
 }
 
-export type WorkspaceOutcome = 'done' | 'next' | 'wait' | 'fail';
+export type WorkspaceOutcome = 'done' | 'next' | 'wait' | 'fail' | 'conflict';
+
+/** Thrown by `prepare`, and rebuilt by `callRemoteWorkspace` from `{ ok: false, error, conflicts }`. Every other error stays a plain failure. */
+export class WorkspaceConflictError extends Error {
+  override readonly name = 'WorkspaceConflict';
+  constructor(readonly conflicts: VcsConflict[]) {
+    super(`workspace conflict: ${conflicts.map((c) => `${c.kind} ${c.resource.id}`).join('; ')}`);
+  }
+}
+
+export interface InspectResult {
+  /** What the run did that it must not have. Non-empty: the run ends `policy`, as `verify` today. Fail-closed. */
+  violations: string[];
+  /** Conflicts confirmed for the run's claim. Empty when there was no claim. */
+  conflicts: VcsConflict[];
+  /** Facts that block nothing, for one thread entry. */
+  notes: string[];
+}
 
 /** A pending change list of the owner's workspace, as a read-only listing shows it (the owner submits it; nothing here writes). */
 export interface PendingChange {
@@ -49,6 +70,14 @@ export interface WorkspaceInstance {
    * a check that cannot run counts as a violation, because an isolated worker that may have escaped must not be taken as clean.
    */
   verify?(ref: unknown): Promise<string[]>;
+  /** After a run, for a plugin that declares `conflicts`: `verify` plus the confirmation of the run's `conflict` claim (vcs-conflicts.md 3.1). */
+  inspect?(ref: unknown, claim: { paths: string[]; units: string[] } | null): Promise<InspectResult>;
+  /** Outside any run: is each conflict still held? Reads only; never opens, locks, reverts or deletes. */
+  recheck?(conflicts: VcsConflict[]): Promise<Array<{ key: string; state: 'held' | 'cleared' | 'unknown' }>>;
+  /** Outside any run: the facts of a unit, to validate a claim or an adoption. `submitted` also covers a change renumbered on submit. */
+  describeUnit?(unit: { type: UnitType; ref: string }): Promise<{ unitKey: string; exists: boolean; state: 'pending' | 'submitted' | 'gone'; sameIdentity: boolean; files: number }>;
+  /** Outside any run, on the dispatcher's request only: a new empty pending unit for a task. */
+  createUnit?(task: TaskRef): Promise<{ type: UnitType; ref: string; unitKey: string }>;
   /**
    * Optional and read-only: the pending change lists of the owner in this workspace whose description starts with the plugin option `descriptionPrefix`
    * (all when the option is absent), each with its readiness. Never opens, shelves, resolves or submits anything.
@@ -73,6 +102,8 @@ export const WorkspaceManifestSchema = z.object({
     ownRepository: z.boolean().optional(),
     /** The plugin can work on a linked machine: with `ctx.link` set, `prepare`, `finalize`, `verify` and `classify` run through the link (machine-transport.md, 2). Missing means no. */
     remote: z.boolean().optional(),
+    /** The plugin reports typed conflicts: it implements `inspect`, `recheck`, `describeUnit` and `createUnit`, and with `adopt: true` honours `TaskRef.units`. */
+    conflicts: z.object({ kinds: z.array(ConflictKind), adopt: z.boolean() }).optional(),
   }),
 });
 
@@ -106,7 +137,12 @@ export const REMOTE_WORKSPACE_TIMEOUT_SEC = 120;
 export async function callRemoteWorkspace(link: MachineLink, plugin: { name: string; script: string }, op: string, values: Record<string, unknown>): Promise<unknown> {
   const res = await link.exec(`${plugin.name}.${op}`, { op, ...values }, { timeoutSec: REMOTE_WORKSPACE_TIMEOUT_SEC, script: { name: plugin.name, node: plugin.script } });
   if (res.timedOut) throw new LinkError('failed', `${plugin.name} ${op} timed out on the machine`);
-  const r = res.result as { ok?: unknown; value?: unknown; error?: unknown } | null;
+  const r = res.result as { ok?: unknown; value?: unknown; error?: unknown; conflicts?: unknown } | null;
+  if (r && r.ok === false && Array.isArray(r.conflicts) && r.conflicts.length > 0) {
+    // A schema-valid, non-empty `conflicts` is an expected value; anything else stays the plain error below.
+    const parsed = z.array(VcsConflictSchema).safeParse(r.conflicts);
+    if (parsed.success) throw new WorkspaceConflictError(parsed.data);
+  }
   if (res.exitCode !== 0 || !r || r.ok !== true) {
     throw new Error(`${plugin.name} ${op} failed on the machine: ${typeof r?.error === 'string' ? r.error : `exit code ${res.exitCode}, no result`}${res.stderrTail ? ` (stderr: ${res.stderrTail.trim()})` : ''}`);
   }

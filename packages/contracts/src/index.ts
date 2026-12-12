@@ -7,6 +7,7 @@ export * from './principal.js';
 export * from './trace.js';
 export * from './provider.js';
 export * from './profile.js';
+export * from './vcs-conflicts.js';
 export * from './workspace.js';
 export * from './machine-link.js';
 export * from './schema-check.js';

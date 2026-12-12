@@ -174,7 +174,7 @@ export function create(ctx: PluginContext): WorkspaceInstance {
     async finalize(ref, outcome) {
       const { change } = ref as { change: string };
       const meta = readMeta(stateDir, change);
-      if (meta) writeMeta(stateDir, { ...meta, state: outcome === 'next' || outcome === 'wait' ? 'kept' : 'finished', outcome });
+      if (meta) writeMeta(stateDir, { ...meta, state: outcome === 'next' || outcome === 'wait' || outcome === 'conflict' ? 'kept' : 'finished', outcome });
       // Kept on purpose: a pending change list may hold work; a person decides about it.
       return { kept: true, detail: { change } };
     },

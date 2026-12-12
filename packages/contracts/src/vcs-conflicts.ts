@@ -1,0 +1,175 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+
+// Version-control conflicts of workspace units (docs/architecture/vcs-conflicts.md, sections 2 and 3.4 to 4.3).
+// A plugin reports typed facts; the core attributes the holder and decides what happens. Everything here is pure: no VCS, no ledger, no clock.
+
+export const ConflictKind = z.enum([
+  'opened-in-other-unit', // the resource is in another unit of the same working area, and it can be in only one
+  'exclusive-lock', // the resource is locked for exclusive use by another holder
+  'unit-owned-by-other', // the unit the task wants to work in belongs to another identity or another task
+  'unit-busy', // the unit is in use: checked out elsewhere, or a lock file exists
+  'dirty-path', // the unit has uncommitted changes the task does not own
+  'content-diverged', // the task's work cannot be applied because the base changed the same paths
+  'unit-gone', // an owned unit no longer exists or is no longer pending
+]);
+export type ConflictKind = z.infer<typeof ConflictKind>;
+
+export const UnitType = z.enum(['change', 'branch', 'worktree', 'working-copy', 'changelist', 'lock-file']);
+export type UnitType = z.infer<typeof UnitType>;
+
+export const VcsName = z.enum(['p4', 'git', 'svn', 'hg']);
+
+const Hex16 = z.string().regex(/^[0-9a-f]{16}$/);
+
+export const VcsConflictSchema = z
+  .object({
+    /** See `conflictKey`. */
+    key: Hex16,
+    vcs: VcsName,
+    kind: ConflictKind,
+    /** What is held. `path`: a depot path or a repository-relative path, never a local absolute path. `unit`: a change, branch, worktree or working copy. */
+    resource: z.object({ type: z.enum(['path', 'unit']), id: z.string().min(1).max(1000) }),
+    holder: z.object({
+      unit: z.object({ type: UnitType, ref: z.string().min(1) }).optional(),
+      /** The holder unit's stable key, when the plugin can compute it. Holder attribution reads this, never `ref`. */
+      unitKey: Hex16.optional(),
+      /** The holder is the same VCS identity as this workspace (p4: same user and client; git, svn, hg: same repository on the same machine; LFS and svn locks: same user). */
+      sameIdentity: z.boolean(),
+    }),
+    phase: z.enum(['prepare', 'run', 'verify', 'recheck']),
+    at: z.string(),
+    /** The plugin's raw facts for people (redacted, at most 500 characters per value). Kept only in a run's result; `storedConflict` strips it. */
+    detail: z.record(z.string(), z.string().max(500)).optional(),
+  })
+  .strict();
+export type VcsConflict = z.infer<typeof VcsConflictSchema>;
+
+/** What a plugin gives for a unit the task owns (section 5). */
+export interface OwnedUnit {
+  unitKey: string;
+  vcs: VcsConflict['vcs'];
+  type: UnitType;
+  ref: string;
+}
+
+/** Derived by the core (3.4). Never written by a plugin, never stored as its own fact. */
+export type HolderKind = 'task' | 'run' | 'unclaimed' | 'other-identity' | 'lock' | 'unknown';
+
+export type ConflictWithHolder = VcsConflict & { holderKind: HolderKind };
+
+const sha16 = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16);
+
+/** The key of a conflict: sha256 of `vcs|kind|resource.type|resource.id|holder.unitKey ?? holder.unit.ref`, first 16 hex. */
+export function conflictKey(c: Pick<VcsConflict, 'vcs' | 'kind' | 'resource' | 'holder'>): string {
+  return sha16([c.vcs, c.kind, c.resource.type, c.resource.id, c.holder.unitKey ?? c.holder.unit?.ref ?? ''].join('|'));
+}
+
+/** The key of a set: sha256 of the sorted, distinct conflict keys, first 16 hex. Stable under reordering. */
+export function conflictSetKey(conflicts: ReadonlyArray<Pick<VcsConflict, 'key'>>): string {
+  return sha16([...new Set(conflicts.map((c) => c.key))].sort().join(','));
+}
+
+/** What the ledger stores (`waits.on`, `asks.fromWait`, transition evidence): the conflict without `detail`. */
+export function storedConflict<T extends VcsConflict>(c: T): Omit<T, 'detail'> {
+  const { detail: _detail, ...rest } = c;
+  void _detail;
+  return rest;
+}
+
+// ---- holder attribution (3.4) --------------------------------------------------------------------
+
+export interface HolderContext {
+  /** The task the conflict is for. */
+  taskId: string;
+  /** unitKey -> the task that owns it now (latest `change` registration in an owned state), for every task including this one. */
+  ownedUnits: ReadonlyMap<string, string>;
+  /** The units of live runs (`sessions.active` with the `ref` of their workspace record). An external run has no workspace record and adds none. */
+  liveRunUnits: ReadonlyArray<{ type: UnitType; ref: string; taskId: string; runId: string }>;
+}
+
+/** The relation of the holder to the ledger. First match wins; a unit this task owns is never a holder (the table starts after it). */
+export function attributeHolder(c: VcsConflict, ctx: HolderContext): HolderKind {
+  const { unit, unitKey, sameIdentity } = c.holder;
+  if (unit?.type === 'lock-file') return 'lock';
+  if (unitKey !== undefined) {
+    const owner = ctx.ownedUnits.get(unitKey);
+    if (owner !== undefined && owner !== ctx.taskId) return 'task';
+  }
+  if (unit && ctx.liveRunUnits.some((u) => u.type === unit.type && u.ref === unit.ref && u.taskId !== ctx.taskId)) return 'run';
+  if (unit === undefined && unitKey === undefined) return 'unknown';
+  if (!sameIdentity) return 'other-identity';
+  const ownedByAnyone = unitKey !== undefined && ctx.ownedUnits.has(unitKey);
+  return ownedByAnyone ? 'unknown' : 'unclaimed';
+}
+
+// ---- disposition (3.4) ---------------------------------------------------------------------------
+
+export type Disposition = 'retry' | 'wait' | 'ask' | 'replan';
+
+export interface DisposeHistory {
+  /** Keys of the conflicts the task's previous run ended with (empty when it did not end `conflict`). */
+  previousRunKeys: ReadonlyArray<string>;
+  /** Earlier V29r rows of this task with the same `setKey`. */
+  replanCount: number;
+  /** Earlier V29w rows of this task with the same `setKey`. */
+  waitCount: number;
+  /** The plugin on that machine supports `recheck`. */
+  supportsRecheck: boolean;
+}
+
+export const MAX_REPLANS = 2;
+export const MAX_WAITS = 3;
+
+/** One pure function, one test per row. First match wins. */
+export function disposeConflicts(conflicts: ReadonlyArray<ConflictWithHolder>, h: DisposeHistory): Disposition {
+  if (conflicts.length === 0) return 'ask';
+  // A divergence has no holder; its `holderKind` (always `unknown`) says nothing, so rows 2 to 4 look at the other conflicts only.
+  const held = conflicts.filter((c) => c.kind !== 'content-diverged');
+  if (conflicts.some((c) => c.kind === 'unit-gone' || c.kind === 'unit-owned-by-other' || c.kind === 'dirty-path')) return 'ask';
+  if (held.some((c) => c.holderKind === 'unclaimed' || c.holderKind === 'other-identity' || c.holderKind === 'unknown')) return 'ask';
+  const locks = held.filter((c) => c.holderKind === 'lock');
+  if (locks.length > 0) return locks.every((c) => !h.previousRunKeys.includes(c.key)) ? 'retry' : 'ask';
+  if (conflicts.every((c) => c.kind === 'content-diverged') && h.replanCount < MAX_REPLANS) return 'replan';
+  if (held.length === conflicts.length && held.every((c) => c.holderKind === 'task' || c.holderKind === 'run') && h.supportsRecheck && h.waitCount < MAX_WAITS) return 'wait';
+  return 'ask';
+}
+
+// ---- the question (4.3) --------------------------------------------------------------------------
+
+export interface ConflictQuestion {
+  text: string;
+  /** Option ids of an escalation question plus `adopt`. */
+  options: string[];
+  recommend: string | null;
+  /** The labels people see for the options whose id says something else ("hold" is a hand-over to a person; "proceed" a re-plan). */
+  labels: Record<string, string>;
+}
+
+const OPTION_LABELS: Record<string, string> = {
+  'keep-waiting': 'wait for the holder',
+  adopt: "take the holder's whole unit into this task",
+  hold: 'hand over to a person',
+  proceed: 're-plan without these resources',
+  close: 'close the task',
+};
+
+/** Built by code from typed fields only: never a `detail` value, a worker name or a principal. */
+export function buildConflictQuestion(conflicts: ReadonlyArray<ConflictWithHolder>, caps: { supportsRecheck: boolean; adopt: boolean }): ConflictQuestion {
+  const lines = conflicts.slice(0, 10).map((c) => {
+    const unit = c.holder.unit ? `${c.holder.unit.type} ${c.holder.unit.ref}` : 'no unit known';
+    return `- ${c.kind}: ${c.resource.type} ${c.resource.id}; holder ${unit} (${c.holderKind})`;
+  });
+  const more = conflicts.length > 10 ? [`- and ${conflicts.length - 10} more`] : [];
+  const text = ['The work meets a version-control conflict that code cannot settle. What should happen with this task?', ...lines, ...more].join('\n');
+  const options: string[] = [];
+  if (caps.supportsRecheck) options.push('keep-waiting');
+  if (caps.adopt && conflicts.length > 0 && conflicts.every((c) => c.holderKind === 'unclaimed' && c.holder.unit !== undefined)) options.push('adopt');
+  options.push('hold', 'proceed', 'close');
+  const kinds = new Set(conflicts.map((c) => c.kind));
+  const handOver = conflicts.some((c) => c.kind === 'unit-owned-by-other' || c.kind === 'dirty-path' || c.holderKind === 'lock' || c.holderKind === 'unknown');
+  const waitFits = conflicts.every((c) => c.holderKind === 'other-identity') && conflicts.every((c) => c.kind === 'exclusive-lock' || c.kind === 'opened-in-other-unit');
+  const rePlan = kinds.has('unit-gone') || conflicts.some((c) => c.holderKind === 'unclaimed');
+  const recommend = handOver ? 'hold' : waitFits && options.includes('keep-waiting') ? 'keep-waiting' : rePlan ? 'proceed' : null;
+  return { text, options, recommend, labels: Object.fromEntries(options.map((o) => [o, OPTION_LABELS[o] ?? o])) };
+}

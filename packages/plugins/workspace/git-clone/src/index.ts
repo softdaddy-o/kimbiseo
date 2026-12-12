@@ -317,7 +317,7 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       let landing = meta.landing;
       // Only a run that ended done hands its work back, and only once.
       if (outcome === 'done' && landing.state === 'none') landing = await land(name, meta);
-      writeMeta(root, name, { ...meta, state: outcome === 'next' || outcome === 'wait' ? 'kept' : 'finished', outcome, landing });
+      writeMeta(root, name, { ...meta, state: outcome === 'next' || outcome === 'wait' || outcome === 'conflict' ? 'kept' : 'finished', outcome, landing });
       // Kept on purpose: removing a clone can lose work that was not handed back.
       return { kept: true, detail: { dir, landing } };
     },

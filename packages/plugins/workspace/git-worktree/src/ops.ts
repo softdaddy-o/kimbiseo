@@ -19,7 +19,7 @@ export interface GitWorktreeOptions {
   nameTemplate?: string;
 }
 
-export type Outcome = 'done' | 'next' | 'wait' | 'fail';
+export type Outcome = 'done' | 'next' | 'wait' | 'fail' | 'conflict';
 
 /** What is remembered about a worktree's run. It lives beside the worktrees (never inside one, so git status stays clean) and `classify` reads it. */
 interface Meta {
@@ -127,7 +127,7 @@ export async function verifyOp(o: Resolved, ref: { dir: string; name: string }):
 export function finalizeOp(o: Resolved, ref: { dir: string; name: string }, outcome: Outcome): { kept: boolean; detail: { dir: string } } {
   const { dir, name } = ref;
   const meta = readMeta(o.root, name);
-  if (meta) writeMeta(o.root, name, { ...meta, state: outcome === 'next' || outcome === 'wait' ? 'kept' : 'finished', outcome });
+  if (meta) writeMeta(o.root, name, { ...meta, state: outcome === 'next' || outcome === 'wait' || outcome === 'conflict' ? 'kept' : 'finished', outcome });
   // Kept on purpose: removing a worktree can lose uncommitted work.
   return { kept: true, detail: { dir } };
 }
