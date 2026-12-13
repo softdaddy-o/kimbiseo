@@ -83,6 +83,11 @@ describe('checkWorkflow refuses unsafe definitions', () => {
     d.routes.find((r) => r.id === 'V24')!.actors = ['assignee'];
     expect(codes(d)).toEqual(['actor-not-allowed']);
   });
+  it('two routes the engine cannot tell apart may not differ in who may fire them', () => {
+    const d = base();
+    d.routes.find((r) => r.id === 'V14:proceed')!.actors = ['owner'];
+    expect(codes(d)).toContain('route-not-enforceable');
+  });
   it('an unreachable status, a missing initial status, an unknown event and a stuck ask', () => {
     const d = base();
     d.statuses.push({ id: 'parked', category: 'held', labelKey: 'state.parked', asks: [{ id: 'a', when: [], of: 'owner', need: 'decide', decision: 'nope' }] });

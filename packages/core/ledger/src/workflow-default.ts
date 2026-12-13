@@ -44,7 +44,8 @@ export function engineFacts(): WorkflowEngineFacts {
   // session checks. A definition may narrow an event to one of those finer classes, so the table lists them under the class the code accepts.
   // Events that `decide` restricts further (isOwnerActor, or the V16 caller rule) accept only the finer classes that pass that check.
   const ownerOnly: readonly EventName[] = ['set-priority', 'set-executor', 'set-project', 'set-tier', 'release-import-hold', 'set-wait', 'clear-wait', 'set-title'];
-  const finer = (e: EventName): WorkflowActorClass[] => (ownerOnly.includes(e) ? ['user', 'owner', 'coordinator'] : e === 'resume' ? ['user', 'owner', 'coordinator', 'any-session'] : ['user', 'owner', 'coordinator', 'any-session', 'assignee', 'reviewer']);
+  // `assignee` and `reviewer` stay out until landing 4 resolves them in the dispatcher saga: a route narrowed to them could not be enforced.
+  const finer = (e: EventName): WorkflowActorClass[] => (ownerOnly.includes(e) ? ['user', 'owner', 'coordinator'] : ['user', 'owner', 'coordinator', 'any-session']);
   const eventActors: Record<string, readonly WorkflowActorClass[]> = {};
   for (const e of Object.keys(EVENT_ACTORS) as EventName[]) eventActors[e] = EVENT_ACTORS[e].flatMap((c): WorkflowActorClass[] => (c === 'user' ? finer(e) : [c]));
   return { eventActors, engineSent: ENGINE_SENT, branches, retired: RETIRED };

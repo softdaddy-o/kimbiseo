@@ -128,6 +128,18 @@ const scenarios: Record<string, Scenario> = {
     expect(waits[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment', span: 3600 });
     return id;
   },
+  ...Object.fromEntries(
+    [['V9n', 'run-end:next', { next: { text: 'go on' } }], ['V9w', 'run-end:wait', { wait: { kind: 'time', on: { at: '2031-01-01T00:00:00.000Z' }, label: 'later' } }], ['V9f', 'run-end:fail', { attempt: 1, retryable: true }], ['V9i', 'run-end:invalid', { attempt: 1 }], ['V9l', 'run-end:lost', { attempt: 1 }]].map(([row, event, extra]) => [
+      row as string,
+      (async (h) => {
+        const { id, runId } = await running(h);
+        await ok(tr(h, id, event as never, 'dispatcher', { runId, ...(extra as object), policyAsk: { action: 'command', key: `push-${String(row)}`, reason: 'needs a decision' } }));
+        expect(await get(h, id)).toMatchObject({ state: 'running', runId: null });
+        expect(await h.c.asks({ taskId: id, status: 'open' })).toHaveLength(1);
+        return id;
+      }) as Scenario,
+    ]),
+  ),
   V10i: async (h) => {
     const { id, runId } = await running(h);
     await ok(tr(h, id, 'run-end:invalid', 'dispatcher', { runId, attempt: 1, detail: 'no result' }));

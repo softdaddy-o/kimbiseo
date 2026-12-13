@@ -276,14 +276,14 @@ export function actorClass(actor: string): ActorClass | null {
 
 /**
  * The classes a caller is in for the workflow's route check: the ledger's class, plus the finer ones the checks of `decide` recognise
- * (the owner, a coordinator, any other session). `assignee` and `reviewer` are resolved by the dispatcher before the ledger step, so a
- * caller of the user class passes them here and the saga's own check decides.
+ * (the owner, a coordinator, any other session). `assignee` and `reviewer` are not granted to anyone yet: the dispatcher saga that resolves them
+ * arrives with the assignee units, and `checkWorkflow` refuses a route that lists them until then.
  */
 export function callerClassesOf(actor: string): WorkflowActorClass[] {
   const base = actorClass(actor);
   if (!base) return [];
   if (base !== 'user') return [base];
-  const out: WorkflowActorClass[] = ['user', 'assignee', 'reviewer'];
+  const out: WorkflowActorClass[] = ['user'];
   if (isOwnerActor(actor)) out.push('owner');
   if (/^coordinator:./.test(actor)) out.push('coordinator');
   if (!isOwnerActor(actor)) out.push('any-session');
@@ -328,6 +328,11 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V10', rule: 'V10', event: 'run-end:fail', from: ['running'], to: ['ready'], summary: 'retry with back-off' },
   { id: 'V11', rule: 'V11', event: 'run-end:policy', from: ['running'], to: ['waiting'], summary: 'no retry left, not retryable or forbidden: a judgment wait' },
   { id: 'V11s', rule: 'V11', event: 'start-failed', from: ['ready'], to: ['waiting'], summary: 'the dispatcher could not start a run maxStartFailures times in a row: a judgment wait (code never holds a task)' },
+  { id: 'V9n', rule: 'V9', event: 'run-end:next', from: ['running'], to: ['running', 'ready'], summary: 'a policy question rides on a next-step ending: the question is asked (or its stored answer makes the task ready)' },
+  { id: 'V9w', rule: 'V9', event: 'run-end:wait', from: ['running'], to: ['running', 'ready'], summary: 'a policy question rides on a wait ending' },
+  { id: 'V9f', rule: 'V9', event: 'run-end:fail', from: ['running'], to: ['running', 'ready'], summary: 'a policy question rides on a failure ending' },
+  { id: 'V9i', rule: 'V9', event: 'run-end:invalid', from: ['running'], to: ['running', 'ready'], summary: 'a policy question rides on an unusable-result ending' },
+  { id: 'V9l', rule: 'V9', event: 'run-end:lost', from: ['running'], to: ['running', 'ready'], summary: 'a policy question rides on a lost-run ending' },
   { id: 'V10i', rule: 'V10', event: 'run-end:invalid', from: ['running'], to: ['ready'], summary: 'a run that ended with no usable result is retried with back-off like a failure' },
   { id: 'V10l', rule: 'V10', event: 'run-end:lost', from: ['running'], to: ['ready'], summary: 'a run that was lost (its process is gone) is retried with back-off like a failure' },
   { id: 'V11f', rule: 'V11', event: 'run-end:fail', from: ['running'], to: ['waiting'], summary: 'a failure with no retry left or not retryable: a judgment wait (exhaustion judgment)' },

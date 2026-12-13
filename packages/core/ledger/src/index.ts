@@ -5,7 +5,7 @@ import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts
 import { attentionOf, attentionText, checkWorkflow, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
 import type { WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
-import { defaultWorkflow, engineFacts } from './workflow-default.js';
+import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
@@ -508,7 +508,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (!d.ok) return { kind: 'rejected', reason: d.reason, state: task.state, rev: task.rev };
         // The decider decided what the event does; the definition says whether that route is open to this caller (workflow-config.md decision 2).
         const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor) });
-        if (!open.ok) return { kind: 'rejected', reason: open.reason, state: task.state, rev: task.rev };
+        if (!open.ok) return { kind: 'rejected', reason: ENGINE_SENT.includes(req.event) ? 'workflow-gap' : open.reason, state: task.state, rev: task.rev };
         const result = await applyPlan(tx, env, task, d, req);
         await remember(tx, req.commandId, result, stamp(env));
         return { kind: 'done', result };

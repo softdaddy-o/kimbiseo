@@ -29,7 +29,7 @@ describe('the engine consults the workflow definition', () => {
     const h = await boot({ workflow: d });
     const t = await mk(h, { lane: 'fast' });
     const other = await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: t.rev, actor: 'declared:alice', evidence: {} });
-    expect(other).toMatchObject({ ok: false });
+    expect(other).toMatchObject({ ok: false, reason: 'workflow-actor-not-allowed' });
     const mine = await ok(tr(h, t.id, 'demote', 'user'));
     expect(mine.state).toBe('backlog');
   });

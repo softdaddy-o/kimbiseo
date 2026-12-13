@@ -277,6 +277,20 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
       if (catOf(f) === 'done' && tcats && tcats.some((c) => c !== 'done') && !['reopen', 'set-wake'].includes(r.event) && !isManual) bad('done-exit', r.id, `a done status may leave only by reopen or set-wake, not ${r.event}`);
     }
   }
+  // The engine consults by (event, from-status, landing category): routes of one event that share a from-status and a landing category cannot
+  // be told apart there, so they may not differ in who may fire them (a narrowing on one of them could not be enforced).
+  const groups = new Map<string, Set<string>>();
+  for (const r of def.routes) {
+    if (r.event.startsWith('manual:')) continue;
+    for (const f of fromOf(r)) {
+      const cats = 'stay' in r.to ? [catOf(f)] : 'categories' in r.to ? r.to.categories : 'category' in r.to ? [r.to.category] : [catOf(r.to.status)];
+      for (const c of cats) {
+        const key = `${r.event}|${f}|${c}`;
+        (groups.get(key) ?? groups.set(key, new Set()).get(key)!).add([...r.actors].sort().join(','));
+      }
+    }
+  }
+  for (const [key, sets] of groups) if (sets.size > 1) bad('route-not-enforceable', key, 'routes of one event, from-status and landing category differ in who may fire them; the engine cannot tell them apart');
   // Reachability from the initial statuses.
   const reach = new Set<string>(initials.map((s) => s.id));
   for (let grew = true; grew; ) {
