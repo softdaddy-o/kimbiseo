@@ -69,13 +69,19 @@ describe('checkWorkflow refuses unsafe definitions', () => {
     d.routes.find((r) => r.id === 'V4')!.to = { stay: true };
     d.routes.find((r) => r.id === 'V12h')!.to = { status: 'ready' };
     d.routes.push({ id: 'M3', event: 'manual:m3', branch: 'M3', from: ['ready'], to: { categories: ['ready', 'running'] }, guards: [], actors: ['owner'], effects: [], requires: ['why'] });
-    const c = codes(d);
-    expect(c).toEqual(expect.arrayContaining(['route-narrows-decider', 'decider-target-not-allowed', 'manual-changes-category']));
+    const issues = checkWorkflow(d, engineFacts());
+    const of = (id: string) => issues.filter((i) => i.where === id || i.where.startsWith(`${id}/`)).map((i) => i.code);
+    expect(of('V9')).toContain('route-narrows-decider');
+    expect(of('V4')).toContain('decider-target-not-allowed');
+    expect(of('V12h')).toContain('decider-target-not-allowed');
+    expect(of('M3')).toContain('manual-changes-category');
   });
   it('narrowing a built-in event to a finer class the code accepts is allowed', () => {
     const d = base();
     d.routes.find((r) => r.id === 'V15')!.actors = ['owner'];
     expect(codes(d)).toEqual([]);
+    d.routes.find((r) => r.id === 'V24')!.actors = ['assignee'];
+    expect(codes(d)).toEqual(['actor-not-allowed']);
   });
   it('an unreachable status, a missing initial status, an unknown event and a stuck ask', () => {
     const d = base();

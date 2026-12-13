@@ -67,7 +67,7 @@ export interface AttentionText {
 
 /** The owner message of a question owned by a milestone, which no task workflow covers: same text pieces, same shape. */
 export function milestoneAttention(a: { options: readonly string[]; recommend: string | null; items: ReadonlyArray<{ path: string; reason: string }> | null; since: string }, tr: AttentionTr = identity): AttentionText {
-  const item: AttentionItem = { askId: '', audience: 'owner', need: 'decide', specGap: true, since: a.since, decision: { id: 'spec-gap', options: a.options.map((id) => ({ id, route: '', consequence: { toStatus: null, stay: false }, recommended: a.recommend === id })) } };
+  const item: AttentionItem = { askId: '', audience: 'owner', need: 'decide', specGap: true, since: a.since, decision: { id: 'spec-gap', options: a.options.map((id) => ({ id, route: '', own: true, consequence: { toStatus: null, stay: false }, recommended: a.recommend === id })) } };
   const t = attentionText(item, tr);
   const gaps = (a.items ?? []).filter((i) => i.path !== 'approve').map((i) => `${i.path}: ${i.reason}`);
   return { ...t, lines: [...t.lines, ...gaps] };

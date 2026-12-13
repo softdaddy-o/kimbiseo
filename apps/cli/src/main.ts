@@ -128,7 +128,7 @@ async function taskSnapshot(b: Backend, id: string) {
     b.ledger.artifactsList({ taskId: id }),
     b.ledger.waits({ taskId: id, open: true }),
     task.state === 'held' ? b.ledger.holds({ limit: 1, taskId: id }) : Promise.resolve({ total: 0, rows: [] }),
-    b.ledger.attention({ taskId: id }).catch(() => ({ items: [] })),
+    b.ledger.attention({ taskId: id }).catch((e: unknown) => (/unknown|no such|not found/i.test(String((e as Error)?.message ?? e)) ? { items: [] } : Promise.reject(e))),
   ]);
   const status = stateLabel({ task, openWait: waits[0] ?? null, hold: holds.rows[0] ?? null });
   return { task, runs, usage, openAsks: asks, thread, artifacts, status, attention: attention.items };

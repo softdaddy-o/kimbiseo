@@ -160,7 +160,7 @@ export function resolveWorkflow(def: WorkflowDefinition, lookup: (id: string) =>
   };
   for (const d of chain) {
     const rm = d.remove;
-    statuses = byId(statuses.filter((s) => !rm?.statuses?.includes(s.id)), d.statuses).map((s) => (rm?.asks?.length ? { ...s, asks: s.asks.filter((a) => !rm.asks!.includes(a.id)) } : s));
+    statuses = byId(statuses.filter((s) => !rm?.statuses?.includes(s.id)).map((s) => (rm?.asks?.length ? { ...s, asks: s.asks.filter((a) => !rm.asks!.includes(a.id)) } : s)), d.statuses);
     routes = byId(routes.filter((r) => !rm?.routes?.includes(r.id)), d.routes);
     decisions = byId(decisions, d.decisions);
     const pm = new Map(properties.map((p) => [p.name, p] as const));
