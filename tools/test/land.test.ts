@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { LandRefused, land } from '../land.mjs';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { LandRefused, acquireLock, land } from '../land.mjs';
 import { planSteps } from '../receipt.mjs';
 
 const HEAD = 'h'.repeat(40);
@@ -39,7 +42,7 @@ describe('tools/land.mjs', () => {
     const w = world();
     const r = await land(w.args);
     expect(r.sha).toBe(HEAD);
-    expect(r.steps).toEqual(['clean-tree', 'fast-forward', 'receipt', 'receipt-file', 'fast-forward again', 'push']);
+    expect(r.steps).toEqual(['clean-tree', 'lock', 'fast-forward', 'receipt', 'receipt-file', 'fast-forward again', 'push']);
     expect(w.calls.indexOf('receipt')).toBeLessThan(w.calls.indexOf('push origin HEAD:main'));
   });
 
@@ -82,10 +85,89 @@ describe('tools/land.mjs', () => {
     await refused({ ancestor: [true, false] }, 'fast-forward again');
   });
   it('refuses when HEAD moved during the receipt run', async () => {
-    await refused({ head: [HEAD, 'z'.repeat(40)] }, 'fast-forward again', /HEAD moved/);
+    await refused({ head: [HEAD, HEAD, 'z'.repeat(40)] }, 'fast-forward again', /HEAD moved/);
   });
   it('reports a failed push as an error', async () => {
     const w = world({ pushFails: true });
     await expect(land(w.args)).rejects.toThrow(/rejected/);
+  });
+});
+
+describe('the machine-wide land lock', () => {
+  const dir = () => mkdtempSync(join(tmpdir(), 'land-lock-'));
+  const info = (sha: string) => ({ sha, worktree: `wt-${sha}` });
+  const lockFile = (d: string) => join(d, 'land.lock.json');
+  const fast = { pollMs: 5 };
+
+  it('two concurrent lands run one after the other, and the waiter says who holds the lock', async () => {
+    const d = dir();
+    const order: string[] = [];
+    const logs: string[] = [];
+    const run = async (name: string, holdMs: number, log: (l: string) => void = () => {}) => {
+      const release = await acquireLock({ dir: d, info: info(name), log, ...fast });
+      order.push(`${name} start`);
+      await new Promise((r) => setTimeout(r, holdMs));
+      order.push(`${name} end`);
+      release();
+    };
+    const a = run('aaaaaaaa', 60);
+    await new Promise((r) => setTimeout(r, 10));
+    const b = run('bbbbbbbb', 10, (l) => logs.push(l));
+    await Promise.all([a, b]);
+    expect(order).toEqual(['aaaaaaaa start', 'aaaaaaaa end', 'bbbbbbbb start', 'bbbbbbbb end']);
+    expect(logs.join('\n')).toMatch(new RegExp(`waiting for the land lock: held by pid ${process.pid} \\(sha aaaaaaaa, wt-aaaaaaaa`));
+    expect(existsSync(lockFile(d))).toBe(false);
+  });
+
+  it('a lock held by a dead pid is taken over', async () => {
+    const d = dir();
+    writeFileSync(lockFile(d), JSON.stringify({ pid: 999999, sha: 'dead', worktree: 'old', startedAt: '2000-01-01T00:00:00.000Z' }));
+    const logs: string[] = [];
+    const release = await acquireLock({ dir: d, info: info('cccccccc'), isAlive: () => false, log: (l) => logs.push(l), ...fast });
+    expect(logs.join('\n')).toMatch(/pid 999999, which is gone: taking it over/);
+    expect(JSON.parse(readFileSync(lockFile(d), 'utf8')).sha).toBe('cccccccc');
+    release();
+    expect(existsSync(lockFile(d))).toBe(false);
+  });
+
+  it('a lock file that cannot be read is warned about and the land goes on (no fail-closed path)', async () => {
+    const d = dir();
+    writeFileSync(lockFile(d), '{ not json');
+    const logs: string[] = [];
+    const release = await acquireLock({ dir: d, info: info('dddddddd'), log: (l) => logs.push(l), ...fast });
+    expect(logs.join('\n')).toMatch(/cannot be read.*going on without the lock/);
+    release();
+    // the unreadable file is not ours: it is left alone
+    expect(readFileSync(lockFile(d), 'utf8')).toBe('{ not json');
+  });
+
+  it('a folder that cannot be written is warned about and the land goes on', async () => {
+    const d = dir();
+    const blocker = join(d, 'file');
+    writeFileSync(blocker, 'x');
+    const logs: string[] = [];
+    const release = await acquireLock({ dir: join(blocker, 'sub'), info: info('eeeeeeee'), log: (l) => logs.push(l), ...fast });
+    expect(logs.join('\n')).toMatch(/cannot take the land lock/);
+    expect(() => release()).not.toThrow();
+  });
+
+  it('release gives back only its own lock', async () => {
+    const d = dir();
+    const release = await acquireLock({ dir: d, info: info('ffffffff'), ...fast });
+    writeFileSync(lockFile(d), JSON.stringify({ pid: process.pid, sha: 'other', worktree: 'x', startedAt: 'another' }));
+    release();
+    expect(existsSync(lockFile(d))).toBe(true);
+  });
+
+  it('land takes the lock after the clean-tree check and gives it back when it refuses', async () => {
+    const events: string[] = [];
+    const w = world({ exit: 1 });
+    const lock = async () => { events.push('lock'); return () => events.push('release'); };
+    await expect(land({ ...w.args, lock })).rejects.toThrow(/receipt/);
+    expect(events).toEqual(['lock', 'release']);
+    const dirty = world({ dirty: ' M a.ts' });
+    const ev2: string[] = [];
+    await expect(land({ ...dirty.args, lock: async () => { ev2.push('lock'); return () => {}; } })).rejects.toThrow(/clean-tree/);
+    expect(ev2).toEqual([]);
   });
 });
