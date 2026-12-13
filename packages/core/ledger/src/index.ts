@@ -1419,7 +1419,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out as never;
     },
 
-    async attention({ taskId }) {
+    async attention({ taskId, milestoneId }) {
+      if (milestoneId) {
+        // A question owned by a milestone (a specification gap) belongs to no task workflow; it has the same shape of owner message.
+        const rows = await storage.transaction((tx) => tx.find('asks', { where: { ownerKind: 'milestone', ownerId: milestoneId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 1 }));
+        const a = rows[0] ? askView(rows[0]) : null;
+        if (!a) return { items: [] };
+        const options = (a.options as string[]).map((id) => ({ id, label: id, consequence: '', consequenceKey: '', consequenceVals: {}, recommended: a.recommend === id }));
+        const headline = 'A specification needs your answers.';
+        return { items: [{ askId: a.id as string, audience: 'owner', need: 'decide' as const, decision: 'spec-gap', headline, conclusion: null, options, lines: [headline, ...options.map((o) => `${o.id}${o.recommended ? ' (recommended)' : ''}`), ...((a.items as Array<{ path: string; reason: string }> | null) ?? []).filter((i) => i.path !== 'approve').map((i) => `${i.path}: ${i.reason}`)] }] };
+      }
+      if (!taskId) return { items: [] };
       const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 1 }))[0] }));
       if (!task) return { items: [] };
       const a = ask ? askView(ask) : null;

@@ -159,3 +159,18 @@ describe('the owner message is derived from the stored ask and the default defin
     expect(t.options.map((o) => o.id)).toEqual(run.ask.options);
   });
 });
+
+describe('a question owned by a milestone gets the same owner message', () => {
+  it('attention by milestoneId: spec-gap decision, the offered option marked recommended, the paths with their reasons', async () => {
+    const h = await boot();
+    await h.storage.namespace('ledger').transaction((tx) =>
+      tx.insert('asks', { id: 'g1', taskId: null, kind: 'spec_gap', decision: 'spec-gap', ownerKind: 'milestone', ownerId: 'm1', items: [{ path: 'goal', reason: 'missing goal', recommend: 'x' }, { path: 'approve', reason: 'approve', recommend: true }], subject: 's', question: 'q', options: ['accept-recommended'], recommend: 'accept-recommended', reversible: true, status: 'open', createdAt: h.iso(), answeredAt: null, answer: null, answeredBy: null, fromWait: null }),
+    );
+    const r = await h.c.attention({ milestoneId: 'm1' });
+    expect(r.items).toHaveLength(1);
+    expect(r.items[0]).toMatchObject({ askId: 'g1', need: 'decide', decision: 'spec-gap', headline: 'A specification needs your answers.' });
+    expect(r.items[0]!.options).toMatchObject([{ id: 'accept-recommended', recommended: true }]);
+    expect(r.items[0]!.lines).toContain('goal: missing goal');
+    expect((await h.c.attention({ milestoneId: 'none' })).items).toEqual([]);
+  });
+});

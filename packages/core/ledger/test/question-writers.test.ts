@@ -3,9 +3,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 // workflow-config.md 5.6: the owner's message is rendered from properties (decision, conclusion, options). The `question` column keeps only
-// the producer's own detail. This list is the question writers that still store an English sentence; it may only shrink. A new writer
+// the producer's own detail, written by `questionText` of the contracts package. No ledger source may store a literal sentence; the list of exceptions is empty. A new writer
 // that passes a literal sentence fails here and must give the question a decision and render it (attentionText) instead.
-const SENTENCE_WRITERS: Record<string, number> = { 'decide.ts': 2, 'elicit.ts': 1 };
+const SENTENCE_WRITERS: Record<string, number> = {};
 
 describe('question writers', () => {
   it('no ledger source stores a new literal sentence as a question', () => {

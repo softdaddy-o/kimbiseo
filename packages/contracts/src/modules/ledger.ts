@@ -742,7 +742,7 @@ export const ledgerContract = defineContract({
     },
     /** What the owner must do for a task, derived from its status, its open question and the workflow definition (workflow-config.md 5): no sentence is stored, the text is rendered from properties. Empty when nothing is asked. */
     attention: {
-      req: z.object({ taskId: z.string() }),
+      req: z.object({ taskId: z.string().optional(), /** The milestone whose specification question is asked (a question owned by a milestone belongs to no task). */ milestoneId: z.string().optional() }).refine((r) => !!r.taskId !== !!r.milestoneId, 'give a taskId or a milestoneId'),
       res: z.object({
         items: z.array(
           z.object({

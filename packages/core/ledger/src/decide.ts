@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { buildConflictQuestion, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { buildConflictQuestion, questionText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -176,7 +176,7 @@ function escalationAsk(env: Env, task: TaskView, wait: WaitView): Rec {
     kind: 'decision',
     decision: 'escalation',
     subject: `wait-expired:${wait.id}`,
-    question: `The wait "${wait.label || wait.kind}" did not resolve in time. What should happen with this task?`,
+    question: questionText('escalation', { label: wait.label || wait.kind }),
     options: [...ESCALATION_OPTIONS],
     recommend: 'keep-waiting',
     reversible: true,
@@ -714,7 +714,7 @@ function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec): Plan {
       decision: 'accept-result',
       conclusion: { resultKind: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? ev.resultKind : 'done' },
       subject: `result-review:${String(ev.runId)}`,
-      question: 'A run finished with a result. Do you accept it?',
+      question: questionText('accept-result'),
       options: ['approve', 'changes'],
       recommend: 'approve',
       reversible: true,

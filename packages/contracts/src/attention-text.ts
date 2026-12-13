@@ -31,6 +31,21 @@ const OPTION: Record<string, string> = {
 };
 const STATUS: Record<string, string> = { backlog: 'in the backlog', ready: 'ready to run', running: 'running', waiting: 'waiting', held: 'on hold', done: 'done' };
 
+/**
+ * The detail sentence stored beside a question for readers that show only `question` (the producer's facts in words). It is written by this one
+ * function from the decision and its facts, never by the code that opens the question, so no ledger source holds a sentence (question-writers test).
+ */
+export function questionText(decision: 'accept-result' | 'escalation' | 'spec-gap', facts: { label?: string; title?: string; items?: number } = {}): string {
+  switch (decision) {
+    case 'accept-result':
+      return 'A run finished with a result. Do you accept it?';
+    case 'escalation':
+      return `The wait "${facts.label ?? ''}" did not resolve in time. What should happen with this task?`;
+    case 'spec-gap':
+      return `Specification of "${facts.title ?? ''}": ${facts.items ?? 0} item(s) need your answer. Answer accept-recommended to take every recommended value and approve, or give a value for each path.`;
+  }
+}
+
 export interface AttentionOptionText {
   id: string;
   label: string;
@@ -56,7 +71,7 @@ export function attentionText(item: AttentionItem, tr: AttentionTr = identity): 
     const label = tr(OPTION[o.id] ?? o.id);
     const consequence = o.consequence.stay ? tr('The task stays as it is.') : o.consequence.toStatus ? tr('The task becomes {status}.', { status: tr(STATUS[o.consequence.toStatus] ?? o.consequence.toStatus) }) : '';
     const consequenceKey = o.consequence.stay ? 'The task stays as it is.' : o.consequence.toStatus ? 'The task becomes {status}.' : '';
-    const consequenceVals = o.consequence.toStatus && !o.consequence.stay ? { status: STATUS[o.consequence.toStatus] ?? o.consequence.toStatus } : {};
+    const consequenceVals: Record<string, string> = o.consequence.toStatus && !o.consequence.stay ? { status: STATUS[o.consequence.toStatus] ?? o.consequence.toStatus } : {};
     return { id: o.id, label, consequence, consequenceKey, consequenceVals, recommended: o.recommended };
   });
   const lines = [headline, ...(conclusion ? [conclusion] : []), ...options.map((o) => `${o.id}: ${o.label}${o.consequence ? `. ${o.consequence}` : ''}${o.recommended ? ` (${tr('recommended')})` : ''}`)];

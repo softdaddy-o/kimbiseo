@@ -2,7 +2,7 @@
 // of two questions, and the list of drafts a judgment run may fill in (J4). Code decides every step; a model only drafts and relays.
 // Only milestones are drafted and asked: individual tasks stay micro or light (follow-up SP1e).
 import type { IdFactory, Rec, Spec as SpecT, SpecGapItem, Tx } from '@kimbiseo/contracts';
-import { SPEC_GAP_QUESTION_LIMIT, Spec, SpecGapAnswer, claimBasis, iso, markUser, setSpecValueAt, specGapItems, specGate, specRiskPaths } from '@kimbiseo/contracts';
+import { SPEC_GAP_QUESTION_LIMIT, questionText, Spec, SpecGapAnswer, claimBasis, iso, markUser, setSpecValueAt, specGapItems, specGate, specRiskPaths } from '@kimbiseo/contracts';
 import type { Env } from './decide.js';
 import { assertMilestone } from './invariants.js';
 import { sameSpec } from './specs.js';
@@ -112,7 +112,7 @@ export function createElicitation(d: ElicitDeps) {
       ownerId: o.id,
       items,
       subject,
-      question: `Specification of "${o.title}": ${items.length - 1} item(s) need your answer. Answer accept-recommended to take every recommended value and approve, or give a value for each path.`,
+      question: questionText('spec-gap', { title: o.title, items: items.length - 1 }),
       options: all ? ['accept-recommended'] : [],
       recommend: all ? 'accept-recommended' : null,
       reversible: true,
