@@ -517,22 +517,27 @@ describe('dispatcher placement (machines.json)', () => {
 
     it('a start that found the workspace taken waits a minute before the next try: no run is made and cancelled every round', async () => {
       const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      let requests = 0;
       const r = fakeResources([], {
-        request: async (req: { requestKey: string }) => ({ leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null }),
+        request: async (req: { requestKey: string }) => { requests++; return { leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null }; },
       });
       let nowMs = Date.parse('2030-01-01T00:00:00.000Z');
       const d = await build(w, 1, { placement: placement(), resources: r.client, clock: { ...systemClock, now: () => new Date(nowMs) } });
       const first = await d.tick();
       expect(first.stalled).toMatch(/was taken while the run was starting/);
-      expect(w.reserveRunKeys).toHaveLength(1);
-      // 30 s later: the task is passed over without a new run
+      expect(requests).toBe(1);
+      // the fake cancel leaves the run as it was: a real cancel ends it
+      w.runs = w.runs.map((x) => ({ ...x, status: 'cancelled' }));
+      // 30 s later: the task is passed over without a new run, request or start
       nowMs += 30_000;
       await d.tick();
-      expect(w.reserveRunKeys).toHaveLength(1);
-      // after the minute it is tried again
+      expect(requests).toBe(1);
+      expect(w.calls.filter((c) => c.startsWith('reserveRun')).length).toBe(1);
+      expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+      // after the minute the start is tried again
       nowMs += 31_000;
       await d.tick();
-      expect(w.reserveRunKeys).toHaveLength(2);
+      expect(requests).toBe(2);
     });
 
     it('a start that fails gives the lease back at once', async () => {
