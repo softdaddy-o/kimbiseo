@@ -195,75 +195,16 @@ describe('submit', () => {
     expect((await h.l.get({ id: c }))!.state).toBe('waiting');
   });
 
-  it('a lease that ran out returns the task to ready in the next round; the late submit of the same session takes the claim again (X4r) and goes through', async () => {
+  it('a lease that ran out returns the task to ready in the next round; the late submit is told the claim lapsed', async () => {
     const h = await boot();
     const id = await h.mk();
     await h.claim(S1, id);
     h.clock.advance(3700 * 1000);
     await h.d.handlers.tick({});
     expect(await h.l.get({ id })).toMatchObject({ state: 'ready', runId: null });
-    expect(await h.submit(S1, id)).toMatchObject({ ok: true, retaken: true });
-    expect(await h.l.get({ id })).toMatchObject({ state: 'done' });
-    // a normal submit is not marked
-    const id2 = await h.mk();
-    await h.claim(S1, id2);
-    expect(await h.submit(S1, id2)).toMatchObject({ ok: true, retaken: false });
-  });
-
-  it('X4r: another session that held the task since the lapse keeps the late submit refused', async () => {
-    const h = await boot();
-    const id = await h.mk();
-    await h.claim(S1, id);
-    h.clock.advance(3700 * 1000);
-    await h.d.handlers.tick({});
-    // S2 holds it: S1's submit is refused and takes nothing
-    expect(await h.claim(S2, id)).toMatchObject({ ok: true });
-    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'not-claimer' });
-    // S2 gives it back: the last run is S2's, so S1 has no claim to take again
-    await h.handback(S2, id);
-    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'no-claim' });
-    expect(await h.l.get({ id })).toMatchObject({ state: 'ready' });
-  });
-
-  it('X4r: a lapse of a claim whose task is not ready stays refused, and the session can claim by hand', async () => {
-    const h = await boot();
-    const id = await h.mk();
-    await h.claim(S1, id);
-    h.clock.advance(3700 * 1000);
-    await h.d.handlers.tick({});
-    await h.l.transition({ commandId: h.cid(), taskId: id, event: 'hold', rev: (await h.l.get({ id }))!.rev, actor: 'user', evidence: { reason: 'stop', decider: 'owner' } } as never);
     expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'claim-lapsed' });
-    await h.l.transition({ commandId: h.cid(), taskId: id, event: 'resume', rev: (await h.l.get({ id }))!.rev, actor: 'user', evidence: {} } as never);
+    // the task can be claimed again
     expect(await h.claim(S1, id)).toMatchObject({ ok: true, state: 'running' });
-  });
-});
-
-describe('X4r: what keeps the retake from applying stale work', () => {
-  it('a step of the owner after the lapse (hold, resume) means the late submit is not a retake', async () => {
-    const h = await boot();
-    const id = await h.mk();
-    await h.claim(S1, id);
-    h.clock.advance(3700 * 1000);
-    await h.d.handlers.tick({});
-    await h.l.transition({ commandId: h.cid(), taskId: id, event: 'hold', rev: (await h.l.get({ id }))!.rev, actor: 'user', evidence: { reason: 'stop', decider: 'owner' } } as never);
-    await h.l.transition({ commandId: h.cid(), taskId: id, event: 'resume', rev: (await h.l.get({ id }))!.rev, actor: 'user', evidence: {} } as never);
-    expect(await h.l.get({ id })).toMatchObject({ state: 'ready' });
-    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'claim-lapsed' });
-    expect(await h.l.get({ id })).toMatchObject({ state: 'ready', runId: null });
-  });
-
-  it('a verdict mistake is refused before the claim is taken: no run is made', async () => {
-    const h = await boot();
-    await h.l.putProject({ commandId: h.cid(), id: 'rev2', title: 'rev2', status: 'active', goal: {}, settings: { executor: 'external', requireReview: true } } as never);
-    const id = await h.mk('rev2');
-    await h.claim(S1, id);
-    await h.submit(S1, id);
-    await h.claim(S2, id);
-    h.clock.advance(3700 * 1000);
-    await h.d.handlers.tick({});
-    expect(await h.submit(S2, id)).toMatchObject({ ok: false, reason: 'verdict-required' });
-    expect(await h.l.get({ id })).toMatchObject({ state: 'ready', runId: null });
-    expect(await h.submit(S2, id, { verdict: 'approve', text: 'fine' })).toMatchObject({ ok: true, retaken: true, state: 'done' });
   });
 });
 

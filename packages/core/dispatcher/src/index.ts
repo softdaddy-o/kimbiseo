@@ -1541,29 +1541,7 @@ ${history.text}` : basePrompt;
       const task = await ledger.get({ id: req.taskId });
       if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
       const actor = actorOf(req.actor, ctx);
-      let found = await heldRun(task.id, actor);
-      // X4r: the claim of the caller lapsed and nobody has held the task since: the claim is taken again (X2 with the same worker and lease time), so a live session that made no call for a while carries on.
-      let retaken = false;
-      if ('reason' in found && found.reason === 'claim-lapsed') {
-        const last = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external').pop();
-        // The lapse must be the latest thing that happened to the task: no run of any kind, owner edit, hold or resume came after it (the work in the session's hands is still the work the task waits for).
-        const lapsed = last && last.claimedBy === actor && last.status === 'lost' && last.workerKind === 'session' && task.state === 'ready' && [...(await ledger.transitions({ taskId: task.id }))].sort((a, b) => a.seq - b.seq).pop()?.evidence.runId === last.id;
-        if (last && lapsed) {
-          // A request that would be refused after the claim is refused before it, so no run is made for it.
-          const hasReview = task.nextStep?.kind === 'review';
-          const bad = req.outcome === 'result' ? (hasReview && req.verdict === null ? 'verdict-required' : !hasReview && req.verdict !== null ? 'verdict-not-allowed' : null) : req.verdict !== null ? 'verdict-not-allowed' : null;
-          if (bad) return { ok: false, reason: bad, state: task.state, rev: task.rev };
-          const again = await claimCore(task, actor, { commandId: `retake:${last.id}`, workerKind: 'session', workerId: null, ttlSec: last.leaseTtlSec, due: null, provider: last.provider, model: last.model, account: last.account, host: '', cwd: '' });
-          if (again.ok && again.run) {
-            found = { run: again.run };
-            retaken = true;
-            await trace({ kind: 'decision', name: 'dispatcher.claim.retaken', taskId: task.id, runId: again.run.id, reason: 'claim-lapsed', inputs: { lostRunId: last.id, claimedBy: actor }, outcome: 'retaken' });
-          } else if (again.reason) {
-            // The reason the claim could not be taken again is the one the session needs (self-review, not-external-task, ...).
-            return { ok: false, reason: `claim-lapsed:${again.reason}`, state: task.state, rev: task.rev };
-          }
-        }
-      }
+      const found = await heldRun(task.id, actor);
       if ('reason' in found) {
         // A retry of a submit that went through: the run ended, so the answer is the same; an apply that stopped half-way is finished first.
         const last = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external').pop();
@@ -1589,7 +1567,7 @@ ${history.text}` : basePrompt;
         // The review artifact is registered here, with the verdict, before the result is applied; the apply registers the same command id and gets this one back.
         const reviewed = (task.nextStep as { resultArtifact: string }).resultArtifact;
         const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'review', path: `run:${run.id}`, meta: { verdict: req.verdict, of: reviewed, notes: req.text, summary: req.summary || req.text.slice(0, 200) } });
-        if (!art.ok) return { ok: false, reason: art.reason, state: task.state, rev: task.rev, retaken };
+        if (!art.ok) return { ok: false, reason: art.reason, state: task.state, rev: task.rev };
       }
       const text = req.text.trim();
       const summary = req.summary.trim() || text.split('\n')[0]!.slice(0, 200) || (req.outcome === 'result' ? 'done' : req.outcome);
@@ -1605,7 +1583,7 @@ ${history.text}` : basePrompt;
       const didApply = await applyRun(ended.run);
       const after = (await ledger.get({ id: task.id })) as TaskView;
       const applied = didApply || (await wasApplied(task.id, run.id));
-      return { ok: applied, reason: applied ? null : after.runId === run.id ? 'apply-pending' : `task-moved:${after.state}`, state: after.state, rev: after.rev, retaken };
+      return { ok: applied, reason: applied ? null : after.runId === run.id ? 'apply-pending' : `task-moved:${after.state}`, state: after.state, rev: after.rev };
     },
 
     async handback(req, ctx) {

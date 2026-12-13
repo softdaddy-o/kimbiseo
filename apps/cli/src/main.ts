@@ -1093,7 +1093,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
           const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => a.decision === 'accept-result'); // only the wording depends on it: a failed read must not fail an accepted submit
-          emit(io, o.json, r, () => (r.ok ? io.out((r.retaken ? `note: the claim had lapsed (no call for the whole lease time); it was taken again\n` : '') + (review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`)) : io.err(`refused: ${r.reason}`)));
+          emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
           else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
         },
