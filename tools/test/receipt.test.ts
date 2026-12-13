@@ -45,10 +45,21 @@ describe('receipt writer', () => {
 
   it('plans the gate in its three public modes over base..HEAD, then the changed tests by default', () => {
     const steps = planSteps({ baseSha: BASE, tests: [] });
-    expect(steps.map((s) => s.name)).toEqual([...GATE_STEPS, 'test-1']);
+    expect(steps.map((s) => s.name)).toEqual([...GATE_STEPS, 'test-1', 'test-2']);
     expect(steps.find((s) => s.name === 'gate-commits')?.command).toBe(`node tools/public-gate.mjs --commits ${BASE}..HEAD`);
     expect(steps.find((s) => s.name === 'gate-history')?.command).toBe(`node tools/public-gate.mjs --history ${BASE}..HEAD`);
-    expect(steps.at(-1)?.command).toBe(`node tools/changed-tests.mjs --base ${BASE}`);
+    // integration runs by default too: whatever package changed, its integration files run (a level with no file passes at once)
+    expect(steps.slice(-2).map((s) => s.command)).toEqual([`node tools/changed-tests.mjs --base ${BASE}`, `node tools/changed-tests.mjs --base ${BASE} --level integration`]);
+  });
+
+  it('a receipt of the default unit run without the integration run does not verify', async () => {
+    const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git: fakeGit().git, run: fakeRun().run });
+    expect(verifyReceipt(r, { commit: COMMIT, tree: TREE })).toEqual([]);
+    const unitOnly = { ...r, steps: r.steps.filter((s: { name: string }) => s.name !== 'test-2') };
+    expect(verifyReceipt(unitOnly, { commit: COMMIT, tree: TREE })[0]).toMatch(/without the changed integration tests/);
+    // a full run counts as integration
+    const full = { ...r, steps: [...r.steps.slice(0, 5), { ...r.steps[5], command: 'npm run test' }] };
+    expect(verifyReceipt(full, { commit: COMMIT, tree: TREE })).toEqual([]);
   });
 
   it('runs the test commands it is told to run, in order', () => {
@@ -79,9 +90,9 @@ describe('receipt writer', () => {
     const { run, ran } = fakeRun();
     const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git, run });
     expect(r).toMatchObject({ formatVersion: 1, commit: COMMIT, tree: TREE, base: { ref: 'origin/main', sha: BASE }, clean: true, ok: true });
-    expect(r.steps).toHaveLength(GATE_STEPS.length + 1);
+    expect(r.steps).toHaveLength(GATE_STEPS.length + 2);
     expect(r.steps[0]).toMatchObject({ name: 'typecheck', exitCode: 0, ok: true, durationMs: 5, outputTail: ['out of typecheck', 'last line'] });
-    expect(ran).toHaveLength(GATE_STEPS.length + 1);
+    expect(ran).toHaveLength(GATE_STEPS.length + 2);
     expect(verifyReceipt(r, { commit: COMMIT, tree: TREE })).toEqual([]);
   });
 
@@ -89,7 +100,7 @@ describe('receipt writer', () => {
     const { git } = fakeGit();
     const { run, ran } = fakeRun(['boundaries']);
     const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git, run });
-    expect(ran).toHaveLength(GATE_STEPS.length + 1);
+    expect(ran).toHaveLength(GATE_STEPS.length + 2);
     expect(r.ok).toBe(false);
     expect(verifyReceipt(r, { commit: COMMIT, tree: TREE })).toEqual(['step boundaries (node tools/check-boundaries.mjs) failed with exit code 1']);
   });

@@ -56,7 +56,9 @@ export function parseArgs(argv) {
 /** The steps of a receipt, in order. `baseSha` is the resolved base; `tests` are command strings (default: changed unit tests). */
 export function planSteps({ baseSha, tests }) {
   const range = `${baseSha}..HEAD`;
-  const testCommands = tests.length > 0 ? tests : [`node tools/changed-tests.mjs --base ${baseSha}`];
+  // Without --test: the unit tests and the integration tests of every package the change touches or that depends on it (two levels of one selection).
+  // A level that selects no file runs nothing and passes, so a change that no integration file covers costs no time.
+  const testCommands = tests.length > 0 ? tests : [`node tools/changed-tests.mjs --base ${baseSha}`, `node tools/changed-tests.mjs --base ${baseSha} --level integration`];
   return [
     // --force: every build output is written again from this commit. `tsc -b` alone trusts its build info and never reads the
     // outputs, so an ignored `dist` left by another commit or edited by hand would be tested as if it were this one.
@@ -146,6 +148,10 @@ export function verifyReceipt(receipt, { commit, tree }) {
   tests.forEach((s, i) => {
     if (s.name !== `test-${i + 1}` || typeof s.command !== 'string' || !s.command.trim()) problems.push(`step ${i + GATE_STEPS.length + 1} is not test-${i + 1} with a command`);
   });
+  // The default unit run alone is not enough: the integration level covers what the unit level does not (servers, processes, the command line).
+  const unitDefault = tests.some((s) => /^node tools\/changed-tests\.mjs --base \S+$/.test(String(s.command)));
+  const integration = tests.some((s) => /--level (integration|all)\b|^npm run test(:integration)?$/.test(String(s.command)));
+  if (unitDefault && !integration) problems.push('the changed unit tests ran without the changed integration tests (`node tools/changed-tests.mjs --base <base> --level integration`)');
   for (const s of steps) if (s.exitCode !== 0) problems.push(`step ${s.name} (${s.command}) failed with exit code ${s.exitCode}`);
   if (receipt.ok !== true && problems.length === 0) problems.push('the receipt is not marked ok');
   return problems;

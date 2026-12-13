@@ -81,7 +81,7 @@ To land a commit on `origin/main` use `npm run land` (`tools/land.mjs`), not a h
 | `typecheck` | `tsc -b --force` (every build output is written again from the commit) |
 | `boundaries` | `tools/check-boundaries.mjs` |
 | `gate-tree`, `gate-commits`, `gate-history` | `tools/public-gate.mjs` with `--tree`, and `--commits` and `--history` over `<base>..HEAD` (`--base`, default `origin/main`) |
-| `test-1`, `test-2`, ... | each `--test "<command>"` in order; without one, `tools/changed-tests.mjs --base <base>` |
+| `test-1`, `test-2`, ... | each `--test "<command>"` in order; without one, two steps: `tools/changed-tests.mjs --base <base>` (unit level) and the same with `--level integration` (the integration files of the changed packages and their dependents; a level that selects no file passes at once). `--verify` refuses a receipt that has the unit step but no integration step |
 
 - The receipt names the commit, the tree, the base (ref and resolved commit), Node and the platform, and per step the command, exit code, time and the last 30 lines of output. Every step runs even after a failure; `ok` is true only when all passed.
 - `gate-commits` also fails on an author or committer email that is not a GitHub noreply address, so a commit made in a worktree without the repository's `user.email` fails the receipt before it is pushed. Every worker writes a receipt before pushing; no extra hook is needed.
