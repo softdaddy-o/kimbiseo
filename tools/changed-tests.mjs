@@ -227,6 +227,9 @@ function main() {
   }
   const build = spawnSync(process.execPath, [join(o.root, 'node_modules/typescript/bin/tsc'), '-b'], { cwd: o.root, stdio: 'inherit', windowsHide: true });
   if (build.status !== 0) process.exit(build.status ?? 1);
+  // The same build as `npm run build`: the integration level runs the bundles (the wrapper, the ops scripts of the machine links), which `tsc -b` does not make.
+  const bundles = spawnSync(process.execPath, [join(o.root, 'tools', 'build-bundles.mjs')], { cwd: o.root, stdio: 'inherit', windowsHide: true });
+  if (bundles.status !== 0) process.exit(bundles.status ?? 1);
   const configs = o.level === 'integration' ? ['vitest.integration.config.ts'] : o.level === 'unit' ? ['vitest.unit.config.ts'] : ['vitest.unit.config.ts', 'vitest.integration.config.ts'];
   let status = 0;
   for (const c of configs) {
