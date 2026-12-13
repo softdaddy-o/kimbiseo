@@ -2,14 +2,15 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { attentionOf, attentionText, milestoneAttention } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, checkWorkflow, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
+import type { WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
-import { defaultWorkflow } from './workflow-default.js';
+import { defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
-import { DEFAULT_CONFIG, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
+import { DEFAULT_CONFIG, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
@@ -142,6 +143,8 @@ export interface LedgerOptions {
   submitExclude?: string[] | 'unreadable';
   /** The specification templates (`spec-templates.json`, core-schema 5.3b); the shipped ones when absent. */
   templates?: SpecTemplates;
+  /** The workflow definition the engine consults (workflow-config.md); the built-in default when absent. A definition that fails `checkWorkflow` refuses to start. */
+  workflow?: WorkflowDefinition;
   /**
    * Test seam. Runs inside the write transaction after a transition is applied and before the invariants are checked,
    * so a test can corrupt the state and watch the write roll back. Never set in production.
@@ -252,6 +255,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     waits: { ...DEFAULT_CONFIG.waits, ...opts.waits },
     exhaustion: opts.exhaustion ?? DEFAULT_CONFIG.exhaustion,
   };
+  const workflow = opts.workflow ?? defaultWorkflow();
+  const flaws = checkWorkflow(workflow, engineFacts());
+  if (flaws.length > 0) throw new Error(`the workflow definition ${workflow.id} is not valid: ${flaws.slice(0, 5).map((f) => `${f.code} at ${f.where}`).join('; ')}${flaws.length > 5 ? `; and ${flaws.length - 5} more` : ''}`);
   await storage.define(ledgerSchema);
   await ensureSchema({ storage, namespace: 'ledger', migrations: MIGRATIONS, current: LEDGER_SCHEMA_VERSION, appVersion: ledgerContract.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
@@ -500,6 +506,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const env = mkEnv(tx);
         const d = await decide(env, task, req);
         if (!d.ok) return { kind: 'rejected', reason: d.reason, state: task.state, rev: task.rev };
+        // The decider decided what the event does; the definition says whether that route is open to this caller (workflow-config.md decision 2).
+        const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor) });
+        if (!open.ok) return { kind: 'rejected', reason: open.reason, state: task.state, rev: task.rev };
         const result = await applyPlan(tx, env, task, d, req);
         await remember(tx, req.commandId, result, stamp(env));
         return { kind: 'done', result };
@@ -1432,7 +1441,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 5 })).find((x) => x.kind !== 'spec_gap') }));
       if (!task) return { items: [] };
       const a = ask ? askView(ask) : null;
-      const found = attentionOf(defaultWorkflow(), {
+      const found = attentionOf(workflow, {
         id: taskId,
         status: task.state as string,
         assignees: [],

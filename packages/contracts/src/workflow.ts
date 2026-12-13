@@ -319,6 +319,35 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
 }
 
 // ---------------------------------------------------------------------------------------------
+// The engine's consult (workflow-config.md decision 2): a decider has decided; the definition says whether the route is open.
+
+export interface TransitionAsk {
+  event: string;
+  /** The status the task is in (the status id equals the state name until a definition adds statuses). */
+  from: string;
+  /** The category the decider returned. */
+  toCategory: Category;
+  /** The classes the caller is in (the ledger's class plus the finer ones its checks established). */
+  callerClasses: readonly WorkflowActorClass[];
+}
+
+/** Is there a route of this event, from this status, that lands in the category the decider returned, which the caller's classes may fire? */
+export function permitsTransition(def: WorkflowDefinition, a: TransitionAsk): { ok: true; route: string } | { ok: false; reason: 'workflow-route-missing' | 'workflow-actor-not-allowed' } {
+  const status = new Map(def.statuses.map((s) => [s.id, s] as const));
+  const fromCat = status.get(a.from)?.category;
+  const lands = (r: WorkflowRoute): boolean => {
+    if ('stay' in r.to) return fromCat === a.toCategory;
+    if ('categories' in r.to) return r.to.categories.includes(a.toCategory);
+    if ('category' in r.to) return r.to.category === a.toCategory;
+    return status.get(r.to.status)?.category === a.toCategory;
+  };
+  const open = def.routes.filter((r) => r.event === a.event && (r.from === 'any' || r.from.includes(a.from)) && lands(r));
+  if (open.length === 0) return { ok: false, reason: 'workflow-route-missing' };
+  const hit = open.find((r) => r.actors.some((c) => a.callerClasses.includes(c)));
+  return hit ? { ok: true, route: hit.id } : { ok: false, reason: 'workflow-actor-not-allowed' };
+}
+
+// ---------------------------------------------------------------------------------------------
 // Attention: what the owner must do, derived (5.1). No text: surfaces render from these properties.
 
 export interface AttentionTask {

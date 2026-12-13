@@ -128,6 +128,36 @@ const scenarios: Record<string, Scenario> = {
     expect(waits[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment', span: 3600 });
     return id;
   },
+  V10i: async (h) => {
+    const { id, runId } = await running(h);
+    await ok(tr(h, id, 'run-end:invalid', 'dispatcher', { runId, attempt: 1, detail: 'no result' }));
+    expect(await get(h, id)).toMatchObject({ state: 'ready', nextRunAt: h.iso(5 * MIN) });
+    return id;
+  },
+  V10l: async (h) => {
+    const { id, runId } = await running(h);
+    await ok(tr(h, id, 'run-end:lost', 'dispatcher', { runId, attempt: 1, detail: 'lost' }));
+    expect(await get(h, id)).toMatchObject({ state: 'ready', nextRunAt: h.iso(5 * MIN) });
+    return id;
+  },
+  V11f: async (h) => {
+    const { id, runId } = await running(h);
+    await ok(tr(h, id, 'run-end:fail', 'dispatcher', { runId, attempt: 1, retryable: false, reason: 'other', detail: 'broken' }));
+    expect((await h.c.waits({ taskId: id, open: true }))[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment' });
+    return id;
+  },
+  V11i: async (h) => {
+    const { id, runId } = await running(h);
+    await ok(tr(h, id, 'run-end:invalid', 'dispatcher', { runId, attempt: 99, detail: 'no result' }));
+    expect((await h.c.waits({ taskId: id, open: true }))[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment' });
+    return id;
+  },
+  V11l: async (h) => {
+    const { id, runId } = await running(h);
+    await ok(tr(h, id, 'run-end:lost', 'dispatcher', { runId, attempt: 99, detail: 'lost' }));
+    expect((await h.c.waits({ taskId: id, open: true }))[0]).toMatchObject({ kind: 'judgment', onExpire: 'judgment' });
+    return id;
+  },
   V11s: async (h) => {
     const t = await mk(h);
     const r = await ok(tr(h, t.id, 'start-failed', 'dispatcher', { failures: 3, lastReason: 'no such program' }));
