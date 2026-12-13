@@ -48,6 +48,60 @@ export function questionText(decision: 'accept-result' | 'escalation' | 'spec-ga
   }
 }
 
+/**
+ * The sentences the engine itself writes into a task: the next step it hands a run and the system lines of the thread. As with `questionText`, they are
+ * written here from a key and facts, never by the code that decides, so no ledger source holds a sentence (the sentence test); a locale translates the
+ * text of the key. A text the person or a run supplied is not one of these and is stored as given.
+ */
+export type StepKey = 'woken-on-schedule' | 'review-changes' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'executor-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released';
+export function stepText(key: StepKey, facts: { subject?: string; answer?: string; reason?: string; note?: string; from?: string | number | null; to?: string | number | null; ref?: string } = {}): string {
+  const why = facts.reason ? `: ${facts.reason}` : '';
+  switch (key) {
+    case 'woken-on-schedule':
+      return 'Woken on schedule';
+    case 'review-changes':
+      return 'The review asked for changes.';
+    case 'answer-on-file':
+      return `Answer on file for "${facts.subject ?? ''}": ${facts.answer ?? ''}`.slice(0, 500);
+    case 'result-not-accepted':
+      return 'The result was not accepted. Do it again.';
+    case 'policy-answered':
+      return `A policy question was already answered (${facts.subject ?? ''}).`;
+    case 'policy-stopped':
+      return `The run was stopped by a policy question (${facts.subject ?? ''}).`;
+    case 'conflict-cleared':
+      return 'The version-control conflict cleared before an answer.';
+    case 'keep-waiting-failed':
+      return `keep-waiting could not rebuild the wait (${facts.reason ?? ''}); the task proceeds.`;
+    case 'woken':
+      return `woken: ${facts.note ?? ''}`;
+    case 'vcs-holder-wait':
+      return 'waiting for the version-control holder';
+    case 'wake-cleared':
+      return 'wake cleared';
+    case 'precedence-cleared':
+      return `precedence cleared: ${facts.reason ?? ''}`;
+    case 'wait-cleared':
+      return `wait cleared: ${facts.reason ?? ''}`;
+    case 'priority-changed':
+      return `priority ${facts.from} -> ${facts.to}: ${facts.reason ?? ''}`;
+    case 'title-changed':
+      return `title "${facts.from}" -> "${facts.to}"${why}`;
+    case 'executor-changed':
+      return `executor ${facts.from ?? 'inherit'} -> ${facts.to ?? 'inherit'}${why}`;
+    case 'import-released':
+      return `held by the import -> backlog${why}`;
+    case 'tier-changed':
+      return `tier ${facts.from} -> ${facts.to}${why}`;
+    case 'project-changed':
+      return `project ${facts.from ?? 'none'} -> ${facts.to ?? 'none'}${why}`;
+    case 'unit-claimed':
+      return `unit ${facts.ref ?? ''} claimed`;
+    case 'unit-released':
+      return `unit ${facts.ref ?? ''} released`;
+  }
+}
+
 export interface AttentionOptionText {
   id: string;
   label: string;

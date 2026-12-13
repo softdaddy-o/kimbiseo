@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { buildConflictQuestion, questionText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { buildConflictQuestion, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -241,7 +241,7 @@ async function enterWait(env: Env, task: TaskView, actor: string, rule: string, 
     if (await openAskOf(tx, task.id)) return reject('open-question');
     Object.assign(patch, { heldAt: null, holdUntil: null });
   }
-  if (task.state === 'done') patch.nextStep = { kind: 'work', text: o.work ?? 'Woken on schedule', by: actor, at: iso(now) };
+  if (task.state === 'done') patch.nextStep = { kind: 'work', text: o.work ?? stepText('woken-on-schedule'), by: actor, at: iso(now) };
   const view: TaskView = { ...task, ...(Array.isArray(patch.blockedBy) ? { blockedBy: patch.blockedBy as string[] } : {}) };
   const built = await buildWait(env, view, spec, task.rev + 1);
   if (!built.ok) return built;
@@ -424,12 +424,12 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         const wait = await openWaitOf(tx, task.id);
         if (task.state === 'waiting' && wait?.kind === 'time') {
           const p = await readyOrBlocked(env, task, 'V26', 'V26c', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: at, resolution: 'cancelled' } }], events: [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: 'time' } }] });
-          p.thread.push({ by: actor, kind: 'note', text: 'wake cleared' });
+          p.thread.push({ by: actor, kind: 'note', text: stepText('wake-cleared') });
           return p;
         }
         if (task.wakeAt !== null || task.wakeEverySec !== null) {
           const p = plan('V26', 'V26l', task.state, { wakeAt: null, wakeEverySec: null, wakeNote: null }, { bump: false, events: [{ type: 'task.wake.changed', payload: { from: task.wakeAt, to: null, everySec: null } }] });
-          p.thread.push({ by: actor, kind: 'note', text: 'wake cleared' });
+          p.thread.push({ by: actor, kind: 'note', text: stepText('wake-cleared') });
           return p;
         }
         return reject('no-wake');
@@ -498,14 +498,14 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
           const row: Rec = { ...(wait as unknown as Rec), id: env.ids(), taskRev: task.rev + 1, kind: kept.kind, on: kept.on, label: '', onExpire: DEFAULT_ON_EXPIRE[kept.kind as keyof typeof DEFAULT_ON_EXPIRE] ?? wait.onExpire, resolvedAt: null, resolution: null };
           p = plan('V35', 'V35u', 'waiting', patch, { waitUpdates: [cancel], newWait: row, extra: { waitId: row.id as string }, events });
         }
-        p.thread.push({ by: actor, kind: 'note', text: `precedence cleared: ${reason}` });
+        p.thread.push({ by: actor, kind: 'note', text: stepText('precedence-cleared', { reason }) });
         return p;
       }
       if (hasTaskPart) {
         for (const id of task.blockedBy) if ((await tx.get('tasks', id))?.state !== 'done') return reject('still-blocked');
       }
       const p = await readyOrBlocked(env, task, 'V35', 'V35', { nextRunAt: null }, { waitUpdates: [cancel], events: [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: wait.kind, reason } }] });
-      p.thread.push({ by: actor, kind: 'note', text: `wait cleared: ${reason}` });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('wait-cleared', { reason }) });
       return p;
     }
 
@@ -576,7 +576,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         extra: { priority: { from, to } },
         events: [{ type: 'task.priority.changed', payload: { from, to, reason: ev.reason as string } }],
       });
-      p.thread.push({ by: actor, kind: 'note', text: `priority ${from} -> ${to}: ${ev.reason as string}` });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('priority-changed', { from, to, reason: ev.reason as string }) });
       return p;
     }
 
@@ -587,7 +587,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (from === to) return plan('V36', 'V36:same', task.state, {}, { bump: false, extra: { title: { from, to } } });
       const reason = (ev.reason as string) ?? '';
       const p = plan('V36', 'V36', task.state, { title: to }, { bump: false, extra: { title: { from, to } }, events: [{ type: 'task.title.changed', payload: { from, to, reason } }] });
-      p.thread.push({ by: actor, kind: 'note', text: `title "${from}" -> "${to}"${reason ? `: ${reason}` : ''}` });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('title-changed', { from, to, reason: reason || undefined }) });
       return p;
     }
 
@@ -598,7 +598,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const from = task.executor ?? null;
       if (from === to) return plan('V25', 'V25:same', task.state, {}, { bump: false });
       const p = plan('V25', 'V25', task.state, { executor: to }, { bump: false, events: [{ type: 'task.executor.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
-      p.thread.push({ by: actor, kind: 'note', text: `executor ${from ?? 'inherit'} -> ${to ?? 'inherit'}${ev.reason ? `: ${ev.reason as string}` : ''}` });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('executor-changed', { from, to, reason: (ev.reason as string | undefined) || undefined }) });
       return p;
     }
 
@@ -608,7 +608,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const rows = (await env.tx.find('transitions', { where: { taskId: task.id }, orderBy: [{ field: 'seq' }] })) as unknown as Array<{ from: string | null; to: string; rule: string; actor: string; evidence: unknown; at: string }>;
       if (!holdOrigin(rows).untouched) return reject('touched-since-import');
       const p = plan('V33', 'V33', 'backlog', { heldFrom: null, heldAt: null, holdUntil: null }, { events: [{ type: 'task.import-hold.released', payload: { reason: (ev.reason as string) ?? '' } }] });
-      p.thread.push({ by: actor, kind: 'note', text: `held by the import -> backlog${ev.reason ? `: ${ev.reason as string}` : ''}` });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('import-released', { reason: (ev.reason as string | undefined) || undefined }) });
       return p;
     }
 
@@ -619,7 +619,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const from = task.tier;
       if (from === to) return plan('V32', 'V32:same', task.state, {}, { bump: false });
       const p = plan('V32', 'V32', task.state, { tier: to }, { bump: false, events: [{ type: 'task.tier.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
-      p.thread.push({ by: actor, kind: 'note', text: `tier ${from} -> ${to}${ev.reason ? `: ${ev.reason as string}` : ''}` });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('tier-changed', { from, to, reason: (ev.reason as string | undefined) || undefined }) });
       return p;
     }
 
@@ -638,7 +638,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       // The pin of the defaults revision counts revisions of one project, so it is set again against the new project (the template revision is per kind and stays).
       const pin = task.pin ? { ...task.pin, defaultsRev: (await pinFor(env.tx, env.templates, to)).defaultsRev } : null;
       const p = plan('V28', 'V28', task.state, { project: to, ...(pin ? { pin } : {}) }, { bump: false, events: [{ type: 'task.project.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
-      p.thread.push({ by: actor, kind: 'note', text: `project ${from ?? 'none'} -> ${to ?? 'none'}${ev.reason ? `: ${ev.reason as string}` : ''}` });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('project-changed', { from, to, reason: (ev.reason as string | undefined) || undefined }) });
       return p;
     }
 
@@ -695,7 +695,7 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
   if (meta.of !== undefined && meta.of !== reviewed) return reject('review-of-mismatch');
   if (verdict === 'changes') {
     // V7c
-    const text = typeof meta.notes === 'string' && meta.notes ? meta.notes : typeof ev.summary === 'string' && ev.summary ? ev.summary : 'The review asked for changes.';
+    const text = typeof meta.notes === 'string' && meta.notes ? meta.notes : typeof ev.summary === 'string' && ev.summary ? ev.summary : stepText('review-changes');
     return plan('V7c', 'V7c', 'ready', { runId: null, nextRunAt: null, nextStep: { kind: 'work', text, reviewArtifact: art.id, by: actor, at } });
   }
   return finish(env, task, ev, { resultArtifact: reviewed, reviewArtifact: art.id });
@@ -749,10 +749,10 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
   const prior = (await tx.find('asks', { where: { taskId: task.id, subject: spec.subject as string }, orderBy: [{ field: 'createdAt', dir: 'desc' }], limit: 5 })).find((a) => a.status !== 'cancelled');
   if (prior && prior.status === 'answered') {
     // The same question key was answered already: the run does not ask again. It gets the answer as its next step (like V7).
-    const text = `Answer on file for "${String(spec.subject)}": ${JSON.stringify(prior.answer)}`.slice(0, 500);
+    const text = stepText('answer-on-file', { subject: String(spec.subject), answer: JSON.stringify(prior.answer) });
     const p = plan('V9', 'V9:answered', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });
     p.extra = { askId: prior.id as string, answer: (prior.answer as Rec) ?? {} };
-    if (o.policy) p.thread.push({ by: actor, kind: 'note', text: `A policy question was already answered (${String(spec.subject)}).`, runId: task.runId });
+    if (o.policy) p.thread.push({ by: actor, kind: 'note', text: stepText('policy-answered', { subject: String(spec.subject) }), runId: task.runId });
     return p;
   }
   const id = env.ids();
@@ -760,7 +760,7 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
     newAsk: { id, taskId: task.id, decision: 'run-question', ...spec, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null },
     extra: { askId: id },
   });
-  if (o.policy) p.thread.push({ by: actor, kind: 'note', text: `The run was stopped by a policy question (${String(spec.subject)}).`, runId: task.runId });
+  if (o.policy) p.thread.push({ by: actor, kind: 'note', text: stepText('policy-stopped', { subject: String(spec.subject) }), runId: task.runId });
   return p;
 }
 
@@ -827,7 +827,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
     }
     case 'wait': {
       const on = { machine: ev.machine ?? null, project: ev.project ?? null, plugin: ev.plugin, conflicts };
-      const built = await buildWait(env, task, { kind: 'vcs', on, until: iso(now + spanMs), label: 'waiting for the version-control holder' } as WaitSpec, task.rev + 1);
+      const built = await buildWait(env, task, { kind: 'vcs', on, until: iso(now + spanMs), label: stepText('vcs-holder-wait') } as WaitSpec, task.rev + 1);
       if (!built.ok) return reject(built.reason);
       const p = plan('V29', 'V29w', 'waiting', { runId: null, nextRunAt: null }, { newWait: built.row, extra: { waitId: built.row.id as string }, logEvidence });
       p.thread.push(system(`Waiting for the version-control holder: ${summary}`));
@@ -937,7 +937,7 @@ async function claimUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reje
   if (u.via === 'new' && latestOfUnit(rows, u.unitKey) !== undefined) return reject('unit-exists');
   const art = await unitRegistration(env, task, u, 'opened', { via: u.via === 'new' ? 'new' : 'claim', requestedBy: u.requestedBy, runId });
   const p = plan('V31', 'V31', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: u.unitKey, ref: u.ref, state: 'opened', via: u.via } }] });
-  p.thread.push({ by: 'dispatcher', kind: 'note', text: `unit ${oneLine(u.ref)} claimed` });
+  p.thread.push({ by: 'dispatcher', kind: 'note', text: stepText('unit-claimed', { ref: oneLine(u.ref) }) });
   return p;
 }
 
@@ -951,7 +951,7 @@ async function releaseUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Re
   const m = last.meta as Rec;
   const art = await unitRegistration(env, task, { vcs: String(m.vcs), type: String(m.unitType ?? 'change'), ref: String(m.ref), unitKey: r.unitKey, machine: (m.machine as string | null) ?? null, project: (m.project as string | null) ?? null }, 'released', { via: 'release', requestedBy: r.requestedBy, runId: null });
   const p = plan('V31', 'V31:release', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: r.unitKey, ref: String(m.ref), state: 'released' } }] });
-  p.thread.push({ by: 'dispatcher', kind: 'note', text: `unit ${oneLine(String(m.ref))} released` });
+  p.thread.push({ by: 'dispatcher', kind: 'note', text: stepText('unit-released', { ref: oneLine(String(m.ref)) }) });
   return p;
 }
 
@@ -997,7 +997,7 @@ async function conflictCleared(env: Env, task: TaskView, ev: Rec): Promise<Plan 
   if (ask.id !== ev.askId) return reject('ask-mismatch');
   if (ask.decision !== 'vcs-conflict') return reject('not-a-conflict-question');
   const p = plan('V29', 'V29c', 'ready', { runId: null, nextRunAt: null }, { askUpdates: [{ id: ask.id, patch: { status: 'cancelled', answeredAt: iso(env.now), answer: { cleared: true }, answeredBy: 'dispatcher' } }], extra: { askId: ask.id } });
-  p.thread.push({ by: 'dispatcher', kind: 'system', text: 'The version-control conflict cleared before an answer.' });
+  p.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('conflict-cleared') });
   return p;
 }
 
@@ -1018,12 +1018,12 @@ async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject
     // the task stays held; the note is kept as its next step for when it is resumed
     if (note === null) return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
     const hp = plan('V12', 'V12:held', 'held', { nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
-    hp.thread.push({ by: 'dispatcher', kind: 'system', text: `woken: ${note}` });
+    hp.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('woken', { note }) });
     return hp;
   }
   if (note !== null) {
     const p = await readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null, nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
-    p.thread.push({ by: 'dispatcher', kind: 'system', text: `woken: ${note}` });
+    p.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('woken', { note }) });
     return p;
   }
   // A wait on the predecessors (`task`, or a `composite` with a `task` part) already decided them, `any` included: rule X is for the other kinds.
@@ -1095,7 +1095,7 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
 
   if (ask.decision === 'accept-result') {
     if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
-    const text = typeof ans.text === 'string' && ans.text ? ans.text : 'The result was not accepted. Do it again.';
+    const text = typeof ans.text === 'string' && ans.text ? ans.text : stepText('result-not-accepted');
     return done('ready', 'V14:changes', { nextRunAt: null, nextStep: { kind: 'work', text, by: 'user', at: iso(now) } });
   }
 
@@ -1122,10 +1122,10 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
       // keep-waiting: the same wait again, with a fresh clock. If it cannot be built any more, proceed (09 5.2).
       const w = env.cfg.waits;
       const spanMs = from.span * 1000;
-      const spec: WaitSpec = { kind: from.kind, on: from.on, until: iso(now + spanMs), label: from.kind === 'vcs' ? 'waiting for the version-control holder' : '' };
+      const spec: WaitSpec = { kind: from.kind, on: from.on, until: iso(now + spanMs), label: from.kind === 'vcs' ? stepText('vcs-holder-wait') : '' };
       const built = await buildWait(env, task, spec, task.rev + 1);
       if (!built.ok) {
-        return done('ready', 'V14:proceed', { nextRunAt: null }, { thread: [{ by: 'ledger', kind: 'system', text: `keep-waiting could not rebuild the wait (${built.reason}); the task proceeds.` }] });
+        return done('ready', 'V14:proceed', { nextRunAt: null }, { thread: [{ by: 'ledger', kind: 'system', text: stepText('keep-waiting-failed', { reason: built.reason }) }] });
       }
       // Same span as before, not the minimum again.
       built.row.span = from.span;

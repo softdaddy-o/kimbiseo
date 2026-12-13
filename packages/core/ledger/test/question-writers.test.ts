@@ -17,4 +17,17 @@ describe('question writers', () => {
     }
     for (const [f, n] of Object.entries(found)) expect(n, f).toBeLessThanOrEqual(SENTENCE_WRITERS[f] ?? 0);
   });
+
+  // The same for the lines the engine writes into the thread and the next step it hands a run (5.6): by call site, not by string heuristics.
+  it('no ledger source writes a literal sentence as a thread line or a next-step default', () => {
+    const dir = join(__dirname, '..', 'src');
+    const bad: string[] = [];
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts'))) {
+      const src = readFileSync(join(dir, f), 'utf8');
+      for (const m of src.matchAll(/thread\.push\(\{[^}]*?\btext:\s*[`'"]/g)) bad.push(`${f}: ${m[0].slice(0, 80)}`);
+      for (const m of src.matchAll(/\blabel:\s*[`'"][A-Za-z]/g)) bad.push(`${f}: ${m[0]}`);
+      for (const m of src.matchAll(/\?\? '[A-Z]|\? [a-z.]+ : '[A-Z]/g)) bad.push(`${f}: ${m[0]}`);
+    }
+    expect(bad).toEqual([]);
+  });
 });
