@@ -98,7 +98,7 @@ export const workerOf = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'worke
 
 export const sessionsContract = defineContract({
   module: 'sessions',
-  version: '1.4.0',
+  version: '1.5.0',
   commands: {
     reserveRun: {
       req: z.object({
