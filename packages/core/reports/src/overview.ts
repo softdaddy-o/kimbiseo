@@ -29,6 +29,10 @@ export interface HoldView {
   rows: Array<{ taskId: string; title: string; project: string | null; priority: number; heldBy: 'import' | 'owner' | 'coordinator' | 'session' | 'system'; by: string; reason: string; decider?: string; heldAt: string | null; untouched: boolean }>;
 }
 export interface OverviewData {
+  /** The id of the machine this server runs on (`dispatcher.placement`), for a run that has no machine of its own; null when it is not known. */
+  localMachine?: string | null;
+  /** Resources, granted and waiting leases by machine, to name the machines of an external claim. */
+  machineViews?: Array<{ id: string; held: Array<{ taskId: string | null }> }>;
   /** The submit link of each change list by ref (`dispatcher.changeLink`; config only, no version control query). */
   links?: Map<string, string | null>;
   /** Task states by id, for the state of the task of a question. */
@@ -53,7 +57,8 @@ export interface NowRow {
   title: string;
   kind: 'work' | 'judgment' | 'external';
   worker: { kind: 'kimbiseo' | 'session' | 'person' | 'owner'; id: string };
-  machine: string | null;
+  /** Where the run is. A KimBiseo run: the machine it is placed on (the local machine id for a local run). An external claim: the machines of the granted leases of its task, sorted and joined with a comma. `no machine` when none is known. */
+  machine: string;
   since: string | null;
   /** A person or owner run past its due time. */
   overdue: boolean;
@@ -182,6 +187,14 @@ export interface Overview {
 
 // ---- builders -----------------------------------------------------------------------------------------------------------------
 
+/** The machine of a running row: placement for a run of the dispatcher, the machines of the granted leases of the task for an external claim. */
+function machineOfRun(r: RunView, data: OverviewData): string {
+  if (r.kind !== 'external') return r.machine ?? data.localMachine ?? 'no machine';
+  const held = new Set<string>();
+  for (const m of data.machineViews ?? []) if (r.taskId !== null && m.held.some((l) => l.taskId === r.taskId)) held.add(m.id);
+  return held.size > 0 ? [...held].sort().join(', ') : 'no machine';
+}
+
 function buildNow(data: OverviewData, tasks: TaskView[] | undefined, limit: number): NowSection | undefined {
   if (!data.runs) return undefined;
   const titles = new Map((tasks ?? []).map((t) => [t.id, t.title]));
@@ -189,7 +202,7 @@ function buildNow(data: OverviewData, tasks: TaskView[] | undefined, limit: numb
     .sort((a, b) => (a.startedAt ?? a.reservedAt).localeCompare(b.startedAt ?? b.reservedAt) || a.id.localeCompare(b.id))
     .map((r): NowRow => {
       const worker: NowRow['worker'] = workerOf(r);
-      return { runId: r.id, taskId: r.taskId, title: r.taskId ? (titles.get(r.taskId) ?? formatTaskId(r.taskId)) : '(no task)', kind: r.kind, worker, machine: r.machine, since: r.startedAt ?? r.reservedAt, overdue: r.due !== null && r.kind === 'external' && ms(r.due) < ms(data.at ?? new Date().toISOString()) };
+      return { runId: r.id, taskId: r.taskId, title: r.taskId ? (titles.get(r.taskId) ?? formatTaskId(r.taskId)) : '(no task)', kind: r.kind, worker, machine: machineOfRun(r, data), since: r.startedAt ?? r.reservedAt, overdue: r.due !== null && r.kind === 'external' && ms(r.due) < ms(data.at ?? new Date().toISOString()) };
     });
   return { runs: list(rows, limit), empty: rows.length === 0 ? 'no-live-run' : null };
 }
@@ -265,6 +278,7 @@ function buildOwnerSection(data: OverviewData & { submits?: Array<{ ref: string;
 export const PASS_OVER: Record<string, string> = {
   'workspace-unmapped': 'The project has no workspace on this machine (machines file).',
   'machine-full': 'The machine is at its limit of live runs.',
+  'workspace-busy': 'The workspace is in use by another holder (grant).',
   'no-profile': 'No worker profile exists for the tier of the task.',
   'no-provider-with-required-capabilities': 'No provider offers what the profile needs.',
   'provider-at-limit': 'Every fitting provider is at its limit of live runs (machines file).',
@@ -345,7 +359,7 @@ export function overviewLines(o: Overview): string[] {
   if (!o.now) out.push('  not read (see warnings)');
   else if (o.now.runs.total === 0) out.push(`  none.${o.now.empty === 'no-live-run' ? ' No KimBiseo run is live. Work that a session does without claiming a task is not recorded here.' : ''}`);
   else {
-    for (const r of o.now.runs.rows) out.push(`  ${taskTag(r.taskId, r.title)} - ${WORKER[r.worker.kind]}${r.worker.kind === 'kimbiseo' ? '' : ` ${oneLine(r.worker.id, 24)}`}${r.machine ? ` on ${r.machine}` : ''}${r.since ? `, since ${r.since}` : ''}${r.overdue ? ' (OVERDUE)' : ''}`);
+    for (const r of o.now.runs.rows) out.push(`  ${taskTag(r.taskId, r.title)} - ${WORKER[r.worker.kind]}${r.worker.kind === 'kimbiseo' ? '' : ` ${oneLine(r.worker.id, 24)}`}${` on ${r.machine}`}${r.since ? `, since ${r.since}` : ''}${r.overdue ? ' (OVERDUE)' : ''}`);
     if (o.now.runs.total > o.now.runs.rows.length) out.push(`  and ${o.now.runs.total - o.now.runs.rows.length} more`);
   }
   out.push('', '2. Next');

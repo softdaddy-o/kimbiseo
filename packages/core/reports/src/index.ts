@@ -1,4 +1,4 @@
-import { compareTaskIds, formatTaskId, localTime, stateLabel, workerOf } from '@kimbiseo/contracts';
+import { compareTaskIds, formatTaskId, localTime, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
@@ -25,7 +25,7 @@ export interface ReportSource {
   ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList' | 'counts'>;
   sessions: Pick<ContractClient<typeof sessionsContract>, 'active'>;
   resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
-  dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue' | 'changeLink'>;
+  dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue' | 'changeLink' | 'placement'>;
   /** Only with a server: the health report is measured by the running server. */
   health?: Pick<ContractClient<typeof healthContract>, 'report'>;
 }
@@ -130,7 +130,7 @@ export interface OwnerTurn {
 }
 export interface MachineState {
   id: string;
-  resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null }>;
+  resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null; /** Holders of the granted leases that overlap this resource (the same resource or an ancestor or descendant path, by the grant rule): a leased resource is in use whatever its probe says. */ heldBy: string[] }>;
   held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'owner'; id: string } | null }>;
   queued: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; requestedAt: string; blockedReason: string | null; etaMin: number | null }>;
 }
@@ -319,15 +319,18 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   void doneCutAt; // only the away window needs it
   const thread = await readThread(src, failures, iso(ms(opts.at) - DAY));
   const runs = await attempt(failures, 'sessions.active', () => src.sessions.active({}));
+  // The machine of a run that has none of its own is this server's machine.
+  const localMachine = await attempt(failures, 'dispatcher.placement', async () => (await src.dispatcher.placement({})).machines.find((m) => m.local)?.id ?? null);
   const queue = (await attempt(failures, 'dispatcher.queue', () => src.dispatcher.queue({ limit: 500 }))) as QueueView | undefined;
   // Counts per project and state come from the ledger itself: a read of the tasks is cut at a page and would undercount a long list (done above all).
   const counts = await attempt(failures, 'ledger.counts', async () => (await src.ledger.counts({})).rows);
   const holds = (await attempt(failures, 'ledger.holds', () => src.ledger.holds({ limit: 100000 }))) as HoldView | undefined;
   // Where each change list is submitted: the link template of the machines file, not a query of the version control system.
   const links = await attempt(failures, 'dispatcher.changeLink', async () => {
-    const refs = (base.submits ?? []).map((s) => s.ref);
-    if (refs.length === 0) return new Map<string, string | null>();
-    return new Map((await src.dispatcher.changeLink({ refs })).rows.map((r) => [r.ref, r.link] as const));
+    const projectOf = new Map((base.tasks ?? []).map((t) => [t.id, t.project ?? null]));
+    const items = (base.submits ?? []).map((s) => ({ ref: s.ref, project: projectOf.get(s.taskId) ?? null }));
+    if (items.length === 0) return new Map<string, string | null>();
+    return new Map((await src.dispatcher.changeLink({ items })).rows.map((r) => [r.ref, r.link] as const));
   });
   // The newest result line of each task that waits for a result review (the question names the task; the result is a thread entry).
   const resultLines = await attempt(failures, 'ledger.results', async () => {
@@ -342,7 +345,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   });
   const projectSettings = new Map<string, { settings: { executor?: 'kim' | 'external' } }>();
   for (const p of base.projects ?? []) projectSettings.set(p.id, { settings: (p as unknown as { settings?: { executor?: 'kim' | 'external' } }).settings ?? {} });
-  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(links ? { links } : {}), ...(counts ? { counts } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
+  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(localMachine !== undefined ? { localMachine } : {}), ...(base.machines ? { machineViews: base.machines } : {}), ...(links ? { links } : {}), ...(counts ? { counts } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
 }
 
 /** The newest input of the owner in the last 7 days: an inbox entry, a thread entry or an answered question, by `user` only. */
@@ -491,7 +494,7 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
   };
   return data.machines.map((g) => ({
       id: g.id,
-      resources: { total: g.resources.length, rows: g.resources.map((r) => ({ id: r.id, kind: r.kind, present: r.present, available: r.available, busyReason: r.busyReason, observedAt: r.observedAt })) },
+      resources: { total: g.resources.length, rows: g.resources.map((r) => ({ id: r.id, kind: r.kind, present: r.present, available: r.available, busyReason: r.busyReason, observedAt: r.observedAt, heldBy: g.held.filter((l) => pathsOverlap(l.resourceId, r.id)).map((l) => l.holder) })) },
       held: list(
         g.held
           .map((l) => ({
@@ -862,8 +865,12 @@ export function machineLines(machines: MachineState[] | undefined): string[] {
   for (const m of machines) {
     out.push(`  ${m.id}`);
     for (const r of m.resources.rows) {
-      const state = r.observedAt === null ? 'not observed' : r.available === null ? 'unknown' : r.available ? 'free' : `busy${r.busyReason ? `: ${oneLine(r.busyReason, 60)}` : ''}`;
-      out.push(`    ${r.id} (${r.kind}): ${r.present === false ? 'absent' : state}`);
+      const probe = r.observedAt === null ? 'not observed' : r.available === null ? 'unknown' : r.available ? 'free' : `busy${r.busyReason ? `: ${oneLine(r.busyReason, 60)}` : ''}`;
+      // The probe says whether the thing can be used now; a granted lease says it is in use by a holder. Both are shown, the lease first: a leased resource is never "free".
+      const heldBy = r.heldBy ?? [];
+      const by = heldBy.length > 0 ? `held by ${heldBy.map((h) => oneLine(h, 40)).join(', ')}` : '';
+      const state = by === '' ? probe : probe === 'free' || probe === 'unknown' || probe === 'not observed' ? by : `${by} (${probe})`;
+      out.push(`    ${r.id} (${r.kind}): ${r.present === false && by === '' ? 'absent' : state}`);
     }
     out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.overdue ? ` OVERDUE since ${h.expiresAt}` : h.expiresAt ? ` until ${h.expiresAt}` : ''}`, '    '));
     out.push(...listLines('queued', m.queued, (q) => `${q.leaseId} ${q.resourceId} by ${q.holder}${q.title ? ` - ${oneLine(q.title, 50)}` : ''}, asked ${q.requestedAt}${q.blockedReason ? `, ${q.blockedReason}` : ''}${q.etaMin !== null ? `, eta ${q.etaMin} min` : ''} (not approved)`, '    '));

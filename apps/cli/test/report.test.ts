@@ -1,7 +1,7 @@
 import { noPackCommands } from './helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
-import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
+import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, machineLines, renderProgress, reportExitCode } from '@kimbiseo/reports';
 import type { AwayDoc, ProgressDoc, ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from '../src/report.js';
 import { main } from '../src/main.js';
@@ -91,7 +91,8 @@ function fake(w: Partial<World> = {}): ReportSource {
     },
     dispatcher: {
       queue: q('queue', () => ({ total: 0, rows: [] })),
-      changeLink: async ({ refs }: Any) => q('changeLink', () => ({ rows: refs.map((ref: string) => ({ ref, link: `http://x/${ref}` })) }))(),
+      placement: q('placement', () => ({ providers: [], machines: [{ id: 'home-pc', local: true, via: null, maxRuns: null, effectiveMax: null, live: 0, workspaces: [] }, { id: 'mac', local: false, via: 'link-ssh', maxRuns: 1, effectiveMax: 1, live: 0, workspaces: [] }] })),
+      changeLink: async ({ items }: Any) => q('changeLink', () => ({ rows: items.map((i: Any) => ({ ref: i.ref, link: `http://x/${i.ref}` })) }))(),
       pendingChanges: q('pendingChanges', () => ({ available: true, error: null, rows: [] })),
       status: q('status', () => ({ activeRuns: 0, ready: 0, running: 0, inconsistencies: world.inconsistencies, oldestInconsistencyAgeSec: null })),
     },
@@ -293,6 +294,22 @@ describe('machines', () => {
     expect(ue?.queued.rows.map((q) => q.leaseId)).toEqual(['l4', 'l3']);
     expect(ue?.queued.rows[0]).toMatchObject({ etaMin: 30, blockedReason: null });
     expect(doc.machines?.find((m) => m.id === 'rack1')?.held.rows[0]?.overdue).toBe(false);
+  });
+
+  it('a resource with a granted lease is shown as held by its holder, never as free (the probe and the lease are two facts)', async () => {
+    const doc = await progress(world());
+    const ue = doc.machines?.find((m) => m.id === 'ue');
+    expect(ue?.resources.rows.find((r) => r.id === 'ue.a')).toMatchObject({ available: true, heldBy: ['run:1'] });
+    expect(ue?.resources.rows.find((r) => r.id === 'ue.b')?.heldBy).toEqual([]);
+    const lines = machineLines(doc.machines);
+    expect(lines).toContain('    ue.a (editor): held by run:1');
+    expect(lines).toContain('    ue.b (editor): not observed');
+    // a lease on a parent path covers the children, and a lease on a child shows on the parent (the grant module's overlap rule)
+    const nested = await progress({ resources: [resource('rackpc'), resource('rackpc.acme.editor'), resource('rackpc.acme.binaries'), resource('rackpc2.x')], leases: [lease('p1', 'rackpc', 'granted', { holder: 'sess-p' }), lease('c1', 'rackpc.acme.editor', 'granted', { holder: 'sess-c' })] });
+    const heldBy = Object.fromEntries((nested.machines ?? []).flatMap((m) => m.resources.rows.map((r) => [r.id, [...r.heldBy].sort()])));
+    expect(heldBy).toEqual({ rackpc: ['sess-c', 'sess-p'], 'rackpc.acme.editor': ['sess-c', 'sess-p'], 'rackpc.acme.binaries': ['sess-p'], 'rackpc2.x': [] });
+    const busy = await progress({ resources: [resource('m.a', { available: false, busyReason: 'user' })], leases: [lease('x1', 'm.a', 'granted', { holder: 'sess-1' })] });
+    expect(machineLines(busy.machines)).toContain('    m.a (editor): held by sess-1 (busy: user)');
   });
 
   it('an observed resource with no answer on availability is unknown, not busy', async () => {
@@ -782,6 +799,17 @@ describe('progress: the five questions', () => {
     for (const [mod, fns] of Object.entries(extra)) src[mod] = { ...src[mod], ...(fns as Any) };
     return buildProgress(await collectProgress(src, { at: AT }), { at: AT, limit: 10 });
   };
+
+  it('1. now: every running row names its machine: the placement for a run of the dispatcher, the machines of the grants of the task for an external claim, no machine when none', async () => {
+    const w: Partial<World> = { tasks: [task('t1', { title: 'A' }), task('t2', { title: 'B' }), task('t3', { title: 'C' }), task('t4', { title: 'D' })], resources: [resource('pc.ws'), resource('render.ed')], leases: [lease('l1', 'pc.ws', 'granted', { taskId: 't2', grantedAt: h(5), expiresAt: h(-1) }), lease('l2', 'render.ed', 'granted', { taskId: 't2', grantedAt: h(5), expiresAt: h(-1) })] };
+    const d = await doc({ sessions: { active: async () => [run({ id: 'r1', taskId: 't1' }), run({ id: 'r2', taskId: 't2', kind: 'external', claimedBy: 'declared:x', workerKind: 'session', workerId: 'x' }), run({ id: 'r3', taskId: 't3', kind: 'external', claimedBy: 'declared:y', workerKind: 'session', workerId: 'y' }), run({ id: 'r4', taskId: 't4', machine: 'mac' })] } }, w);
+    const by = Object.fromEntries((d.now?.runs.rows ?? []).map((r) => [r.runId, r.machine]));
+    expect(by).toEqual({ r1: 'home-pc', r2: 'pc, render', r3: 'no machine', r4: 'mac' });
+    const text = renderProgress(d).join('\n');
+    expect(text).toContain('on home-pc');
+    expect(text).toContain('on pc, render');
+    expect(text).toContain('on no machine');
+  });
 
   it('machines: a grant names the worker of the live run of its task, taken from the run (nothing stored on the lease)', async () => {
     const w: Partial<World> = { tasks: [task('t1', { title: 'Bake' })], resources: [resource('ue.a')], leases: [lease('l1', 'ue.a', 'granted', { taskId: 't1', grantedAt: h(5), expiresAt: h(-1) })] };

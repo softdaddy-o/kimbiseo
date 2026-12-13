@@ -7,14 +7,9 @@
 /** The three modes of a lease (G3). The contract's `shared` is `read`. */
 export type AccessMode = 'read' | 'write' | 'exclusive';
 
-/** Two dotted resource paths overlap when they are equal or one is an ancestor of the other, compared by whole segments. */
-export function pathsOverlap(a: string, b: string): boolean {
-  const x = a.split('.');
-  const y = b.split('.');
-  const n = Math.min(x.length, y.length);
-  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return false;
-  return true;
-}
+// The one overlap rule lives in `contracts` (the report shows a held parent on its children by the same rule); re-exported here for the decisions and their tests.
+import { pathsOverlap } from '@kimbiseo/contracts';
+export { pathsOverlap };
 
 /** `exclusive` conflicts with every overlapping lease; `read` and `write` never conflict with each other. Counts are limited in `decideAccess`. */
 export function modesCompatible(a: AccessMode, b: AccessMode): boolean {

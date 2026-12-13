@@ -108,3 +108,12 @@ export interface ResourcePluginObject {
 export interface ResourcePluginLookup {
   get(kind: string): ResourcePlugin | undefined;
 }
+
+/** Two dotted resource paths overlap when they are equal or one is an ancestor of the other, compared by whole segments. */
+export function pathsOverlap(a: string, b: string): boolean {
+  const x = a.split('.');
+  const y = b.split('.');
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
