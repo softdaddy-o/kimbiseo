@@ -74,6 +74,8 @@ Known limits of the selector: a reference without a file extension or built from
 
 A unit is handed to review with a receipt: `npm run receipt` (`tools/receipt.mjs`) runs the gate and the tests it is told to run on the current commit and writes `.kimbiseo/receipts/<commit>.json` (ignored by git, `--out` picks another file).
 
+To land a commit on `origin/main` use `npm run land` (`tools/land.mjs`), not a hand-built shell chain (a pipe can swallow the exit code of the receipt). It refuses a dirty tree or a HEAD that is not a fast-forward of `origin/main`, runs the receipt, requires the receipt file of HEAD's exact commit to be `ok` and `clean` and to pass `verifyReceipt`, checks again that `origin/main` did not move, and only then runs `git push origin HEAD:main`; it prints the sha and the steps. `tools/test/land.test.ts` checks the refuse paths.
+
 | Step | Command |
 |---|---|
 | `typecheck` | `tsc -b --force` (every build output is written again from the commit) |
