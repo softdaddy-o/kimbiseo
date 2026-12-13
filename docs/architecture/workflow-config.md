@@ -62,6 +62,7 @@ Ask = {
 
 Route = {
   id: string,                  // 'V12', 'accept-result', ...
+  branch: string,              // the decider branch this route serves (`V29t`, `V14:approve`); unique per (event, from-status)
   event: EventName,            // built-in event, or `manual:<name>`
   from: string[] | 'any',      // status ids; 'any' = every status of the categories the decider allows
   to: Target,
@@ -73,6 +74,7 @@ Route = {
 }
 Target = { status: string }                      // a fixed target
        | { stay: true }                          // stays in whichever status (V21, V22, V24, V25, V28, V31, V32, V26l ...)
+       | { categories: Category[] }              // the decider picks among them (V9: running or ready); the landing status is the default status of the chosen category
        | { category: Category, status?: string } // the decider returns this category; `status` names the landing status when the workflow has several of it
 ```
 
@@ -104,7 +106,7 @@ Closed built-in list: `assignees`, `ack`, `nextStep.kind`, `blockedBy`, `wait.ki
 
 ## 3. Deciders (stay code)
 
-A decider is `(task, evidence, context) -> { category, effects, evidence }`. The set is the inventory of section 2: run-end (result, next, wait, ask, fail, invalid, lost, conflict), start-failed, wait release and expiry, answer (approve, changes, keep-waiting, proceed, hold, close, adopt), resume, hold, close, reopen, wake, set-wait, sync-update, set-property events, claim and release unit, import release. Each declares `returns: Category[]`. A route may restrict `to` to a subset of `returns`; naming a category the decider cannot return is refused at load (`decider-target-not-allowed`). Load-time validation must prove coverage, not discover gaps at run time: for every (event, from-status, category the decider can return) there is exactly one route (uniqueness removes ambiguity), at least for events sent by the engine or the dispatcher (run-end, wait-met, wait-expired, start-failed). Routes of those events carry **no guards** (a guard could only refuse, which is the gap the proof rules out), or, where a guard is wanted, the guards on one (event, from-status, category) triple must be declared exhaustive, and validation checks that only for guards over closed values (enum properties, `ack-is`, `has-open-*`, `no-open-*`); all other guards (`assignee-is`, `assignee-autonomous`, `result-kind-is`, `no-live-run`, `blocked-by-open`, `attempt-below-cap`, `after`, and any over string, number or timestamp properties) are refused on such routes. Because rule X turns a `ready` result into `waiting` when predecessors are open, a route may not narrow `to` below the categories the decider can return for engine-sent events; narrowing is allowed only for owner-fired events. A refusal at run time (`workflow-gap`) is therefore a defect that check should have caught, and it is surfaced as an owner notice, never retried silently.
+A decider is `(task, evidence, context) -> { category, effects, evidence }`. The set is the inventory of section 2: run-end (result, next, wait, ask, fail, invalid, lost, conflict), start-failed, wait release and expiry, answer (approve, changes, keep-waiting, proceed, hold, close, adopt), resume, hold, close, reopen, wake, set-wait, sync-update, set-property events, claim and release unit, import release. Each declares `returns: Category[]`. A route may restrict `to` to a subset of `returns`; naming a category the decider cannot return is refused at load (`decider-target-not-allowed`). Load-time validation (implemented in landing 1 as `checkWorkflow`) must prove coverage, not discover gaps at run time: for every (event, from-status, category the decider can return) there is exactly one route (uniqueness removes ambiguity; "category" here means the decider's branch, since several branches of one event can return the same category), at least for events sent by the engine or the dispatcher (run-end, wait-met, wait-expired, start-failed). Routes of those events carry **no guards** (a guard could only refuse, which is the gap the proof rules out), or, where a guard is wanted, the guards on one (event, from-status, category) triple must be declared exhaustive, and validation checks that only for guards over closed values (enum properties, `ack-is`, `has-open-*`, `no-open-*`); all other guards (`assignee-is`, `assignee-autonomous`, `result-kind-is`, `no-live-run`, `blocked-by-open`, `attempt-below-cap`, `after`, and any over string, number or timestamp properties) are refused on such routes. Because rule X turns a `ready` result into `waiting` when predecessors are open, a route may not narrow `to` below the categories the decider can return for engine-sent events; narrowing is allowed only for owner-fired events. A refusal at run time (`workflow-gap`) is therefore a defect that check should have caught, and it is surfaced as an owner notice, never retried silently.
 
 ## 4. Assignees (1964) in the workflow
 

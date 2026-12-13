@@ -41,3 +41,4 @@ export * from './modules/runner.js';
 export * from './modules/runner-v2.js';
 export * from './bind-address.js';
 export * from './command-guard.js';
+export * from './workflow.js';
