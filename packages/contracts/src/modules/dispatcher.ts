@@ -154,11 +154,11 @@ export const dispatcherContract = defineContract({
       }),
     },
     /**
-     * Where the owner submits each change list: the plugin option `submitLink` of a workspace of this machine, `{change}` replaced by the ref. A ref with no such option has a null link.
+     * Where the owner submits each change list: the plugin option `submitLink` of the workspace entry that serves the project of its task on this machine (the same entry a run of that project uses), `{change}` replaced by the ref. No entry or no option: a null link.
      * No change list is read, so the answer does not depend on a listing.
      */
     changeLink: {
-      req: z.object({ refs: z.array(z.string()).max(1000).default([]) }).default({ refs: [] }),
+      req: z.object({ items: z.array(z.object({ ref: z.string(), project: z.string().nullable().default(null) })).max(1000).default([]) }).default({ items: [] }),
       res: z.object({ rows: z.array(z.object({ ref: z.string(), link: z.string().nullable() })) }),
     },
     /**

@@ -342,12 +342,15 @@ describe('dispatcher placement (machines.json)', () => {
     expect(after.rows.at(-1)).toMatchObject({ taskId: 'b', status: 'external', reason: null });
   });
 
-  it('changeLink fills the link template of the machine without listing anything', async () => {
+  it('changeLink fills the submitLink of the workspace entry that serves the project, without listing anything', async () => {
     const w = world({ tasks: [], runs: [] });
-    const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4' } } }) } });
-    expect(await none.handlers.changeLink({ refs: ['5'] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: null }] });
-    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4', options: { submitLink: 'http://x/{change}/go' } } } }) } });
-    expect(await d.handlers.changeLink({ refs: ['5', '6'] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: 'http://x/5/go' }, { ref: '6', link: 'http://x/6/go' }] });
+    const entry = (link?: string) => ({ plugin: 'workspace-p4', ...(link ? { options: { submitLink: link } } : {}) });
+    const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': entry() } }) } });
+    expect(await none.handlers.changeLink({ items: [{ ref: '5', project: null }] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: null }] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'P-a': entry('http://a/{change}/go'), 'P-b*': entry('http://b/{change}'), '*': entry('http://any/{change}') } }) } });
+    expect(await d.handlers.changeLink({ items: [{ ref: '5', project: 'P-a' }, { ref: '6', project: 'P-b2' }, { ref: '7', project: null }, { ref: '8', project: 'P-zzz' }] }, undefined as never)).toEqual({
+      rows: [{ ref: '5', link: 'http://a/5/go' }, { ref: '6', link: 'http://b/6' }, { ref: '7', link: 'http://any/7' }, { ref: '8', link: null }],
+    });
   });
 
   it('pendingChanges lists what the workspace plugin lists and says when no workspace can', async () => {
@@ -394,6 +397,118 @@ describe('dispatcher placement (machines.json)', () => {
     const skipped = out.filter((e) => e.name === 'dispatcher.candidate.skipped');
     expect(skipped).toHaveLength(1);
     expect(skipped[0]).toMatchObject({ reason: 'workspace-unmapped', taskId: 't1', inputs: { project: 'p1', machineId: 'm1' } });
+  });
+
+  describe('workspace lease (workspace-lease.md)', () => {
+    type L = { id: string; requestKey: string; resourceId: string; state: string; holder: string; holderKind: 'run' | 'external'; runId: string | null; requestedAt: string };
+    const lease = (o: Partial<L> = {}): L => ({ id: 'l1', requestKey: 'ext', resourceId: 'pc.workspace.a', state: 'granted', holder: 'sess', holderKind: 'external', runId: null, requestedAt: '2000-01-01T00:00:00.000Z', ...o });
+    const fakeResources = (leases: L[], over: Record<string, unknown> = {}) => {
+      const calls: string[] = [];
+      return {
+        calls,
+        leases,
+        client: {
+          leases: async (q: { resourceId?: string; requestKey?: string }) => leases.filter((l) => (!q.resourceId || l.resourceId === q.resourceId) && (!q.requestKey || l.requestKey === q.requestKey)),
+          request: async (req: { requestKey: string; holder: { key: string; runId: string | null }; needs: Array<{ resource: string }>; ttlSec?: number }) => {
+            calls.push(`request ${req.requestKey} ${req.needs[0]?.resource} ${req.ttlSec}`);
+            const l = lease({ id: `l-${req.requestKey}`, requestKey: req.requestKey, resourceId: req.needs[0]?.resource ?? '', holder: req.holder.key, holderKind: 'run', runId: req.holder.runId, state: 'granted' });
+            leases.push(l);
+            return { leases: [l], rejected: [], errors: [], refusal: null, reply: null };
+          },
+          heartbeat: async (req: { leaseId: string }) => { calls.push(`heartbeat ${req.leaseId}`); return { ok: true, state: 'granted', refusal: null }; },
+          release: async (req: { leaseId: string; reason: string }) => {
+            calls.push(`release ${req.leaseId} ${req.reason}`);
+            const l = leases.find((x) => x.id === req.leaseId);
+            if (l) l.state = 'released';
+            return { lease: l ?? null, refusal: null, alreadyReleased: false };
+          },
+          ...over,
+        },
+      };
+    };
+    const placement = () => ({ machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a' } }, p2: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a' } } } }) });
+
+    it('WL0: a workspace that another holder uses or waits for is not started in; nothing is reserved', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      const r = fakeResources([lease({ state: 'requested', holder: 'sess-x' })]);
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      const first = await d.tick();
+      expect(w.reserveRunKeys).toEqual([]);
+      expect(r.calls).toEqual([]);
+      expect(first.stalled).toMatch(/workspace pc.workspace.a is in use by sess-x/);
+      const q = await d.handlers.queue({ limit: 10 }, undefined as never);
+      expect(q.rows[0]).toMatchObject({ status: 'skipped', reason: 'workspace-busy' });
+    });
+
+    it('WL1: a free workspace is leased for the run (the run id is the request id) before it starts, and WL6 releases the lease when the run is no longer live', async () => {
+      const w = world({ tasks: [task({ project: 'p2' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([]);
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(r.calls[0]).toBe('request ws:new-1 pc.workspace.a 605');
+      expect(w.calls.indexOf('start start:t1:1:0')).toBeGreaterThan(-1);
+      // the run is live: the next round keeps the lease alive
+      await d.tick();
+      expect(r.calls).toContain('heartbeat l-ws:new-1');
+      // the run ended: the lease is given back within one round
+      w.runs = w.runs.map((x) => (x.id === 'new-1' ? { ...x, status: 'ended' } : x));
+      await d.tick();
+      expect(r.calls).toContain('release l-ws:new-1 returned');
+      expect(r.leases.find((l) => l.id === 'l-ws:new-1')?.state).toBe('released');
+    });
+
+    it('WL2: the workspace taken between the check and the request undoes the run without counting a failed start', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      const r = fakeResources([], {
+        request: async (req: { requestKey: string }) => ({ leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null }),
+      });
+      const d = await build(w, 1, { placement: placement(), resources: r.client });
+      const first = await d.tick();
+      expect(first.stalled).toMatch(/was taken while the run was starting/);
+      expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+      expect(w.calls.some((c) => c.startsWith('cancel cancel:new-1'))).toBe(true);
+      expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+    });
+
+    it('WL3: a resources module that cannot answer lets the run start without a lease, and the trace says so', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([], { leases: async () => { throw new Error('down'); } });
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(w.calls).toContain('start start:t1:1:0');
+      const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 });
+      expect(out.find((e) => e.name === 'dispatcher.workspace.lease_unknown')).toMatchObject({ reason: 'workspace-lease-unknown' });
+    });
+
+    it('a rejected request (unknown resource) also starts without a lease', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([], { request: async () => ({ leases: [], rejected: [{ need: 'pc.workspace.a', reason: 'unknown-resource' }], errors: [], refusal: null, reply: null }) });
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(w.calls).toContain('start start:t1:1:0');
+    });
+
+    it('an entry without the option takes no lease', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([]);
+      const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-none' } } }) }, resources: r.client });
+      await d.tick();
+      expect(r.calls).toEqual([]);
+      expect(w.calls).toContain('start start:t1:1:0');
+    });
+
+    it('a start that fails gives the lease back at once', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };
+      const r = fakeResources([]);
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(r.calls).toContain('release l-ws:new-1 returned');
+    });
   });
 
   it('hands the mapped workspace of this machine to the run, and uses the default folder when the task has no project', async () => {
