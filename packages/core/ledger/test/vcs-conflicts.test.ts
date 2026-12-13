@@ -251,6 +251,20 @@ describe('V31: claiming and releasing a unit', () => {
     expect((await changes(h, b.id)).at(-1)).toMatchObject({ state: 'opened', unitKey: '2222222222222222' });
   });
 
+  it('unitOwners reads every registration (not a page of them): the owner now, none after a release, however many rows came before', async () => {
+    const h = await boot();
+    const a = await mk(h);
+    const b = await mk(h);
+    await ok(tr(h, a.id, 'claim-unit', 'dispatcher', unitClaim('user')));
+    // many older registrations of other units must not push the newer ones out of view
+    await h.storage.namespace('ledger').transaction(async (tx) => {
+      for (let i = 0; i < 1005; i += 1) await tx.insert('artifacts', { id: `old${i}`, taskId: b.id, runId: null, projectId: null, kind: 'change', path: 'c', hash: '', meta: { vcs: 'vcs', ref: String(i), state: 'done', unitKey: `a${String(i).padStart(15, '0')}`, rev: 1 }, registeredAt: '2020-01-01T00:00:00.000Z' });
+    });
+    expect((await h.c.unitOwners({})).owners).toEqual([{ unitKey: '2222222222222222', taskId: a.id }]);
+    await ok(tr(h, a.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '2222222222222222' }));
+    expect((await h.c.unitOwners({})).owners).toEqual([]);
+  });
+
   it('refuses a done task, a session claiming an existing unit, and a release by a non-owner or of a unit the task does not own', async () => {
     const h = await boot();
     const t = await mk(h);

@@ -3,7 +3,7 @@ import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, Pr
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, attributeHolder, dispatcherContract, effectiveExecutor, ownedUnitMap, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -265,7 +265,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
    */
   async function conflictEvidence(run: RunView, task: TaskView, base: Record<string, unknown>): Promise<Record<string, unknown>> {
     const result = run.result as { summary: string; phase: 'prepare' | 'run'; conflicts: Parameters<typeof storedConflict>[0][]; supportsRecheck?: boolean; adopt?: boolean };
-    const ownedUnits = ownedUnitMap(await ledger.artifactsList({ kind: 'change', limit: 1000 }));
+    const ownedUnits = new Map((await ledger.unitOwners({})).owners.map((o) => [o.unitKey, o.taskId] as const));
     // The units of the live runs of other tasks on the same machine and project: a branch name means nothing across repositories.
     const project = run.workspace?.project ?? null;
     const liveRunUnits = (await sessions.active({})).flatMap((r) =>
@@ -340,8 +340,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // Not retried: it goes to a judgment wait so the same forbidden model is not used again.
       event = 'run-end:policy';
       evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'policy violation', models: run.modelsUsed };
-    } else if (run.status === 'ended' && run.outcome === 'conflict' && run.result && 'conflicts' in run.result) {
-      // The run (or its prepare) met a version-control conflict the plugin confirmed (vcs-conflicts.md V29): the ledger decides between a retry, a wait, a question and a re-plan.
+    } else if (run.status === 'ended' && run.outcome === 'conflict' && run.result && 'conflicts' in run.result && run.result.phase === 'run') {
+      // The run met a version-control conflict the plugin confirmed (vcs-conflicts.md V29): the ledger decides between a retry, a wait, a question and a re-plan.
+      // A conflict at prepare is not applied here: that run never started the task from `ready`, so it stays on the old path (run-end:invalid, retried) until the start site applies V29 itself.
       event = 'run-end:conflict';
       evidence = await conflictEvidence(run, task, evidenceBase);
     } else if (run.status === 'ended') {

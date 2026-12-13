@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ContractError, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, checkWorkflow, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
 import type { WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -1492,6 +1492,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const where: Record<string, unknown> = { at: { gte: since } };
       if (afterSeq !== undefined) where.seq = { gt: afterSeq };
       return (await storage.transaction((tx) => tx.find('thread', { where, orderBy: [{ field: 'seq' }], limit }))) as never;
+    },
+
+    async unitOwners() {
+      const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } }));
+      return { owners: [...ownedUnitMap(rows).entries()].map(([unitKey, taskId]) => ({ unitKey, taskId })) };
     },
 
     async artifactsList({ taskId, projectId, kind, since, limit }) {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { RunView, Storage, TaskView } from '@kimbiseo/contracts';
-import { StoredConflictSchema, conflictKey, nullLogger, systemClock } from '@kimbiseo/contracts';
+import { StoredConflictSchema, ownedUnitMap, conflictKey, nullLogger, systemClock } from '@kimbiseo/contracts';
 import { createTestStorage } from '@kimbiseo/sdk/testing';
 import { createDispatcher } from '@kimbiseo/dispatcher';
 
@@ -38,7 +38,7 @@ async function applied(opts: { runs: RunView[]; changes?: Array<Record<string, u
   const t = task();
   const ledger = {
     registerArtifact: async () => ({ ok: true, id: 'art-1' }),
-    artifactsList: async () => opts.changes ?? [],
+    unitOwners: async () => ({ owners: [...ownedUnitMap(opts.changes ?? []).entries()].map(([unitKey, taskId]) => ({ unitKey, taskId })) }),
     transitions: async () => [],
     asks: async () => [],
     get: async () => t,
@@ -111,9 +111,15 @@ describe('dispatcher: a run that ended on a version-control conflict (V29)', () 
     expect((await applied({ runs: [other] }))[0]!.evidence.conflicts[0].holderKind).toBe('other-identity');
   });
 
-  it('a prepare conflict carries phase prepare, and a result without the capability flags reads as none', async () => {
+  it('a conflict at prepare stays on the old path (run-end:invalid, retried): V29 from `ready` belongs to the start site', async () => {
     const prep = run({ result: { summary: 's', phase: 'prepare', conflicts: [conflict({ unit: { type: 'change', ref: '72471' }, unitKey: KEY })], notes: [] } });
     const [sent] = await applied({ runs: [prep], changes: [owned('t2')] });
-    expect(sent!.evidence).toMatchObject({ phase: 'prepare', supportsRecheck: false, adopt: false });
+    expect(sent!.event).toBe('run-end:invalid');
+  });
+
+  it('a result without the capability flags reads as none', async () => {
+    const r = run({ result: { summary: 's', phase: 'run', conflicts: [conflict({ unit: { type: 'change', ref: '72471' }, unitKey: KEY })], notes: [] } });
+    const [sent] = await applied({ runs: [r], changes: [owned('t2')] });
+    expect(sent!.evidence).toMatchObject({ phase: 'run', supportsRecheck: false, adopt: false });
   });
 });

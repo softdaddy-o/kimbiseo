@@ -331,3 +331,10 @@ P1 to P4 are in one Git repository and run in order. P2 changes nothing for a ta
 1. **When the holder is another identity (another VCS user or client, usually a person), ask at once or wait first?** Recommendation: ask once (V29a) with `keep-waiting` recommended. A silent wait could last up to `escalateAfter` (24 hours) while the person may not know someone needs their file. After `keep-waiting`, the same set waits without asking again, up to 3 times.
 2. **Should `adopt` be offered in the conflict question, or only through an explicit `kim task own`?** Recommendation: offer it in the question but never recommend it and never apply it automatically. In p4, "same identity" also covers changes a person made by hand in that client, so the owner must look at the change before taking it.
 3. **May KimBiseo ever move files out of an unclaimed change of the same identity into the task's change (`p4 reopen`), or only adopt whole changes and wait?** Recommendation: never move; moving files between changes is always a violation (NOD 6), and a person splits changes. For 1966 this means: adopt 73620, wait for the files in 72471 (or for its submit), as decided by hand on 2026-12-12.
+
+## 9. As built: P1d-1 (run-end conflict)
+
+- A run that ends with a `conflict` result in phase `run` is applied as `run-end:conflict` with attributed holders. A `conflict` in phase `prepare` still ends the run as `run-end:invalid` until the start-site V29 lands (P1d-4).
+- Unit ownership is read through the ledger query `unitOwners` (all `change` artifacts, newest registration per unit wins), not from a page of artifact rows.
+- Departure from 3.4: the `run` holder kind does not fire yet, because the dispatcher does not fill `RunWorkspace.units`. Until P1d-4 fills it, a unit held by another run of the same installation is attributed through its owning task (`task`) or reads `unknown`.
+- A result without `supportsRecheck` or `adopt` reads as no capability.
