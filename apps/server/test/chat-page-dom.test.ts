@@ -15,7 +15,7 @@ interface Fake {
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
-const ask = (id: string, taskId: string, kind = 'result_review') => ({ id, taskId, kind, question: 'Which way?', options: kind === 'result_review' ? ['approve', 'changes'] : ['A', 'B'], status: 'open', subject: 'result-review:r1', createdAt: '' });
+const ask = (id: string, taskId: string, kind = 'result_review') => ({ id, taskId, kind, decision: kind === 'result_review' ? 'accept-result' : null, question: 'Which way?', options: kind === 'result_review' ? ['approve', 'changes'] : ['A', 'B'], status: 'open', subject: 'result-review:r1', createdAt: '' });
 
 const opened: JSDOM[] = [];
 const pageErrors: string[] = [];

@@ -161,9 +161,9 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
       for (const a of openAsks) {
         const key = a.id;
         if (told.has(key)) continue;
-        const head = a.kind === 'result_review' ? t('Result waiting for your review') : t('A question for you');
+        const head = a.decision === 'accept-result' ? t('Result waiting for your review') : t('A question for you');
         const name = await title(a.taskId as string);
-        todo.push({ key, message: { title: `${head}: ${name}`, body: (a.kind === 'result_review' ? t('Open it to accept or ask for changes.') : a.question) + link(a.taskId as string), level: 'warn', dedupeKey: key } });
+        todo.push({ key, message: { title: `${head}: ${name}`, body: (a.decision === 'accept-result' ? t('Open it to accept or ask for changes.') : a.question) + link(a.taskId as string), level: 'warn', dedupeKey: key } });
       }
       let seq = state.afterSeq;
       for (;;) {

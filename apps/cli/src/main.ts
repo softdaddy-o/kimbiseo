@@ -219,7 +219,7 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
   for (const a of asks) {
     if (a.taskId === null) continue;
     const cur = open.get(a.taskId) ?? { count: 0, review: false };
-    open.set(a.taskId, { count: cur.count + 1, review: cur.review || a.kind === 'result_review' });
+    open.set(a.taskId, { count: cur.count + 1, review: cur.review || a.decision === 'accept-result' });
   }
   const sort = o.sort ?? 'updated';
   const sign = o.asc ? 1 : -1;
@@ -1046,13 +1046,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--next <text>', 'give the task back with this next step (the run ends, the task is ready again)')
     .option('--fail <text>', 'the work failed; the text says why (no automatic retry)')
     .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
+    .option('--kind <kind>', 'what the result concludes: done (default), progress or blocked')
     .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
     .option('--release-grants', 'also give back the machine and editor grants you hold for this task')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--json', 'print one JSON document')
     .description('end your claim with a result, a next step or a failure; the result is applied to the task at once')
-    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; verdict?: string; releaseGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
+    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; kind?: string; verdict?: string; releaseGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
       const given = [o.result, o.next, o.fail].filter((x) => x !== undefined).length;
       if (given !== 1) {
         io.err('error: give exactly one of --result, --next and --fail');
@@ -1084,9 +1085,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
-          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
+          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
-          const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => a.kind === 'result_review'); // only the wording depends on it: a failed read must not fail an accepted submit
+          const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => a.decision === 'accept-result'); // only the wording depends on it: a failed read must not fail an accepted submit
           emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
           else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);

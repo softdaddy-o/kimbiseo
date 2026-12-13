@@ -80,7 +80,7 @@ describe('the chat page', () => {
     runInNewContext(CHAT_SCRIPT, { window: ctx, globalThis: ctx });
     const calls: string[] = [];
     const task = { id: 'T1', title: 'Fix the parser', project: 'docs-code', state: 'running', rev: 3, updatedAt: '2026-12-10T00:00:00Z' };
-    const ask = { id: 'A1', taskId: 'T1', kind: 'result_review', subject: 'result-review:R1', question: 'A run finished with a result. Do you accept it?', options: ['approve', 'changes'], recommend: 'approve', status: 'open', createdAt: '2026-12-10T00:00:00Z' };
+    const ask = { id: 'A1', taskId: 'T1', kind: 'result_review', decision: 'accept-result', subject: 'result-review:R1', question: 'A run finished with a result. Do you accept it?', options: ['approve', 'changes'], recommend: 'approve', status: 'open', createdAt: '2026-12-10T00:00:00Z' };
     const answers: Record<string, unknown> = {
       'ledger/asks': [ask],
       'ledger/inbox': [],

@@ -236,7 +236,7 @@ describe('owner turn', () => {
       ask('a2', { taskId: 't2', kind: 'decision' }),
       ask('a3', { taskId: null, kind: 'spec_gap', ownerKind: 'milestone', ownerId: 'm1', createdAt: h(10) }),
       ask('a4', { taskId: 't1', kind: 'user_action' }),
-      ask('a5', { taskId: 't3', kind: 'result_review' }),
+      ask('a5', { taskId: 't3', kind: 'result_review', decision: 'accept-result' }),
       ask('gone', { taskId: 't1', status: 'answered' }),
     ],
     submits: [
@@ -823,7 +823,7 @@ describe('progress: the five questions', () => {
       projects: [project('pa', { goal: { group: 'Work', order: 2 } }), project('pb', { status: 'parked', goal: { track: 'team' } }), project('pc', { goal: { order: 1 } })],
       tasks: [task('t1', { project: 'pa', state: 'running', priority: 5 }), task('t2', { project: 'pa', state: 'ready', priority: 9 }), task('t3', { project: 'pa', state: 'backlog', priority: 1 }), task('t4', { project: 'pa', state: 'held', priority: 99 }), task('t5', { project: 'pa', state: 'done' }), task('t6', { project: 'pb', state: 'backlog' }), task('t7', { project: null, state: 'backlog' })],
     };
-    const d = await doc({ ledger: { asks: async () => [ask('a1', { taskId: 't1', kind: 'result_review' })] } }, w);
+    const d = await doc({ ledger: { asks: async () => [ask('a1', { taskId: 't1', kind: 'result_review', decision: 'accept-result' })] } }, w);
     const rows = d.projectProgress?.rows ?? [];
     expect(rows.map((r) => r.id)).toEqual(['pa', 'pb', 'pc', null]);
     expect(rows.map((r) => r.groupRank)).toEqual([0, 1, 2, 2]);
@@ -882,7 +882,7 @@ describe('progress: the five questions', () => {
   });
 
   it('3. owner: the change lists are the ledger\'s ready ones only (no listing of the version control system); results and questions are named by state', async () => {
-    const d = await doc({}, { asks: [ask('r1', { taskId: 't1', kind: 'result_review' }), ask('d1', { taskId: 't1', kind: 'decision' })] });
+    const d = await doc({}, { asks: [ask('r1', { taskId: 't1', kind: 'result_review', decision: 'accept-result' }), ask('d1', { taskId: 't1', kind: 'decision' })] });
 
     expect(d.owner.submit?.rows).toEqual([]);
     expect(d.owner).not.toHaveProperty('outside');

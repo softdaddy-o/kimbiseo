@@ -20,7 +20,7 @@ function fakeChannel(ok = true) {
   return { sent, ch: { id: 'fake', send: async (m: any) => (ok ? (sent.push(m), { delivered: true }) : { delivered: false }) } as any };
 }
 const dir = () => mkdtempSync(join(tmpdir(), 'kim-notify-'));
-const ask = (id: string, taskId: string, kind = 'question') => ({ id, taskId, kind, question: 'Which one?', status: 'open' });
+const ask = (id: string, taskId: string, kind = 'question') => ({ id, taskId, kind, decision: kind === 'result_review' ? 'accept-result' : null, question: 'Which one?', status: 'open' });
 const ev = (seq: number, rule: string, actor = 'system') => ({ seq, type: 'task.transitioned', taskId: '1', actor, payload: { rule, to: 'done' }, at: '' });
 
 describe('notifier', () => {

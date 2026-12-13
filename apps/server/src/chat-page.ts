@@ -136,8 +136,10 @@ export const CHAT_SCRIPT = `
     /** What an open question is about: its task, and for a result question the run that ended and the files it left. */
     async function enrich(ask) {
       var task = await call('get', { id: ask.taskId });
-      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
-      if (ask.kind === 'result_review') {
+      var att = await call('attention', { taskId: ask.taskId }).catch(function () { return { items: [] }; });
+      var item = (att.items || []).filter(function (i) { return i.askId === ask.id; })[0] || null;
+      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
+      if (ask.decision === 'accept-result') {
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
         var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
         var run = all[0].filter(function (r) { return r.id === runId; })[0] || all[0].filter(function (r) { return r.result && r.result.summary; }).pop();
@@ -176,7 +178,7 @@ export const CHAT_SCRIPT = `
       var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
       var review = {}; var asked = {};
-      open.forEach(function (a) { if (a.kind === 'result_review') review[a.taskId] = true; else asked[a.taskId] = true; });
+      open.forEach(function (a) { if (a.decision === 'accept-result') review[a.taskId] = true; else asked[a.taskId] = true; });
       var groups = {};
       GROUPS.forEach(function (g) { groups[g] = []; });
       var list = [];
@@ -240,14 +242,16 @@ export const CHAT_SCRIPT = `
     box.textContent = '';
     list.forEach(function (ask) {
       var card = el('li', 'card');
-      var review = ask.kind === 'result_review';
+      var review = ask.decision === 'accept-result';
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
       card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
       if (review) {
         card.appendChild(el('p', '', ask.summary ? lines(ask.summary, 6) : T('There is no result summary. Open the task for details.')));
         if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
       } else {
-        card.appendChild(el('p', '', ask.question));
+        // The headline is rendered from the question's properties (its decision); the producer's own words follow when they say more (a wait's label, a conflict's paths).
+        card.appendChild(el('p', '', ask.headline || ask.question));
+        if (ask.headline && ask.decision !== 'run-question') card.appendChild(el('p', 'meta', ask.question));
       }
       var actions = el('div', 'actions');
       var lock = function () { Array.prototype.forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; }); };
@@ -401,7 +405,7 @@ ${PAGES_VIEW_SCRIPT}
     } else { kept = null; box.textContent = ''; }
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
-    var review = asks.some(function (a) { return a.kind === 'result_review'; });
+    var review = asks.some(function (a) { return a.decision === 'accept-result'; });
     if (!kept) {
       var head = el('div', 'item-head'); head.id = 'item-head';
       if (titleEdit === t.id) head.appendChild(titleForm(t));

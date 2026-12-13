@@ -712,7 +712,7 @@ function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec): Plan {
       taskId: task.id,
       kind: 'result_review',
       decision: 'accept-result',
-      conclusion: { resultKind: 'done' },
+      conclusion: { resultKind: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? ev.resultKind : 'done' },
       subject: `result-review:${String(ev.runId)}`,
       question: 'A run finished with a result. Do you accept it?',
       options: ['approve', 'changes'],

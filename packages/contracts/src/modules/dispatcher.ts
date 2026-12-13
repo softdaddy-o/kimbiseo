@@ -86,6 +86,8 @@ export const dispatcherContract = defineContract({
         text: z.string().default(''),
         summary: z.string().default(''),
         ack: z.enum(['user', 'auto']).default('auto'),
+        /** What the result concludes: `done`, `progress` or `blocked` (default `done`). */
+        resultKind: z.enum(['done', 'progress', 'blocked']).default('done'),
         /** Required for a review step, refused for a work step. */
         verdict: z.enum(['approve', 'changes']).nullable().default(null),
         usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null),

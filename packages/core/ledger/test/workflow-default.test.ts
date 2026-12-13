@@ -133,6 +133,16 @@ describe('the owner message is derived from the stored ask and the default defin
       { id: 'changes', label: 'Ask for changes', consequence: 'The task becomes ready to run.', recommended: false },
     ]);
   });
+  it('the conclusion kind the run reported is kept on the question and worded from the kind', async () => {
+    const h = await boot();
+    const t = await mk(h, { ack: 'user' });
+    const runId = await start(h, t.id);
+    const art = await artifact(h, t.id, 'result');
+    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'blocked' }));
+    const { ask, items } = await task(h, t.id);
+    expect(ask.conclusion).toEqual({ resultKind: 'blocked' });
+    expect(attentionText(items[0]!).conclusion).toBe('The run reports it is blocked.');
+  });
   it('an escalation after a wait lists its four answers; a run question takes its options from the ask and shows the run\'s own words', async () => {
     const h = await boot();
     const w = await toWaiting(h, {}, { onExpire: 'escalate_user' });

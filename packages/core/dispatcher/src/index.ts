@@ -291,9 +291,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
       event = 'run-end:result';
       // The ledger wants the result as an artifact (09 5.3 V5/V6). The first slice records the run's summary as one.
-      const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary } });
+      const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary, kind: 'kind' in run.result ? run.result.kind : 'done' } });
       if (!art.ok) throw new Error(`could not register the result of run ${run.id}: ${art.reason}`);
-      evidence = { ...evidenceBase, artifactId: art.id, summary: run.result.summary, usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
+      evidence = { ...evidenceBase, artifactId: art.id, summary: run.result.summary, resultKind: 'kind' in run.result ? run.result.kind : 'done', usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
     } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {
       // A worker outside the dispatcher parked its own task (X11 with a wait): V8 with the wait it named.
       event = 'run-end:wait';
@@ -1541,7 +1541,7 @@ ${history.text}` : basePrompt;
       const summary = req.summary.trim() || text.split('\n')[0]!.slice(0, 200) || (req.outcome === 'result' ? 'done' : req.outcome);
       const result =
         req.outcome === 'result'
-          ? { summary, text: text || summary, artifact: null, ack: req.ack }
+          ? { summary, text: text || summary, artifact: null, ack: req.ack, kind: req.resultKind }
           : req.outcome === 'next'
             ? { summary, text: text || summary, artifact: null, ack: 'auto' as const }
             : { reason: 'other' as const, retryable: false, detail: text || 'failed' };

@@ -238,6 +238,8 @@ export const RunResultSchema = z.object({
   text: z.string(),
   artifact: z.string().nullable().default(null),
   ack: z.enum(['user', 'auto']).default('auto'),
+  /** What the run concludes, as a normalized kind (workflow-config.md 5.4); the owner's message is rendered from it. */
+  kind: z.enum(['done', 'progress', 'blocked']).default('done'),
   /** A worker outside the dispatcher that parks its task: the wait the run ends with (outcome `wait`, V8). */
   wait: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).optional(),
 });
