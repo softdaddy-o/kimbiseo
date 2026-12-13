@@ -1093,7 +1093,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
           const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => a.decision === 'accept-result'); // only the wording depends on it: a failed read must not fail an accepted submit
-          emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
+          emit(io, o.json, r, () => (r.ok ? io.out((r.retaken ? `note: the claim had lapsed (no call for the whole lease time); it was taken again\n` : '') + (review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`)) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
           else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
         },
@@ -2537,6 +2537,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
       if (!reached) io.err('hint: start the server first (kim server start), then wait again; without a server use kim grant status <key> to look once');
     });
+  /** What the refused caller must pass to release the grant (the refusal code alone does not say). */
+  const releaseHint = (refusal: string, key: string, session: string, holder: string, holderKind: string): string => {
+    switch (refusal) {
+      case 'contract-needs-lease':
+        return `Your release needs the statement that this session no longer needs the grant: run \`kim grant release ${key} --session ${session} --contract-protection free\` (add \`--outcome ok|fail|invalid|aborted|partial\` to record how the work ended; the default is ok). Without the flag the check counts as unreadable and the grant is kept.`;
+      case 'not-holder':
+        return holderKind === 'run' ? `This grant belongs to a run (${holder}); the module gives it back when the run ends.` : `Session ${session} is not the holder; the holder is ${holder}. Only the holder (or an actor named on the request) can release it: ask that session, or the owner, to run the release with its own session id.`;
+      default:
+        return '';
+    }
+  };
   grantCmd
     .command('directives')
     .option('--resource <id>', 'only this resource')
@@ -2708,7 +2719,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             return;
           }
           const released: string[] = [];
-          const refusals: Array<{ leaseId: string; refusal: string }> = [];
+          const refusals: Array<{ leaseId: string; refusal: string; hint: string }> = [];
           for (const l of leases) {
             const r = await b.resources.release({
               commandId: grantId(),
@@ -2718,13 +2729,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               ...(o.contractProtection ? { contractProtection: o.contractProtection as 'needed' | 'free' } : {}),
               ...(o.outcome ? { outcome: o.outcome as 'ok' } : {}),
             });
-            if (r.refusal) refusals.push({ leaseId: l.id, refusal: r.refusal });
+            if (r.refusal) refusals.push({ leaseId: l.id, refusal: r.refusal, hint: releaseHint(r.refusal, given, session, l.holder, l.holderKind) });
             else released.push(l.id);
           }
           if (refusals.length > 0) process.exitCode = 1;
           emit(io, o.json, { requestKey: key, released, refusals }, () => {
             for (const id of released) io.out(`released ${id}`);
-            for (const r of refusals) io.err(`refused ${r.leaseId}: ${r.refusal}`);
+            for (const r of refusals) io.err(`refused ${r.leaseId}: ${r.refusal}${r.hint ? `. ${r.hint}` : ''}`);
           });
         },
         { quiet: true, json: o.json ?? false },

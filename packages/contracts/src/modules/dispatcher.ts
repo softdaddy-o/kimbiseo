@@ -15,7 +15,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.12.0',
+  version: '1.13.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -92,7 +92,8 @@ export const dispatcherContract = defineContract({
         verdict: z.enum(['approve', 'changes']).nullable().default(null),
         usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null),
       }),
-      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+      /** `retaken`: the claim had lapsed and this call took it again first (X4r). */
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null), retaken: z.boolean().default(false) }),
     },
     /**
      * X11 and X8: gives the task back (the task goes `ready` with the note as its next step). `to: 'kim'` also sets the executor to `kim` and is for the owner or a

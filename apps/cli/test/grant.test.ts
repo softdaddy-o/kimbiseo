@@ -72,6 +72,23 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     const r = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--json']);
     expect(r.code).toBe(1);
     expect(json(r.stdout).refusals[0].refusal).toBe('contract-needs-lease');
+    // the refusal says exactly what to pass
+    const plain = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a']);
+    expect(plain.stderr).toMatch(/kim grant release ka --session sess-a --contract-protection free/);
+    expect(json(r.stdout).refusals[0].hint).toMatch(/--contract-protection free/);
+    // and what it says works
+    const ok = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free', '--json']);
+    expect(ok.code).toBe(0);
+  });
+
+  it('a release by another session names the holder and the flags to pass', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    const r = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-other', '--json']);
+    const hint = json(r.stdout).refusals[0].hint as string;
+    expect(hint).toMatch(/holder is sess-a/);
+    expect(hint).not.toMatch(/--contract-protection free/);
+    expect(hint).toMatch(/ask that session, or the owner/);
   });
 
   it('R14-b: a wait or status on an id that no lease carries is refused unknown-request', async () => {
