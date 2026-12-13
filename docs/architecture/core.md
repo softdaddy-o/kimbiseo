@@ -63,6 +63,8 @@ This document is the canonical design of the KimBiseo core: modules, interfaces,
 
 28. **Who works a task is a property of the run, not of the task.** `item.state` is the one source of truth (`running` means a live run holds the task). The worker is a pair (kind, id) recorded on that run: `kimbiseo` (derived from the process run kinds), `session`, `person`, `owner`. Work done outside KimBiseo is a run of kind `external` that goes through the same transitions (V4, V5 to V7, V10) and ends by submit, handback, handover or release. A session has a lease and lapses; a person or the owner has none and is only shown as `overdue` after an optional due time. Listings, reports and the web read the live runs and print the worker; the filters are by dispatcher, by elsewhere, and by worker id. The executor value of a task or project is `kim` or `external` (any worker that is not the dispatcher). A task, a CL or a grant never keeps its own copy of a worker name. Details and transition table: dual-execution.md section 13.
 
+29. **Situations are properties, and the workflow is a configurable diagram.** An owner decision of 2026-12-13 (README, Principles P1): every situation is stored as properties with normalized values and text is rendered from them; the task workflow is a state diagram over task state and assignee (states, transitions, guards, who may fire each, what each state asks of whom) with a built-in default that an installation can change and extend without code. The design is `workflow-config.md`. Until that is built, the V table in core-schema.md is the built-in default and no new fixed message may be added where a property would do.
+
 ## 1. Repository and package layout
 
 ### 1.1 Repository
