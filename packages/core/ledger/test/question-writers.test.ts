@@ -30,7 +30,7 @@ describe('question writers', () => {
       const patterns = [`\\btext:\\s*${lit}`, `\\bnote:\\s*${lit}`, `\\b(?:text|note|label|question)\\s*=\\s*${lit}`, `\\blabel:\\s*${lit}`, `\\blabel:[^,}]*\\? ${lit}`, `\\bsystem\\(${lit}`, `nextStepAfter\\([^,]+,\\s*${lit}`, `judgmentWait\\([^,]+,[^,]+,[^,]+,\\s*${lit}`, `\\?\\? ${lit}`, `\\? [A-Za-z.]+ : ${lit}`];
       // Outside the ledger only the writers whose text ends up in a task are checked: a wait label, a run's detail or summary that falls back to a default sentence, a handover note. Run failure details are diagnostics of the run and stay as they are. Diagnostics (stalled reasons, validation errors, prompts) are not task wording.
       const outside = dir !== join(__dirname, '..', 'src');
-      const extra = [`\\b(?:detail|summary):\\s*[^,}]*(?:\\?\\?|:) ${lit}`];
+      const extra = [`\\bset(?:Executor|Tier|Project)\\([^)]*\\breason:\\s*${lit}`, `\\b(?:note|text|summary)\\s*=[^;]*\\|\\| ${lit}`, `\\b(?:detail|summary):\\s*[^,}]*(?:\\?\\?|:) ${lit}`];
       for (const re of outside ? [...patterns.filter((x) => /label|note|text|system/.test(x) && !x.includes('\\?\\?')), ...extra] : patterns) for (const m of src.matchAll(new RegExp(re, 'g'))) bad.push(`${f}: ${m[0].slice(0, 80)}`);
     }
     expect(bad).toEqual([]);

@@ -1432,7 +1432,7 @@ ${history.text}` : basePrompt;
       const now = await ledger.get({ id: req.taskId });
       if (now && (now.executor ?? null) === wanted && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
       if (now && (now.executor ?? null) !== (task.executor ?? null) && (await live())) {
-        const undone = await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: 'undo: a run started at the same time' });
+        const undone = await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: stepText('undo-concurrent-run') });
         // The ledger refuses the undo when the run already holds the task (V25): the value stays and the caller is told so.
         if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
       }
@@ -1450,7 +1450,7 @@ ${history.text}` : basePrompt;
       const now = await ledger.get({ id: req.taskId });
       if (now && now.tier === req.tier && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
       if (now && now.tier !== task.tier && (await live())) {
-        const undone = await ledger.setTier({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, tier: task.tier, reason: 'undo: a run started at the same time' });
+        const undone = await ledger.setTier({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, tier: task.tier, reason: stepText('undo-concurrent-run') });
         if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
       }
       return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
@@ -1465,7 +1465,7 @@ ${history.text}` : basePrompt;
       if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
       // A run may start between the check and the write: the value is put back when the ledger still allows it.
       if (await live()) {
-        const undone = await ledger.setProject({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, project: task.project ?? null, reason: 'undo: a run started at the same time' });
+        const undone = await ledger.setProject({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, project: task.project ?? null, reason: stepText('undo-concurrent-run') });
         if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: task.state, rev: task.rev };
         return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
       }
@@ -1622,7 +1622,7 @@ ${history.text}` : basePrompt;
           if (open.length === 0) return { ok: false, reason: 'nothing-to-wait-for', state: task.state, rev: task.rev };
         }
       }
-      const note = req.note.trim() || `released by ${actor}`;
+      const note = req.note.trim() || stepText('released-by', { subject: actor });
       const holds = live.claimedBy === actor || (who === 'user' && live.workerKind !== 'session');
       if (resumed) {
         // the run is already ended or cancelled: finish the apply, then the executor step below

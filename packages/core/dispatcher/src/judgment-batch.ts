@@ -1,5 +1,8 @@
 import type { Clock, CollectionSchema, ContractClient, InboxView, JudgmentEngine, JudgmentEntry, JudgmentLookup, JudgmentSiteName, ProfileBody, ProviderCatalogEntry, RunSpec, RunView, Storage, ThreadView, TraceInput, WaitView } from '@kimbiseo/contracts';
 import { stepText } from '@kimbiseo/contracts';
+
+/** The failure details that say a judgment run itself ran and failed (timeout, gone, ended badly) begin with this; taken from the writer so the check follows the wording. */
+const JUDGMENT_RUN_PREFIX = stepText('judgment-not-ended', { subject: '' }).trimEnd();
 import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { iso, isHumanActor, sleep } from '@kimbiseo/contracts';
 import { applySiteActions, recentCountOf, recentFor, runJudgment } from './judgment.js';
@@ -591,7 +594,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         d.say(`judgment for ${c.key} failed (${out.reason}); the entry stays as it is`);
         if (out.reason === 'invalid-reply') await countAttempt();
         // A run that failed counts against its entry only when the provider has worked since the previous try on it (another entry's run ended with a result). Without that proof it is an outage: the entry only waits.
-        else if (out.reason === 'run-failed' && out.detail.startsWith('the judgment run') && Math.min(lastRunOkMs, clock.now().getTime()) > previousTry) await countAttempt('runfail');
+        else if (out.reason === 'run-failed' && out.detail.startsWith(JUDGMENT_RUN_PREFIX) && Math.min(lastRunOkMs, clock.now().getTime()) > previousTry) await countAttempt('runfail');
         return;
       }
       const results = await applySiteActions(ledger, { commandId: `judgment:${batchKey}`, site: c.site, runId: null, actions: out.result.actions as Array<Record<string, unknown> & { op: string }> });
