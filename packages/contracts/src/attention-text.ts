@@ -35,6 +35,9 @@ export interface AttentionOptionText {
   id: string;
   label: string;
   consequence: string;
+  /** The consequence as a key with `{status}` and the status phrase as a key too, so a surface with a locale translates both and fills the slot itself. */
+  consequenceKey: string;
+  consequenceVals: Record<string, string>;
   recommended: boolean;
 }
 export interface AttentionText {
@@ -52,7 +55,9 @@ export function attentionText(item: AttentionItem, tr: AttentionTr = identity): 
   const options = (item.decision?.options ?? []).map((o): AttentionOptionText => {
     const label = tr(OPTION[o.id] ?? o.id);
     const consequence = o.consequence.stay ? tr('The task stays as it is.') : o.consequence.toStatus ? tr('The task becomes {status}.', { status: tr(STATUS[o.consequence.toStatus] ?? o.consequence.toStatus) }) : '';
-    return { id: o.id, label, consequence, recommended: o.recommended };
+    const consequenceKey = o.consequence.stay ? 'The task stays as it is.' : o.consequence.toStatus ? 'The task becomes {status}.' : '';
+    const consequenceVals = o.consequence.toStatus && !o.consequence.stay ? { status: STATUS[o.consequence.toStatus] ?? o.consequence.toStatus } : {};
+    return { id: o.id, label, consequence, consequenceKey, consequenceVals, recommended: o.recommended };
   });
   const lines = [headline, ...(conclusion ? [conclusion] : []), ...options.map((o) => `${o.id}: ${o.label}${o.consequence ? `. ${o.consequence}` : ''}${o.recommended ? ` (${tr('recommended')})` : ''}`)];
   return { headline, conclusion, options, lines };

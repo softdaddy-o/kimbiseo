@@ -752,7 +752,7 @@ export const ledgerContract = defineContract({
             decision: z.string().nullable(),
             headline: z.string(),
             conclusion: z.string().nullable(),
-            options: z.array(z.object({ id: z.string(), label: z.string(), consequence: z.string(), recommended: z.boolean() })),
+            options: z.array(z.object({ id: z.string(), label: z.string(), consequence: z.string(), consequenceKey: z.string().default(''), consequenceVals: z.record(z.string(), z.string()).default({}), recommended: z.boolean() })),
             lines: z.array(z.string()),
           }),
         ),

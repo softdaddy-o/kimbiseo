@@ -138,7 +138,7 @@ export const CHAT_SCRIPT = `
       var task = await call('get', { id: ask.taskId });
       var att = await call('attention', { taskId: ask.taskId }).catch(function () { return { items: [] }; });
       var item = (att.items || []).filter(function (i) { return i.askId === ask.id; })[0] || null;
-      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
+      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
       if (ask.decision === 'accept-result') {
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
         var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
@@ -250,7 +250,8 @@ export const CHAT_SCRIPT = `
         if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
       } else {
         // The headline is rendered from the question's properties (its decision); the producer's own words follow when they say more (a wait's label, a conflict's paths).
-        card.appendChild(el('p', '', ask.headline || ask.question));
+        card.appendChild(el('p', '', ask.headline ? (ask.decision === 'run-question' ? ask.headline : T(ask.headline)) : ask.question));
+        if (ask.conclusion) card.appendChild(el('p', 'meta', T(ask.conclusion)));
         if (ask.headline && ask.decision !== 'run-question') card.appendChild(el('p', 'meta', ask.question));
       }
       var actions = el('div', 'actions');
