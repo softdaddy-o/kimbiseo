@@ -65,4 +65,60 @@ describe('the engine consults the workflow definition', () => {
     const t = await mk(h, { lane: 'fast' });
     expect(await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: t.rev, actor: 'user', evidence: {} })).toMatchObject({ ok: false, reason: 'workflow-guard-failed' });
   });
+
+  describe('manual routes (ledger.fire)', () => {
+    function withManual() {
+      const d = structuredClone(defaultWorkflow());
+      d.properties = [{ name: 'severity', type: 'enum', values: ['low', 'high'] }, { name: 'points', type: 'number' }];
+      d.routes.push({ id: 'triage', event: 'manual:triage', branch: 'triage', from: ['ready'], to: { stay: true }, guards: [{ name: 'property-in', args: { name: 'ack', values: ['user'] } }], actors: ['owner'], effects: [{ name: 'set-property', args: { name: 'severity' } }, { name: 'note', args: { key: 'triaged' } }], requires: ['severity'] });
+      return d;
+    }
+    it('runs the effects, keeps the status, stores the property and logs the route', async () => {
+      const h = await boot({ workflow: withManual() });
+      const t = await mk(h, { lane: 'fast', ack: 'user' });
+      const r = await h.c.fire({ commandId: h.cid(), taskId: t.id, route: 'triage', rev: t.rev, actor: 'user', values: { severity: 'high' } });
+      expect(r).toMatchObject({ ok: true, state: 'ready' });
+      const after = (await h.c.get({ id: t.id }))!;
+      expect(after.props).toEqual({ severity: 'high' });
+      expect(after.rev).toBe(t.rev + 1);
+    });
+    it('refuses a missing or mistyped value, a guard that fails, a wrong caller and a stale rev', async () => {
+      const h = await boot({ workflow: withManual() });
+      const t = await mk(h, { lane: 'fast', ack: 'user' });
+      const fire = (o: Record<string, unknown>) => h.c.fire({ commandId: h.cid(), taskId: t.id, route: 'triage', rev: t.rev, actor: 'user', values: { severity: 'high' }, ...o } as never);
+      expect(await fire({ values: {} })).toMatchObject({ ok: false, reason: 'requires:severity' });
+      expect(await fire({ values: { severity: 'critical' } })).toMatchObject({ ok: false, reason: 'requires:severity' });
+      expect(await fire({ actor: 'declared:alice' })).toMatchObject({ ok: false, reason: 'workflow-actor-not-allowed' });
+      expect(await fire({ rev: t.rev + 5 })).toMatchObject({ ok: false, reason: 'rev-mismatch' });
+      expect(await fire({ route: 'nope' })).toMatchObject({ ok: false, reason: 'workflow-route-missing' });
+      const auto = await mk(h, { lane: 'fast', ack: 'auto' });
+      expect(await h.c.fire({ commandId: h.cid(), taskId: auto.id, route: 'triage', rev: auto.rev, actor: 'user', values: { severity: 'low' } })).toMatchObject({ ok: false, reason: 'workflow-guard-failed' });
+    });
+    it('is idempotent by command id', async () => {
+      const h = await boot({ workflow: withManual() });
+      const t = await mk(h, { lane: 'fast', ack: 'user' });
+      const req = { commandId: 'same', taskId: t.id, route: 'triage', rev: t.rev, actor: 'user', values: { severity: 'low' } };
+      const a = await h.c.fire(req);
+      const b = await h.c.fire(req);
+      expect(b).toEqual(a);
+    });
+    it('a property written by a route is read by guards of later routes', async () => {
+      const d = withManual();
+      d.routes.find((r) => r.id === 'V3')!.guards = [{ name: 'property-equals', args: { name: 'severity', value: 'high' } }];
+      const h = await boot({ workflow: d });
+      const t = await mk(h, { lane: 'fast', ack: 'user' });
+      expect(await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: t.rev, actor: 'user', evidence: {} })).toMatchObject({ ok: false, reason: 'workflow-guard-failed' });
+      const f = await h.c.fire({ commandId: h.cid(), taskId: t.id, route: 'triage', rev: t.rev, actor: 'user', values: { severity: 'high' } });
+      if (!f.ok) throw new Error(f.reason);
+      expect(await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: f.rev, actor: 'user', evidence: {} })).toMatchObject({ ok: true });
+    });
+    it('the load-time check refuses undeclared properties and effects the engine does not run', async () => {
+      const d = withManual();
+      d.routes.find((r) => r.id === 'triage')!.requires = ['colour'];
+      await expect(boot({ workflow: d })).rejects.toThrow(/unknown-property/);
+      const e = withManual();
+      e.routes.find((r) => r.id === 'triage')!.effects.push({ name: 'set-assignees', args: {} });
+      await expect(boot({ workflow: e })).rejects.toThrow(/effect-not-enforceable/);
+    });
+  });
 });

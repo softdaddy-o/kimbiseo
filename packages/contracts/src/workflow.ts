@@ -253,6 +253,10 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
     for (const g of r.guards) if (engine.has(r.event) && !GUARDS[g.name].closed) bad('guard-on-engine-route', r.id, `guard ${g.name} is not over closed values; engine-sent routes carry only closed-value guards`);
     if (isManual) {
       if (!r.requires.length && !r.effects.length) bad('manual-empty', r.id, 'a manual route does something or requires something');
+      // `ledger.fire` runs only the effects that need no decider; a route that names another could not be enforced (workflow-config.md 8, landing 5).
+      for (const e of r.effects) if (e.name !== 'set-property' && e.name !== 'note') bad('effect-not-enforceable', r.id, `a manual route runs set-property and note; ${e.name} is not enforced yet`);
+      for (const name of r.requires) if (!def.properties.some((p) => p.name === name)) bad('unknown-property', r.id, `requires ${name}, which no property declares`);
+      for (const e of r.effects) if (e.name === 'set-property' && !def.properties.some((p) => p.name === e.args['name'])) bad('unknown-property', r.id, `set-property names ${String(e.args['name'])}, which no property declares`);
       for (const f of fromOf(r)) {
         if (tcats && tcats.some((c) => c !== catOf(f))) bad('manual-changes-category', r.id, 'a manual route stays within one category');
       }

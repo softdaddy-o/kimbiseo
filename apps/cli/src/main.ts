@@ -2123,6 +2123,43 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
 
+  program
+    .command('fire')
+    .argument('<id>', 'task number (123 or #123)')
+    .argument('<route>', 'the id of a manual route of the active workflow definition')
+    .description('take a manual step of the workflow definition: it keeps the status and sets the properties the route requires')
+    .option('--set <name=value...>', 'a value the route requires (repeat for several)')
+    .option('--json', 'print one JSON document')
+    .action(async (given: string, route: string, o: { set?: string[]; json?: boolean }) => {
+      const values: Record<string, string | number> = {};
+      for (const kv of o.set ?? []) {
+        const i = kv.indexOf('=');
+        if (i < 1) {
+          io.err(`error: --set wants name=value, got ${kv}`);
+          process.exitCode = 2;
+          return;
+        }
+        const raw = kv.slice(i + 1);
+        values[kv.slice(0, i)] = raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(null, given);
+          const task = await b.ledger.get({ id });
+          if (!task) {
+            emit(io, o.json, { ok: false, reason: 'no-such-task' }, () => io.err(`no such task: ${formatTaskId(id)}`));
+            process.exitCode = 1;
+            return;
+          }
+          const r = await b.ledger.fire({ commandId: newCommandId('fire'), taskId: id, route, rev: task.rev, actor: 'user', values });
+          emit(io, o.json, r, () => (r.ok ? io.out(`fire ${route}: task ${formatTaskId(id)} stays ${r.state}`) : io.err(`fire refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 1;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+
   // hold, resume and close are the commands that can wait in the retry queue while the server is down.
   const queued: Array<[string, TransitionEvent, string]> = [
     ['hold', 'hold', 'stop a task on purpose until its decider resumes it (a running run is cancelled); to stop until a time or another task, make it wait instead'],

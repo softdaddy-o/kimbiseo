@@ -64,6 +64,8 @@ export const ledgerSchema: CollectionSchema[] = [
       wakeAt: { type: 'timestamp', nullable: true },
       wakeEverySec: { type: 'int', nullable: true },
       wakeNote: { type: 'string', nullable: true },
+      /** Installation properties of the workflow definition (workflow-config.md 1.2), by name; written only by a manual route. */
+      props: { type: 'json', nullable: true },
       rev: { type: 'int' },
       lane: { type: 'string', enum: ['fast', 'normal'] },
       priority: { type: 'int' },

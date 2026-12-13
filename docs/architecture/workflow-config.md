@@ -205,3 +205,10 @@ Limits, stated so landing 6 does not assume more: (1) the consult covers the `de
 
 1. One workflow per installation (per-project selection deferred, decision 8).
 2. The default ships only today's six statuses. A Jira-like "in review" status is documented as an installation example.
+
+### Landing 5 as built (local, first part)
+
+Guards are read. `permitsTransition` takes `GuardFacts` (assignees, properties, open ask and its decision, open wait, now) that the ledger gathers inside the transaction, and a route whose guards fail is not open: the refusal is `workflow-guard-failed`. A guard over a fact the ledger cannot read (`assignee-autonomous`, `no-live-run`, `blocked-by-open`, `attempt-below-cap`, `result-kind-is`) holds, so a fact the code cannot see never strands a task (fail-open); those guards become enforced when the dispatcher resolves the fact into the evidence (landing 4). Engine-sent routes still carry no guards.
+
+Manual routes run. `ledger.fire { taskId, route, rev, actor, values }` fires a route whose event is `manual:<name>`: the route must start from the task's status, list a class of the caller, and its guards must hold; each name in `requires` needs a value of the declared property's type (an enum value must be one of `values`). The effects are `set-property` and `note`; `checkWorkflow` refuses a manual route that names any other effect (`effect-not-enforceable`), a `requires` or `set-property` that no declared property names (`unknown-property`). The task keeps its status; `rev` goes up; the transition log carries the route id, the branch and the values. Installation properties are stored in `tasks.props` (ledger schema 11, ledger contract 2.15.0); a property is readable by `property-equals` and `property-in` guards of any route. `kim fire <id> <route> --set name=value` is the CLI. Still open in landing 5: the named guards for the V2 specification gate and the V1 lane, effects other than `set-property` and `note` on manual routes, and a `workflow check` listing of the fail-open guards.
+

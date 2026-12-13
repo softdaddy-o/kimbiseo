@@ -74,6 +74,8 @@ export const TaskView = z.object({
   wakeEverySec: z.number().int().nullable().default(null),
   /** Why the task wakes; becomes the next step and a thread entry at each wake. */
   wakeNote: z.string().nullable().default(null),
+  /** Installation properties by name (workflow-config.md 1.2); empty without a definition that declares any. */
+  props: z.record(z.string(), z.union([z.string(), z.number()])).default({}),
   /** A key into the template file (core-schema 5.3b). Code never branches on its name. */
   kind: z.string(),
   /** The milestone whose specification the task inherits, or null. */
@@ -386,6 +388,16 @@ export const TransitionReq = z.object({
   actor: z.string(),
   evidence: json.default({}),
 });
+export const FireReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  /** The id of a route of the active definition whose event is `manual:<name>`. */
+  route: z.string().min(1),
+  rev: z.number().int(),
+  actor: z.string(),
+  /** Values for the route's `requires`, by property name; validated by the property's type. */
+  values: z.record(z.string(), z.union([z.string(), z.number()])).default({}),
+});
 export const TransitionRes = z.union([
   z.object({
     ok: z.literal(true),
@@ -572,10 +584,12 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.14.0',
+  version: '2.15.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
+    /** Fires a `manual:` route of the active workflow definition (workflow-config.md 1.1, 6.2): the route's guards, class and `requires` are checked, its effects run, the task keeps its category. */
+    fire: { req: FireReq, res: TransitionRes },
     setBlockedBy: { req: SetBlockedByReq, res: TransitionRes },
     /** SV1: writes the specification of a task or a milestone; `specRev` +1 when it changes, `specState` kept for a compatible change and `draft` otherwise. Refused while the task runs and for the run that holds it. */
     setSpec: { req: SetSpecReq, res: SetSpecRes },

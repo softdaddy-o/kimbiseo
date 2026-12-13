@@ -2,7 +2,7 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ContractError, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { attentionOf, attentionText, checkWorkflow, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
@@ -125,6 +125,13 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // Installation properties (workflow-config.md 1.2): `tasks.props` (nullable) is added by `define`; a row written before reads as `{}`. No row needs rewriting.
+    from: 10,
+    to: 11,
+    name: 'task properties',
+    run: async () => {},
+  },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -170,7 +177,7 @@ const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 /** Rows written before MG2c have no `importOutcome`: it reads as null. */
 const view = (r: Rec): TaskView =>
-  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor === 'session' ? 'external' : (r.executor ?? null), wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
+  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor === 'session' ? 'external' : (r.executor ?? null), wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, props: r.props ?? {}, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
@@ -492,6 +499,78 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   const elicit = createElicitation({ rowV: ROW_V, ids });
 
+  /**
+   * A `manual:` route of the active definition (workflow-config.md 6.2 point 3): the owner-defined step inside one category. The route's class, guards and
+   * `requires` are checked here; the effects are the closed ones that need no decider (`set-property`, `note`). Nothing else changes: not the category,
+   * not an ask or a wait, so no invariant can be touched (`checkWorkflow` refuses the routes that would).
+   */
+  async function fireCore(req: { commandId: string; taskId: string; route: string; rev: number; actor: string; values: Record<string, string | number> }): Promise<Result> {
+    type Out = { kind: 'done'; result: Result } | { kind: 'rejected'; reason: string; state: TaskView['state'] | null; rev: number | null };
+    const event = `manual:${req.route}`;
+    let out: Out;
+    try {
+      out = await storage.transaction(async (tx): Promise<Out> => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return { kind: 'done', result: prev as Result };
+        const row = await tx.get('tasks', req.taskId);
+        if (!row) return { kind: 'rejected', reason: 'no-such-task', state: null, rev: null };
+        const task = view(row);
+        const env = mkEnv(tx);
+        const route = workflow.routes.find((r) => r.id === req.route && r.event.startsWith('manual:'));
+        if (!route) return { kind: 'rejected', reason: 'workflow-route-missing', state: task.state, rev: task.rev };
+        if (task.rev !== req.rev) return { kind: 'rejected', reason: 'rev-mismatch', state: task.state, rev: task.rev };
+        if (!(route.from === 'any' || route.from.includes(task.state))) return { kind: 'rejected', reason: 'workflow-route-missing', state: task.state, rev: task.rev };
+        if (!route.actors.some((c) => callerClassesOf(req.actor).includes(c))) return { kind: 'rejected', reason: 'workflow-actor-not-allowed', state: task.state, rev: task.rev };
+        const facts = await guardFactsOf(tx, env, task);
+        if (!route.guards.every((g) => guardHolds(g, facts))) return { kind: 'rejected', reason: 'workflow-guard-failed', state: task.state, rev: task.rev };
+        const specs = new Map(workflow.properties.map((p) => [p.name, p] as const));
+        const given: Record<string, string | number> = {};
+        for (const name of route.requires) {
+          const v = req.values[name];
+          const spec = specs.get(name);
+          if (v === undefined || !spec) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
+          const okType = spec.type === 'number' ? typeof v === 'number' : spec.type === 'enum' ? typeof v === 'string' && (spec.values ?? []).includes(v) : typeof v === 'string' && (spec.type !== 'timestamp' || !Number.isNaN(Date.parse(v)));
+          if (!okType) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
+          given[name] = v;
+        }
+        const props: Record<string, string | number> = { ...(task.props ?? {}) };
+        const thread: Plan['thread'] = [];
+        for (const e of route.effects) {
+          if (e.name === 'set-property') {
+            const name = String(e.args['name'] ?? '');
+            const v = e.args['value'] !== undefined ? (e.args['value'] as string | number) : given[name];
+            if (!specs.has(name) || v === undefined) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
+            props[name] = v;
+          } else if (e.name === 'note') thread.push({ by: req.actor, kind: 'note', text: String(e.args['key'] ?? route.id) });
+        }
+        const p: Plan = { ok: true, rule: route.id, branch: route.branch, to: task.state, patch: { props }, bump: true, waitUpdates: [], askUpdates: [], thread, events: [], extra: {}, logEvidence: { values: given } };
+        const result = await applyPlan(tx, env, task, p, { event: event as EventName, actor: req.actor, evidence: {}, commandId: req.commandId });
+        await remember(tx, req.commandId, result, stamp(env));
+        return { kind: 'done', result };
+      });
+    } catch (e) {
+      if (e instanceof InvariantError) out = { kind: 'rejected', reason: `invariant:${e.ids.join(',')}`, state: null, rev: null };
+      else if (e instanceof RevConflict) out = { kind: 'rejected', reason: 'rev-mismatch', state: null, rev: null };
+      else throw e;
+    }
+    if (out.kind === 'done') return out.result;
+    return reject(req.actor, req.taskId, req.commandId, out.reason, out.state, out.rev, event);
+  }
+
+  /** What route guards read, from the task row and its open ask and wait in this transaction. A guard over anything else holds (GuardFacts). */
+  async function guardFactsOf(tx: Tx, env: Env, task: TaskView): Promise<GuardFacts> {
+    const openAsk = (await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 5 })).find((x) => x.kind !== 'spec_gap');
+    const openWait = (await tx.find('waits', { where: { taskId: task.id, resolvedAt: { isNull: true } }, limit: 1 }))[0];
+    return {
+      assignees: (task as unknown as { assignees?: string[] }).assignees ?? [],
+      props: { ack: task.ack, project: task.project ?? null, priority: (task as unknown as { priority?: number }).priority ?? null, ...Object.fromEntries(workflow.properties.map((p) => [p.name, null] as const)), ...(task.props ?? {}) },
+      hasOpenAsk: !!openAsk,
+      openAskDecision: (openAsk?.decision as string | null | undefined) ?? null,
+      hasOpenWait: !!openWait,
+      now: iso(new Date(env.now)),
+    };
+  }
+
   /** One transition in its own transaction. `quiet` leaves the rejection trace to the caller. */
   async function transitionCore(req: { commandId: string; taskId: string; event: EventName; rev: number; actor: string; evidence: Rec }, quiet = false): Promise<Result> {
     type Out = { kind: 'done'; result: Result } | { kind: 'rejected'; reason: string; state: TaskView['state'] | null; rev: number | null };
@@ -507,17 +586,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const d = await decide(env, task, req);
         if (!d.ok) return { kind: 'rejected', reason: d.reason, state: task.state, rev: task.rev };
         // The decider decided what the event does; the definition says whether that route is open to this caller (workflow-config.md decision 2).
-        // Guards read what the ledger can see in this transaction: the task row and its open ask and wait. A guard over anything else holds (GuardFacts).
-        const openAsk = (await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 5 })).find((x) => x.kind !== 'spec_gap');
-        const openWait = (await tx.find('waits', { where: { taskId: task.id, resolvedAt: { isNull: true } }, limit: 1 }))[0];
-        const facts: GuardFacts = {
-          assignees: (task as unknown as { assignees?: string[] }).assignees ?? [],
-          props: { ack: task.ack, project: task.project ?? null, priority: (task as unknown as { priority?: number }).priority ?? null },
-          hasOpenAsk: !!openAsk,
-          openAskDecision: (openAsk?.decision as string | null | undefined) ?? null,
-          hasOpenWait: !!openWait,
-          now: iso(new Date(env.now)),
-        };
+        const facts = await guardFactsOf(tx, env, task);
         const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor), facts });
         if (!open.ok) return { kind: 'rejected', reason: ENGINE_SENT.includes(req.event) ? 'workflow-gap' : open.reason, state: task.state, rev: task.rev };
         const result = await applyPlan(tx, env, task, d, req);
@@ -804,6 +873,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     transition: (req) => transitionCore({ ...req, event: req.event as EventName }) as never,
+    fire: (req) => fireCore(req) as never,
 
     setBlockedBy: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev: req.rev, actor: req.actor, evidence: { blockedBy: req.blockedBy } }) as never,
 
