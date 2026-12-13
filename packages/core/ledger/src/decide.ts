@@ -174,6 +174,7 @@ function escalationAsk(env: Env, task: TaskView, wait: WaitView): Rec {
     id: env.ids(),
     taskId: task.id,
     kind: 'decision',
+    decision: 'escalation',
     subject: `wait-expired:${wait.id}`,
     question: `The wait "${wait.label || wait.kind}" did not resolve in time. What should happen with this task?`,
     options: [...ESCALATION_OPTIONS],
@@ -710,6 +711,8 @@ function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec): Plan {
       id: askId,
       taskId: task.id,
       kind: 'result_review',
+      decision: 'accept-result',
+      conclusion: { resultKind: 'done' },
       subject: `result-review:${String(ev.runId)}`,
       question: 'A run finished with a result. Do you accept it?',
       options: ['approve', 'changes'],
@@ -754,7 +757,7 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
   }
   const id = env.ids();
   const p = plan('V9', o.policy ? 'V9:policy' : 'V9', 'running', { runId: null, nextRunAt: null }, {
-    newAsk: { id, taskId: task.id, ...spec, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null },
+    newAsk: { id, taskId: task.id, decision: 'run-question', ...spec, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null },
     extra: { askId: id },
   });
   if (o.policy) p.thread.push({ by: actor, kind: 'note', text: `The run was stopped by a policy question (${String(spec.subject)}).`, runId: task.runId });
@@ -849,6 +852,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
           id: askId,
           taskId: task.id,
           kind: 'decision',
+          decision: 'vcs-conflict',
           subject: `${VCS_ASK_PREFIX}${setKey}:${earlier + 1}`,
           question: q.text,
           options: q.options,
@@ -1089,7 +1093,7 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   const answered = { id: ask.id, patch: { status: 'answered', answeredAt: iso(now), answer: ans, answeredBy: typeof ev.answeredBy === 'string' ? ev.answeredBy : actor } };
   const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan => plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra });
 
-  if (ask.kind === 'result_review') {
+  if (ask.decision === 'accept-result') {
     if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
     const text = typeof ans.text === 'string' && ans.text ? ans.text : 'The result was not accepted. Do it again.';
     return done('ready', 'V14:changes', { nextRunAt: null, nextStep: { kind: 'work', text, by: 'user', at: iso(now) } });
@@ -1099,7 +1103,7 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   if (!from) return done('ready', 'V14', { nextRunAt: null });
 
   const choice = ans.choice;
-  const vcsAsk = ask.subject.startsWith(VCS_ASK_PREFIX);
+  const vcsAsk = ask.decision === 'vcs-conflict';
   const known = vcsAsk ? [...ESCALATION_OPTIONS, 'adopt'] : (ESCALATION_OPTIONS as readonly string[]);
   if (typeof choice !== 'string' || !known.includes(choice)) return reject('invalid-choice');
   // A question that listed its options accepts only those (a conflict question without `keep-waiting` has nothing that could recheck).

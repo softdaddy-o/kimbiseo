@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { attentionOf, checkWorkflow, resolveWorkflow, WorkflowDefinition } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, checkWorkflow, resolveWorkflow, WorkflowDefinition } from '@kimbiseo/contracts';
+import { artifact, boot, get, mk, MIN, ok, start, toAsking, toWaiting, tr } from './helpers.js';
 import { defaultWorkflow, engineFacts } from '../src/workflow-default.js';
 import { TRANSITION_TABLE } from '../src/model.js';
 
@@ -106,5 +107,45 @@ describe('attentionOf', () => {
   it('shows only the options the ask was opened with', () => {
     const items = attentionOf(withAsk(), { id: 't', status: 'running', assignees: [], openAsk: { decision: 'accept-result', options: ['approve'] }, since: 'x' });
     expect(items[0]!.decision!.options.map((o) => o.id)).toEqual(['approve']);
+  });
+});
+
+describe('the owner message is derived from the stored ask and the default definition', () => {
+  const task = async (h: Awaited<ReturnType<typeof boot>>, id: string) => {
+    const t = await get(h, id);
+    const ask = (await h.c.asks({ taskId: id, status: 'open' }))[0]!;
+    const items = attentionOf(defaultWorkflow(), { id, status: t.state, assignees: [], openAsk: { decision: ask.decision!, question: ask.question, options: ask.options, ...(ask.recommend ? { recommended: { option: ask.recommend } } : {}) }, ...(ask.conclusion ? { resultKind: ask.conclusion.resultKind } : {}), since: ask.createdAt });
+    return { ask, items };
+  };
+  it('a result review: decision accept-result, conclusion done, approve recommended, consequences from the routes', async () => {
+    const h = await boot();
+    const { id, runId } = await (async () => { const t = await mk(h, { ack: 'user' }); return { id: t.id, runId: await start(h, t.id) }; })();
+    const art = await artifact(h, id, 'result');
+    await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    const { ask, items } = await task(h, id);
+    expect(ask).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'done' } });
+    expect(items).toHaveLength(1);
+    const text = attentionText(items[0]!);
+    expect(text.headline).toBe('Do you accept this result?');
+    expect(text.conclusion).toBe('The run says its work is finished.');
+    expect(text.options).toEqual([
+      { id: 'approve', label: 'Accept the result', consequence: 'The task becomes done.', recommended: true },
+      { id: 'changes', label: 'Ask for changes', consequence: 'The task becomes ready to run.', recommended: false },
+    ]);
+  });
+  it('an escalation after a wait lists its four answers; a run question takes its options from the ask and shows the run\'s own words', async () => {
+    const h = await boot();
+    const w = await toWaiting(h, {}, { onExpire: 'escalate_user' });
+    h.clock.advance(31 * MIN);
+    await ok(tr(h, w.id, 'wait-expired', 'dispatcher', { waitId: w.waitId }));
+    const esc = await task(h, w.id);
+    expect(esc.ask.decision).toBe('escalation');
+    expect(esc.items[0]!.decision!.options.map((o) => [o.id, o.consequence.toStatus])).toEqual([['keep-waiting', 'waiting'], ['proceed', 'ready'], ['hold', 'held'], ['close', 'done']]);
+    const q = await toAsking(h, {}, 'which-way');
+    const run = await task(h, q.id);
+    expect(run.ask.decision).toBe('run-question');
+    const t = attentionText(run.items[0]!);
+    expect(t.headline).toBe(run.ask.question);
+    expect(t.options.map((o) => o.id)).toEqual(run.ask.options);
   });
 });

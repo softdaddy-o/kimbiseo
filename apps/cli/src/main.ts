@@ -120,7 +120,7 @@ const THREAD_SHOWN = 1000;
 async function taskSnapshot(b: Backend, id: string) {
   const task = await b.ledger.get({ id });
   if (!task) return null;
-  const [runs, usage, asks, thread, artifacts, waits, holds] = await Promise.all([
+  const [runs, usage, asks, thread, artifacts, waits, holds, attention] = await Promise.all([
     b.sessions.byTask({ taskId: id }),
     b.tokens.usage({ taskId: id }),
     b.ledger.asks({ taskId: id, status: 'open' }),
@@ -128,9 +128,10 @@ async function taskSnapshot(b: Backend, id: string) {
     b.ledger.artifactsList({ taskId: id }),
     b.ledger.waits({ taskId: id, open: true }),
     task.state === 'held' ? b.ledger.holds({ limit: 1, taskId: id }) : Promise.resolve({ total: 0, rows: [] }),
+    b.ledger.attention({ taskId: id }),
   ]);
   const status = stateLabel({ task, openWait: waits[0] ?? null, hold: holds.rows[0] ?? null });
-  return { task, runs, usage, openAsks: asks, thread, artifacts, status };
+  return { task, runs, usage, openAsks: asks, thread, artifacts, status, attention: attention.items };
 }
 
 type Snapshot = NonNullable<Awaited<ReturnType<typeof taskSnapshot>>>;
@@ -145,8 +146,13 @@ function renderTask(s: Snapshot, io: Io): void {
   const wake = describeWake(task);
   if (wake) io.out(`  wake:   ${wake}`);
   if (task.heldFrom) io.out(`  held from ${task.heldFrom} at ${task.heldAt}`);
-  for (const a of s.openAsks) io.out(`  open question ${a.id} (${a.kind}): ${a.question}${a.options.length > 0 ? ` [${a.options.join(' / ')}]` : ''}`);
-  if (task.state === 'running' && s.openAsks.some((a) => a.kind === 'result_review')) io.out('  (a result is waiting for your acceptance; the task stays running until you answer)');
+  // What the owner must do is derived (workflow-config.md 5): the lines are rendered from the question's properties and the workflow definition.
+  for (const it of s.attention) {
+    if (it.need === 'none') continue;
+    io.out(`  ${it.need === 'decide' ? 'your decision' : it.need === 'read' ? 'for you to read' : 'to do'}${it.askId ? ` (question ${it.askId})` : ''}:`);
+    for (const l of it.lines) io.out(`    ${l}`);
+  }
+  for (const a of s.openAsks) if (!s.attention.some((it) => it.askId === a.id)) io.out(`  open question ${a.id} (${a.kind}): ${a.question}${a.options.length > 0 ? ` [${a.options.join(' / ')}]` : ''}`);
   for (const r of runs) {
     io.out(`  run ${r.id}: ${r.status}${r.outcome ? ` / ${r.outcome}` : ''} (attempt ${r.attempt}, ${r.provider} ${r.model}) ${workerText(r)}`);
     if (r.result && 'summary' in r.result) io.out(`    result: ${r.result.summary}`);

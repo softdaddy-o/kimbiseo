@@ -109,7 +109,15 @@ export type WorkflowRoute = z.infer<typeof WorkflowRoute>;
 export const DecisionOption = z
   .object({ id: z.string().min(1), route: z.string().min(1), recommend: z.string().optional(), reasonKeys: z.array(z.string()).optional() })
   .strict();
-export const DecisionSpec = z.object({ id: z.string().min(1), options: z.array(DecisionOption).min(1) }).strict();
+export const DecisionSpec = z
+  .object({
+    id: z.string().min(1),
+    options: z.array(DecisionOption),
+    /** The options are the ones the producer stored on the ask (a run's own question); each fires this route. */
+    optionsFromAsk: z.string().min(1).optional(),
+  })
+  .strict()
+  .refine((d) => d.options.length > 0 || !!d.optionsFromAsk, 'a decision lists options or takes them from the ask');
 export type DecisionSpec = z.infer<typeof DecisionSpec>;
 
 export const PropertySpec = z.object({ name: z.string().regex(/^[a-z][a-zA-Z0-9.-]*$/), type: z.enum(['enum', 'string', 'number', 'timestamp']), values: z.array(z.string()).optional() }).strict();
@@ -214,7 +222,10 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
     }
   }
   const routeById = new Map(def.routes.map((r) => [r.id, r] as const));
-  for (const d of def.decisions) for (const o of d.options) if (!routeById.has(o.route)) bad('stuck-ask', `${d.id}/${o.id}`, `option route ${o.route} does not exist`);
+  for (const d of def.decisions) {
+    for (const o of d.options) if (!routeById.has(o.route)) bad('stuck-ask', `${d.id}/${o.id}`, `option route ${o.route} does not exist`);
+    if (d.optionsFromAsk && !routeById.has(d.optionsFromAsk)) bad('stuck-ask', d.id, `option route ${d.optionsFromAsk} does not exist`);
+  }
 
   const fromOf = (r: WorkflowRoute): string[] => (r.from === 'any' ? def.statuses.map((s) => s.id) : r.from);
   const engine = new Set(facts.engineSent);
@@ -302,7 +313,7 @@ export interface AttentionTask {
   status: string;
   assignees: readonly string[];
   /** Open ask, if any: its decision id and the option ids it was opened with, and whether it is a spec-gap ask (I10). */
-  openAsk?: { decision: string; options: readonly string[]; specGap?: boolean; recommended?: { option: string; reasonKey?: string } };
+  openAsk?: { decision: string; question?: string; options: readonly string[]; specGap?: boolean; recommended?: { option: string; reasonKey?: string } };
   hasOpenWait?: boolean;
   /** Normalized kind of the last result artifact, if any. */
   resultKind?: 'done' | 'progress' | 'blocked';
@@ -323,6 +334,8 @@ export interface AttentionItem {
   need: AskNeed;
   decision?: { id: string; options: AttentionDecisionOption[] };
   conclusion?: { resultKind: string };
+  /** The producer's own question (author text, shown as given); present for a decision whose options come from the ask. */
+  question?: string;
   specGap: boolean;
   since: string;
 }
@@ -358,7 +371,10 @@ export function attentionOf(def: WorkflowDefinition, task: AttentionTask): Atten
     if (a.need === 'decide' && a.decision) {
       const spec = def.decisions.find((d) => d.id === a.decision);
       const stored = task.openAsk?.options;
-      const options = (spec?.options ?? []).filter((o) => !stored || stored.includes(o.id)).map((o): AttentionDecisionOption => {
+      const fromAsk = spec?.optionsFromAsk;
+      const specOptions = fromAsk ? (task.openAsk?.options ?? []).map((id) => ({ id, route: fromAsk }) as { id: string; route: string }) : (spec?.options ?? []);
+      if (fromAsk && task.openAsk?.question) item.question = task.openAsk.question;
+      const options = specOptions.filter((o) => !stored || stored.includes(o.id)).map((o): AttentionDecisionOption => {
         const r = def.routes.find((x) => x.id === o.route);
         const to = r?.to;
         const toStatus = !to || 'stay' in to || 'categories' in to ? null : 'status' in to && to.status ? to.status : null;

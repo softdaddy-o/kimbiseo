@@ -2,7 +2,9 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
+import { attentionOf, attentionText } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
+import { defaultWorkflow } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
@@ -107,6 +109,21 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // Owner questions are properties (workflow-config.md 5): `asks.decision` and `asks.conclusion` (nullable) are added by `define`. A question
+    // written before gets its decision from what it was: a result review, an escalation after a wait, a conflict, a spec gap, else a run's question.
+    from: 9,
+    to: 10,
+    name: 'asks carry their decision',
+    run: async (tx: Tx) => {
+      for (const a of await tx.find('asks', {})) {
+        if (a.decision !== undefined && a.decision !== null) continue;
+        const subject = String(a.subject ?? '');
+        const decision = a.kind === 'result_review' ? 'accept-result' : a.kind === 'spec_gap' ? 'spec-gap' : subject.startsWith('vcs-conflict:') ? 'vcs-conflict' : subject.startsWith('wait-expired:') ? 'escalation' : 'run-question';
+        await tx.update('asks', a.id as string, { decision, ...(a.kind === 'result_review' ? { conclusion: { resultKind: 'done' } } : {}) });
+      }
+    },
+  },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
@@ -152,7 +169,7 @@ const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 const view = (r: Rec): TaskView =>
   ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor === 'session' ? 'external' : (r.executor ?? null), wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
-const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null });
+const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
 const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
 const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null, importedBy: r.importedBy ?? null });
@@ -1400,6 +1417,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
       }
       return out as never;
+    },
+
+    async attention({ taskId }) {
+      const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 1 }))[0] }));
+      if (!task) return { items: [] };
+      const a = ask ? askView(ask) : null;
+      const found = attentionOf(defaultWorkflow(), {
+        id: taskId,
+        status: task.state as string,
+        assignees: [],
+        ...(a && a.decision ? { openAsk: { decision: a.decision as string, question: a.question as string, options: a.options as string[], ...(a.recommend ? { recommended: { option: a.recommend as string } } : {}) } } : {}),
+        ...(a?.conclusion ? { resultKind: (a.conclusion as { resultKind: 'done' | 'progress' | 'blocked' }).resultKind } : {}),
+        since: String((a ?? task).createdAt ?? task.updatedAt ?? ''),
+      });
+      return { items: found.map((i) => { const t = attentionText(i); return { askId: a ? (a.id as string) : null, audience: i.audience, need: i.need, decision: i.decision?.id ?? null, headline: t.headline, conclusion: t.conclusion, options: t.options, lines: t.lines }; }) };
     },
 
     async waits({ taskId, open, dueBy, limit }) {

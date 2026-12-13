@@ -294,6 +294,14 @@ const scenarios: Record<string, Scenario> = {
     expect(await get(h, id)).toMatchObject({ state: 'done' });
     return id;
   },
+  'V14:changes': async (h) => {
+    const { id, runId } = await running(h, { ack: 'user' });
+    const art = await artifact(h, id, 'result');
+    const r = await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    await ok(tr(h, id, 'answer', 'user', { askId: r.askId, answer: { choice: 'changes', text: 'Do it again, shorter.' } }));
+    expect(await get(h, id)).toMatchObject({ state: 'ready', nextStep: { kind: 'work', text: 'Do it again, shorter.' } });
+    return id;
+  },
   'V14:keep-waiting': async (h) => {
     const e = await escalated(h);
     const r = await ok(tr(h, e.id, 'answer', 'user', { askId: e.askId, answer: { choice: 'keep-waiting' } }));

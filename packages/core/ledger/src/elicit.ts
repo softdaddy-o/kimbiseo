@@ -107,6 +107,7 @@ export function createElicitation(d: ElicitDeps) {
       id: askId,
       taskId: null,
       kind: 'spec_gap',
+      decision: 'spec-gap',
       ownerKind: 'milestone',
       ownerId: o.id,
       items,

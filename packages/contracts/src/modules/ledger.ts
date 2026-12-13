@@ -133,6 +133,10 @@ export const AskView = z.object({
   answer: json.nullable(),
   answeredBy: z.string().nullable(),
   fromWait: json.nullable(),
+  /** The decision this question puts to the owner (workflow-config.md 5.3): `accept-result`, `escalation`, `vcs-conflict`, `run-question` or `spec-gap`. What the owner sees is rendered from it and the stored properties below, never from `question`. */
+  decision: z.string().nullable().default(null),
+  /** What the producer concluded (a normalized kind, e.g. the result kind of a run that finished); null when it has no conclusion. */
+  conclusion: z.object({ resultKind: z.enum(['done', 'progress', 'blocked']) }).nullable().default(null),
 });
 export type AskView = z.infer<typeof AskView>;
 
@@ -735,6 +739,24 @@ export const ledgerContract = defineContract({
         limit: z.number().int().min(1).max(1000).default(200),
       }),
       res: z.array(WaitView),
+    },
+    /** What the owner must do for a task, derived from its status, its open question and the workflow definition (workflow-config.md 5): no sentence is stored, the text is rendered from properties. Empty when nothing is asked. */
+    attention: {
+      req: z.object({ taskId: z.string() }),
+      res: z.object({
+        items: z.array(
+          z.object({
+            askId: z.string().nullable(),
+            audience: z.string(),
+            need: z.enum(['decide', 'read', 'work', 'review', 'wait', 'none']),
+            decision: z.string().nullable(),
+            headline: z.string(),
+            conclusion: z.string().nullable(),
+            options: z.array(z.object({ id: z.string(), label: z.string(), consequence: z.string(), recommended: z.boolean() })),
+            lines: z.array(z.string()),
+          }),
+        ),
+      }),
     },
     asks: {
       req: z.object({ taskId: z.string().optional(), status: z.enum(['open', 'answered', 'cancelled']).optional(), limit: z.number().int().min(1).max(1000).default(200) }),
