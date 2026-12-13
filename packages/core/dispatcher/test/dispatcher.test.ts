@@ -501,6 +501,40 @@ describe('dispatcher placement (machines.json)', () => {
       expect(w.calls).toContain('start start:t1:1:0');
     });
 
+    it('WL0 reads the open leases by state: a long history of closed leases does not hide a live one', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      const all = [lease({ id: 'old', state: 'released' }), lease({ id: 'live', state: 'granted', holder: 'sess-y' })];
+      const queries: Array<{ state?: string }> = [];
+      // the fake answers a read without a state with the closed history only (as a page cut at the oldest does)
+      const r = fakeResources([], { leases: async (q: { state?: string }) => { queries.push(q); return q.state ? all.filter((l) => l.state === q.state) : all.filter((l) => l.state === 'released'); } });
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      const first = await d.tick();
+      expect(first.stalled).toMatch(/workspace pc.workspace.a is in use by sess-y/);
+      expect(w.reserveRunKeys).toEqual([]);
+      expect([...new Set(queries.map((q) => q.state))].sort()).toEqual(['granted', 'requested']);
+      expect(queries.every((q) => q.state !== undefined)).toBe(true);
+    });
+
+    it('a start that found the workspace taken waits a minute before the next try: no run is made and cancelled every round', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      const r = fakeResources([], {
+        request: async (req: { requestKey: string }) => ({ leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null }),
+      });
+      let nowMs = Date.parse('2030-01-01T00:00:00.000Z');
+      const d = await build(w, 1, { placement: placement(), resources: r.client, clock: { ...systemClock, now: () => new Date(nowMs) } });
+      const first = await d.tick();
+      expect(first.stalled).toMatch(/was taken while the run was starting/);
+      expect(w.reserveRunKeys).toHaveLength(1);
+      // 30 s later: the task is passed over without a new run
+      nowMs += 30_000;
+      await d.tick();
+      expect(w.reserveRunKeys).toHaveLength(1);
+      // after the minute it is tried again
+      nowMs += 31_000;
+      await d.tick();
+      expect(w.reserveRunKeys).toHaveLength(2);
+    });
+
     it('a start that fails gives the lease back at once', async () => {
       const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
       w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };
