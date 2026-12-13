@@ -53,7 +53,7 @@ export function questionText(decision: 'accept-result' | 'escalation' | 'spec-ga
  * written here from a key and facts, never by the code that decides, so no ledger source holds a sentence (the sentence test); a locale translates the
  * text of the key. A text the person or a run supplied is not one of these and is stored as given.
  */
-export type StepKey = 'woken-on-schedule' | 'review-changes' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'executor-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted';
+export type StepKey = 'woken-on-schedule' | 'review-changes' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'executor-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted' | 'handed-back' | 'wait-refused' | 'handed-back-to-kim' | 'workspace-conflict' | 'judgment-no-provider' | 'judgment-budget-denied' | 'judgment-start-failed' | 'judgment-timeout' | 'judgment-gone' | 'judgment-not-ended' | 'handed-back-to-wait' | 'policy-violation' | 'invalid-result' | 'handed-over' | 'no-parsed-output';
 export function stepText(key: StepKey, facts: { subject?: string; answer?: string; reason?: string; note?: string; from?: string | number | null; to?: string | number | null; ref?: string } = {}): string {
   const why = facts.reason ? `: ${facts.reason}` : '';
   switch (key) {
@@ -119,6 +119,36 @@ export function stepText(key: StepKey, facts: { subject?: string; answer?: strin
       return `A version-control conflict needs a decision: ${facts.subject ?? ''}`;
     case 'adopted':
       return `adopted ${facts.subject ?? ''}`;
+    case 'handed-back':
+      return 'handed back';
+    case 'handed-back-to-wait':
+      return 'handed back to wait';
+    case 'policy-violation':
+      return 'policy violation';
+    case 'invalid-result':
+      return 'invalid result';
+    case 'no-parsed-output':
+      return 'no parsed output';
+    case 'handed-over':
+      return `handed over to ${facts.subject ?? ''}${facts.note ? `: ${facts.note}` : ''}${facts.reason ?? ''}`;
+    case 'wait-refused':
+      return `wait refused (${facts.reason ?? ''}): ${facts.note ?? ''}`;
+    case 'handed-back-to-kim':
+      return `handed back to kim${facts.note ? `: ${facts.note}` : ''}`;
+    case 'workspace-conflict':
+      return `workspace conflict: ${facts.subject ?? ''}`;
+    case 'judgment-no-provider':
+      return 'no provider fits the judgment profile';
+    case 'judgment-budget-denied':
+      return `budget-denied: ${facts.reason ?? ''}`;
+    case 'judgment-start-failed':
+      return `start failed: ${facts.reason ?? 'unknown'}`;
+    case 'judgment-timeout':
+      return 'the judgment run did not end in time';
+    case 'judgment-gone':
+      return 'the judgment run is gone';
+    case 'judgment-not-ended':
+      return `the judgment run ${facts.subject ?? ''}${why}`;
   }
 }
 

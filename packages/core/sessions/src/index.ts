@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ADOPT_UNVERSIONED, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, readConflictClaim } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, stepText, workerOf, checkLinkFileName, isAbsoluteTargetPath, SCHEMA_VERSIONS, FORMAT_VERSIONS, checkVersion, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, sessionsContract as sessionsContractDef, WorkspaceConflictError, readConflictClaim } from '@kimbiseo/contracts';
 import type {
   Clock,
   CollectionSchema,
@@ -697,7 +697,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       result = { reason: 'tool', retryable: false, detail: exit.error };
     } else if (parseError || !parsed) {
       outcome = 'invalid';
-      result = { reason: 'other', retryable: true, detail: parseError ?? 'no parsed output' };
+      result = { reason: 'other', retryable: true, detail: parseError ?? stepText('no-parsed-output') };
     } else if (modelBad) {
       // A forbidden model that ran is a policy outcome even when the run then failed: it must not be retried as a plain failure.
       outcome = 'policy';
@@ -723,7 +723,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       result = { reason: 'other', retryable: true, detail: `the conflict claim is not valid: ${claimRead.problem}` };
     } else if (claim && checked.conflicts.length > 0) {
       outcome = 'conflict';
-      result = { summary: `workspace conflict: ${checked.conflicts.slice(0, 3).map((c) => `${c.kind} ${c.resource.id}`).join('; ')}`, phase: 'run', conflicts: checked.conflicts, notes: checked.notes, ...checked.caps };
+      result = { summary: stepText('workspace-conflict', { subject: checked.conflicts.slice(0, 3).map((c) => `${c.kind} ${c.resource.id}`).join('; ') }), phase: 'run', conflicts: checked.conflicts, notes: checked.notes, ...checked.caps };
     } else if (claim) {
       // The run said it was blocked and the plugin found no conflict (or has no `inspect`): a model cannot use the claim to skip work. A race that cleared costs one backoff.
       outcome = 'fail';

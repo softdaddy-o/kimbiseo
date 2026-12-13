@@ -1,4 +1,4 @@
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, stepText, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
@@ -324,7 +324,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {
       // A worker outside the dispatcher parked its own task (X11 with a wait): V8 with the wait it named.
       event = 'run-end:wait';
-      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, ...(run.result.wait.until ? { until: run.result.wait.until } : {}), label: run.result.wait.label ?? 'handed back to wait' } };
+      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, ...(run.result.wait.until ? { until: run.result.wait.until } : {}), label: run.result.wait.label ?? stepText('handed-back-to-wait') } };
     } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'text' in run.result) {
       // A wait outcome without its wait: the task is given back with the note.
       event = 'run-end:next';
@@ -339,7 +339,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     } else if (run.status === 'ended' && run.outcome === 'policy') {
       // Not retried: it goes to a judgment wait so the same forbidden model is not used again.
       event = 'run-end:policy';
-      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'policy violation', models: run.modelsUsed };
+      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : stepText('policy-violation'), models: run.modelsUsed };
     } else if (run.status === 'ended' && run.outcome === 'conflict' && run.result && 'conflicts' in run.result && run.result.phase === 'run') {
       // The run met a version-control conflict the plugin confirmed (vcs-conflicts.md V29): the ledger decides between a retry, a wait, a question and a re-plan.
       // A conflict at prepare is not applied here: that run never started the task from `ready`, so it stays on the old path (run-end:invalid, retried) until the start site applies V29 itself.
@@ -347,7 +347,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       evidence = await conflictEvidence(run, task, evidenceBase);
     } else if (run.status === 'ended') {
       event = 'run-end:invalid';
-      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'invalid result' };
+      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : stepText('invalid-result') };
     } else {
       event = 'run-end:lost';
       evidence = { ...evidenceBase, detail: run.status === 'cancelled' ? 'cancelled' : 'lost' };
@@ -357,8 +357,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     let res = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event, rev: task.rev, actor: ACTOR, evidence });
     if (!res.ok && event === 'run-end:wait') {
       // The ledger refused the wait (a task wait whose blockers finished meanwhile, a cycle): the task goes back to ready with the note instead of staying with a dead run.
-      const text = run.result && 'text' in run.result ? run.result.text : 'handed back';
-      res = await ledger.transition({ commandId: `apply-wait-fallback:${run.id}`, taskId: task.id, event: 'run-end:next', rev: task.rev, actor: ACTOR, evidence: { ...evidenceBase, next: { text: `wait refused (${res.reason}): ${text}` } } });
+      const text = run.result && 'text' in run.result ? run.result.text : stepText('handed-back');
+      res = await ledger.transition({ commandId: `apply-wait-fallback:${run.id}`, taskId: task.id, event: 'run-end:next', rev: task.rev, actor: ACTOR, evidence: { ...evidenceBase, next: { text: stepText('wait-refused', { reason: res.reason, note: text }) } } });
     }
 
     await trace({
@@ -1510,7 +1510,7 @@ ${history.text}` : basePrompt;
       if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
       if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? null : req.to))) return refusedClaim('self-review');
       const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text.split('\n')[0]!.slice(0, 300)})` : '';
-      const note = `handed over to ${req.to}${req.note.trim() ? `: ${req.note.trim()}` : ''}${prevText}`;
+      const note = stepText('handed-over', { subject: req.to, note: req.note.trim(), reason: prevText });
       const endIt = (r: RunView, usage: typeof req.usage = null) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage });
       // Step 1 ends the old run. Its receipt is keyed by the command (and the caller), so a repeat gets the old answer and never touches a newer run.
       if (live) {
@@ -1640,7 +1640,7 @@ ${history.text}` : basePrompt;
       if (after.runId === live.id) return { ok: false, reason: 'apply-pending', state: after.state, rev: after.rev };
       if (req.to === 'kim') {
         // The executor is set whatever state the task landed in (it only decides who may start the task next); the note says why.
-        const ex = await ledger.setExecutor({ commandId: `handback:${live.id}:exec`, taskId: task.id, actor, executor: 'kim', reason: `handed back to kim${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
+        const ex = await ledger.setExecutor({ commandId: `handback:${live.id}:exec`, taskId: task.id, actor, executor: 'kim', reason: stepText('handed-back-to-kim', { note: req.note.trim() }) });
         if (!ex.ok) return { ok: false, reason: `executor-not-set:${ex.reason}`, state: after.state, rev: after.rev };
         after = (await ledger.get({ id: task.id })) as TaskView;
       }

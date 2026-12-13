@@ -1,4 +1,5 @@
 import type { Clock, CollectionSchema, ContractClient, InboxView, JudgmentEngine, JudgmentEntry, JudgmentLookup, JudgmentSiteName, ProfileBody, ProviderCatalogEntry, RunSpec, RunView, Storage, ThreadView, TraceInput, WaitView } from '@kimbiseo/contracts';
+import { stepText } from '@kimbiseo/contracts';
 import type { ledgerContract, sessionsContract, tokensContract } from '@kimbiseo/contracts';
 import { iso, isHumanActor, sleep } from '@kimbiseo/contracts';
 import { applySiteActions, recentCountOf, recentFor, runJudgment } from './judgment.js';
@@ -477,8 +478,8 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       first.budget = null;
       if (!budget) {
         const r = await reserveBudget(profile, runKey);
-        if (!r) return { ok: false, reason: 'no provider fits the judgment profile' };
-        if ('denied' in r) return { ok: false, reason: `budget-denied: ${r.denied}` };
+        if (!r) return { ok: false, reason: stepText('judgment-no-provider') };
+        if ('denied' in r) return { ok: false, reason: stepText('judgment-budget-denied', { reason: String(r.denied) }) };
         budget = r;
       }
       const provider = budget.provider;
@@ -504,18 +505,18 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
       if (!started.ok && run.status !== 'ended') {
         if (budget.reservationId) await d.tokens.release({ commandId: `release:${run.id}`, reservationId: budget.reservationId });
         if (cancellableAfterFailedStart(run.status)) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
-        return { ok: false, reason: `start failed: ${started.reason ?? 'unknown'}` };
+        return { ok: false, reason: stepText('judgment-start-failed', { reason: started.reason ?? 'unknown' }) };
       }
       const limit = clock.now().getTime() + (spec.timeoutSec + 60) * 1000;
       while (!TERMINAL.includes(run.status)) {
         if (clock.now().getTime() > limit) {
           await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'judgment-timeout' });
           if (budget.reservationId) await d.tokens.release({ commandId: `release:${run.id}`, reservationId: budget.reservationId });
-          return { ok: false, reason: 'the judgment run did not end in time' };
+          return { ok: false, reason: stepText('judgment-timeout') };
         }
         await sleep(pollMs);
         const r = await sessions.refresh({ runId: run.id });
-        if (!r.run) return { ok: false, reason: 'the judgment run is gone' };
+        if (!r.run) return { ok: false, reason: stepText('judgment-gone') };
         run = r.run;
       }
       // Usage is recorded for every judgment run that ended, as for a work run; a run that did not end gives its reservation back.
@@ -525,7 +526,7 @@ export function createJudgmentBatch(d: Deps): JudgmentBatch {
         await d.tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
       }
       const result = run.result as { text?: string; summary?: string; reason?: string; detail?: string } | null;
-      if (run.status !== 'ended' || !result || run.outcome !== 'result') return { ok: false, reason: `the judgment run ${run.status}${result?.reason ? `: ${result.reason}` : ''}` };
+      if (run.status !== 'ended' || !result || run.outcome !== 'result') return { ok: false, reason: stepText('judgment-not-ended', { subject: run.status, reason: result?.reason || undefined }) };
       first.ranOk = true;
       return { ok: true, output: result.text && result.text.trim() !== '' ? result.text : (result.summary ?? '') };
     };
