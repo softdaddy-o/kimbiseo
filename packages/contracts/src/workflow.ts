@@ -160,7 +160,7 @@ export function resolveWorkflow(def: WorkflowDefinition, lookup: (id: string) =>
   };
   for (const d of chain) {
     const rm = d.remove;
-    statuses = byId(statuses.filter((s) => !rm?.statuses?.includes(s.id)), d.statuses);
+    statuses = byId(statuses.filter((s) => !rm?.statuses?.includes(s.id)), d.statuses).map((s) => (rm?.asks?.length ? { ...s, asks: s.asks.filter((a) => !rm.asks!.includes(a.id)) } : s));
     routes = byId(routes.filter((r) => !rm?.routes?.includes(r.id)), d.routes);
     decisions = byId(decisions, d.decisions);
     const pm = new Map(properties.map((p) => [p.name, p] as const));
@@ -212,6 +212,9 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
     if (n !== 1) bad('initial-status', c, `exactly one initial status is required in category ${c}, found ${n}`);
   }
   for (const s of def.statuses) {
+    if (s.initial && !['backlog', 'ready', 'held'].includes(s.category)) bad('initial-category', s.id, 'a task is created only in backlog, ready or held');
+    const askIds = new Set<string>();
+    for (const a of s.asks) (askIds.has(a.id) ? bad('duplicate-ask', `${s.id}/${a.id}`, 'ask id used twice in one status') : askIds.add(a.id));
     if (s.autostart && s.category !== 'ready') bad('autostart-category', s.id, 'autostart is only for category ready');
     for (const a of s.asks) {
       if (a.need === 'decide') {
@@ -221,6 +224,8 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
       }
     }
   }
+  const decisionIds = new Set<string>();
+  for (const d of def.decisions) (decisionIds.has(d.id) ? bad('duplicate-decision', d.id, 'decision id used twice') : decisionIds.add(d.id));
   const routeById = new Map(def.routes.map((r) => [r.id, r] as const));
   for (const d of def.decisions) {
     for (const o of d.options) if (!routeById.has(o.route)) bad('stuck-ask', `${d.id}/${o.id}`, `option route ${o.route} does not exist`);
@@ -235,7 +240,7 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
   for (const r of def.routes) {
     const isManual = r.event.startsWith('manual:');
     const retired = facts.retired.includes(r.event);
-    if (!isManual && !retired && !(r.event in facts.eventActors)) bad('unknown-event', r.id, `event ${r.event} is not an engine event`);
+    if (!isManual && !retired && !Object.hasOwn(facts.eventActors, r.event)) bad('unknown-event', r.id, `event ${r.event} is not an engine event`);
     if (r.event === 'create') bad('create-route', r.id, 'create is not a route; a task is created in an initial status');
     for (const f of fromOf(r)) if (!status.has(f)) bad('unknown-status', r.id, `from ${f} is not a status`);
     if (!isManual) {
@@ -249,7 +254,7 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
     if (isManual) {
       if (!r.requires.length && !r.effects.length) bad('manual-empty', r.id, 'a manual route does something or requires something');
       for (const f of fromOf(r)) {
-        if (tcat && catOf(f) !== tcat) bad('manual-changes-category', r.id, 'a manual route stays within one category');
+        if (tcats && tcats.some((c) => c !== catOf(f))) bad('manual-changes-category', r.id, 'a manual route stays within one category');
       }
     }
     for (const e of r.effects) {
@@ -295,6 +300,14 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
         else if (rs.length > 1) bad('ambiguous-route', `${ev}/${b.branch}@${s.id}`, `${rs.length} routes serve this event, branch and status`);
         else {
           const r = rs[0]!;
+          if (!r.actors.includes('dispatcher') && (facts.eventActors[ev] ?? []).includes('dispatcher')) bad('sender-missing', r.id, `the route must list the class that sends ${ev}`);
+          const moves = b.returns.length > 0;
+          if (!moves && !('stay' in r.to)) bad('decider-target-not-allowed', r.id, `branch ${b.branch} keeps the status; its route must stay`);
+          if (moves && 'stay' in r.to) bad('decider-target-not-allowed', r.id, `branch ${b.branch} moves the task; its route cannot stay`);
+          if (moves) {
+            const got = 'categories' in r.to ? r.to.categories : 'category' in r.to ? [r.to.category] : 'status' in r.to ? [catOf(r.to.status)!] : [];
+            if ([...new Set(b.returns)].some((c) => !got.includes(c))) bad('route-narrows-decider', r.id, `engine-sent branch ${b.branch} may return ${b.returns.join(', ')}; the route must cover all of them`);
+          }
           if ('categories' in r.to) { for (const c of r.to.categories) if (b.returns.length && !b.returns.includes(c)) bad('decider-target-not-allowed', r.id, `decider branch ${b.branch} cannot return ${c}`); }
           else if ('category' in r.to && !b.returns.includes(r.to.category)) bad('decider-target-not-allowed', r.id, `decider branch ${b.branch} cannot return ${r.to.category}`);
           if ('status' in r.to && r.to.status && !('category' in r.to) && !b.returns.includes(catOf(r.to.status)!) && b.returns.length) bad('decider-target-not-allowed', r.id, `decider branch ${b.branch} cannot return category ${catOf(r.to.status)}`);
@@ -325,6 +338,8 @@ export interface AttentionDecisionOption {
   id: string;
   route: string;
   consequence: { toStatus: string | null; stay: boolean; assignees?: readonly string[] };
+  /** The producer's own option id (a run's question): shown as given, never mapped to the shared option wording. */
+  own?: boolean;
   recommended: boolean;
   reasonKey?: string;
 }
@@ -380,7 +395,7 @@ export function attentionOf(def: WorkflowDefinition, task: AttentionTask): Atten
         const toStatus = !to || 'stay' in to || 'categories' in to ? null : 'status' in to && to.status ? to.status : null;
         const eff = r?.effects.find((e) => e.name === 'set-assignees');
         const rec = task.openAsk?.recommended;
-        return { id: o.id, route: o.route, consequence: { toStatus, stay: !!to && 'stay' in to, ...(eff?.args['actors'] ? { assignees: eff.args['actors'] as string[] } : {}) }, recommended: rec?.option === o.id, ...(rec?.option === o.id && rec.reasonKey ? { reasonKey: rec.reasonKey } : {}) };
+        return { id: o.id, route: o.route, ...(fromAsk ? { own: true } : {}), consequence: { toStatus, stay: !!to && 'stay' in to, ...(eff?.args['actors'] ? { assignees: eff.args['actors'] as string[] } : {}) }, recommended: rec?.option === o.id, ...(rec?.option === o.id && rec.reasonKey ? { reasonKey: rec.reasonKey } : {}) };
       });
       item.decision = { id: a.decision, options };
     }

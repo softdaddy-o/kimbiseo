@@ -40,5 +40,9 @@ export function engineFacts(): WorkflowEngineFacts {
     if (row.from === 'none') continue;
     (branches[row.event] ??= []).push({ branch: row.id, returns: row.to === 'same' ? [] : [...row.to], from: [...row.from] });
   }
-  return { eventActors: EVENT_ACTORS, engineSent: ENGINE_SENT, branches, retired: RETIRED };
+  // The ledger's class `user` is every caller that is not a dispatcher, judgment run or tracker; `decide` then applies the owner, coordinator and
+  // session checks. A definition may narrow an event to one of those finer classes, so the table lists them under the class the code accepts.
+  const eventActors: Record<string, readonly WorkflowActorClass[]> = {};
+  for (const e of Object.keys(EVENT_ACTORS) as EventName[]) eventActors[e] = EVENT_ACTORS[e].flatMap((c): WorkflowActorClass[] => (c === 'user' ? ['user', 'owner', 'coordinator', 'any-session', 'assignee', 'reviewer'] : [c]));
+  return { eventActors, engineSent: ENGINE_SENT, branches, retired: RETIRED };
 }

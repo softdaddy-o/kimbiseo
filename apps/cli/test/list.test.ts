@@ -65,8 +65,10 @@ describe('kim list', () => {
     // `--limit` cuts the most recently changed first.
     const newest = JSON.parse((await kim(h, ['ls', '--json', '--limit', '1'])).stdout);
     expect(newest.tasks.map((x: { id: string }) => x.id)).toEqual([b]);
-    expect(shown.stdout).toMatch(/open question .*\(result_review\).*\[approve \/ changes\]/);
-    expect(shown.stdout).toMatch(/waiting for your acceptance/);
+    expect(shown.stdout).toMatch(/your decision \(question \w+\):/);
+    expect(shown.stdout).toContain('Do you accept this result?');
+    expect(shown.stdout).toMatch(/approve: Accept the result\. The task becomes done\. \(recommended\)/);
+    expect(shown.stdout).toMatch(/changes: Ask for changes\. The task becomes ready to run\./);
   });
 });
 

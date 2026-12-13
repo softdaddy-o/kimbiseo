@@ -716,7 +716,7 @@ function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec): Plan {
       subject: `result-review:${String(ev.runId)}`,
       question: questionText('accept-result'),
       options: ['approve', 'changes'],
-      recommend: 'approve',
+      recommend: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? null : 'approve',
       reversible: true,
       status: 'open',
       createdAt: iso(env.now),
@@ -740,7 +740,7 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
   if (o.policy) {
     const pa = o.policy as { action?: unknown; key?: unknown; reason?: unknown };
     if (typeof pa.action !== 'string' || typeof pa.key !== 'string' || !pa.action || !pa.key) return reject('evidence-invalid:policyAsk');
-    spec = { kind: 'decision', subject: `policy:${pa.action}:${pa.key}`, question: String(pa.reason ?? `The policy needs a decision on ${pa.action}.`) || 'policy', options: [], recommend: null, reversible: false };
+    spec = { kind: 'decision', subject: `policy:${pa.action}:${pa.key}`, question: String(pa.reason ?? questionText('policy', { action: pa.action })) || 'policy', options: [], recommend: null, reversible: false };
   } else {
     const parsed = AskSpec.safeParse(ev.ask);
     if (!parsed.success) return reject('evidence-invalid:ask');
@@ -995,7 +995,7 @@ async function conflictCleared(env: Env, task: TaskView, ev: Rec): Promise<Plan 
   const ask = await openAskOf(env.tx, task.id);
   if (!ask) return reject('no-open-ask');
   if (ask.id !== ev.askId) return reject('ask-mismatch');
-  if (!ask.subject.startsWith(VCS_ASK_PREFIX)) return reject('not-a-conflict-question');
+  if (ask.decision !== 'vcs-conflict') return reject('not-a-conflict-question');
   const p = plan('V29', 'V29c', 'ready', { runId: null, nextRunAt: null }, { askUpdates: [{ id: ask.id, patch: { status: 'cancelled', answeredAt: iso(env.now), answer: { cleared: true }, answeredBy: 'dispatcher' } }], extra: { askId: ask.id } });
   p.thread.push({ by: 'dispatcher', kind: 'system', text: 'The version-control conflict cleared before an answer.' });
   return p;

@@ -60,8 +60,8 @@ async function boot() {
   const cid = () => `c${++n}`;
   await l.putProject({ commandId: cid(), id: 'core', title: 'core', status: 'active', goal: {}, settings: { executor: 'external' } } as never);
   await l.putProject({ commandId: cid(), id: 'plain', title: 'plain', status: 'active', goal: {}, settings: {} } as never);
-  const mk = async (project: string | null = 'core') => {
-    const r = await l.create({ commandId: cid(), title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project, blockedBy: [], origin: 'local' });
+  const mk = async (project: string | null = 'core', ack: 'auto' | 'user' = 'auto') => {
+    const r = await l.create({ commandId: cid(), title: 't', lane: 'normal', actor: 'user', ack, state: 'ready', project, blockedBy: [], origin: 'local' });
     if (!r.ok) throw new Error(r.reason);
     return r.id;
   };
@@ -165,6 +165,18 @@ describe('submit', () => {
     await h.claim(COORD, p, { workerKind: 'person', workerId: 'person:Mina' });
     expect(await h.submit(S1, p)).toMatchObject({ ok: false, reason: 'not-claimer' });
     expect(await h.submit(USER, p)).toMatchObject({ ok: true, state: 'done' });
+  });
+
+  it('the kind a worker gives its result reaches the owner question as its conclusion; the default is done', async () => {
+    const h = await boot();
+    const a = await h.mk('core', 'user');
+    await h.claim(S1, a);
+    expect(await h.submit(S1, a, { ack: 'user', resultKind: 'progress' })).toMatchObject({ ok: true });
+    expect((await h.l.asks({ taskId: a, status: 'open' }))[0]).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'progress' }, recommend: null });
+    const b = await h.mk('core', 'user');
+    await h.claim(S1, b);
+    await h.submit(S1, b, { ack: 'user' });
+    expect((await h.l.asks({ taskId: b, status: 'open' }))[0]).toMatchObject({ conclusion: { resultKind: 'done' }, recommend: 'approve' });
   });
 
   it('a result that wants the owner is waiting for the owner, a next step puts the task back to ready, a failure is not retried (a judgment wait)', async () => {

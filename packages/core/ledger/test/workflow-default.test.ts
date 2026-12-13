@@ -48,7 +48,10 @@ describe('checkWorkflow refuses unsafe definitions', () => {
   it('a done status that exits by anything but reopen or set-wake', () => {
     const d = base();
     d.routes.push({ id: 'X', event: 'manual:x', branch: 'X', from: ['done'], to: { status: 'ready' }, guards: [], actors: ['owner'], effects: [], requires: ['why'] });
-    expect(codes(d)).toContain('manual-changes-category');
+    d.routes.push({ id: 'Y', event: 'promote', branch: 'Y', from: ['done'], to: { status: 'ready' }, guards: [], actors: ['user'], effects: [], requires: [] });
+    const c = codes(d);
+    expect(c).toContain('manual-changes-category');
+    expect(c).toContain('done-exit');
   });
   it('open-ask on a built-in event route, and on a manual route outside held or without guards', () => {
     const d = base();
@@ -59,6 +62,20 @@ describe('checkWorkflow refuses unsafe definitions', () => {
     expect(c).toContain('open-effect-on-engine-route');
     expect(c).toContain('open-effect-category');
     expect(c).toContain('open-effect-guards');
+  });
+  it('narrowing an engine-sent branch, a stay on a moving branch, and a manual route that changes category by categories', () => {
+    const d = base();
+    d.routes.find((r) => r.id === 'V9')!.to = { categories: ['running', 'running' as never] } as never;
+    d.routes.find((r) => r.id === 'V4')!.to = { stay: true };
+    d.routes.find((r) => r.id === 'V12h')!.to = { status: 'ready' };
+    d.routes.push({ id: 'M3', event: 'manual:m3', branch: 'M3', from: ['ready'], to: { categories: ['ready', 'running'] }, guards: [], actors: ['owner'], effects: [], requires: ['why'] });
+    const c = codes(d);
+    expect(c).toEqual(expect.arrayContaining(['route-narrows-decider', 'decider-target-not-allowed', 'manual-changes-category']));
+  });
+  it('narrowing a built-in event to a finer class the code accepts is allowed', () => {
+    const d = base();
+    d.routes.find((r) => r.id === 'V15')!.actors = ['owner'];
+    expect(codes(d)).toEqual([]);
   });
   it('an unreachable status, a missing initial status, an unknown event and a stuck ask', () => {
     const d = base();
@@ -87,7 +104,8 @@ describe('resolveWorkflow', () => {
 describe('attentionOf', () => {
   const withAsk = () => {
     const d = structuredClone(defaultWorkflow());
-    d.decisions.push({ id: 'accept-result', options: [{ id: 'approve', route: 'V14:approve' }, { id: 'changes', route: 'V14' }] });
+    d.decisions = d.decisions.filter((x) => x.id !== 'accept-result');
+    d.decisions.push({ id: 'accept-result', options: [{ id: 'approve', route: 'V14:approve' }, { id: 'changes', route: 'V14:changes' }] });
     d.statuses.find((s) => s.id === 'running')!.asks = [
       { id: 'review', when: [{ name: 'has-open-ask', args: { decision: 'accept-result' } }], of: 'owner', need: 'decide', decision: 'accept-result' },
       { id: 'note', when: [{ name: 'result-kind-is', args: { kinds: ['progress'] } }], of: 'owner', need: 'read' },
@@ -103,6 +121,11 @@ describe('attentionOf', () => {
   it('is empty without an open ask, and for an unknown status', () => {
     expect(attentionOf(withAsk(), { id: 't', status: 'running', assignees: [], since: 'x' })).toEqual([]);
     expect(attentionOf(withAsk(), { id: 't', status: 'zzz', assignees: [], since: 'x' })).toEqual([]);
+  });
+  it('a run question shows the run\'s own option ids as given, not the shared option wording', () => {
+    const d = structuredClone(defaultWorkflow());
+    const items = attentionOf(d, { id: 't', status: 'running', assignees: [], openAsk: { decision: 'run-question', question: 'Which one?', options: ['hold', 'close'] }, since: 'x' });
+    expect(attentionText(items[0]!).options.map((o) => o.label)).toEqual(['hold', 'close']);
   });
   it('shows only the options the ask was opened with', () => {
     const items = attentionOf(withAsk(), { id: 't', status: 'running', assignees: [], openAsk: { decision: 'accept-result', options: ['approve'] }, since: 'x' });

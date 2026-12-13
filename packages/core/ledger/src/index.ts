@@ -2,7 +2,7 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ContractError, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { attentionOf, attentionText } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, milestoneAttention } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { defaultWorkflow } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
@@ -119,7 +119,7 @@ const MIGRATIONS = [
       for (const a of await tx.find('asks', {})) {
         if (a.decision !== undefined && a.decision !== null) continue;
         const subject = String(a.subject ?? '');
-        const decision = a.kind === 'result_review' ? 'accept-result' : a.kind === 'spec_gap' ? 'spec-gap' : subject.startsWith('vcs-conflict:') ? 'vcs-conflict' : subject.startsWith('wait-expired:') ? 'escalation' : 'run-question';
+        const decision = a.kind === 'result_review' ? 'accept-result' : a.kind === 'spec_gap' ? 'spec-gap' : subject.startsWith('vcs-conflict:') ? 'vcs-conflict' : subject.startsWith('wait-expired:') && a.fromWait ? 'escalation' : 'run-question';
         await tx.update('asks', a.id as string, { decision, ...(a.kind === 'result_review' ? { conclusion: { resultKind: 'done' } } : {}) });
       }
     },
@@ -1425,12 +1425,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const rows = await storage.transaction((tx) => tx.find('asks', { where: { ownerKind: 'milestone', ownerId: milestoneId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 1 }));
         const a = rows[0] ? askView(rows[0]) : null;
         if (!a) return { items: [] };
-        const options = (a.options as string[]).map((id) => ({ id, label: id, consequence: '', consequenceKey: '', consequenceVals: {}, recommended: a.recommend === id }));
-        const headline = 'A specification needs your answers.';
-        return { items: [{ askId: a.id as string, audience: 'owner', need: 'decide' as const, decision: 'spec-gap', headline, conclusion: null, options, lines: [headline, ...options.map((o) => `${o.id}${o.recommended ? ' (recommended)' : ''}`), ...((a.items as Array<{ path: string; reason: string }> | null) ?? []).filter((i) => i.path !== 'approve').map((i) => `${i.path}: ${i.reason}`)] }] };
+        const t = milestoneAttention({ options: a.options as string[], recommend: (a.recommend as string | null) ?? null, items: (a.items as Array<{ path: string; reason: string }> | null) ?? null, since: String(a.createdAt) });
+        return { items: [{ askId: a.id as string, audience: 'owner', need: 'decide' as const, decision: 'spec-gap', headline: t.headline, conclusion: null, options: t.options, lines: t.lines }] };
       }
       if (!taskId) return { items: [] };
-      const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 1 }))[0] }));
+      const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 5 })).find((x) => x.kind !== 'spec_gap') }));
       if (!task) return { items: [] };
       const a = ask ? askView(ask) : null;
       const found = attentionOf(defaultWorkflow(), {

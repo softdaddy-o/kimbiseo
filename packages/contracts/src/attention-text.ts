@@ -35,12 +35,14 @@ const STATUS: Record<string, string> = { backlog: 'in the backlog', ready: 'read
  * The detail sentence stored beside a question for readers that show only `question` (the producer's facts in words). It is written by this one
  * function from the decision and its facts, never by the code that opens the question, so no ledger source holds a sentence (question-writers test).
  */
-export function questionText(decision: 'accept-result' | 'escalation' | 'spec-gap', facts: { label?: string; title?: string; items?: number } = {}): string {
+export function questionText(decision: 'accept-result' | 'escalation' | 'spec-gap' | 'policy', facts: { label?: string; title?: string; items?: number; action?: string } = {}): string {
   switch (decision) {
     case 'accept-result':
       return 'A run finished with a result. Do you accept it?';
     case 'escalation':
       return `The wait "${facts.label ?? ''}" did not resolve in time. What should happen with this task?`;
+    case 'policy':
+      return `The policy needs a decision on ${facts.action ?? ''}.`;
     case 'spec-gap':
       return `Specification of "${facts.title ?? ''}": ${facts.items ?? 0} item(s) need your answer. Answer accept-recommended to take every recommended value and approve, or give a value for each path.`;
   }
@@ -63,12 +65,20 @@ export interface AttentionText {
   lines: string[];
 }
 
+/** The owner message of a question owned by a milestone, which no task workflow covers: same text pieces, same shape. */
+export function milestoneAttention(a: { options: readonly string[]; recommend: string | null; items: ReadonlyArray<{ path: string; reason: string }> | null; since: string }, tr: AttentionTr = identity): AttentionText {
+  const item: AttentionItem = { askId: '', audience: 'owner', need: 'decide', specGap: true, since: a.since, decision: { id: 'spec-gap', options: a.options.map((id) => ({ id, route: '', consequence: { toStatus: null, stay: false }, recommended: a.recommend === id })) } };
+  const t = attentionText(item, tr);
+  const gaps = (a.items ?? []).filter((i) => i.path !== 'approve').map((i) => `${i.path}: ${i.reason}`);
+  return { ...t, lines: [...t.lines, ...gaps] };
+}
+
 export function attentionText(item: AttentionItem, tr: AttentionTr = identity): AttentionText {
   const decisionId = item.decision?.id ?? '';
   const headline = item.question ?? tr(HEADLINE[decisionId] ?? 'This needs your attention.');
   const conclusion = item.conclusion ? tr(CONCLUSION[item.conclusion.resultKind] ?? '') || null : null;
   const options = (item.decision?.options ?? []).map((o): AttentionOptionText => {
-    const label = tr(OPTION[o.id] ?? o.id);
+    const label = o.own ? o.id : tr(OPTION[o.id] ?? o.id);
     const consequence = o.consequence.stay ? tr('The task stays as it is.') : o.consequence.toStatus ? tr('The task becomes {status}.', { status: tr(STATUS[o.consequence.toStatus] ?? o.consequence.toStatus) }) : '';
     const consequenceKey = o.consequence.stay ? 'The task stays as it is.' : o.consequence.toStatus ? 'The task becomes {status}.' : '';
     const consequenceVals: Record<string, string> = o.consequence.toStatus && !o.consequence.stay ? { status: STATUS[o.consequence.toStatus] ?? o.consequence.toStatus } : {};

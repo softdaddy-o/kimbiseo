@@ -128,7 +128,7 @@ async function taskSnapshot(b: Backend, id: string) {
     b.ledger.artifactsList({ taskId: id }),
     b.ledger.waits({ taskId: id, open: true }),
     task.state === 'held' ? b.ledger.holds({ limit: 1, taskId: id }) : Promise.resolve({ total: 0, rows: [] }),
-    b.ledger.attention({ taskId: id }),
+    b.ledger.attention({ taskId: id }).catch(() => ({ items: [] })),
   ]);
   const status = stateLabel({ task, openWait: waits[0] ?? null, hold: holds.rows[0] ?? null });
   return { task, runs, usage, openAsks: asks, thread, artifacts, status, attention: attention.items };
@@ -1078,6 +1078,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
+          if (o.kind !== undefined && !['done', 'progress', 'blocked'].includes(o.kind)) {
+            io.err('error: --kind must be done, progress or blocked');
+            process.exitCode = 2;
+            return;
+          }
           const id = await resolveTaskId(b, taskId);
           const u = await usageOf(b, id, o);
           if ('error' in u) {

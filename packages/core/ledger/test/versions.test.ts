@@ -56,7 +56,7 @@ describe('ledger data versions', () => {
     const row = (id: string, kind: string, subject: string) => ({ id, taskId: t.id, kind, subject, question: 'q', options: [], recommend: null, reversible: true, status: 'open', createdAt: h.iso(), answeredAt: null, answer: null, answeredBy: null, fromWait: null });
     await ns.transaction(async (tx) => {
       await tx.insert('asks', row('a1', 'result_review', 'result-review:r1'));
-      await tx.insert('asks', row('a2', 'decision', 'wait-expired:w1'));
+      await tx.insert('asks', { ...row('a2', 'decision', 'wait-expired:w1'), fromWait: { kind: 'external', on: {}, span: 60 } });
       await tx.insert('asks', row('a3', 'decision', 'vcs-conflict:k:1'));
       await tx.insert('asks', row('a4', 'direction', 'which'));
       await tx.update('_schema', 'ledger', { version: 9 });
