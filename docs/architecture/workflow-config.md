@@ -191,6 +191,10 @@ The event vocabulary and every decider; the guard and effect vocabularies; the a
 
 Each landing has a receipt and a fresh independent review. Landings 1 and 2 are behaviour-neutral by test; landing 3 changes the visible owner messages.
 
+### Built so far (local, not landed)
+
+Landing 1 (schema, `checkWorkflow`, `resolveWorkflow`, `attentionOf`, the generated default) and the first cut of landing 3 (ledger schema 10: `asks.decision` and `asks.conclusion`, with a migration for stored questions; `V14:changes` is a table row; the default definition has the four running-task decisions `accept-result`, `escalation`, `vcs-conflict`, `run-question`; `ledger.attention` and `attentionText` render the owner message from properties; `kim show`, the chat page, the notifier and the reports read the question's decision instead of its kind; `result.kind` goes from `kim submit --kind` through the run result and the result artifact to the question's conclusion). Still open in landing 3: the sentence test over question writers, replacing the remaining stored English questions with keys, and the milestone-owned asks.
+
 ## 9. Open points (decided by default unless the owner says otherwise)
 
 1. One workflow per installation (per-project selection deferred, decision 8).
