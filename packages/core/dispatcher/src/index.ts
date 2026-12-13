@@ -581,10 +581,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const wsResource = machine === null && opts.resources ? workspaceResource(workspace) : null;
       if (wsResource && opts.resources) {
         try {
-          const held = (await opts.resources.leases({ resourceId: wsResource })).filter((l) => l.state === 'granted' || l.state === 'requested');
-          if (held.length > 0) {
+          const held = await openLeasesOf(wsResource);
+          const cooling = (workspaceBusyAt.get(task.id) ?? 0) + 60_000 > clock.now().getTime();
+          if (held.length > 0 || cooling) {
             countSkip('workspace-busy');
-            stalled = `workspace ${wsResource} is in use by ${held[0]?.holder ?? 'another holder'}`;
+            stalled = `workspace ${wsResource} is in use by ${held[0]?.holder ?? 'another holder'}${held.length === 0 ? ' (the last start found it taken)' : ''}`;
             passOver(task.id, 'workspace-busy', stalled);
             continue;
           }
@@ -703,10 +704,13 @@ ${history.text}` : basePrompt;
           else if (rr.leases.length > 0) leased = 'busy';
         } catch (e) {
           why = e instanceof Error ? e.message.slice(0, 120) : 'request-failed';
+          // The request may have been stored before the call failed: it is given back, so a lease the run does not know about never waits in the queue (a run that starts without a lease holds none).
+          await releaseWorkspaceLease(run.id, 'returned');
         }
         if (leased === 'busy') {
           // WL2: another holder took the workspace between the check and the request. The run is undone; it is not a failed start.
           busyCancelled.add(run.id);
+          workspaceBusyAt.set(task.id, clock.now().getTime());
           await releaseWorkspaceLease(run.id, 'withdrawn');
           if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
           await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy' });
@@ -779,6 +783,14 @@ ${history.text}` : basePrompt;
 
   /** Runs that were cancelled because the workspace was taken between the check and the request: they are not failed starts. */
   const busyCancelled = new Set<string>();
+  /** When a start of a task last found the workspace taken after the check (a hold the check does not see, such as a lease on a parent path): the task waits a minute before the next try, so no run is made and cancelled every round. */
+  const workspaceBusyAt = new Map<string, number>();
+  /** The granted and the requested leases of a resource (two reads by state: a read of all of them is cut at a page and misses the open ones once the history is long). */
+  async function openLeasesOf(resourceId: string) {
+    const res = opts.resources;
+    if (!res) return [];
+    return [...(await res.leases({ resourceId, state: 'granted' })), ...(await res.leases({ resourceId, state: 'requested' }))];
+  }
   const workspaceResource = (w: { options: Record<string, unknown> } | null): string | null => (typeof w?.options?.resource === 'string' ? w.options.resource : null);
   /** The resources that guard a workspace of this machine. */
   const workspaceResourceIds = (): Set<string> => {
@@ -809,16 +821,21 @@ ${history.text}` : basePrompt;
       const live = new Set((await sessions.active({})).map((r) => r.id));
       const nowMs = clock.now().getTime();
       for (const resourceId of ids) {
-        for (const l of await opts.resources.leases({ resourceId })) {
-          if (l.holderKind !== 'run' || (l.state !== 'granted' && l.state !== 'requested')) continue;
-          if (l.runId !== null && live.has(l.runId)) {
-            if (l.state === 'granted') await opts.resources.heartbeat({ leaseId: l.id });
-            continue;
+        for (const l of await openLeasesOf(resourceId)) {
+          if (l.holderKind !== 'run') continue;
+          try {
+            if (l.runId !== null && live.has(l.runId)) {
+              if (l.state === 'granted') await opts.resources.heartbeat({ leaseId: l.id });
+              continue;
+            }
+            // A request with no run yet is left for one minute: the start step may be between the request and the run.
+            if (l.runId === null && nowMs - Date.parse(l.requestedAt) < 60_000) continue;
+            await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason: 'returned' });
+            n++;
+          } catch (e) {
+            // One lease that cannot be read or changed does not stop the others.
+            opts.logger?.warn?.('workspace lease step failed', { leaseId: l.id, reason: e instanceof Error ? e.message : String(e) });
           }
-          // A request with no run yet is left for one minute: the start step may be between the request and the run.
-          if (l.runId === null && nowMs - Date.parse(l.requestedAt) < 60_000) continue;
-          await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason: 'returned' });
-          n++;
         }
       }
     } catch (e) {
@@ -1280,7 +1297,9 @@ ${history.text}` : basePrompt;
       const spaces = opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {};
       return {
         rows: items.map(({ ref, project }) => {
-          const link = workspaceEntryFor(spaces, project)?.options?.submitLink;
+          // No project given: the project of the task is not known, so any template of this machine serves (the old rule).
+          const entry = project === undefined ? Object.values(spaces).find((e) => typeof e.options?.submitLink === 'string') : workspaceEntryFor(spaces, project);
+          const link = entry?.options?.submitLink;
           return { ref, link: typeof link === 'string' ? link.split('{change}').join(ref) : null };
         }),
       };

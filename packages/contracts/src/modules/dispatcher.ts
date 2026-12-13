@@ -15,7 +15,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.10.0',
+  version: '1.11.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -154,11 +154,11 @@ export const dispatcherContract = defineContract({
       }),
     },
     /**
-     * Where the owner submits each change list: the plugin option `submitLink` of the workspace entry that serves the project of its task on this machine (the same entry a run of that project uses), `{change}` replaced by the ref. No entry or no option: a null link.
+     * Where the owner submits each change list: the plugin option `submitLink` of the workspace entry that serves the project of its task on this machine (the same entry a run of that project uses), `{change}` replaced by the ref. No entry or no option: a null link. An item without `project` says the project is not known: any template of the machine serves.
      * No change list is read, so the answer does not depend on a listing.
      */
     changeLink: {
-      req: z.object({ items: z.array(z.object({ ref: z.string(), project: z.string().nullable().default(null) })).max(1000).default([]) }).default({ items: [] }),
+      req: z.object({ items: z.array(z.object({ ref: z.string(), project: z.string().nullable().optional() })).max(1000).default([]) }).default({ items: [] }),
       res: z.object({ rows: z.array(z.object({ ref: z.string(), link: z.string().nullable() })) }),
     },
     /**
