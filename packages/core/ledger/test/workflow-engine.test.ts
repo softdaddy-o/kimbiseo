@@ -39,4 +39,30 @@ describe('the engine consults the workflow definition', () => {
     const t = await mk(h, { state: 'backlog' });
     expect(await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: t.rev, actor: 'user', evidence: {} })).toMatchObject({ ok: false, reason: 'not-ready' });
   });
+
+  it('a guard on an owner route is read from the task: demote is open only to a task with ack user', async () => {
+    const d = structuredClone(defaultWorkflow());
+    d.routes.find((r) => r.id === 'V3')!.guards = [{ name: 'ack-is', args: { value: 'user' } }];
+    const h = await boot({ workflow: d });
+    const auto = await mk(h, { lane: 'fast', ack: 'auto' });
+    expect(await h.c.transition({ commandId: h.cid(), taskId: auto.id, event: 'demote', rev: auto.rev, actor: 'user', evidence: {} })).toMatchObject({ ok: false, reason: 'workflow-guard-failed', state: 'ready' });
+    const mine = await mk(h, { lane: 'fast', ack: 'user' });
+    expect((await ok(tr(h, mine.id, 'demote', 'user'))).state).toBe('backlog');
+  });
+
+  it('a guard that reads a fact the ledger cannot see holds', async () => {
+    const d = structuredClone(defaultWorkflow());
+    d.routes.find((r) => r.id === 'V3')!.guards = [{ name: 'no-live-run', args: {} }];
+    const h = await boot({ workflow: d });
+    const t = await mk(h, { lane: 'fast' });
+    expect((await ok(tr(h, t.id, 'demote', 'user'))).state).toBe('backlog');
+  });
+
+  it('open-ask guards follow the open question of the task', async () => {
+    const d = structuredClone(defaultWorkflow());
+    d.routes.find((r) => r.id === 'V3')!.guards = [{ name: 'has-open-ask', args: {} }];
+    const h = await boot({ workflow: d });
+    const t = await mk(h, { lane: 'fast' });
+    expect(await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: t.rev, actor: 'user', evidence: {} })).toMatchObject({ ok: false, reason: 'workflow-guard-failed' });
+  });
 });

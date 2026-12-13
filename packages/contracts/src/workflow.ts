@@ -335,6 +335,48 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
 // ---------------------------------------------------------------------------------------------
 // The engine's consult (workflow-config.md decision 2): a decider has decided; the definition says whether the route is open.
 
+/**
+ * What a guard reads (1.3), gathered by the ledger inside the transaction of the firing. A field that is absent means the ledger could not read it
+ * for this firing; a guard over an absent fact is met (fail-open: a fact the code cannot read never strands a task).
+ */
+export interface GuardFacts {
+  assignees?: readonly string[];
+  /** The assignee is autonomous (assignee-model.md); resolved by the dispatcher saga. */
+  autonomous?: boolean;
+  /** Properties by name: the closed built-ins (`ack`, `tier`, `project`, `priority`, `nextStep.kind`, `wait.kind`) and the installation properties. */
+  props?: Readonly<Record<string, string | number | null | undefined>>;
+  openAskDecision?: string | null;
+  hasOpenAsk?: boolean;
+  hasOpenWait?: boolean;
+  resultKind?: string | null;
+  liveRun?: boolean;
+  blockedByOpen?: boolean;
+  attemptBelowCap?: boolean;
+  /** ISO time of the firing. */
+  now?: string;
+}
+
+/** Does the guard hold? Pure. */
+export function guardHolds(g: Guard, f: GuardFacts): boolean {
+  const arg = g.args;
+  switch (g.name) {
+    case 'assignee-is': return f.assignees === undefined ? true : f.assignees.includes(String(arg['actor']));
+    case 'assignee-autonomous': return f.autonomous === undefined ? true : f.autonomous;
+    case 'property-equals': return f.props === undefined || !(String(arg['name']) in f.props) ? true : f.props[String(arg['name'])] === arg['value'];
+    case 'property-in': return f.props === undefined || !(String(arg['name']) in f.props) ? true : ((arg['values'] as unknown[] | undefined) ?? []).includes(f.props[String(arg['name'])]);
+    case 'has-open-ask': return f.hasOpenAsk === undefined ? true : f.hasOpenAsk && (!arg['decision'] || f.openAskDecision === arg['decision']);
+    case 'no-open-ask': return f.hasOpenAsk === undefined ? true : !f.hasOpenAsk;
+    case 'has-open-wait': return f.hasOpenWait === undefined ? true : f.hasOpenWait;
+    case 'no-open-wait': return f.hasOpenWait === undefined ? true : !f.hasOpenWait;
+    case 'result-kind-is': return f.resultKind === undefined ? true : !!f.resultKind && ((arg['kinds'] as string[] | undefined) ?? []).includes(f.resultKind);
+    case 'ack-is': return f.props === undefined || !('ack' in f.props) ? true : f.props['ack'] === arg['value'];
+    case 'no-live-run': return f.liveRun === undefined ? true : !f.liveRun;
+    case 'blocked-by-open': return f.blockedByOpen === undefined ? true : f.blockedByOpen === (arg['value'] !== false);
+    case 'attempt-below-cap': return f.attemptBelowCap === undefined ? true : f.attemptBelowCap;
+    case 'after': return f.now === undefined || typeof arg['at'] !== 'string' ? true : Date.parse(f.now) >= Date.parse(arg['at']);
+  }
+}
+
 export interface TransitionAsk {
   event: string;
   /** The status the task is in (the status id equals the state name until a definition adds statuses). */
@@ -343,10 +385,12 @@ export interface TransitionAsk {
   toCategory: Category;
   /** The classes the caller is in (the ledger's class plus the finer ones its checks established). */
   callerClasses: readonly WorkflowActorClass[];
+  /** What the guards read. Without it the guards are not evaluated (a caller that has no facts yet). */
+  facts?: GuardFacts;
 }
 
-/** Is there a route of this event, from this status, that lands in the category the decider returned, which the caller's classes may fire? */
-export function permitsTransition(def: WorkflowDefinition, a: TransitionAsk): { ok: true; route: string } | { ok: false; reason: 'workflow-route-missing' | 'workflow-actor-not-allowed' } {
+/** The routes of the event from this status that land in the category the decider returned (before actors and guards). */
+export function candidateRoutes(def: WorkflowDefinition, a: Pick<TransitionAsk, 'event' | 'from' | 'toCategory'>): WorkflowRoute[] {
   const status = new Map(def.statuses.map((s) => [s.id, s] as const));
   const fromCat = status.get(a.from)?.category;
   const lands = (r: WorkflowRoute): boolean => {
@@ -355,10 +399,17 @@ export function permitsTransition(def: WorkflowDefinition, a: TransitionAsk): { 
     if ('category' in r.to) return r.to.category === a.toCategory;
     return status.get(r.to.status)?.category === a.toCategory;
   };
-  const open = def.routes.filter((r) => r.event === a.event && (r.from === 'any' || r.from.includes(a.from)) && lands(r));
+  return def.routes.filter((r) => r.event === a.event && (r.from === 'any' || r.from.includes(a.from)) && lands(r));
+}
+
+/** Is there a route of this event, from this status, that lands in the category the decider returned, which the caller's classes may fire, and whose guards hold? */
+export function permitsTransition(def: WorkflowDefinition, a: TransitionAsk): { ok: true; route: string } | { ok: false; reason: 'workflow-route-missing' | 'workflow-actor-not-allowed' | 'workflow-guard-failed' } {
+  const open = candidateRoutes(def, a);
   if (open.length === 0) return { ok: false, reason: 'workflow-route-missing' };
-  const hit = open.find((r) => r.actors.some((c) => a.callerClasses.includes(c)));
-  return hit ? { ok: true, route: hit.id } : { ok: false, reason: 'workflow-actor-not-allowed' };
+  const byActor = open.filter((r) => r.actors.some((c) => a.callerClasses.includes(c)));
+  if (byActor.length === 0) return { ok: false, reason: 'workflow-actor-not-allowed' };
+  const hit = byActor.find((r) => !a.facts || r.guards.every((g) => guardHolds(g, a.facts!)));
+  return hit ? { ok: true, route: hit.id } : { ok: false, reason: 'workflow-guard-failed' };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -398,7 +449,7 @@ export interface AttentionItem {
   since: string;
 }
 
-const guardHolds = (g: Guard, t: AttentionTask): boolean => {
+const attentionGuardHolds = (g: Guard, t: AttentionTask): boolean => {
   switch (g.name) {
     case 'has-open-ask': return !!t.openAsk && (!g.args['decision'] || t.openAsk.decision === g.args['decision']);
     case 'no-open-ask': return !t.openAsk;
@@ -418,7 +469,7 @@ export function attentionOf(def: WorkflowDefinition, task: AttentionTask): Atten
   const items: AttentionItem[] = [];
   let ordinary = false;
   for (const a of st.asks) {
-    if (!a.when.every((g) => guardHolds(g, task))) continue;
+    if (!a.when.every((g) => attentionGuardHolds(g, task))) continue;
     const specGap = !!task.openAsk?.specGap && a.need === 'decide';
     if (a.need === 'decide') {
       if (!specGap && ordinary) continue;

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { ContractError, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, checkWorkflow, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
-import type { WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
+import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
@@ -507,7 +507,18 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const d = await decide(env, task, req);
         if (!d.ok) return { kind: 'rejected', reason: d.reason, state: task.state, rev: task.rev };
         // The decider decided what the event does; the definition says whether that route is open to this caller (workflow-config.md decision 2).
-        const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor) });
+        // Guards read what the ledger can see in this transaction: the task row and its open ask and wait. A guard over anything else holds (GuardFacts).
+        const openAsk = (await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 5 })).find((x) => x.kind !== 'spec_gap');
+        const openWait = (await tx.find('waits', { where: { taskId: task.id, resolvedAt: { isNull: true } }, limit: 1 }))[0];
+        const facts: GuardFacts = {
+          assignees: (task as unknown as { assignees?: string[] }).assignees ?? [],
+          props: { ack: task.ack, project: task.project ?? null, priority: (task as unknown as { priority?: number }).priority ?? null },
+          hasOpenAsk: !!openAsk,
+          openAskDecision: (openAsk?.decision as string | null | undefined) ?? null,
+          hasOpenWait: !!openWait,
+          now: iso(new Date(env.now)),
+        };
+        const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor), facts });
         if (!open.ok) return { kind: 'rejected', reason: ENGINE_SENT.includes(req.event) ? 'workflow-gap' : open.reason, state: task.state, rev: task.rev };
         const result = await applyPlan(tx, env, task, d, req);
         await remember(tx, req.commandId, result, stamp(env));
