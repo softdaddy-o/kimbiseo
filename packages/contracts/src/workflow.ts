@@ -232,6 +232,7 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
     if (d.optionsFromAsk && !routeById.has(d.optionsFromAsk)) bad('stuck-ask', d.id, `option route ${d.optionsFromAsk} does not exist`);
   }
 
+  for (const p of def.properties) if (['ack', 'tier', 'project', 'priority', 'nextStep.kind', 'wait.kind', 'assignees', 'attempt', 'blockedBy'].includes(p.name)) bad('property-shadows-builtin', p.name, 'an installation property may not reuse the name of a built-in property');
   const fromOf = (r: WorkflowRoute): string[] => (r.from === 'any' ? def.statuses.map((s) => s.id) : r.from);
   const engine = new Set(facts.engineSent);
   const edges = new Map<string, Set<string>>();
@@ -256,7 +257,21 @@ export function checkWorkflow(def: WorkflowDefinition, facts: WorkflowEngineFact
       // `ledger.fire` runs only the effects that need no decider; a route that names another could not be enforced (workflow-config.md 8, landing 5).
       for (const e of r.effects) if (e.name !== 'set-property' && e.name !== 'note') bad('effect-not-enforceable', r.id, `a manual route runs set-property and note; ${e.name} is not enforced yet`);
       for (const name of r.requires) if (!def.properties.some((p) => p.name === name)) bad('unknown-property', r.id, `requires ${name}, which no property declares`);
-      for (const e of r.effects) if (e.name === 'set-property' && !def.properties.some((p) => p.name === e.args['name'])) bad('unknown-property', r.id, `set-property names ${String(e.args['name'])}, which no property declares`);
+      for (const e of r.effects) {
+        if (e.name !== 'set-property') continue;
+        const spec = def.properties.find((p) => p.name === e.args['name']);
+        if (!spec) bad('unknown-property', r.id, `set-property names ${String(e.args['name'])}, which no property declares`);
+        else if (e.args['value'] === undefined) {
+          if (!r.requires.includes(spec.name)) bad('set-property-no-value', r.id, `set-property ${spec.name} has no value and the route does not require it`);
+        } else {
+          const v = e.args['value'];
+          const ok = spec.type === 'number' ? typeof v === 'number' : spec.type === 'enum' ? typeof v === 'string' && (spec.values ?? []).includes(v) : typeof v === 'string' && (spec.type !== 'timestamp' || !Number.isNaN(Date.parse(v)));
+          if (!ok) bad('set-property-bad-value', r.id, `the fixed value of ${spec.name} does not fit its type`);
+        }
+      }
+      // `ledger.fire` keeps the task where it is: a route of this kind stays, or names the one status it starts from; and it does not start from a done status (a done-to-done row would read as a second finish).
+      if (!('stay' in r.to) && !('status' in r.to && r.to.status && r.from !== 'any' && r.from.length === 1 && r.from[0] === r.to.status)) bad('manual-to-not-stay', r.id, 'a manual route stays in its status');
+      for (const f of fromOf(r)) if (catOf(f) === 'done') bad('manual-from-done', r.id, 'a manual route does not start from a done status');
       for (const f of fromOf(r)) {
         if (tcats && tcats.some((c) => c !== catOf(f))) bad('manual-changes-category', r.id, 'a manual route stays within one category');
       }
@@ -377,7 +392,7 @@ export function guardHolds(g: Guard, f: GuardFacts): boolean {
     case 'no-live-run': return f.liveRun === undefined ? true : !f.liveRun;
     case 'blocked-by-open': return f.blockedByOpen === undefined ? true : f.blockedByOpen === (arg['value'] !== false);
     case 'attempt-below-cap': return f.attemptBelowCap === undefined ? true : f.attemptBelowCap;
-    case 'after': return f.now === undefined || typeof arg['at'] !== 'string' ? true : Date.parse(f.now) >= Date.parse(arg['at']);
+    case 'after': return f.now === undefined || typeof arg['at'] !== 'string' || Number.isNaN(Date.parse(arg['at'])) ? true : Date.parse(f.now) >= Date.parse(arg['at']);
   }
 }
 

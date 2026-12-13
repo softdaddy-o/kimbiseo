@@ -526,8 +526,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const specs = new Map(workflow.properties.map((p) => [p.name, p] as const));
         const given: Record<string, string | number> = {};
         for (const name of route.requires) {
-          const v = req.values[name];
           const spec = specs.get(name);
+          const raw = req.values[name];
+          const v = spec?.type === 'number' && typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw)) ? Number(raw) : raw;
           if (v === undefined || !spec) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
           const okType = spec.type === 'number' ? typeof v === 'number' : spec.type === 'enum' ? typeof v === 'string' && (spec.values ?? []).includes(v) : typeof v === 'string' && (spec.type !== 'timestamp' || !Number.isNaN(Date.parse(v)));
           if (!okType) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
@@ -562,7 +563,6 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     const openAsk = (await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 5 })).find((x) => x.kind !== 'spec_gap');
     const openWait = (await tx.find('waits', { where: { taskId: task.id, resolvedAt: { isNull: true } }, limit: 1 }))[0];
     return {
-      assignees: (task as unknown as { assignees?: string[] }).assignees ?? [],
       props: { ack: task.ack, project: task.project ?? null, priority: (task as unknown as { priority?: number }).priority ?? null, ...Object.fromEntries(workflow.properties.map((p) => [p.name, null] as const)), ...(task.props ?? {}) },
       hasOpenAsk: !!openAsk,
       openAskDecision: (openAsk?.decision as string | null | undefined) ?? null,
@@ -587,7 +587,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (!d.ok) return { kind: 'rejected', reason: d.reason, state: task.state, rev: task.rev };
         // The decider decided what the event does; the definition says whether that route is open to this caller (workflow-config.md decision 2).
         const facts = await guardFactsOf(tx, env, task);
-        const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor), facts });
+        const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor), ...(ENGINE_SENT.includes(req.event) ? {} : { facts }) });
         if (!open.ok) return { kind: 'rejected', reason: ENGINE_SENT.includes(req.event) ? 'workflow-gap' : open.reason, state: task.state, rev: task.rev };
         const result = await applyPlan(tx, env, task, d, req);
         await remember(tx, req.commandId, result, stamp(env));

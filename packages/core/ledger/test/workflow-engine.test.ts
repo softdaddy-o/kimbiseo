@@ -120,5 +120,48 @@ describe('the engine consults the workflow definition', () => {
       e.routes.find((r) => r.id === 'triage')!.effects.push({ name: 'set-assignees', args: {} });
       await expect(boot({ workflow: e })).rejects.toThrow(/effect-not-enforceable/);
     });
+
+    it('a number property takes a numeric string, a fixed value is stored, the note and the log row name the route', async () => {
+      const d = withManual();
+      d.routes.push({ id: 'estimate', event: 'manual:estimate', branch: 'estimate', from: ['ready'], to: { stay: true }, guards: [], actors: ['owner'], effects: [{ name: 'set-property', args: { name: 'points' } }, { name: 'set-property', args: { name: 'severity', value: 'low' } }, { name: 'note', args: { key: 'estimated' } }], requires: ['points'] });
+      const h = await boot({ workflow: d });
+      const t = await mk(h, { lane: 'fast' });
+      const r = await h.c.fire({ commandId: h.cid(), taskId: t.id, route: 'estimate', rev: t.rev, actor: 'user', values: { points: '5' } });
+      expect(r.ok).toBe(true);
+      expect((await h.c.get({ id: t.id }))!.props).toEqual({ points: 5, severity: 'low' });
+      expect(await h.c.fire({ commandId: h.cid(), taskId: t.id, route: 'estimate', rev: t.rev + 1, actor: 'user', values: { points: 'five' } })).toMatchObject({ ok: false, reason: 'requires:points' });
+      const log = (await h.c.transitions({ taskId: t.id })) as unknown as Array<{ event: string; rule: string; from: string; to: string; evidence: { values?: unknown } }>;
+      expect(log.at(-1)).toMatchObject({ event: 'manual:estimate', rule: 'estimate', from: 'ready', to: 'ready', evidence: { values: { points: 5 } } });
+      const thread = (await h.c.thread({ taskId: t.id })) as unknown as Array<{ kind: string; text: string }>;
+      expect(thread.some((x) => x.kind === 'note' && x.text === 'estimated')).toBe(true);
+    });
+    it('the load-time check refuses a shadowed built-in, a bad fixed value, a manual route that moves or starts from done', async () => {
+      const a = withManual();
+      a.properties.push({ name: 'ack', type: 'string' });
+      await expect(boot({ workflow: a })).rejects.toThrow(/property-shadows-builtin/);
+      const b = withManual();
+      b.routes.find((r) => r.id === 'triage')!.effects.push({ name: 'set-property', args: { name: 'severity', value: 'critical' } });
+      await expect(boot({ workflow: b })).rejects.toThrow(/set-property-bad-value/);
+      const c = withManual();
+      c.routes.find((r) => r.id === 'triage')!.to = { status: 'backlog' };
+      await expect(boot({ workflow: c })).rejects.toThrow(/manual-to-not-stay/);
+      const e = withManual();
+      e.routes.find((r) => r.id === 'triage')!.from = ['done'];
+      await expect(boot({ workflow: e })).rejects.toThrow(/manual-from-done/);
+    });
+  });
+  it('a closed-value guard on an engine-sent route is not evaluated: the dispatcher is never refused by a guard', async () => {
+    const d = structuredClone(defaultWorkflow());
+    d.routes.find((r) => r.id === 'V4')!.guards = [{ name: 'has-open-ask', args: {} }];
+    const h = await boot({ workflow: d });
+    const t = await mk(h, { lane: 'fast' });
+    expect(await start(h, t.id)).toBeTruthy();
+  });
+  it('assignee-is holds while the ledger does not know the assignees', async () => {
+    const d = structuredClone(defaultWorkflow());
+    d.routes.find((r) => r.id === 'V3')!.guards = [{ name: 'assignee-is', args: { actor: 'x' } }];
+    const h = await boot({ workflow: d });
+    const t = await mk(h, { lane: 'fast' });
+    expect((await ok(tr(h, t.id, 'demote', 'user'))).state).toBe('backlog');
   });
 });

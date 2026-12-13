@@ -2139,8 +2139,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           process.exitCode = 2;
           return;
         }
-        const raw = kv.slice(i + 1);
-        values[kv.slice(0, i)] = raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+        // The ledger reads the value by the declared type of the property (a number property takes a numeric string).
+        values[kv.slice(0, i)] = kv.slice(i + 1);
       }
       await withBackend(
         io,
