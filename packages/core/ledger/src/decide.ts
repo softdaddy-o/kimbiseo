@@ -411,7 +411,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       // V11 from `ready`: the dispatcher could not start a run `maxStartFailures` times in a row. The task waits for a judgment; code never holds it.
       if (task.state !== 'ready') return reject('not-ready');
       if (task.runId !== null) return reject('task-has-run');
-      const row = await judgmentWait(env, task, task.rev + 1, `start failed ${String(ev.failures)} times${ev.lastReason ? `: ${String(ev.lastReason)}` : ''}`);
+      const row = await judgmentWait(env, task, task.rev + 1, stepText('start-failed', { subject: String(ev.failures), reason: ev.lastReason ? String(ev.lastReason) : undefined }));
       return plan('V11', 'V11:start-failed', 'waiting', { nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, logEvidence: { reason: 'start-failed' } });
     }
 
@@ -438,7 +438,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const when = iso(Date.parse(ev.at as string));
       if (Date.parse(when) <= now) return reject('wake-in-past');
       const on: Rec = { at: when, ...(note ? { note } : {}) };
-      return enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { note: `wake ${when}${note ? `: ${note}` : ''}`, event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
+      return enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { note: stepText('wake-set', { subject: when, ...(note ? { note } : {}) }), event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
     }
 
     case 'set-wait': {
@@ -455,7 +455,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         if (when <= now) return reject('wake-in-past');
         const tOn: Rec = { ...(tp.data as Rec), at: iso(when) };
         const words = waitWords(task.blockedBy, 'time', tOn);
-        return enterWait(env, task, actor, 'V34', { kind: 'time', on: tOn, label: (tOn.note as string | undefined) ?? '' }, { note: `waits ${words}: ${reason}`, event: { type: 'task.wait.set', payload: { kind, reason } }, ...(tOn.note ? { work: tOn.note as string } : {}) });
+        return enterWait(env, task, actor, 'V34', { kind: 'time', on: tOn, label: (tOn.note as string | undefined) ?? '' }, { note: stepText('wait-set', { subject: words, reason }), event: { type: 'task.wait.set', payload: { kind, reason } }, ...(tOn.note ? { work: tOn.note as string } : {}) });
       }
       if (!WAIT_ON.task.safeParse(on).success) return reject('wait-on-invalid');
       const added = [...new Set((ev.blockedBy as string[] | undefined) ?? [])];
@@ -468,7 +468,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (open === 0) return reject('nothing-to-wait-for');
       const p = await enterWait(env, task, actor, 'V34', { kind: 'task', on, until: iso(now + env.cfg.waits.spanMinMs), label: '', onExpire: 'recheck_extend' }, {
         patch: ids.length !== task.blockedBy.length ? { blockedBy: ids } : {},
-        note: `waits ${waitWords(ids, 'task', on)}: ${reason}`,
+        note: stepText('wait-set', { subject: waitWords(ids, 'task', on), reason }),
         event: { type: 'task.wait.set', payload: { kind, reason } },
       });
       if (p.ok && ids.length !== task.blockedBy.length) p.events.push({ type: 'task.blockedBy.changed', payload: { blockedBy: ids, openWait: p.extra.waitId ?? null } });
@@ -768,7 +768,7 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
 // V11: no retry left, not retryable, or forbidden
 
 async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string, logEvidence?: Rec): Promise<Plan | Reject> {
-  const row = await judgmentWait(env, task, task.rev + 1, `run ${String(ev.runId)} ended: ${why}`);
+  const row = await judgmentWait(env, task, task.rev + 1, stepText('run-ended', { subject: String(ev.runId), reason: why }));
   return plan('V11', 'V11', 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, ...(logEvidence ? { logEvidence } : {}) });
 }
 
@@ -822,7 +822,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
       }
       const delay = Math.min(cfg.retry.capMs, cfg.retry.baseMs * 2 ** (attempt - 1));
       const p = plan('V29', 'V29t', 'ready', { runId: null, nextRunAt: iso(now + delay) }, { logEvidence });
-      p.thread.push(system(`A busy version-control lock stopped the run; it is retried: ${summary}`));
+      p.thread.push(system(stepText('vcs-lock-retry', { subject: summary })));
       return p;
     }
     case 'wait': {
@@ -830,13 +830,13 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
       const built = await buildWait(env, task, { kind: 'vcs', on, until: iso(now + spanMs), label: stepText('vcs-holder-wait') } as WaitSpec, task.rev + 1);
       if (!built.ok) return reject(built.reason);
       const p = plan('V29', 'V29w', 'waiting', { runId: null, nextRunAt: null }, { newWait: built.row, extra: { waitId: built.row.id as string }, logEvidence });
-      p.thread.push(system(`Waiting for the version-control holder: ${summary}`));
+      p.thread.push(system(stepText('vcs-waiting', { subject: summary })));
       return p;
     }
     case 'replan': {
       const paths = [...new Set(conflicts.map((c) => oneLine(c.resource.id)))].slice(0, 5).join(', ');
-      const p = plan('V29', 'V29r', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, `re-plan: the base changed the same paths: ${paths}`, 'dispatcher', now) }, { logEvidence });
-      p.thread.push(system(`The base changed the same paths; the next step is a re-plan: ${summary}`));
+      const p = plan('V29', 'V29r', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, stepText('vcs-replan-next', { subject: paths }), 'dispatcher', now) }, { logEvidence });
+      p.thread.push(system(stepText('vcs-replan-note', { subject: summary })));
       return p;
     }
     default: {
@@ -867,7 +867,7 @@ async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan |
         },
         extra: { askId },
       });
-      p.thread.push(system(`A version-control conflict needs a decision: ${summary}`));
+      p.thread.push(system(stepText('vcs-needs-decision', { subject: summary })));
       // The run's own words about what it needed (doc 4.2: V29a records the summary as a note).
       if (own) p.thread.push({ by: 'dispatcher', kind: 'note', text: own, runId: phase === 'run' ? task.runId : null });
       return p;
@@ -980,7 +980,7 @@ async function adoptUnits(env: Env, task: TaskView, actor: string, ask: AskView,
     arts.push(await unitRegistration(env, task, { vcs: h.vcs, type: h.type, ref: h.ref, unitKey, machine: from.on.machine, project: from.on.project }, 'opened', { via: 'claim', requestedBy: String(answered.patch.answeredBy ?? actor), runId: null }));
   }
   const refs = [...holders.values()].map((h) => oneLine(h.ref)).join(', ');
-  const p = plan('V30', 'V30', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, `adopted ${refs}`, actor, env.now) }, {
+  const p = plan('V30', 'V30', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, stepText('adopted', { subject: refs }), actor, env.now) }, {
     askUpdates: [answered],
     newArtifacts: arts,
     logEvidence: { askId: ask.id, units: [...holders.keys()], describe: described },

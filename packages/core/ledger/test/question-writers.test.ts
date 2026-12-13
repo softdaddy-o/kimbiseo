@@ -24,9 +24,11 @@ describe('question writers', () => {
     const bad: string[] = [];
     for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts'))) {
       const src = readFileSync(join(dir, f), 'utf8');
-      for (const m of src.matchAll(/thread\.push\(\{[^}]*?\btext:\s*[`'"]/g)) bad.push(`${f}: ${m[0].slice(0, 80)}`);
-      for (const m of src.matchAll(/\blabel:\s*[`'"][A-Za-z]/g)) bad.push(`${f}: ${m[0]}`);
-      for (const m of src.matchAll(/\?\? '[A-Z]|\? [a-z.]+ : '[A-Z]/g)) bad.push(`${f}: ${m[0]}`);
+      // Every way the engine hands a sentence to a writer: a text or note or label argument, the system() helper, the next step and judgment wait writers, a `?? 'Sentence'` default.
+      // A sentence starts with a capital or has a space after its first word; an identifier like 'done' or 'kim' is data.
+      const lit = "[`'\"](?:[A-Z]|[a-z]+ )";
+      const patterns = [`\\btext:\\s*${lit}`, `\\bnote:\\s*${lit}`, `\\blabel:\\s*${lit}`, `\\blabel:[^,}]*\\? ${lit}`, `\\bsystem\\(${lit}`, `nextStepAfter\\([^,]+,\\s*${lit}`, `judgmentWait\\([^,]+,[^,]+,[^,]+,\\s*${lit}`, `\\?\\? ${lit}`, `\\? [A-Za-z.]+ : ${lit}`];
+      for (const re of patterns) for (const m of src.matchAll(new RegExp(re, 'g'))) bad.push(`${f}: ${m[0].slice(0, 80)}`);
     }
     expect(bad).toEqual([]);
   });

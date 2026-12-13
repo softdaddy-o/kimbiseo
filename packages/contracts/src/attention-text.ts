@@ -53,7 +53,7 @@ export function questionText(decision: 'accept-result' | 'escalation' | 'spec-ga
  * written here from a key and facts, never by the code that decides, so no ledger source holds a sentence (the sentence test); a locale translates the
  * text of the key. A text the person or a run supplied is not one of these and is stored as given.
  */
-export type StepKey = 'woken-on-schedule' | 'review-changes' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'executor-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released';
+export type StepKey = 'woken-on-schedule' | 'review-changes' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'executor-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted';
 export function stepText(key: StepKey, facts: { subject?: string; answer?: string; reason?: string; note?: string; from?: string | number | null; to?: string | number | null; ref?: string } = {}): string {
   const why = facts.reason ? `: ${facts.reason}` : '';
   switch (key) {
@@ -99,6 +99,26 @@ export function stepText(key: StepKey, facts: { subject?: string; answer?: strin
       return `unit ${facts.ref ?? ''} claimed`;
     case 'unit-released':
       return `unit ${facts.ref ?? ''} released`;
+    case 'start-failed':
+      return `start failed ${facts.subject ?? ''} times${why}`;
+    case 'run-ended':
+      return `run ${facts.subject ?? ''} ended: ${facts.reason ?? ''}`;
+    case 'wake-set':
+      return `wake ${facts.subject ?? ''}${facts.note ? `: ${facts.note}` : ''}`;
+    case 'wait-set':
+      return `waits ${facts.subject ?? ''}: ${facts.reason ?? ''}`;
+    case 'vcs-lock-retry':
+      return `A busy version-control lock stopped the run; it is retried: ${facts.subject ?? ''}`;
+    case 'vcs-waiting':
+      return `Waiting for the version-control holder: ${facts.subject ?? ''}`;
+    case 'vcs-replan-next':
+      return `re-plan: the base changed the same paths: ${facts.subject ?? ''}`;
+    case 'vcs-replan-note':
+      return `The base changed the same paths; the next step is a re-plan: ${facts.subject ?? ''}`;
+    case 'vcs-needs-decision':
+      return `A version-control conflict needs a decision: ${facts.subject ?? ''}`;
+    case 'adopted':
+      return `adopted ${facts.subject ?? ''}`;
   }
 }
 
