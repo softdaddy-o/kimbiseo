@@ -177,10 +177,15 @@ G4 is checked in three ways: the decision functions take no free string (their t
 ### R8. From grant to first use
 
 - Decision: a grant sets `startBy = grantedAt + startWithinMin` of the resource (no deadline when it is `null`). The first heartbeat of the holder sets `startedAt`. A granted lease with no `startedAt` at `startBy` is revoked with `endReason=not-started` and the next candidate is evaluated; the holder is notified. The holder can `requeue` before start, which returns the lease to `requested` at its original position.
+- Started means the holder's first sign of life: a heartbeat, or the return of `kim grant wait --session <id>` with the request granted (that wait beats once per granted lease). `kim grant wait` is the way a worker learns of its grant.
+- A resource with no `startWithinMin` of its own gets the manager default `startWithinDefaultMin` when its id has a dot (a machine resource); without the setting there is no limit, as before.
+- Before the revoke the grant is warned once, `notStartedWarnMin` (default 5, at most half the window) before `startBy`: a notice of kind `unstarted` on the lease, the trace `resources.lease.not_started_warning` and the health signal `resources.lease_unstarted`.
 - Prevents: a machine reserved and idle for hours while others wait.
 
 | Case | Input | Expected |
 |---|---|---|
+| R8-e | Machine resource with no limit, default 20, no sign of life | Warned at minute 15, revoked `not-started` at minute 20 |
+| R8-f | The same, `kim grant wait --session` returned at minute 3 | Not warned, not revoked |
 | R8-a | Granted, `startWithinMin` 5, no heartbeat by 5 minutes | Revoked `not-started` |
 | R8-b | The same with a heartbeat at minute 3 | Not revoked |
 | R8-c | `startWithinMin` is `null` | Never revoked for not starting |

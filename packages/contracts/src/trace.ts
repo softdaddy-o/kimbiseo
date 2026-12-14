@@ -70,6 +70,7 @@ export const TRACE_NAMES = [
   'resources.lease.reclaimed',
   'resources.lease.denied',
   'resources.lease.notice',
+  'resources.lease.not_started_warning',
   'resources.lease.yield_ignored',
   'resources.lease.leftover',
   'resources.lease.refused',

@@ -354,6 +354,67 @@ describe('R8 from grant to first use', () => {
     expect((await get(b, unlimited.id)).state).toBe('granted');
   });
 
+  describe('a grant whose holder never starts (occupancy v2, #2000)', () => {
+    const opts = { startWithinDefaultMin: 20, notStartedWarnMin: 5 };
+
+    it('a machine resource (a dotted id) with no limit of its own gets the default startBy; a resource of the same def with a limit keeps its own; a plain id has none', async () => {
+      const b = await make({ options: opts });
+      await sync(b, def('pc.ubt'), def('pc.editor', { startWithinMin: 7 }), def('plain'));
+      expect((await one(b, { key: 'a', resource: 'pc.ubt' })).startBy).toBe(b.at(20 * 60));
+      expect((await one(b, { key: 'b', resource: 'pc.editor' })).startBy).toBe(b.at(7 * 60));
+      expect((await one(b, { key: 'c', resource: 'plain' })).startBy).toBeNull();
+      expect((await b.c.resources({})).find((r) => r.id === 'pc.ubt')?.startWithinMin).toBe(20);
+    });
+
+    it('without the option nothing changes: no limit', async () => {
+      const b = await make();
+      await sync(b, def('pc.ubt'));
+      expect((await one(b, { key: 'a', resource: 'pc.ubt' })).startBy).toBeNull();
+    });
+
+    it('the holder is warned five minutes before the revoke, once: a notice on the lease, a trace event and a health signal', async () => {
+      const b = await make({ options: opts });
+      await sync(b, def('pc.ubt'));
+      const l = await one(b, { key: 'a', resource: 'pc.ubt' });
+      b.clock.advance(min(10));
+      await b.c.sweep({});
+      expect((await get(b, l.id)).notices).toEqual([]);
+      expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.lease_unstarted')).toMatchObject({ level: 'ok', value: 0 });
+      b.clock.advance(min(6));
+      await b.c.sweep({});
+      await b.c.sweep({});
+      const warned = await get(b, l.id);
+      expect(warned.state).toBe('granted');
+      expect(warned.notices.map((n) => n.kind)).toEqual(['unstarted']);
+      expect((await traceNames(b)).filter((n) => n === 'resources.lease.not_started_warning')).toHaveLength(1);
+      expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.lease_unstarted')).toMatchObject({ level: 'warn', value: 1 });
+      b.clock.advance(min(5));
+      await b.c.sweep({});
+      expect(await get(b, l.id)).toMatchObject({ state: 'revoked', endReason: 'not-started' });
+      expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.lease_unstarted')).toMatchObject({ level: 'ok', value: 0 });
+    });
+
+    it('a heartbeat before the warning ends it: no notice, no revoke', async () => {
+      const b = await make({ options: opts });
+      await sync(b, def('pc.ubt'));
+      const l = await one(b, { key: 'a', resource: 'pc.ubt' });
+      b.clock.advance(min(12));
+      await b.c.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } });
+      b.clock.advance(min(30));
+      await b.c.sweep({});
+      expect(await get(b, l.id)).toMatchObject({ state: 'granted', notices: [] });
+    });
+
+    it('a window shorter than the warning lead warns at half of it', async () => {
+      const b = await make({ options: { notStartedWarnMin: 5 } });
+      await sync(b, def('r', { startWithinMin: 2 }));
+      const l = await one(b, { key: 'a', resource: 'r' });
+      b.clock.advance(min(1));
+      await b.c.sweep({});
+      expect((await get(b, l.id)).notices.map((n) => n.kind)).toEqual(['unstarted']);
+    });
+  });
+
   it('R8-d: requeue before start returns the lease to `requested` at its original place; a request ahead of it by priority takes the slot', async () => {
     const b = await make();
     await sync(b, def('m'));

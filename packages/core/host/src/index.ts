@@ -197,7 +197,9 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       exhaustion: 'judgment',
     });
     const tokens = await createTokens({ storage: scoped('tokens'), clock, ids, accounts: loaded.accounts, usage: registry.usage, prices: loaded.prices ? overlayPrices(defaultPrices(), loaded.prices) : defaultPrices() });
-    const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase() });
+    // R8 default for machine resources (occupancy-v2.md 4): `KIM_GRANT_START_WITHIN_MIN` is the minutes a grant on a resource with a dotted id may stay unused; absent or not a whole number: no default.
+    const startWithinDefaultMin = /^[1-9][0-9]*$/.test(env.KIM_GRANT_START_WITHIN_MIN ?? '') ? Number(env.KIM_GRANT_START_WITHIN_MIN) : undefined;
+    const resources = await createResources({ storage: scoped('resources'), plugins: registry.resources, clock, ids, logger, authorityId: config.machineId ?? hostname().toLowerCase(), ...(startWithinDefaultMin !== undefined ? { startWithinDefaultMin } : {}) });
     const credentialStore = opts.readOnly ? null : openCredentialStore(home);
     // The local machine is reached through `link-local`, whose work folder is the runs folder. Without that plugin no run can start here.
     const localLink = await registry.links.open('link-local', { workRoot: runDir });

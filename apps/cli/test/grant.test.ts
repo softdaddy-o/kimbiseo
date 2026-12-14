@@ -170,13 +170,16 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
       // A wait runs beside the release that ends it, so it must be its own process (the in-process kim runs one command at a time).
-      const waiting = kimProcess(home, ['grant', 'wait', 'kb', '--timeout', '60', '--json']);
+      const waiting = kimProcess(home, ['grant', 'wait', 'kb', '--timeout', '60', '--json', '--session', 'sess-b']);
       await new Promise((r) => setTimeout(r, 1500));
       const rel = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free']);
       expect(rel.code, rel.stderr).toBe(0);
       const w = await waiting;
       expect(w.code, w.stderr).toBe(0);
       expect(json(w.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+      // the wait that returned a grant counted as the holder's start (R8): the lease has a start time and a sign of life
+      const started = json((await kim(home, ['grant', 'status', 'kb', '--json'])).stdout);
+      expect(started.leases[0]).toMatchObject({ state: 'granted', startedAt: expect.any(String), heartbeatAt: expect.any(String) });
 
       // A wait on a request that its own retry supersedes ends at once with the reason (exit 1), so no waiter hangs.
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--task', 'w1', '--key', 'k7-x-1']);

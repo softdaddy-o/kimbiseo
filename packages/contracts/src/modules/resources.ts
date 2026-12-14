@@ -115,7 +115,7 @@ export const LeaseView = z.object({
   /** Free text, stored and shown, never read by a decision (G4). */
   note: z.string(),
   /** Notices recorded on the lease (R13). */
-  notices: z.array(z.object({ kind: z.enum(['hold', 'yield']), at: z.string(), ignoredAt: z.string().nullable() })),
+  notices: z.array(z.object({ kind: z.enum(['hold', 'yield', 'unstarted']), at: z.string(), ignoredAt: z.string().nullable() })),
   /** A process that was still running at release; it keeps counting an instance until it ends (R12). */
   leftover: z.object({ pids: z.array(z.number().int()), at: z.string() }).nullable(),
   /** Reclaim of an expired lease: `pending` until the owner of the process confirms. */
@@ -274,7 +274,7 @@ export type MachineView = z.infer<typeof MachineView>;
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.4.0',
+  version: '2.5.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },

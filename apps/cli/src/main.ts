@@ -2578,9 +2578,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('wait')
     .argument('<key>', 'the request id, or the plain id inside an imported key (refused as ambiguous-request when it names more than one open request)')
     .option('--timeout <sec>', 'give up after this many seconds (exit 4)', '600')
+    .option('--session <id>', 'the full id of the owner (or KIM_SESSION_ID): when the grant arrives, the wait tells the manager that the holder has it and is starting (the first sign of life, so the grant is not revoked as not-started)')
     .option('--json', 'print one JSON document')
-    .description('wait (needs a running server) until the request is granted or ends; an id that no lease carries is refused. Stopping the wait does not cancel the request: release it to give it up')
-    .action(async (given: string, o: { timeout: string; json?: boolean }) => {
+    .description('wait (needs a running server) until the request is granted or ends; an id that no lease carries is refused. This is how a worker learns that its grant arrived: give --session so the arrival counts as the start. Stopping the wait does not cancel the request: release it to give it up')
+    .action(async (given: string, o: { timeout: string; session?: string; json?: boolean }) => {
       const seconds = Number(o.timeout);
       if (!Number.isFinite(seconds) || seconds < 0) {
         io.err('error: --timeout is a number of seconds');
@@ -2606,6 +2607,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             }
             if (status.event) {
               if (status.event !== 'granted') process.exitCode = 1;
+              // The holder that waits for its grant has it the moment this returns: that counts as its start (occupancy-v2.md, R8), like a first heartbeat.
+              const session = sessionOf(o);
+              if (status.event === 'granted' && session) {
+                for (const l of status.leases.filter((x) => x.state === 'granted')) {
+                  try {
+                    await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: session } });
+                  } catch {
+                    // a refused or failed sign of life never fails the wait: the grant is still the holder's
+                  }
+                }
+              }
               emit(io, o.json, { requestKey: key, ...status }, () => showGrant(status));
               return;
             }

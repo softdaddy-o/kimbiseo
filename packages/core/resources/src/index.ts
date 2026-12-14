@@ -227,6 +227,13 @@ export interface ResourcesOptions {
   ackBySec?: number;
   /** How long past expiry a lease may stay unreclaimed before `resources.lease_overrun` warns. */
   overrunGraceSec?: number;
+  /**
+   * Minutes a grant on a machine resource may stay unused before it is revoked as `not-started`, for a resource whose own `startWithinMin` is null (R8, occupancy-v2.md 4).
+   * A machine resource is one whose id has a dot (`pc.ubt`: the part before the first dot is the machine). Absent: no default, as before.
+   */
+  startWithinDefaultMin?: number;
+  /** Minutes before `startBy` that an unstarted grant is warned (a notice on the lease, a trace event and the health signal `resources.lease_unstarted`); at most half of the window. Default 5. */
+  notStartedWarnMin?: number;
   /** Minutes a reserving hold of the head of a queue keeps followers back (manager setting `reserveCapMin`). */
   reserveCapMin?: number;
   /** Minutes a `needs-approval` hold waits before the request is denied (manager setting `approvalWaitMin`). */
@@ -336,6 +343,17 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const ttlDefaultSec = opts.ttlDefaultSec ?? 1800;
   const ackBySec = opts.ackBySec ?? 120;
   const overrunGraceSec = opts.overrunGraceSec ?? 60;
+  const startWithinDefaultMin = opts.startWithinDefaultMin ?? null;
+  const notStartedWarnMin = opts.notStartedWarnMin ?? 5;
+  /** R8: the limit of a resource, or the default for a machine resource that has none. */
+  const startWithinOf = (resourceId: string, own: number | null | undefined): number | null => own ?? (startWithinDefaultMin !== null && resourceId.includes('.') ? startWithinDefaultMin : null);
+  /** The time before `startBy` from which an unstarted grant is warned: the lead, or half of the window when that is shorter. */
+  const warnFromMs = (l: Rec): number | null => {
+    if (!l.startBy || !l.grantedAt) return null;
+    const startBy = Date.parse(l.startBy as string);
+    const window = startBy - Date.parse(l.grantedAt as string);
+    return startBy - Math.min(notStartedWarnMin * 60_000, window / 2);
+  };
   const reserveCapMin = opts.reserveCapMin ?? RESERVE_CAP_MINUTES;
   const approvalWaitMin = opts.approvalWaitMin ?? 60;
   const inactiveMin = opts.inactiveMin ?? 30;
@@ -652,7 +670,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           const rdef = defOf(defRows.get(resourceId)!);
           const step = stepLease('requested', 'grant');
           const ttl = l.ttlSec as number;
-          const by = startByMs(now.getTime(), rdef.startWithinMin ?? null);
+          const by = startByMs(now.getTime(), startWithinOf(resourceId, rdef.startWithinMin));
           const patch: Rec = { state: step.to, grantedAt: iso(now), startBy: by === null ? null : new Date(by).toISOString(), expiresAt: ttl > 0 ? iso(addSec(now, ttl)) : null, blockedReason: null, holdDetail: null, holdSince: null };
           // The round holds the serial slot, so the row cannot have changed; a failure here rolls the whole transaction back and no lease of the request is granted.
           if (!(await tx.update('leases', l.id as string, patch, { state: 'requested' }))) throw new TransitionError(`lease ${l.id as string} changed under the grant`);
@@ -774,6 +792,19 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           if (!gone.has(l.requestKey as string)) continue;
           await denyLease(tx, l, 'unknown-resource', now);
           report.denied++;
+        }
+      });
+
+      // 0. R8 warning: a grant that is about to be revoked as `not-started` says so first, once (a notice on the lease and a trace event).
+      await storage.transaction(async (tx) => {
+        for (const l of await tx.find('leases', { where: { state: 'granted' } })) {
+          if (l.startedAt || l.heartbeatAt || !l.startBy) continue;
+          const from = warnFromMs(l);
+          if (from === null || now.getTime() < from || now.getTime() >= Date.parse(l.startBy as string)) continue;
+          const notices = (l.notices as Array<{ kind: string; at: string; ignoredAt: string | null }> | null) ?? [];
+          if (notices.some((n) => n.kind === 'unstarted')) continue;
+          await tx.update('leases', l.id as string, { notices: [...notices, { kind: 'unstarted', at: iso(now), ignoredAt: null }] });
+          await recordLease(tx, 'resources.lease.not_started_warning', l, { kind: 'decision', reason: 'not-started-soon', inputs: { resourceId: l.resourceId, holder: l.holder, startBy: l.startBy }, outcome: 'warned' });
         }
       });
 
@@ -934,7 +965,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         machine: (d.machine as string | null) ?? null,
         capacity: d.capacity as number,
         readCapacity: rdef.readCapacity ?? 1,
-        startWithinMin: rdef.startWithinMin ?? null,
+        startWithinMin: startWithinOf(d.id as string, rdef.startWithinMin),
         userProtected: d.userProtected as boolean,
         active: d.active as boolean,
         exclusiveWith: (d.exclusiveWith as string[]) ?? [],
@@ -1664,6 +1695,11 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         if (l.state === 'granted' && l.expiresAt && now.getTime() - Date.parse(l.expiresAt as string) > graceMs) ages.push(now.getTime() - Date.parse(l.expiresAt as string));
         if (l.state === 'expired' && l.reclaim === 'pending' && now.getTime() - Date.parse(l.endedAt as string) > graceMs) ages.push(now.getTime() - Date.parse(l.endedAt as string));
       }
+      const unstarted = leases.filter((l) => {
+        if (l.state !== 'granted' || l.startedAt || l.heartbeatAt || !l.startBy) return false;
+        const from = warnFromMs(l);
+        return from !== null && now.getTime() >= from && now.getTime() < Date.parse(l.startBy as string);
+      });
       const oldest = ages.length ? Math.max(...ages) : 0;
       const level = ages.length === 0 ? 'ok' : oldest > graceMs * 10 ? 'critical' : 'warn';
       const leftovers = await storage.transaction((tx) => tx.find('leases', { where: { leftoverOpen: true } }));
@@ -1675,6 +1711,12 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           level,
           value: ages.length,
           reason: ages.length === 0 ? 'no lease is past its end' : `${ages.length} lease(s) past their end, the oldest by ${Math.round(oldest / 1000)} s`,
+        },
+        {
+          name: 'resources.lease_unstarted',
+          level: unstarted.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: unstarted.length,
+          reason: unstarted.length === 0 ? 'no grant is about to be revoked for not starting' : `${unstarted.length} grant(s) will be revoked as not-started soon: ${unstarted.map((l) => `${l.resourceId as string} (holder ${l.holder as string})`).join(', ')}`,
         },
         {
           name: 'resources.lease_leftover',
