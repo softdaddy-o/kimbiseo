@@ -323,6 +323,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V5', rule: 'V5', event: 'run-end:result', from: ['running'], to: ['running'], summary: 'result with ack=user opens a result_review question' },
   { id: 'V6', rule: 'V6', event: 'run-end:result', from: ['running'], to: ['done'], summary: 'result with ack=auto finishes the task' },
   { id: 'V7', rule: 'V7', event: 'run-end:next', from: ['running'], to: ['ready'], summary: 'next step text' },
+  { id: 'V7p', rule: 'V7p', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'progress result: the summary is the next step and no question is asked' },
   { id: 'V7r', rule: 'V7r', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'review required: next step is a review of the result' },
   { id: 'V7c', rule: 'V7c', event: 'run-end:result', from: ['running'], to: ['ready'], summary: 'review asked for changes: next step is work again' },
   { id: 'V8', rule: 'V8', event: 'run-end:wait', from: ['running'], to: ['waiting'], summary: 'the run asks to wait' },

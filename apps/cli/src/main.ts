@@ -1046,7 +1046,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--next <text>', 'give the task back with this next step (the run ends, the task is ready again)')
     .option('--fail <text>', 'the work failed; the text says why (no automatic retry)')
     .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
-    .option('--kind <kind>', 'what the result concludes: done (default), progress or blocked')
+    .option('--kind <kind>', 'what the result concludes: done (default), progress (the task goes on, nobody is asked to accept it; the first line of the result is the next step) or blocked (the owner is asked)')
     .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
     .option('--release-grants', 'also give back the machine and editor grants you hold for this task')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')

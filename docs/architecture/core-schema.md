@@ -113,6 +113,7 @@ A `rev` mismatch is refused. Every row is recorded in `transitions`.
 | V5 | `running` | `run-end:result` | deliverable exists, `ack=user`. For a `requireReview` task, only when the review run (`step=review`) has `verdict=approve` (evidence = original deliverable + review deliverable) | `running` (+ a `result_review` question. The run has ended and the task waits for the question) | dispatcher |
 | V6 | `running` | `run-end:result` | `ack=auto` is allowed as a task property. For a `requireReview` task, the same review condition as V5 | `done` | dispatcher |
 | V7 | `running` | `run-end:next` | `next.text` exists | `ready` (records `text`, `by` and `at` of `nextStep`. `kind`, `resultArtifact`, `authorRunId` and `reviewArtifact` are kept, 5.1) | dispatcher |
+| V7p | `running` | `run-end:result` | the result's `kind` is `progress` and the run is a work step (not a review run). Whatever `ack` and `requireReview` say: a progress result is not a finished deliverable, so it is not reviewed and not accepted (#1998) | `ready` (`nextStep` as V7 with the result summary as `text`; the result artifact is kept; no question) | dispatcher |
 | V7r | `running` | `run-end:result` | a `requireReview` task, run `step≠review`, deliverable exists | `ready` (`nextStep = {kind: review, resultArtifact, authorRunId, by, at}`) | dispatcher |
 | V7c | `running` | `run-end:result` | run `step=review`, `review.verdict=changes` | `ready` (`nextStep = {kind: work, text: review summary, reviewArtifact, by, at}`, review fields cleared) | dispatcher |
 | V8 | `running` | `run-end:wait` | passes the `wait` schema (one wait; `composite` for several conditions) | `waiting` (+ 1 `waits` row) | dispatcher |
@@ -158,6 +159,7 @@ Columns: the number of open waits (W) and open questions (Q) after the transitio
 | V5 result (user) | running | 0 | 1 | ✓ | ✓ | ✓ | ✓ | ✓ (question created) | ✓ (Q=1 so no run evidence needed, run ended) | ✓ | ✓ | ✓ |
 | V6 result (auto) | done | 0 | 0 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | V7 next | ready | 0 | 0 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
+| V7p progress | ready | 0 | 0 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | V7r review-pending | ready | 0 | 0 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ (waiting for review is `nextStep`, not a question or wait) | ✓ | ✓ |
 | V7c review-changes | ready | 0 | 0 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | V8 wait | waiting | 1 | 0 | condition: one wait | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |

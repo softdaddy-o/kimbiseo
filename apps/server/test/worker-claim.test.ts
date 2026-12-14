@@ -167,16 +167,24 @@ describe('submit', () => {
     expect(await h.submit(USER, p)).toMatchObject({ ok: true, state: 'done' });
   });
 
-  it('the kind a worker gives its result reaches the owner question as its conclusion; the default is done', async () => {
+  it('the kind a worker gives its result reaches the owner question as its conclusion; the default is done; progress asks nobody', async () => {
     const h = await boot();
     const a = await h.mk('core', 'user');
     await h.claim(S1, a);
-    expect(await h.submit(S1, a, { ack: 'user', resultKind: 'progress' })).toMatchObject({ ok: true });
-    expect((await h.l.asks({ taskId: a, status: 'open' }))[0]).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'progress' }, recommend: null });
+    // a blocked result is a question for the owner without a recommendation; a progress result is no question at all (V7p, #1998)
+    expect(await h.submit(S1, a, { ack: 'user', resultKind: 'blocked' })).toMatchObject({ ok: true });
+    expect((await h.l.asks({ taskId: a, status: 'open' }))[0]).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'blocked' }, recommend: null });
     const b = await h.mk('core', 'user');
     await h.claim(S1, b);
     await h.submit(S1, b, { ack: 'user' });
     expect((await h.l.asks({ taskId: b, status: 'open' }))[0]).toMatchObject({ conclusion: { resultKind: 'done' }, recommend: 'approve' });
+    for (const ack of ['user', 'auto'] as const) {
+      const c = await h.mk('core', ack);
+      await h.claim(S1, c);
+      expect(await h.submit(S1, c, { ack, resultKind: 'progress' })).toMatchObject({ ok: true, state: 'ready' });
+      expect(await h.l.asks({ taskId: c, status: 'open' })).toHaveLength(0);
+      expect((await h.l.get({ id: c }))!.nextStep).toMatchObject({ kind: 'work' });
+    }
   });
 
   it('a result that wants the owner is waiting for the owner, a next step puts the task back to ready, a failure is not retried (a judgment wait)', async () => {

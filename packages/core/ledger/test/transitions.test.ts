@@ -78,6 +78,16 @@ const scenarios: Record<string, Scenario> = {
     expect(t.nextStep).toMatchObject({ kind: 'work', text: 'then do b', by: 'dispatcher' });
     return id;
   },
+  V7p: async (h) => {
+    const { id, runId } = await running(h);
+    const art = await artifact(h, id, 'result');
+    await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'progress', summary: 'part 1 of 3 is done' }));
+    const t = await get(h, id);
+    expect(t).toMatchObject({ state: 'ready', runId: null });
+    expect(t.nextStep).toMatchObject({ kind: 'work', text: 'part 1 of 3 is done', by: 'dispatcher' });
+    expect(await h.c.asks({ taskId: id, status: 'open' })).toHaveLength(0); // nobody is asked to accept a result that is not finished
+    return id;
+  },
   V7r: async (h) => {
     const project = await projectWithReview(h);
     const { id, runId } = await running(h, { project });

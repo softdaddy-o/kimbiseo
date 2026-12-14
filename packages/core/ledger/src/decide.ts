@@ -670,6 +670,13 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
   const step = (ev.step as 'work' | 'review' | undefined) ?? expected;
   const at = iso(now);
 
+  // V7p (#1998): a progress result does not answer "is it finished?". The task goes on with the summary as its next step and nobody is asked
+  // to accept it (an accepted progress result would close an unfinished task). A review run's result is never progress.
+  if (ev.resultKind === 'progress' && step === 'work' && art.kind !== 'review') {
+    const text = typeof ev.summary === 'string' && ev.summary.trim() !== '' ? ev.summary.trim().slice(0, 4000) : stepText('result-progress');
+    return plan('V7p', 'V7p', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });
+  }
+
   if (!requireReview) {
     if (step === 'review' || art.kind === 'review') return reject('review-not-required');
     return finish(env, task, ev, {});
