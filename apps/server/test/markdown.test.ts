@@ -83,6 +83,45 @@ describe('inline marks', () => {
   });
 });
 
+describe('ordinary text that looks like marks', () => {
+  it('leaves underscores inside Korean words and identifiers alone', () => {
+    expect(plain(M.inline('\ud55c\uae00_\ubcc0\uc218_\uc774\ub984 test and snake_case_name'))).toEqual([text('\ud55c\uae00_\ubcc0\uc218_\uc774\ub984 test and snake_case_name')]);
+  });
+  it('does not read *args, **kwargs as emphasis', () => {
+    expect(JSON.stringify(M.inline('def f(*args, **kwargs):'))).not.toContain('"em"');
+    expect(plain(M.inline('*a **b** c*'))[0]).toEqual({ t: 'em', c: [text('a '), { t: 'strong', c: [text('b')] }, text(' c')] });
+  });
+  it('takes an address with a bracket inside it whole, in a link and bare', () => {
+    expect(plain(M.inline('[w](https://en.example.test/wiki/Foo_(bar)) tail'))).toEqual([{ t: 'link', href: 'https://en.example.test/wiki/Foo_(bar)', c: [text('w')] }, text(' tail')]);
+  });
+  it('does not make a task link of a colour', () => {
+    expect(JSON.stringify(M.inline('color #123456 and #abcdef'))).not.toContain('taskref');
+  });
+});
+
+describe('hostile size', () => {
+  // Each of these took seconds at the size limit before the scans were bounded.
+  const shapes: Array<[string, string]> = [
+    ['stars after spaces', '*a '.repeat(33333)],
+    ['underscores after spaces', '_x '.repeat(33333)],
+    ['a log with globs', 'ls *.ts '.repeat(12500)],
+    ['a heading with a long run of spaces', '# a' + ' '.repeat(99996) + 'b'],
+    ['an address that ends in many brackets', 'http://a.test/' + ')'.repeat(30000)],
+    ['open square brackets', '['.repeat(99999)],
+    ['open code marks of growing length', Array.from({ length: 400 }, (_, i) => '`'.repeat(i + 1) + 'x').join(' ')],
+    ['a table row with a long run of spaces', '|' + ' '.repeat(50000) + 'x\n|' + ' '.repeat(40000) + 'y'],
+    ['many bullets', '- a\n'.repeat(20000)],
+    ['many quotes', '> a\n'.repeat(20000)],
+  ];
+  for (const [name, input] of shapes) {
+    it(name + ' parses in well under a second', () => {
+      const t0 = Date.now();
+      M.parse(input);
+      expect(Date.now() - t0).toBeLessThan(1000);
+    });
+  }
+});
+
 describe('blocks', () => {
   it('reads headings, a quote and a rule', () => {
     const t = parse('# Title\n> quoted\n> more\n\n---\n### Small ##');

@@ -244,6 +244,16 @@ export const CHAT_SCRIPT = `
   var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
   function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
 
+  /** The first n lines that say something, blank lines between them kept (so paragraphs and fences stay whole); more text ends with a line of dots. */
+  function clip(text, n) {
+    var all = String(text).split(/\\r?\\n/); var out = []; var said = 0;
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].trim() !== '') { if (said === n) { out.push('...'); break; } said++; }
+      out.push(all[i]);
+    }
+    return out.join('\\n');
+  }
+
   function renderQuestions(list, box) {
     box.textContent = '';
     list.forEach(function (ask) {
@@ -252,7 +262,7 @@ export const CHAT_SCRIPT = `
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
       card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
       if (review) {
-        if (ask.summary) card.appendChild(rich(lines(ask.summary, 6))); else card.appendChild(el('p', '', T('There is no result summary. Open the task for details.')));
+        if (ask.summary) card.appendChild(rich(clip(ask.summary, 12))); else card.appendChild(el('p', '', T('There is no result summary. Open the task for details.')));
         if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
       } else {
         // The headline is rendered from the question's properties (its decision); the producer's own words follow when they say more (a wait's label, a conflict's paths).
@@ -403,7 +413,7 @@ ${PAGES_VIEW_SCRIPT}
     input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { input.blur(); titleEdit = null; titleDraft = null; refresh(); } });
     return form;
   }
-  var BODY_PARTS = [['description', ''], ['purpose', 'Purpose'], ['successDefinition', 'Definition of success'], ['prompt', ''], ['userWords', 'Original words']];
+  var BODY_PARTS = [['description', ''], ['purpose', 'Purpose'], ['successDefinition', 'Definition of success'], ['detail', 'Detail'], ['prompt', ''], ['userWords', 'Original words']];
   /** The written parts of a task body, each once: a part that another part already holds is dropped, and a prompt's first line that repeats the title is cut. */
   function bodyTexts(body, title) {
     var out = [];
@@ -412,6 +422,7 @@ ${PAGES_VIEW_SCRIPT}
       var v = body[p[0]];
       if (typeof v !== 'string' || v.trim() === '') return;
       v = v.trim();
+      if (title && v === title) return;
       if (title && v.indexOf(title + '\\n') === 0) v = v.slice(title.length).trim();
       if (v === '' || out.some(function (x) { return x.text.indexOf(v) >= 0; })) return;
       out = out.filter(function (x) { return v.indexOf(x.text) < 0; });
@@ -455,7 +466,7 @@ ${PAGES_VIEW_SCRIPT}
       var txt = r.failure ? T('Failed: ') + r.failure : r.summary ? r.summary : (r.outcome || r.status);
       var c = el('div', 'card');
       c.appendChild(el('p', 'meta', T('Run ') + r.id.slice(-6) + ' · ' + r.status + (r.outcome ? ' / ' + r.outcome : '')));
-      if (r.text && r.text !== r.summary) { c.appendChild(rich(r.text)); } else c.appendChild(rich(txt));
+      if (!r.failure && r.text && r.text !== r.summary) c.appendChild(rich(r.text)); else c.appendChild(rich(txt));
       box.appendChild(c);
     });
     if (d.artifacts.length > 0) {

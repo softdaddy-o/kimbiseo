@@ -22,7 +22,10 @@ export const MARKDOWN_SCRIPT = String.raw`
     if (u.length > 2000 || !/^https?:\/\/[^\s\/?#]+/i.test(u) || /[\s<>"\x60\x00-\x1f]/.test(u)) return null;
     return u;
   }
-  function isWord(c) { return c !== undefined && c !== '' && /[A-Za-z0-9_]/.test(c); }
+  /** A letter or digit of any script (Korean included) or an underscore: a mark next to one is part of a word (snake_case), not emphasis. */
+  function isWord(c) { return c !== undefined && c !== '' && /[\p{L}\p{N}_]/u.test(c); }
+  // Every scan is bounded, so no text (a log, a pasted table, hostile input) can make the page work for seconds: a mark finds its partner within SPAN characters.
+  var SPAN = 1000;
 
   /** One line of text (or lines joined with a newline) into inline nodes: text, code, strong, em, link, taskref, br. */
   function inline(s, noLink, depth) {
@@ -31,6 +34,7 @@ export const MARKDOWN_SCRIPT = String.raw`
     var buf = '';
     var i = 0;
     var n = s.length;
+    var tickFail = {}; // run length -> the first position from which no matching run follows (a later opener of that length needs no new scan)
     function flush() { if (buf !== '') { out.push({ t: 'text', v: buf }); buf = ''; } }
     while (i < n) {
       var c = s.charAt(i);
@@ -38,8 +42,9 @@ export const MARKDOWN_SCRIPT = String.raw`
       if (c === TICK) {
         var k = 1; while (s.charAt(i + k) === TICK) k++;
         var run = s.substr(i, k);
-        var close = s.indexOf(run, i + k);
+        var close = tickFail[k] !== undefined && i >= tickFail[k] ? -1 : s.indexOf(run, i + k);
         while (close >= 0 && s.charAt(close + k) === TICK) close = s.indexOf(run, close + k + 1);
+        if (close < 0 && tickFail[k] === undefined) tickFail[k] = i;
         if (close >= 0) {
           var code = s.slice(i + k, close).replace(/\n/g, ' ');
           if (code.length > 2 && code.charAt(0) === ' ' && code.charAt(code.length - 1) === ' ' && code.trim() !== '') code = code.slice(1, -1);
@@ -48,10 +53,18 @@ export const MARKDOWN_SCRIPT = String.raw`
         buf += run; i += k; continue;
       }
       if (c === '[' && !noLink && depth < MAX_DEPTH) {
-        var e = s.indexOf('](', i + 1);
-        var nl = s.indexOf('\n', i);
-        if (e > i + 1 && (nl < 0 || nl > e)) {
-          var ce = s.indexOf(')', e + 2);
+        var seg = s.slice(i + 1, i + 1 + SPAN);
+        var e0 = seg.indexOf('](');
+        var e = e0 < 0 ? -1 : i + 1 + e0;
+        if (e > i + 1 && seg.slice(0, e0).indexOf('\n') < 0) {
+          // the closing bracket of the address: a bracket opened inside it (a wiki address) is part of it
+          var ce = -1; var depthP = 0;
+          for (var q = e + 2; q < n && q < e + 2 + SPAN; q++) {
+            var qc = s.charAt(q);
+            if (qc === '\n') break;
+            if (qc === '(') depthP++;
+            else if (qc === ')') { if (depthP === 0) { ce = q; break; } depthP--; }
+          }
           if (ce > e + 1) {
             var target = s.slice(e + 2, ce).trim().split(/\s+/)[0];
             var url = webAddress(target);
@@ -64,12 +77,13 @@ export const MARKDOWN_SCRIPT = String.raw`
       if ((c === 'h' || c === 'H') && !noLink && !isWord(s.charAt(i - 1)) && /^https?:\/\//i.test(s.substr(i, 8))) {
         var m = /^https?:\/\/[^\s<>"\x60\u0080-\uffff]+/i.exec(s.slice(i));
         if (m) {
-          var u = m[0];
+          var u = m[0].length > 2000 ? m[0].slice(0, 2000) : m[0];
           // trailing punctuation belongs to the sentence; a closing bracket belongs to the address only when one was opened inside it
+          var opened = u.split('(').length - 1; var closed = u.split(')').length - 1;
           for (;;) {
             var last = u.charAt(u.length - 1);
             if (/[.,;:!?'*]/.test(last)) u = u.slice(0, -1);
-            else if (last === ')' && u.split('(').length < u.split(')').length) u = u.slice(0, -1);
+            else if (last === ')' && closed > opened) { u = u.slice(0, -1); closed--; }
             else if (last === ']' || last === '}') u = u.slice(0, -1);
             else break;
           }
@@ -78,7 +92,7 @@ export const MARKDOWN_SCRIPT = String.raw`
         }
       }
       if (c === '#' && !noLink && (i === 0 || /[\s(\[]/.test(s.charAt(i - 1)))) {
-        var tm = /^#([1-9][0-9]{0,5})(?![0-9A-Za-z_])/.exec(s.slice(i));
+        var tm = /^#([1-9][0-9]{0,4})(?![0-9A-Za-z_])/.exec(s.slice(i));
         if (tm) { flush(); out.push({ t: 'taskref', id: tm[1] }); i += tm[0].length; continue; }
       }
       if ((c === '*' || c === '_') && depth < MAX_DEPTH) {
@@ -90,11 +104,11 @@ export const MARKDOWN_SCRIPT = String.raw`
         if (canOpen && !(dbl && after === c) && !(!dbl && after === c)) {
           var from = i + mk.length;
           var cl = -1;
-          for (var p = s.indexOf(mk, from); p >= 0; p = s.indexOf(mk, p + 1)) {
+          for (var p = s.indexOf(mk, from); p >= 0 && p <= from + SPAN; p = s.indexOf(mk, p + 1)) {
             var before = s.charAt(p - 1);
             var nxt = s.charAt(p + mk.length);
             if (p === from || /\s/.test(before)) continue;
-            if (!dbl && nxt === c) continue;
+            if (!dbl && (nxt === c || before === c)) continue;
             if (c === '_' && isWord(nxt)) continue;
             cl = p; break;
           }
@@ -109,11 +123,10 @@ export const MARKDOWN_SCRIPT = String.raw`
   }
 
   var FENCE = /^\s{0,3}(\x60{3,}|~{3,})(.*)$/;
-  var HEADING = /^\s{0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/;
+  var HEADING = /^\s{0,3}(#{1,6})\s+(.*)$/;
   var HR = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
   var QUOTE = /^\s{0,3}>\s?(.*)$/;
   var LI = /^(\s*)([-*+\u2022]|\d{1,3}[.)])\s+(.*)$/;
-  var TSEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
   function cells(line) {
     var t = line.trim();
@@ -121,8 +134,18 @@ export const MARKDOWN_SCRIPT = String.raw`
     if (t.charAt(t.length - 1) === '|' && t.charAt(t.length - 2) !== '\\') t = t.slice(0, -1);
     return t.split('|').map(function (x) { return x.trim(); });
   }
+  /** The separator row of a table: only cells of dashes with optional colons. */
+  function isSep(line) { var cs = cells(line); return cs.length > 0 && cs.every(function (x) { return /^:?-+:?$/.test(x); }); }
+  /** The text of a heading without the closing hashes ("## Title ##"). Done by hand: a pattern for it backtracks on long runs of spaces. */
+  function headText(t) {
+    t = t.trim();
+    var k = t.length;
+    while (k > 0 && t.charAt(k - 1) === '#') k--;
+    if (k < t.length && k > 0 && /\s/.test(t.charAt(k - 1))) t = t.slice(0, k).trim();
+    return t;
+  }
   function startsTable(lines, i) {
-    return i + 1 < lines.length && lines[i].indexOf('|') >= 0 && lines[i + 1].indexOf('|') >= 0 && TSEP.test(lines[i + 1]) && cells(lines[i]).length === cells(lines[i + 1]).length && cells(lines[i]).length > 0;
+    return i + 1 < lines.length && lines[i].indexOf('|') >= 0 && lines[i + 1].indexOf('|') >= 0 && isSep(lines[i + 1]) && cells(lines[i]).length === cells(lines[i + 1]).length && cells(lines[i]).length > 0;
   }
   function blankLine(l) { return l.trim() === ''; }
   /** A line that ends a paragraph: a fence, heading, rule, quote, bullet, first number of a list, or table. */
@@ -176,7 +199,7 @@ export const MARKDOWN_SCRIPT = String.raw`
         continue;
       }
       var h = HEADING.exec(line);
-      if (h) { out.push({ t: 'h', level: h[1].length, c: inline(h[2], false, 0) }); i++; continue; }
+      if (h && headText(h[2]) !== '') { out.push({ t: 'h', level: h[1].length, c: inline(headText(h[2]), false, 0) }); i++; continue; }
       if (HR.test(line)) { out.push({ t: 'hr' }); i++; continue; }
       if (QUOTE.test(line) && depth < MAX_DEPTH) {
         var q = [];

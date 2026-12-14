@@ -201,6 +201,32 @@ describe('the chat page in a DOM', () => {
     expect(item.textContent).toContain('[bad](javascript:alert(1))');
   });
 
+  it('shows the failure of a run as written, not the text of an older field, and cuts a long result card to its first lines', async () => {
+    const fake = fresh();
+    fake.byTask = { t1: [{ id: 'r-111111', status: 'failed', outcome: null, result: { reason: 'other', detail: 'the build failed\nsee log', text: 'left over text' } }] };
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    const item = d.getElementById('item')!;
+    expect(item.innerHTML).toContain('Failed: other: the build failed<br>see log');
+    expect(item.textContent).not.toContain('left over text');
+  });
+
+  it('a task body with a detail and a prompt that is only the title shows the detail once and not the title again', async () => {
+    const fake = fresh();
+    fake.tasks['t2'] = { ...task('t2', 'Second task'), body: { prompt: 'Second task', detail: 'The **detail** text' } };
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    const item = d.getElementById('item')!;
+    expect(item.querySelectorAll('strong')).toHaveLength(1);
+    expect(item.textContent!.split('Second task').length - 1).toBe(1); // the heading only
+  });
+
   it('shows the priority of the opened task, read only', async () => {
     const fake = fresh();
     fake.tasks['t2'] = { ...fake.tasks['t2'], priority: 730 };
