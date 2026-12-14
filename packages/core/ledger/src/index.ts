@@ -146,14 +146,16 @@ const MIGRATIONS = [
         const art = runId === '' ? null : (await tx.find('artifacts', { where: { taskId: a.taskId as string, kind: 'result' } })).find((x) => x.runId === runId) ?? null;
         const meta = (art?.meta ?? {}) as Rec;
         const concluded = ((a.conclusion ?? {}) as Rec).resultKind;
-        if (concluded !== 'progress' && meta.kind !== 'progress') continue;
+        // The question must come from a work run's result artifact: a review run that ends with progress has none (V7p does not apply to it) and keeps its question.
+        if (!art || (concluded !== 'progress' && meta.kind !== 'progress')) continue;
         const task = await tx.get('tasks', a.taskId as string);
-        // Only a task that waits on this question: running, no run, no other open question.
+        // Only a task that waits on this question alone: running, no run, no other open question (I2, I6).
         if (!task || task.state !== 'running' || task.runId) continue;
+        if ((await tx.find('asks', { where: { taskId: task.id as string, status: 'open' }, limit: 20 })).some((x) => x.id !== a.id && x.kind !== 'spec_gap')) continue;
         const at = iso(new Date());
         const summary = typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress');
         const rev = (task.rev as number) + 1;
-        await tx.update('asks', a.id as string, { status: 'cancelled' });
+        await tx.update('asks', a.id as string, { status: 'cancelled', answeredAt: at, answeredBy: 'ledger' });
         await tx.update('tasks', task.id as string, { state: 'ready', runId: null, nextRunAt: null, nextStep: { kind: 'work', text: summary, by: 'ledger', at }, rev, updatedAt: at });
         await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: 'ledger', kind: 'system', text: stepText('progress-question-withdrawn'), runId: null, ref: null });
         const seq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'running', to: 'ready', rule: 'V7p', event: 'run-end:result', actor: 'ledger', rev, evidence: { migration: 'progress-question-withdrawn', askId: a.id, runId }, commandId: `migrate-12:${String(a.id)}`, at });

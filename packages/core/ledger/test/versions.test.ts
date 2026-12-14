@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { VersionError, readSchemaVersion } from '@kimbiseo/contracts';
 import { createLedger } from '@kimbiseo/ledger';
+import { checkTask } from '../src/index.js';
 import { boot, mk } from './helpers.js';
 
 describe('ledger data versions', () => {
@@ -98,9 +99,42 @@ describe('ledger data versions', () => {
     expect(got.f?.state).toBe('running');
     expect(got.moves).toHaveLength(1);
     expect(got.moves[0]).toMatchObject({ from: 'running', to: 'ready', rule: 'V7p' });
-    // run again: nothing more to withdraw
+    expect(got.p?.rev).toBe(2);
+    expect(got.ap?.answeredBy).toBe('ledger');
+    expect(await ns.transaction((tx) => checkTask(tx, prog.id))).toEqual([]);
+    const after = await ns.transaction(async (tx) => ({ thread: await tx.find('thread', { where: { taskId: prog.id, by: 'ledger' } }), moves: await tx.find('transitions', { where: { taskId: prog.id, actor: 'ledger' } }) }));
+    expect(after.thread).toHaveLength(1);
+    expect(after.moves[0]?.evidence).toMatchObject({ askId: 'ap', runId: 'rp' });
+    // the migration itself runs again: nothing more to withdraw
+    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 11 }));
     await createLedger({ storage: ns, clock: h.clock });
     expect(await ns.transaction((tx) => tx.find('transitions', { where: { taskId: prog.id, actor: 'ledger' } }))).toHaveLength(1);
+  });
+
+  it('migration 11 to 12 leaves a review run, a held task, an artifact-less question and a task with a second open question alone', async () => {
+    const h = await boot();
+    const ns = h.storage.namespace('ledger');
+    const [rev, held, none, two] = [await mk(h), await mk(h), await mk(h), await mk(h)];
+    const row = (id: string, taskId: string, runId: string, kind: string) => ({ id, taskId, kind: 'result_review', subject: `result-review:${runId}`, question: 'q', options: ['approve', 'changes'], recommend: null, reversible: true, status: 'open', createdAt: h.iso(), answeredAt: null, answer: null, answeredBy: null, fromWait: null, decision: 'accept-result', conclusion: { resultKind: kind } });
+    const art = (id: string, taskId: string, runId: string, kind: string) => ({ id, taskId, runId, kind, path: `run:${runId}`, hash: '', meta: { kind: 'progress', summary: 's' }, registeredAt: h.iso(), projectId: null });
+    await ns.transaction(async (tx) => {
+      await tx.insert('asks', row('a-rev', rev.id, 'r1', 'progress'));
+      await tx.insert('artifacts', art('x1', rev.id, 'r1', 'review'));
+      await tx.insert('asks', row('a-none', none.id, 'r2', 'progress'));
+      await tx.insert('asks', row('a-two', two.id, 'r3', 'progress'));
+      await tx.insert('artifacts', art('x3', two.id, 'r3', 'result'));
+      await tx.insert('asks', { ...row('a-two-b', two.id, 'r4', 'done'), kind: 'decision', decision: 'run-question', conclusion: null, subject: 'which' });
+      await tx.insert('asks', row('a-held', held.id, 'r5', 'progress'));
+      await tx.insert('artifacts', art('x5', held.id, 'r5', 'result'));
+      for (const t of [rev, none, two]) await tx.update('tasks', t.id, { state: 'running', runId: null });
+      await tx.update('tasks', held.id, { state: 'held', runId: null, heldFrom: 'running' });
+      await tx.update('_schema', 'ledger', { version: 11 });
+    });
+    await createLedger({ storage: ns, clock: h.clock });
+    const asks = await ns.transaction(async (tx) => Promise.all(['a-rev', 'a-none', 'a-two', 'a-held'].map((id) => tx.get('asks', id))));
+    expect(asks.map((a) => a?.status)).toEqual(['open', 'open', 'open', 'open']);
+    const states = await ns.transaction(async (tx) => Promise.all([rev, none, two, held].map((t) => tx.get('tasks', t.id))));
+    expect(states.map((t) => t?.state)).toEqual(['running', 'running', 'running', 'held']);
   });
 
   it('appended rows carry v; a row of a newer v is kept but not returned', async () => {
