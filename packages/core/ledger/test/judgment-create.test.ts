@@ -37,27 +37,52 @@ describe('create is complete or refused', () => {
     expect(await h.c.inbox({ status: 'created' })).toMatchObject([{ id: p.id, taskId: t.id }]);
   });
 
-  it.each([
-    'title',
-    'project',
-    'purpose',
-    'successDefinition',
-    'detail',
-  ])('a create without %s is refused as create-incomplete naming the field, and writes nothing', async (field) => {
+  it.each(['title', 'project'])('a create without %s is refused as create-incomplete naming the field, and writes nothing', async (field) => {
     const h = await world();
     const p = await post(h, 'do it');
-    const without = (k: string, blank: boolean): Record<string, unknown> => {
-      const a = full(p.id) as Record<string, unknown> & { body: Record<string, unknown> };
-      const body = { ...a.body };
-      if (k in body) (blank ? (body[k] = '   ') : delete body[k]);
-      else (blank ? (a[k] = '   ') : delete a[k]);
-      return { ...a, body };
-    };
     for (const blank of [false, true]) {
-      expect((await judge(h, [without(field, blank)])).results[0]).toMatchObject({ ok: false, reason: `create-incomplete:${field}` });
+      const a = full(p.id) as Record<string, unknown>;
+      if (blank) a[field] = '   ';
+      else delete a[field];
+      expect((await judge(h, [a])).results[0]).toMatchObject({ ok: false, reason: `create-incomplete:${field}` });
     }
     expect(await h.c.inbox({ status: 'new' })).toMatchObject([{ id: p.id }]);
     expect(await h.c.find({ states: ['backlog', 'ready'] })).toEqual([]);
+  });
+
+  it('a micro task is created from the request text alone: title and project, no purpose, success definition or detail (SP1)', async () => {
+    const h = await world();
+    const p = await post(h, 'read the sync job and tell me how it retries');
+    const r = (await judge(h, [{ op: 'create', via: p.id, title: 'Read the sync job', project: 'alpha' }])).results[0]!;
+    expect(r).toMatchObject({ op: 'create', ok: true });
+    const t = await get(h, r.taskId!);
+    expect(t).toMatchObject({ kind: 'default', milestone: null, spec: null, specRev: 0, specState: 'draft' });
+    expect(String(t.body.prompt)).toContain('Request: read the sync job and tell me how it retries');
+    expect(await h.c.asks({ status: 'open' })).toEqual([]);
+  });
+
+  it('a task that names a milestone needs a goal; a micro task, with or without a declared change, does not (SP1e)', async () => {
+    const h = await world();
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1 }));
+    const p = await post(h, 'change the retry');
+    expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', milestone: 'm1', spec: {} }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:spec.goal' });
+    expect((await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { goal: 1 } }])).results[0]).toMatchObject({ ok: false, reason: 'create-spec-invalid' });
+    const p2 = await post(h, 'declare a change');
+    expect((await judge(h, [{ op: 'create', via: p2.id, title: 'Declared', project: 'alpha', spec: { output: { artifactKind: 'change' } } }])).results[0]).toMatchObject({ ok: true });
+    const done = (await judge(h, [{ op: 'create', via: p.id, title: 'Change the retry', project: 'alpha', spec: { goal: 'retry three times', output: { artifactKind: 'change' } } }])).results[0]!;
+    expect(done.ok).toBe(true);
+    const t = await get(h, done.taskId!);
+    expect(t).toMatchObject({ specState: 'draft', spec: { goal: 'retry three times' } });
+    expect(String(t.body.prompt)).toContain('Goal: retry three times');
+  });
+
+  it('a project with judgmentAssignable=false is refused to a judgment run, while an import still reaches it', async () => {
+    const h = await world();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'code', title: 'Code', status: 'active', settings: { judgmentAssignable: false } }));
+    const p = await post(h, 'change the repo');
+    expect((await judge(h, [full(p.id, { project: 'code' })])).results[0]).toMatchObject({ ok: false, reason: 'create-project-not-assignable' });
+    expect(await h.c.find({ states: ['backlog'] })).toEqual([]);
+    expect((await judge(h, [full(p.id, { project: 'alpha' })])).results[0]).toMatchObject({ ok: true });
   });
 
   it('an unknown project is refused', async () => {
@@ -70,7 +95,7 @@ describe('create is complete or refused', () => {
   it('every missing field is named, in one refusal', async () => {
     const h = await world();
     const p = await post(h, 'do it');
-    expect((await judge(h, [{ op: 'create', via: p.id }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:title,project,purpose,successDefinition,detail' });
+    expect((await judge(h, [{ op: 'create', via: p.id }])).results[0]).toMatchObject({ ok: false, reason: 'create-incomplete:title,project' });
   });
 
   it('a repeat of an open task of the same project is refused, a closed one is not, and another project is not', async () => {
@@ -87,6 +112,46 @@ describe('create is complete or refused', () => {
 });
 
 describe('clarify', () => {
+  it('an entry handled between the question and a new request breaks the pair: the question is not closed and its words are not added', async () => {
+    const h = await world();
+    const q = await post(h, 'fix the thing');
+    await judge(h, [{ op: 'clarify', via: q.id, reply: 'Which thing?' }]);
+    h.clock.advance(1000);
+    const ack = await post(h, 'ok thanks');
+    await judge(h, [{ op: 'drop', inboxId: ack.id, reason: 'acknowledgement' }]);
+    h.clock.advance(1000);
+    const n = await post(h, 'add a retry to the uploader');
+    const r = (await judge(h, [full(n.id)])).results[0]!;
+    expect(r).toMatchObject({ ok: true });
+    expect((await get(h, r.taskId!)).body.userWords).toBe('add a retry to the uploader');
+    expect((await h.c.inbox({ status: 'clarifying' })).map((x) => x.id)).toEqual([q.id]);
+  });
+
+  it('route of the answer closes the earlier question of the same author; a drop does not (it may be "ok thanks")', async () => {
+    const h = await world();
+    const other = await post(h, 'seed', 'other');
+    const t = (await judge(h, [full(other.id)])).results[0]!.taskId!;
+    const q1 = await post(h, 'vague one');
+    await judge(h, [{ op: 'clarify', via: q1.id, reply: 'Which?' }]);
+    const a1 = await post(h, 'the answer');
+    expect((await judge(h, [{ op: 'route', inboxId: a1.id, taskId: t }])).results[0]).toMatchObject({ ok: true });
+    expect(await h.c.inbox({ status: 'clarifying' })).toEqual([]);
+    expect((await h.c.inbox({ status: 'routed' })).map((r) => r.id).sort()).toEqual([q1.id, a1.id].sort());
+    const q2 = await post(h, 'vague two');
+    await judge(h, [{ op: 'clarify', via: q2.id, reply: 'Which?' }]);
+    const a2 = await post(h, 'never mind');
+    await judge(h, [{ op: 'drop', inboxId: a2.id, reason: 'never mind' }]);
+    expect((await h.c.inbox({ status: 'clarifying' })).map((r) => r.id)).toEqual([q2.id]);
+  });
+
+  it('a clarifying entry can be dropped (the expiry and a paired drop), but not routed', async () => {
+    const h = await world();
+    const p = await post(h, 'add a retry');
+    await judge(h, [{ op: 'clarify', via: p.id, reply: 'Which project is this for?' }]);
+    expect((await judge(h, [{ op: 'drop', inboxId: p.id, reason: 'clarify-expired', reply: 'closed' }])).results[0]).toMatchObject({ op: 'drop', ok: true });
+    expect(await h.c.inbox({ status: 'dropped' })).toMatchObject([{ id: p.id, reason: 'clarify-expired', reply: 'closed' }]);
+  });
+
   it('sets the entry to clarifying with its reply and creates nothing', async () => {
     const h = await world();
     const p = await post(h, 'add a retry');

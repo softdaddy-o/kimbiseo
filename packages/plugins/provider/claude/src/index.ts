@@ -1,4 +1,6 @@
-import type { ErrorClass, ParsedRun, PluginContext, Provider, ProviderPlugin, RunSpec } from '@kimbiseo/contracts';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import type { ErrorClass, ParsedRun, PluginContext, Provider, ProviderPlugin, RunFile, RunSpec } from '@kimbiseo/contracts';
 import { modelAllowed } from '@kimbiseo/contracts';
 
 export const manifest: ProviderPlugin['manifest'] = {
@@ -17,6 +19,8 @@ export const manifest: ProviderPlugin['manifest'] = {
     enforces: { hooks: true, denyCommands: true, allowTools: true, allowModels: true },
     windows: ['5h', 'weekly'],
     context: ['settings', 'tools', 'mcp', 'skills', 'systemAppend', 'instructions', 'bare'],
+    // The command names no server path or secret once `spec.target` is given: the hook, the MCP file and the system file travel as run files.
+    remote: true,
   },
 };
 
@@ -25,6 +29,24 @@ export interface ClaudeOptions {
   executable?: string;
   /** Arguments placed before the provider arguments (lets tests run a script through a runtime). */
   prefixArgs?: string[];
+}
+
+/** The environment variable that tells the guard hook which folders the run may work in. */
+export const GUARD_ROOTS_ENV = 'KIM_GUARD_ROOTS';
+
+/** The Claude Code tools that run shell text; the guard hook sees every call of these. */
+export const SHELL_TOOLS: readonly string[] = ['Bash', 'PowerShell', 'Monitor'];
+
+/** Whether the run can reach a shell tool (no tool list means the CLI default, which has one). */
+function mayUseShell(spec: RunSpec): boolean {
+  const names = spec.guards.allowTools.filter((t) => !t.includes('('));
+  const tools = names.length ? names : spec.context?.tools;
+  return !tools || tools.some((t) => SHELL_TOOLS.includes(t));
+}
+
+/** The settings that load the guard hook for every shell call: passed with `--settings`, merged with the user's own. */
+export function guardSettings(hookCommand: string): string {
+  return JSON.stringify({ hooks: { PreToolUse: [{ matcher: SHELL_TOOLS.join('|'), hooks: [{ type: 'command', command: hookCommand }] }] } });
 }
 
 interface StreamLine {
@@ -108,12 +130,15 @@ export function classify(p: ParsedRun, exitCode: number): { class: ErrorClass; r
 const EMPTY_MCP = '{"mcpServers":{}}';
 
 /** Converts a run spec into Claude Code arguments. Refuses (throws) when a guard would be dropped by a shrinking item. */
-export function buildArgs(spec: RunSpec): string[] {
+export function buildArgs(spec: RunSpec, guardHookCommand?: string): string[] {
   const g = spec.guards;
   const c = spec.context ?? {};
   if (c.bare && g.hooks.length) {
     throw new Error('refused: --bare reads no hooks, so it cannot be used with a profile that has a hook guard');
   }
+  // A run that can reach a shell loads the advisory guard hook. --bare reads no hooks, so such a run goes without it: the boundary
+  // is the run's workspace, not this hook.
+  const guarded = guardHookCommand !== undefined && mayUseShell(spec) && !c.bare;
   if (g.allowModels.length && !modelAllowed(spec.model, g.allowModels)) {
     throw new Error(`refused: model ${spec.model} is not in the allowed model list`);
   }
@@ -125,8 +150,14 @@ export function buildArgs(spec: RunSpec): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', spec.model, '--no-session-persistence'];
   if (c.bare) args.push('--bare');
   // Tools: an allow list from the guards wins over the profile list; with neither, the provider default applies.
-  const tools = g.allowTools.length ? g.allowTools : c.tools;
+  // An entry with a command pattern, e.g. `Bash(git add:*)`, is a permission rule, not a tool name: it goes to `--allowedTools`
+  // and the run uses `acceptEdits`, so anything not allowed (a command outside the list, an edit outside the folder) is refused
+  // instead of being approved by the user's own default mode.
+  const names = g.allowTools.filter((t) => !t.includes('('));
+  const rules = g.allowTools.filter((t) => t.includes('('));
+  const tools = names.length ? names : c.tools;
   if (tools) args.push('--tools', tools.join(','));
+  if (rules.length) args.push('--permission-mode', 'acceptEdits', '--allowedTools', ...rules);
   if (g.denyCommands.length) args.push('--disallowedTools', ...g.denyCommands);
   if (c.skills === 'none') args.push('--disable-slash-commands');
   // Measured: `--setting-sources user` drops the project instructions (CLAUDE.md) and the project settings.
@@ -137,16 +168,63 @@ export function buildArgs(spec: RunSpec): string[] {
   if (c.systemAppend) args.push('--append-system-prompt-file', c.systemAppend);
   if (spec.effort) args.push('--effort', spec.effort);
   if (spec.resumeSessionId) args.push('--resume', spec.resumeSessionId);
+  if (guarded) args.push('--settings', guardSettings(guardHookCommand as string));
   return args;
+}
+
+const slash = (p: string): string => p.replace(/\\/g, '/');
+
+/** Names of the run files inside the run's `bundle` folder. */
+const BUNDLE_GUARD = 'guard-main.cjs';
+const BUNDLE_MCP = 'mcp.json';
+const BUNDLE_SYSTEM = 'system-append.txt';
+
+/** Whether the command loads the guard hook (the same test `buildArgs` applies). */
+const loadsGuard = (spec: RunSpec): boolean => mayUseShell(spec) && !spec.context?.bare;
+
+/**
+ * The command of a run on another machine. Nothing in it names a path or a program of the server: the hook command runs the target's own
+ * `node` on the bundled hook, the folders the hook allows come from the spec's folder and the target's temp folder, and every file the
+ * arguments name (the hook, a profile's MCP file and system-append file) is a run file that staging copies into `<runDir>/bundle/`.
+ */
+function remoteCommand(spec: RunSpec, target: NonNullable<RunSpec['target']>, guardBundle: string, options: ClaudeOptions = {}): ReturnType<Provider['command']> {
+  const bundle = `${slash(target.runDir)}/bundle`;
+  const runFiles: RunFile[] = [];
+  const c = spec.context ?? {};
+  let context = c;
+  if (c.mcp && c.mcp !== 'none') {
+    runFiles.push({ source: c.mcp, name: BUNDLE_MCP });
+    context = { ...context, mcp: `${bundle}/${BUNDLE_MCP}` };
+  }
+  if (c.systemAppend) {
+    runFiles.push({ source: c.systemAppend, name: BUNDLE_SYSTEM });
+    context = { ...context, systemAppend: `${bundle}/${BUNDLE_SYSTEM}` };
+  }
+  const guarded = loadsGuard(spec);
+  if (guarded) runFiles.push({ source: guardBundle, name: BUNDLE_GUARD });
+  const hookCommand = `"${slash(target.nodePath)}" "${bundle}/${BUNDLE_GUARD}"`;
+  const env = { [GUARD_ROOTS_ENV]: JSON.stringify([slash(spec.cwd), slash(target.tmp)]) };
+  // `options.executable` and `prefixArgs` are the server's own settings and go to the target unchanged: a name such as `claude` is looked up there by the
+  // wrapper (`resolveFile`). A target where that name does not resolve needs the per-machine override `providers.<plugin id>.executable` of machines.json
+  // (machine-transport.md, 4.1), which replaces `file` for that machine when the run is started.
+  const { target: _target, ...local } = spec;
+  return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs({ ...local, context }, hookCommand)], env, stdin: spec.prompt, runFiles };
 }
 
 export function create(ctx: PluginContext): Provider {
   const options = ctx.options as ClaudeOptions;
+  const guardScript = fileURLToPath(new URL('./guard-main.js', import.meta.url));
+  const hookCommand = `"${slash(process.execPath)}" "${slash(guardScript)}"`;
+  // The guard hook as one file that needs nothing else on a target (built at package build time, `tools/build-bundles.mjs`).
+  const guardBundle = fileURLToPath(new URL('./bundle/guard-main.cjs', import.meta.url));
   return {
     id: ctx.id,
     capabilities: manifest.capabilities,
     command(spec: RunSpec) {
-      return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs(spec)], env: {}, stdin: spec.prompt };
+      if (spec.target) return remoteCommand(spec, spec.target, guardBundle, options);
+      // The run may work in its own folder and in the temp folder; the hook reads this list from the environment.
+      const env = { [GUARD_ROOTS_ENV]: JSON.stringify([slash(spec.cwd), slash(tmpdir())]) };
+      return { file: options.executable ?? 'claude', args: [...(options.prefixArgs ?? []), ...buildArgs(spec, hookCommand)], env, stdin: spec.prompt };
     },
     parse: parseStream,
     classifyError: classify,

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Transport } from '@kimbiseo/contracts';
@@ -14,6 +14,8 @@ import { probeDef, resourceCases } from './resource.js';
 import type { ResourceDef } from '@kimbiseo/contracts';
 import { usageCases } from './usage.js';
 import { judgmentCases } from './judgment.js';
+import { channelCases, secretsCases } from './channel.js';
+import { freshWorkRoot, machineLinkCases, scratchFolder } from './machine-link.js';
 import type { ConformanceResult } from './types.js';
 import { runCases } from './types.js';
 
@@ -32,6 +34,8 @@ export type { ResourceSubject } from './resource.js';
 export { usageCases } from './usage.js';
 export type { UsageKit } from './usage.js';
 export { judgmentCases } from './judgment.js';
+export { machineLinkCases } from './machine-link.js';
+export type { LinkMake } from './machine-link.js';
 export type { JudgmentKit } from './judgment.js';
 
 /** A stand-in owner for read-only storages: every read finds nothing. */
@@ -45,7 +49,7 @@ const emptyReader: Transport = {
  * Runs the slot's conformance suite against a loaded plugin. A suite that needs a real external system or a
  * later milestone is reported as skipped, never as passed.
  */
-export async function runConformance(registry: Registry, id: string, extra: { resourceDef?: ResourceDef } = {}): Promise<ConformanceResult[]> {
+export async function runConformance(registry: Registry, id: string, extra: { resourceDef?: ResourceDef; linkOptions?: () => Record<string, unknown> } = {}): Promise<ConformanceResult[]> {
   const manifest = registry.manifestOf(id);
   if (!manifest) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded plugin with id ${id}` }];
   if (manifest.slot === 'storage') {
@@ -87,6 +91,39 @@ export async function runConformance(registry: Registry, id: string, extra: { re
     if (!engine) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded judgment engine with id ${id}` }];
     return runCases('judgment', judgmentCases, { engine, llm: manifest.capabilities.llm });
   }
+  if (manifest.slot === 'channel') {
+    const kit = registry.channels.get(id);
+    if (!kit) return [{ suite: 'load', name: 'plugin is loaded', status: 'fail', message: `no loaded channel plugin with id ${id}` }];
+    return runCases('channel', channelCases, { kit, capabilities: manifest.capabilities });
+  }
+  if (manifest.slot === 'secrets') return runCases('secrets', secretsCases, registry.secrets);
+  if (manifest.slot === 'machine-link') {
+    // A local link gets a fresh work folder per link (an absolute folder); a remote kind passes `linkOptions` with its own settings.
+    const folders: string[] = [];
+    const make = {
+      open: async () => {
+        const options = extra.linkOptions?.() ?? { workRoot: freshWorkRoot() };
+        if (!extra.linkOptions && typeof options.workRoot === 'string') folders.push(options.workRoot);
+        const link = await registry.links.open(id, options);
+        if (!link) throw new Error(`machine-link plugin ${id} is not loaded`);
+        return link;
+      },
+      scratch: () => {
+        const dir = scratchFolder();
+        folders.push(dir);
+        return dir;
+      },
+    };
+    const results = await runCases('machine-link', machineLinkCases, make);
+    for (const f of folders) {
+      try {
+        rmSync(f, { recursive: true, force: true, maxRetries: 3 });
+      } catch {
+        // a folder in use is left in the temp folder
+      }
+    }
+    return results;
+  }
   // The remaining slot is `workspace`. A plugin that needs git gets a throwaway repository and worktree folder.
   const caps = manifest.capabilities;
   let options: Record<string, unknown> = { dir: mkdtempSync(join(tmpdir(), 'kb-conf-ws-')) };
@@ -105,6 +142,7 @@ export async function runConformance(registry: Registry, id: string, extra: { re
   }
   return runCases('workspace', workspaceCases, {
     isolated: caps.isolated,
+    declaresConflicts: caps.conflicts !== undefined,
     open: async () => {
       const ws = await registry.workspaces.open(id, options);
       if (!ws) throw new Error(`workspace plugin ${id} is not loaded`);

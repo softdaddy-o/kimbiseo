@@ -1,4 +1,4 @@
-import { ADOPT_UNVERSIONED, AccountConfig, SCHEMA_VERSIONS, ensureSchema, evaluateModelPermission, tokensContract as tokensContractDef, usageCandidates, UsageReading } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, AccountConfig, SCHEMA_VERSIONS, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, evaluateModelPermission, tokensContract as tokensContractDef, usageCandidates, UsageReading } from '@kimbiseo/contracts';
 import type { Clock, CollectionSchema, DbMigration, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx, UsageLookup } from '@kimbiseo/contracts';
 import { createOutbox, iso, newId, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { AccountStatus, UsageRow, tokensContract } from '@kimbiseo/contracts';
@@ -38,7 +38,7 @@ export const tokensSchema: CollectionSchema[] = [
     name: 'reservations',
     fields: {
       runKey: { type: 'string' },
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       account: { type: 'string' },
       // Version 2 columns: nullable because rows of version 1 do not have them.
       provider: { type: 'string', nullable: true },
@@ -55,7 +55,7 @@ export const tokensSchema: CollectionSchema[] = [
     name: 'usage',
     fields: {
       runId: { type: 'string' },
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       account: { type: 'string' },
       provider: { type: 'string' },
       model: { type: 'string' },
@@ -86,6 +86,14 @@ export const TOKENS_MIGRATIONS: ReadonlyArray<DbMigration> = [
     async run(tx) {
       for (const r of await tx.find('reservations', { where: { state: 'held', expiresAt: null }, limit: 10000 })) await tx.update('reservations', r.id as string, { state: 'released' });
     },
+  },
+  {
+    // Task ids are integers (docs/architecture/task-ids.md); only `kim migrate task-ids` converts an existing database.
+    from: 2,
+    to: 3,
+    name: 'task ids are integers',
+    check: requireTaskIdColumns(TASK_ID_COLUMNS.tokens!),
+    async run() {},
   },
 ];
 

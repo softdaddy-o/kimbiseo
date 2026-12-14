@@ -1,9 +1,15 @@
 // Decides one task transition from the table in model.ts. It reads the ledger's own rows through the
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
-import type { IdFactory, Rec, Tx } from '@kimbiseo/contracts';
+import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass } from './model.js';
+import { buildConflictQuestion, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { TransitionEvent } from '@kimbiseo/contracts';
+import type { StoredConflict } from '@kimbiseo/contracts';
+import { holdOrigin } from './model.js';
+import { latestOfUnit, unitOwner } from './invariants.js';
+import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
+import { evaluateTaskGate, pinFor } from './specs.js';
 
 export interface Env {
   tx: Tx;
@@ -11,6 +17,8 @@ export interface Env {
   now: number;
   cfg: LedgerConfig;
   ids: IdFactory;
+  /** The specification templates (core-schema 5.3b); the shipped ones when absent. */
+  templates: SpecTemplates;
 }
 
 export interface Reject {
@@ -20,21 +28,23 @@ export interface Reject {
 
 export interface Plan {
   ok: true;
-  /** Row number of the design (V1 ... V22). */
+  /** Row number of the design (V1 ... V28). */
   rule: string;
   /** Which branch of the row ran, for the event log. */
   branch: string;
   to: TaskState;
   patch: Rec;
-  /** Whether `rev` goes up. V21 and V22 keep it. */
+  /** Whether `rev` goes up. V21, V22, V24, V25 and V28 keep it. */
   bump: boolean;
   waitUpdates: Array<{ id: string; patch: Rec }>;
   newWait?: Rec;
   askUpdates: Array<{ id: string; patch: Rec }>;
   newAsk?: Rec;
+  /** `change` registrations written with the transition (V30, V31), in the same transaction. */
+  newArtifacts?: Rec[];
   thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null }>;
   events: Array<{ type: string; payload: Rec }>;
-  extra: { waitId?: string; askId?: string; answer?: Rec };
+  extra: { waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number }; title?: { from: string; to: string } };
   /** Fields to add to the evidence stored with the transition (for example both artifacts of an approved review). */
   logEvidence?: Rec;
 }
@@ -58,7 +68,7 @@ export async function openWaitOf(tx: Tx, taskId: string): Promise<WaitView | nul
 }
 
 export async function openAskOf(tx: Tx, taskId: string): Promise<AskView | null> {
-  const rows = await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 5 });
+  const rows = (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 5 })).filter((a) => a.kind !== 'spec_gap');
   return (rows[0] as unknown as AskView | undefined) ?? null;
 }
 
@@ -164,8 +174,9 @@ function escalationAsk(env: Env, task: TaskView, wait: WaitView): Rec {
     id: env.ids(),
     taskId: task.id,
     kind: 'decision',
+    decision: 'escalation',
     subject: `wait-expired:${wait.id}`,
-    question: `The wait "${wait.label || wait.kind}" did not resolve in time. What should happen with this task?`,
+    question: questionText('escalation', { label: wait.label || wait.kind }),
     options: [...ESCALATION_OPTIONS],
     recommend: 'keep-waiting',
     reversible: true,
@@ -189,13 +200,95 @@ function nextStepAfter(task: TaskView, text: string, by: string, now: number): R
 
 const isRunning = (t: TaskView): boolean => t.state === 'running' && t.runId !== null;
 
+/**
+ * Rule X (held-and-waiting.md 3.1): a transition that would end in `ready` with no open wait and no open question, while `blockedBy`
+ * holds a task that is not `done`, ends in `waiting` with a new `task` wait (`mode=all`, one minimum span) instead. The callers make
+ * sure no wait or question stays open. A wait that cannot be built (a `blockedBy` cycle) leaves the task `ready`, as before.
+ */
+async function readyOrBlocked(env: Env, task: TaskView, rule: string, branch: string, patch: Rec, extra: Partial<Plan> = {}): Promise<Plan> {
+  let pending = false;
+  for (const id of task.blockedBy) if ((await env.tx.get('tasks', id))?.state !== 'done') pending = true;
+  if (pending) {
+    const built = await buildWait(env, task, { kind: 'task', on: { mode: 'all' }, until: iso(env.now + env.cfg.waits.spanMinMs), label: '', onExpire: 'recheck_extend' }, task.rev + 1);
+    if (built.ok) return plan(rule, `${branch}:blocked`, 'waiting', patch, { ...extra, newWait: built.row, extra: { waitId: built.row.id as string } });
+  }
+  return plan(rule, branch, 'ready', patch, extra);
+}
+
+type HistoryRows = Parameters<typeof holdOrigin>[0];
+const historyOf = async (tx: Tx, taskId: string): Promise<HistoryRows> => (await tx.find('transitions', { where: { taskId }, orderBy: [{ field: 'seq' }] })) as unknown as HistoryRows;
+
+/**
+ * V26 and V34 (held-and-waiting.md 3.2): a task that is not running and not waiting enters a wait. `backlog` passes the V2 gate,
+ * `held` the V16 caller rule (the hold ends), `done` reopens with a work step. A held task with an open wait or question keeps it
+ * (one open wait, I1; an open question keeps the task out of `waiting`), so it is refused.
+ */
+async function enterWait(env: Env, task: TaskView, actor: string, rule: string, spec: WaitSpec, o: { patch?: Rec; note: string; event: { type: string; payload: Rec }; work?: string }): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  if (task.state === 'running') return reject('running-task');
+  if (task.state === 'waiting') return reject('already-waiting');
+  const patch: Rec = { wakeAt: null, wakeEverySec: null, wakeNote: null, runId: null, nextRunAt: null, ...(o.patch ?? {}) };
+  let events: Plan['events'] = [];
+  if (task.state === 'backlog') {
+    const g = await evaluateTaskGate(tx, env.templates, task);
+    if (g.refuse) return reject(g.refuse);
+    Object.assign(patch, g.patch ?? {});
+    events = [...g.events];
+  }
+  if (task.state === 'held') {
+    if (!(await mayResume(tx, task, actor))) return reject('not-decider');
+    if (await openWaitOf(tx, task.id)) return reject('already-waiting');
+    if (await openAskOf(tx, task.id)) return reject('open-question');
+    Object.assign(patch, { heldAt: null, holdUntil: null });
+  }
+  if (task.state === 'done') patch.nextStep = { kind: 'work', text: o.work ?? stepText('woken-on-schedule'), by: actor, at: iso(now) };
+  const view: TaskView = { ...task, ...(Array.isArray(patch.blockedBy) ? { blockedBy: patch.blockedBy as string[] } : {}) };
+  const built = await buildWait(env, view, spec, task.rev + 1);
+  if (!built.ok) return built;
+  const p = plan(rule, `${rule}:${task.state}`, 'waiting', patch, { newWait: built.row, extra: { waitId: built.row.id as string }, events: [...events, { type: o.event.type, payload: { ...o.event.payload, waitId: built.row.id } }] });
+  p.thread.push({ by: actor, kind: 'note', text: o.note });
+  return p;
+}
+
+/** The English wording of a wait for a thread entry (`stateLabel` without the leading state). */
+const waitWords = (blockedBy: readonly string[], kind: string, on: unknown): string => stateLabel({ task: { state: 'waiting', blockedBy }, openWait: { kind, on }, hold: null }).text.replace(/^waiting \u2014 /, '');
+
+/** V16 caller rule (held-and-waiting.md 1): the owner, a coordinator, or the hold's decider when it is a session principal. */
+async function mayResume(tx: Tx, task: TaskView, actor: string): Promise<boolean> {
+  if (isOwnerActor(actor)) return true;
+  // Only a proven session principal (`session:<guid>`) matches; a declared or unknown caller never resumes as the decider.
+  if (!actor.startsWith('session:')) return false;
+  return holdOrigin(await historyOf(tx, task.id)).decider === actor;
+}
+
+/** V16: what a held task becomes when it is released (a resume, an expired hold, or a wake). */
+async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
+  const { tx, now } = env;
+  const wait = await openWaitOf(tx, task.id);
+  const ask = await openAskOf(tx, task.id);
+  const heldAt = task.heldAt ? Date.parse(task.heldAt) : now;
+  const base: Rec = { heldAt: null, holdUntil: null };
+  if (wait) {
+    // The hold period does not count toward the escalation clock (09 5.1).
+    const shift = Math.max(0, now - heldAt);
+    const until = Math.max(Date.parse(wait.until), now + wait.span * 1000);
+    return plan('V16', 'V16:wait', 'waiting', base, {
+      waitUpdates: [{ id: wait.id, patch: { escalateAfter: iso(Date.parse(wait.escalateAfter) + shift), until: iso(until) } }],
+    });
+  }
+  if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
+  return readyOrBlocked(env, task, 'V16', 'V16:ready', base);
+}
+
 /** Decides one transition. Returns the plan or the reason it is refused. */
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-title' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
+  // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
+  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait' || event === 'set-title') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -214,7 +307,12 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
   switch (event) {
     case 'promote': // V2
       if (task.state !== 'backlog') return reject('not-backlog');
-      return plan('V2', 'V2', 'ready', {});
+      {
+        // SV9: the specification gate of the task's tier. A refusal leaves the task in `backlog`.
+        const g = await evaluateTaskGate(tx, env.templates, task);
+        if (g.refuse) return reject(g.refuse);
+        return plan('V2', 'V2', 'ready', g.patch ?? {}, { events: g.events });
+      }
 
     case 'demote': // V3
       if (task.state !== 'ready') return reject('not-ready');
@@ -267,6 +365,18 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       return runEndEscalate(env, task, ev, retryable ? 'retries-exhausted' : 'not-retryable');
     }
 
+    case 'claim-unit':
+      return claimUnit(env, task, ev);
+
+    case 'release-unit':
+      return releaseUnit(env, task, ev);
+
+    case 'run-end:conflict':
+      return runEndConflict(env, task, ev);
+
+    case 'conflict-cleared':
+      return conflictCleared(env, task, ev);
+
     case 'wait-met':
       return waitMet(env, task, ev);
 
@@ -280,34 +390,123 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       return answer(env, task, actor, ev);
 
     case 'hold': {
-      // V15
+      // V15: a person stops the task with a reason and a resume decider (stored only in this evidence). A hold has no end time: that is a `time` wait.
+      if (ev.until !== undefined && ev.until !== null) return reject('hold-until-removed');
       if (task.state === 'done' || task.state === 'held') return reject('not-holdable');
-      const until = (ev.until as string | null | undefined) ?? null;
-      const p = plan('V15', 'V15', 'held', { heldFrom: task.state, heldAt: at, holdUntil: until, runId: null, nextRunAt: null });
+      const p = plan('V15', 'V15', 'held', { heldFrom: task.state, heldAt: at, holdUntil: null, runId: null, nextRunAt: null });
+      p.events.push({ type: 'task.held', payload: { reason: ev.reason as string, decider: (ev.decider as string | undefined) ?? 'owner' } });
       // A run that was active has to be stopped by its owner; the dispatcher hears it from this event (a late result then fails on rev).
       if (isRunning(task)) p.events.push({ type: 'task.run-cancel-requested', payload: { runId: task.runId } });
       return p;
     }
 
-    case 'resume':
-    case 'hold-expired': {
-      // V16
+    case 'resume': {
+      // V16: the owner, a coordinator or the hold's decider session; `hold-expired` is gone with the hold's end time.
       if (task.state !== 'held') return reject('not-held');
-      if (event === 'hold-expired' && (task.holdUntil === null || Date.parse(task.holdUntil) > now)) return reject('not-due');
-      const wait = await openWaitOf(tx, task.id);
-      const ask = await openAskOf(tx, task.id);
-      const heldAt = task.heldAt ? Date.parse(task.heldAt) : now;
-      const base: Rec = { heldAt: null, holdUntil: null };
-      if (wait) {
-        // The hold period does not count toward the escalation clock (09 5.1).
-        const shift = Math.max(0, now - heldAt);
-        const until = Math.max(Date.parse(wait.until), now + wait.span * 1000);
-        return plan('V16', 'V16:wait', 'waiting', base, {
-          waitUpdates: [{ id: wait.id, patch: { escalateAfter: iso(Date.parse(wait.escalateAfter) + shift), until: iso(until) } }],
-        });
+      if (!(await mayResume(tx, task, actor))) return reject('not-decider');
+      return resumeHeld(env, task);
+    }
+
+    case 'start-failed': {
+      // V11 from `ready`: the dispatcher could not start a run `maxStartFailures` times in a row. The task waits for a judgment; code never holds it.
+      if (task.state !== 'ready') return reject('not-ready');
+      if (task.runId !== null) return reject('task-has-run');
+      const row = await judgmentWait(env, task, task.rev + 1, stepText('start-failed', { subject: String(ev.failures), reason: ev.lastReason ? String(ev.lastReason) : undefined }));
+      return plan('V11', 'V11:start-failed', 'waiting', { nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, logEvidence: { reason: 'start-failed' } });
+    }
+
+    case 'set-wake': {
+      // V26 (held-and-waiting.md): a wake is a `time` wait; the task fields `wakeAt`, `wakeEverySec`, `wakeNote` are only cleared here (W2 drops them).
+      if (ev.everySec !== undefined) return reject('wake-repeat-removed');
+      const note = ((ev.note as string | undefined) ?? '').trim() || null;
+      if (ev.clear === true) {
+        if (ev.at !== undefined || note !== null) return reject('evidence-invalid:clear');
+        const wait = await openWaitOf(tx, task.id);
+        if (task.state === 'waiting' && wait?.kind === 'time') {
+          const p = await readyOrBlocked(env, task, 'V26', 'V26c', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: at, resolution: 'cancelled' } }], events: [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: 'time' } }] });
+          p.thread.push({ by: actor, kind: 'note', text: stepText('wake-cleared') });
+          return p;
+        }
+        if (task.wakeAt !== null || task.wakeEverySec !== null) {
+          const p = plan('V26', 'V26l', task.state, { wakeAt: null, wakeEverySec: null, wakeNote: null }, { bump: false, events: [{ type: 'task.wake.changed', payload: { from: task.wakeAt, to: null, everySec: null } }] });
+          p.thread.push({ by: actor, kind: 'note', text: stepText('wake-cleared') });
+          return p;
+        }
+        return reject('no-wake');
       }
-      if (ask) return plan('V16', 'V16:ask', 'running', { ...base, runId: null });
-      return plan('V16', 'V16:ready', 'ready', base);
+      if (ev.at === undefined) return reject('evidence-invalid:at');
+      const when = iso(Date.parse(ev.at as string));
+      if (Date.parse(when) <= now) return reject('wake-in-past');
+      const on: Rec = { at: when, ...(note ? { note } : {}) };
+      return enterWait(env, task, actor, 'V26', { kind: 'time', on, label: note ?? '' }, { note: stepText('wake-set', { subject: when, ...(note ? { note } : {}) }), event: { type: 'task.wake.changed', payload: { from: task.wakeAt, to: when } }, ...(note ? { work: note } : {}) });
+    }
+
+    case 'set-wait': {
+      // V34: the owner or a coordinator puts the task in a `time` wait or a wait on other tasks (`blockedBy` gets the new ids in the same transition).
+      // Not from `done` (V34 has no done row; only a wake, V26, reopens a finished task).
+      if (task.state === 'done') return reject('done-task');
+      const reason = ev.reason as string;
+      const kind = ev.kind as 'time' | 'task';
+      const on = ev.on as Rec;
+      if (kind === 'time') {
+        const tp = WAIT_ON.time.safeParse(on);
+        if (!tp.success) return reject('wait-on-invalid');
+        const when = Date.parse(String(on.at));
+        if (when <= now) return reject('wake-in-past');
+        const tOn: Rec = { ...(tp.data as Rec), at: iso(when) };
+        const words = waitWords(task.blockedBy, 'time', tOn);
+        return enterWait(env, task, actor, 'V34', { kind: 'time', on: tOn, label: (tOn.note as string | undefined) ?? '' }, { note: stepText('wait-set', { subject: words, reason }), event: { type: 'task.wait.set', payload: { kind, reason } }, ...(tOn.note ? { work: tOn.note as string } : {}) });
+      }
+      if (!WAIT_ON.task.safeParse(on).success) return reject('wait-on-invalid');
+      const added = [...new Set((ev.blockedBy as string[] | undefined) ?? [])];
+      if (added.includes(task.id)) return reject('blockedBy-self');
+      for (const id of added) if (!(await tx.get('tasks', id))) return reject('blockedBy-unknown');
+      const ids = [...new Set([...task.blockedBy, ...added])];
+      if (ids.length === 0) return reject('nothing-to-wait-for');
+      let open = 0;
+      for (const id of ids) if ((await tx.get('tasks', id))?.state !== 'done') open++;
+      if (open === 0) return reject('nothing-to-wait-for');
+      const p = await enterWait(env, task, actor, 'V34', { kind: 'task', on, until: iso(now + env.cfg.waits.spanMinMs), label: '', onExpire: 'recheck_extend' }, {
+        patch: ids.length !== task.blockedBy.length ? { blockedBy: ids } : {},
+        note: stepText('wait-set', { subject: waitWords(ids, 'task', on), reason }),
+        event: { type: 'task.wait.set', payload: { kind, reason } },
+      });
+      if (p.ok && ids.length !== task.blockedBy.length) p.events.push({ type: 'task.blockedBy.changed', payload: { blockedBy: ids, openWait: p.extra.waitId ?? null } });
+      return p;
+    }
+
+    case 'clear-wait': {
+      // V35 and V35u: the owner or a coordinator cancels the open wait.
+      if (task.state !== 'waiting') return reject('not-waiting');
+      const wait = await openWaitOf(tx, task.id);
+      if (!wait) return reject('no-open-wait');
+      const reason = ev.reason as string;
+      const cancel = { id: wait.id, patch: { resolvedAt: at, resolution: 'cancelled' } };
+      const comp = wait.on as { mode?: string; parts?: Array<{ kind: string; on: Rec }> };
+      const hasTaskPart = wait.kind === 'task' || (wait.kind === 'composite' && (comp.parts ?? []).some((x) => x.kind === 'task'));
+      if (ev.clearBlockedBy === true) {
+        // V35u: the precedence goes; the other parts of a composite stay, with the cancelled wait's clock.
+        if (!hasTaskPart) return reject('no-task-wait');
+        const rest = wait.kind === 'composite' ? (comp.parts ?? []).filter((x) => x.kind !== 'task') : [];
+        const events = [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: wait.kind, reason } }, { type: 'task.blockedBy.changed', payload: { blockedBy: [], openWait: null } }];
+        const patch: Rec = { blockedBy: [], nextRunAt: null };
+        let p: Plan;
+        if (rest.length === 0) p = plan('V35', 'V35u', 'ready', patch, { waitUpdates: [cancel], events });
+        else {
+          const kept = rest.length === 1 ? { kind: rest[0]!.kind, on: rest[0]!.on } : { kind: 'composite', on: { mode: comp.mode ?? 'all', parts: rest } };
+          // the composite's label described the parts that are gone; the reader derives the words from `kind` and `on`
+          const row: Rec = { ...(wait as unknown as Rec), id: env.ids(), taskRev: task.rev + 1, kind: kept.kind, on: kept.on, label: '', onExpire: DEFAULT_ON_EXPIRE[kept.kind as keyof typeof DEFAULT_ON_EXPIRE] ?? wait.onExpire, resolvedAt: null, resolution: null };
+          p = plan('V35', 'V35u', 'waiting', patch, { waitUpdates: [cancel], newWait: row, extra: { waitId: row.id as string }, events });
+        }
+        p.thread.push({ by: actor, kind: 'note', text: stepText('precedence-cleared', { reason }) });
+        return p;
+      }
+      if (hasTaskPart) {
+        for (const id of task.blockedBy) if ((await tx.get('tasks', id))?.state !== 'done') return reject('still-blocked');
+      }
+      const p = await readyOrBlocked(env, task, 'V35', 'V35', { nextRunAt: null }, { waitUpdates: [cancel], events: [{ type: 'task.wait.cleared', payload: { waitId: wait.id, kind: wait.kind, reason } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('wait-cleared', { reason }) });
+      return p;
     }
 
     case 'close': {
@@ -359,7 +558,88 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       if (actor !== task.origin) return reject('wrong-tracker');
       const f = ev.fields;
       if (!isObj(f)) return reject('evidence-invalid:fields');
-      return plan('V22', 'V22', task.state, { ...f }, { bump: false, events: [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }] });
+      // SP1c: a tracker change of the request text (`title` or `body`) is not applied to the specification (it belongs to KimBiseo); when the task has one, a
+      // decision event says the source moved, so the reader of the specification sees the difference.
+      // The body is compared by content, not by key order (a tracker may send the same body with its keys in another order), and only the fields that really changed are listed.
+      const changedText = task.spec === null ? [] : (['title', 'body'] as const).filter((k) => k in f && (k === 'title' ? f.title !== task.title : canonicalJson(f.body) !== canonicalJson(task.body)));
+      const events = [{ type: 'task.synced', payload: { fields: Object.keys(f), version: (ev.version as string | undefined) ?? null } }, ...(changedText.length > 0 ? [{ type: 'spec.source_changed', payload: { fields: changedText, specRev: task.specRev } }] : [])];
+      return plan('V22', 'V22', task.state, { ...f }, { bump: false, events });
+    }
+
+    case 'set-priority': {
+      // V24: an absolute set like V22, so `rev` is neither compared nor raised. The value is the ledger's; the tracker pull keeps it (core-schema V24).
+      const to = ev.priority as number;
+      const from = task.priority;
+      if (from === to) return plan('V24', 'V24:same', task.state, {}, { bump: false, extra: { priority: { from, to } } });
+      const p = plan('V24', 'V24', task.state, { priority: to }, {
+        bump: false,
+        extra: { priority: { from, to } },
+        events: [{ type: 'task.priority.changed', payload: { from, to, reason: ev.reason as string } }],
+      });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('priority-changed', { from, to, reason: ev.reason as string }) });
+      return p;
+    }
+
+    case 'set-title': {
+      // V36: an absolute set like V24. A linked task keeps the new title until the tracker's own title changes (the three-way pull, core-schema I8).
+      const to = ev.title as string;
+      const from = task.title;
+      if (from === to) return plan('V36', 'V36:same', task.state, {}, { bump: false, extra: { title: { from, to } } });
+      const reason = (ev.reason as string) ?? '';
+      const p = plan('V36', 'V36', task.state, { title: to }, { bump: false, extra: { title: { from, to } }, events: [{ type: 'task.title.changed', payload: { from, to, reason } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('title-changed', { from, to, reason: reason || undefined }) });
+      return p;
+    }
+
+    case 'set-executor': {
+      // V25: an absolute set like V24. A task that a run holds keeps its executor, so the claim and the preference cannot disagree.
+      if (task.state === 'running') return reject('running-task');
+      const to = ev.executor as 'kim' | 'external' | null;
+      const from = task.executor ?? null;
+      if (from === to) return plan('V25', 'V25:same', task.state, {}, { bump: false });
+      const p = plan('V25', 'V25', task.state, { executor: to }, { bump: false, events: [{ type: 'task.executor.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('executor-changed', { from, to, reason: (ev.reason as string | undefined) || undefined }) });
+      return p;
+    }
+
+    case 'release-import-hold': {
+      // V33: only a task that the import held and nobody handled since; the move out of `held` is the one that `resumeHeld` would make for a task that never ran: to backlog, where the dispatcher does not start it.
+      if (task.state !== 'held') return reject('not-held');
+      const rows = (await env.tx.find('transitions', { where: { taskId: task.id }, orderBy: [{ field: 'seq' }] })) as unknown as Array<{ from: string | null; to: string; rule: string; actor: string; evidence: unknown; at: string }>;
+      if (!holdOrigin(rows).untouched) return reject('touched-since-import');
+      const p = plan('V33', 'V33', 'backlog', { heldFrom: null, heldAt: null, holdUntil: null }, { events: [{ type: 'task.import-hold.released', payload: { reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('import-released', { reason: (ev.reason as string | undefined) || undefined }) });
+      return p;
+    }
+
+    case 'set-tier': {
+      // V32: an absolute set like V25. A task that a run holds keeps its tier, so the profile of the run and the task cannot disagree.
+      if (task.state === 'running' || task.runId !== null) return reject('running-task');
+      const to = ev.tier as 'small' | 'large';
+      const from = task.tier;
+      if (from === to) return plan('V32', 'V32:same', task.state, {}, { bump: false });
+      const p = plan('V32', 'V32', task.state, { tier: to }, { bump: false, events: [{ type: 'task.tier.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('tier-changed', { from, to, reason: (ev.reason as string | undefined) || undefined }) });
+      return p;
+    }
+
+    case 'set-project': {
+      // V28: an absolute set like V25. A task that a run holds stays where it is; a task with a milestone must leave the milestone first (the milestone belongs to the project of the task).
+      if (task.state === 'running') return reject('running-task');
+      const to = ev.project as string | null;
+      const from = task.project ?? null;
+      if (from === to) return plan('V28', 'V28:same', task.state, {}, { bump: false });
+      if (task.milestone) return reject('milestone-linked');
+      if (to !== null) {
+        const target = await env.tx.get('projects', to);
+        if (!target) return reject('no-such-project');
+        if (target.status === 'retired' || target.status === 'done') return reject('project-ended');
+      }
+      // The pin of the defaults revision counts revisions of one project, so it is set again against the new project (the template revision is per kind and stays).
+      const pin = task.pin ? { ...task.pin, defaultsRev: (await pinFor(env.tx, env.templates, to)).defaultsRev } : null;
+      const p = plan('V28', 'V28', task.state, { project: to, ...(pin ? { pin } : {}) }, { bump: false, events: [{ type: 'task.project.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('project-changed', { from, to, reason: (ev.reason as string | undefined) || undefined }) });
+      return p;
     }
 
     default:
@@ -415,7 +695,7 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
   if (meta.of !== undefined && meta.of !== reviewed) return reject('review-of-mismatch');
   if (verdict === 'changes') {
     // V7c
-    const text = typeof meta.notes === 'string' && meta.notes ? meta.notes : typeof ev.summary === 'string' && ev.summary ? ev.summary : 'The review asked for changes.';
+    const text = typeof meta.notes === 'string' && meta.notes ? meta.notes : typeof ev.summary === 'string' && ev.summary ? ev.summary : stepText('review-changes');
     return plan('V7c', 'V7c', 'ready', { runId: null, nextRunAt: null, nextStep: { kind: 'work', text, reviewArtifact: art.id, by: actor, at } });
   }
   return finish(env, task, ev, { resultArtifact: reviewed, reviewArtifact: art.id });
@@ -431,10 +711,12 @@ function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec): Plan {
       id: askId,
       taskId: task.id,
       kind: 'result_review',
+      decision: 'accept-result',
+      conclusion: { resultKind: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? ev.resultKind : 'done' },
       subject: `result-review:${String(ev.runId)}`,
-      question: 'A run finished with a result. Do you accept it?',
+      question: questionText('accept-result'),
       options: ['approve', 'changes'],
-      recommend: 'approve',
+      recommend: ev.resultKind === 'progress' || ev.resultKind === 'blocked' ? null : 'approve',
       reversible: true,
       status: 'open',
       createdAt: iso(env.now),
@@ -458,7 +740,7 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
   if (o.policy) {
     const pa = o.policy as { action?: unknown; key?: unknown; reason?: unknown };
     if (typeof pa.action !== 'string' || typeof pa.key !== 'string' || !pa.action || !pa.key) return reject('evidence-invalid:policyAsk');
-    spec = { kind: 'decision', subject: `policy:${pa.action}:${pa.key}`, question: String(pa.reason ?? `The policy needs a decision on ${pa.action}.`) || 'policy', options: [], recommend: null, reversible: false };
+    spec = { kind: 'decision', subject: `policy:${pa.action}:${pa.key}`, question: String(pa.reason ?? questionText('policy', { action: pa.action })) || 'policy', options: [], recommend: null, reversible: false };
   } else {
     const parsed = AskSpec.safeParse(ev.ask);
     if (!parsed.success) return reject('evidence-invalid:ask');
@@ -467,27 +749,256 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
   const prior = (await tx.find('asks', { where: { taskId: task.id, subject: spec.subject as string }, orderBy: [{ field: 'createdAt', dir: 'desc' }], limit: 5 })).find((a) => a.status !== 'cancelled');
   if (prior && prior.status === 'answered') {
     // The same question key was answered already: the run does not ask again. It gets the answer as its next step (like V7).
-    const text = `Answer on file for "${String(spec.subject)}": ${JSON.stringify(prior.answer)}`.slice(0, 500);
+    const text = stepText('answer-on-file', { subject: String(spec.subject), answer: JSON.stringify(prior.answer) });
     const p = plan('V9', 'V9:answered', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });
     p.extra = { askId: prior.id as string, answer: (prior.answer as Rec) ?? {} };
-    if (o.policy) p.thread.push({ by: actor, kind: 'note', text: `A policy question was already answered (${String(spec.subject)}).`, runId: task.runId });
+    if (o.policy) p.thread.push({ by: actor, kind: 'note', text: stepText('policy-answered', { subject: String(spec.subject) }), runId: task.runId });
     return p;
   }
   const id = env.ids();
   const p = plan('V9', o.policy ? 'V9:policy' : 'V9', 'running', { runId: null, nextRunAt: null }, {
-    newAsk: { id, taskId: task.id, ...spec, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null },
+    newAsk: { id, taskId: task.id, decision: 'run-question', ...spec, status: 'open', createdAt: iso(now), answeredAt: null, answer: null, answeredBy: null, fromWait: null },
     extra: { askId: id },
   });
-  if (o.policy) p.thread.push({ by: actor, kind: 'note', text: `The run was stopped by a policy question (${String(spec.subject)}).`, runId: task.runId });
+  if (o.policy) p.thread.push({ by: actor, kind: 'note', text: stepText('policy-stopped', { subject: String(spec.subject) }), runId: task.runId });
   return p;
 }
 
 // ---------------------------------------------------------------------------------------------
 // V11: no retry left, not retryable, or forbidden
 
-async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string): Promise<Plan | Reject> {
-  const row = await judgmentWait(env, task, task.rev + 1, `run ${String(ev.runId)} ended: ${why}`);
-  return plan('V11', 'V11', 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string } });
+async function runEndEscalate(env: Env, task: TaskView, ev: Rec, why: string, logEvidence?: Rec): Promise<Plan | Reject> {
+  const row = await judgmentWait(env, task, task.rev + 1, stepText('run-ended', { subject: String(ev.runId), reason: why }));
+  return plan('V11', 'V11', 'waiting', { runId: null, nextRunAt: null }, { newWait: row, extra: { waitId: row.id as string }, ...(logEvidence ? { logEvidence } : {}) });
+}
+
+// ---------------------------------------------------------------------------------------------
+// V29: a run ended on a version-control conflict (vcs-conflicts.md 4.2). The disposition is one pure function of the conflicts and of the task's own history, read here in the transaction.
+
+const VCS_ASK_PREFIX = 'vcs-conflict:';
+
+const conflictLine = (c: StoredConflict): string => `${c.kind} ${oneLine(c.resource.id)} (holder ${c.holderKind})`;
+const RUN_END_EVENTS: string[] = TransitionEvent.options.filter((e) => e.startsWith('run-end:'));
+
+async function runEndConflict(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx, now, cfg } = env;
+  const phase = ev.phase as 'prepare' | 'run';
+  // At `prepare` the task is still `ready` (no run holds it yet); after a run it is the running task of that run (NOD 8).
+  if (phase === 'prepare') {
+    if (task.state !== 'ready') return reject('not-ready');
+  } else {
+    const gate = runGate(task, ev);
+    if (gate) return reject(gate);
+  }
+  const conflicts = ev.conflicts as StoredConflict[];
+  const setKey = conflictSetKey(conflicts);
+  // Bounded reads: the newest 200 V29 rows cover the caps of 2 and 3 for any set that is still recurring, and only the last run end tells the previous keys.
+  type Row = { rule: string; event: string; evidence: Rec | null };
+  const rows = (await tx.find('transitions', { where: { taskId: task.id, rule: 'V29', event: 'run-end:conflict' }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 200 })) as unknown as Row[];
+  const mine = rows.filter((r) => r.evidence?.setKey === setKey);
+  const lastRunEnd = ((await tx.find('transitions', { where: { taskId: task.id, event: { in: RUN_END_EVENTS } }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 })) as unknown as Row[])[0];
+  const previousRunKeys = lastRunEnd?.event === 'run-end:conflict' ? ((lastRunEnd.evidence?.conflictKeys as string[] | undefined) ?? []) : [];
+  const supportsRecheck = ev.supportsRecheck === true;
+  const disposition = disposeConflicts(conflicts, {
+    previousRunKeys,
+    replanCount: mine.filter((r) => r.evidence?.disposition === 'replan').length,
+    waitCount: mine.filter((r) => r.evidence?.disposition === 'wait').length,
+    supportsRecheck,
+  });
+  const logEvidence: Rec = { setKey, disposition, conflictKeys: conflicts.map((c) => c.key), holderKinds: [...new Set(conflicts.map((c) => c.holderKind))].sort() };
+  const lines = conflicts.slice(0, 5).map(conflictLine);
+  const own = typeof ev.summary === 'string' ? oneLine(ev.summary) : '';
+  const summary = `${lines.join('; ')}${conflicts.length > 5 ? `; and ${conflicts.length - 5} more` : ''}`;
+  const system = (text: string) => ({ by: 'dispatcher', kind: 'system' as const, text, runId: phase === 'run' ? task.runId : null });
+  const spanMs = cfg.waits.spanMinMs;
+
+  switch (disposition) {
+    case 'retry': {
+      // As V10: back-off, and the attempt cap ends in a judgment wait as for any other failure.
+      const attempt = ev.attempt as number;
+      if (attempt >= cfg.retry.maxAttempts) {
+        if (cfg.exhaustion === 'reject') return reject('retry-exhausted');
+        return runEndEscalate(env, task, ev, 'retries-exhausted', logEvidence);
+      }
+      const delay = Math.min(cfg.retry.capMs, cfg.retry.baseMs * 2 ** (attempt - 1));
+      const p = plan('V29', 'V29t', 'ready', { runId: null, nextRunAt: iso(now + delay) }, { logEvidence });
+      p.thread.push(system(stepText('vcs-lock-retry', { subject: summary })));
+      return p;
+    }
+    case 'wait': {
+      const on = { machine: ev.machine ?? null, project: ev.project ?? null, plugin: ev.plugin, conflicts };
+      const built = await buildWait(env, task, { kind: 'vcs', on, until: iso(now + spanMs), label: stepText('vcs-holder-wait') } as WaitSpec, task.rev + 1);
+      if (!built.ok) return reject(built.reason);
+      const p = plan('V29', 'V29w', 'waiting', { runId: null, nextRunAt: null }, { newWait: built.row, extra: { waitId: built.row.id as string }, logEvidence });
+      p.thread.push(system(stepText('vcs-waiting', { subject: summary })));
+      return p;
+    }
+    case 'replan': {
+      const paths = [...new Set(conflicts.map((c) => oneLine(c.resource.id)))].slice(0, 5).join(', ');
+      const p = plan('V29', 'V29r', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, stepText('vcs-replan-next', { subject: paths }), 'dispatcher', now) }, { logEvidence });
+      p.thread.push(system(stepText('vcs-replan-note', { subject: summary })));
+      return p;
+    }
+    default: {
+      // ask: one question per set and wait cycle; a set that comes back after its wait cap gets a new one (`<n>` counts the earlier ones).
+      const prefix = `${VCS_ASK_PREFIX}${setKey}:`;
+      const earlier = (await tx.find('asks', { where: { taskId: task.id, subject: { gte: prefix, lt: `${prefix}\uffff` } }, limit: 500 })).length;
+      const q = buildConflictQuestion(conflicts, { supportsRecheck, adopt: ev.adopt === true });
+      const askId = env.ids();
+      const on = { machine: ev.machine ?? null, project: ev.project ?? null, plugin: ev.plugin, conflicts };
+      const p = plan('V29', 'V29a', 'running', { runId: null, nextRunAt: null }, {
+        logEvidence,
+        newAsk: {
+          id: askId,
+          taskId: task.id,
+          kind: 'decision',
+          decision: 'vcs-conflict',
+          subject: `${VCS_ASK_PREFIX}${setKey}:${earlier + 1}`,
+          question: q.text,
+          options: q.options,
+          recommend: q.recommend,
+          reversible: true,
+          status: 'open',
+          createdAt: iso(now),
+          answeredAt: null,
+          answer: null,
+          answeredBy: null,
+          fromWait: { kind: 'vcs', on, span: Math.ceil(spanMs / 1000) },
+        },
+        extra: { askId },
+      });
+      p.thread.push(system(stepText('vcs-needs-decision', { subject: summary })));
+      // The run's own words about what it needed (doc 4.2: V29a records the summary as a note).
+      if (own) p.thread.push({ by: 'dispatcher', kind: 'note', text: own, runId: phase === 'run' ? task.runId : null });
+      return p;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// V31 (claim or release a unit) and V30 (adopt): ownership of an existing unit is `change` registrations (vcs-conflicts.md 5).
+
+type UnitMeta = { vcs: string; type: string; ref: string; unitKey: string; machine: string | null; project: string | null };
+
+/** The registration of a unit for a task: the next `rev` of that unit's own list, so the latest is the state. */
+async function unitRegistration(env: Env, task: TaskView, u: UnitMeta, state: 'opened' | 'released', extra: { via: string; requestedBy: string; runId: string | null; basis?: string }): Promise<Rec> {
+  const rows = await env.tx.find('artifacts', { where: { kind: 'change' } });
+  const same = rows.filter((r) => (r.meta as Rec).vcs === u.vcs && (r.meta as Rec).ref === u.ref);
+  const prev = [...same].sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0)).at(-1);
+  const prevMeta = (prev?.meta ?? {}) as Rec;
+  return {
+    id: env.ids(),
+    taskId: task.id,
+    projectId: null,
+    runId: extra.runId,
+    kind: 'change',
+    path: `unit:${u.vcs}:${u.ref}`,
+    hash: '',
+    meta: {
+      vcs: u.vcs,
+      ref: u.ref,
+      state,
+      unitKey: u.unitKey,
+      machine: u.machine,
+      project: u.project,
+      unitType: u.type,
+      via: extra.via,
+      requestedBy: extra.requestedBy,
+      by: 'dispatcher',
+      intent: (prevMeta.intent as string | undefined) ?? 'prototype',
+      rev: same.length + 1,
+      description: (prevMeta.description as string | undefined) ?? '',
+    },
+    registeredAt: iso(env.now),
+  };
+}
+
+async function claimUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx } = env;
+  const u = ev as unknown as UnitMeta & { requestedBy: string; via: 'claim' | 'new' };
+  if (task.state === 'done') return reject('task-done');
+  let runId: string | null = null;
+  if (!isOwnerActor(u.requestedBy)) {
+    // A session gets a unit KimBiseo made for it (`--new`) and never claims an existing one. It must be the claimer of the task's live run: read here, in the transaction.
+    if (u.via !== 'new') return reject('not-owner');
+    if (task.state !== 'running' || task.runId === null) return reject('not-live-claimer');
+    const starts = (await tx.find('transitions', { where: { taskId: task.id, event: 'run-start' }, orderBy: [{ field: 'seq', dir: 'desc' }], limit: 1 })) as unknown as Array<{ seq: number; evidence: Rec | null }>;
+    const start = starts[0];
+    if (!start || start.evidence?.claimedBy !== u.requestedBy || start.evidence?.runId !== task.runId) return reject('not-live-claimer');
+    const ended = await tx.find('transitions', { where: { taskId: task.id, event: { in: RUN_END_EVENTS }, seq: { gte: start.seq + 1 } }, limit: 1 });
+    if (ended.length > 0) return reject('not-live-claimer');
+    runId = task.runId;
+  }
+  const rows = await tx.find('artifacts', { where: { kind: 'change' } });
+  const owner = unitOwner(rows, u.unitKey);
+  if (owner !== null && owner !== task.id) return reject('unit-owned');
+  if (owner === task.id) return reject('already-owned');
+  // A unit KimBiseo made for a session is new: no registration of it exists yet.
+  if (u.via === 'new' && latestOfUnit(rows, u.unitKey) !== undefined) return reject('unit-exists');
+  const art = await unitRegistration(env, task, u, 'opened', { via: u.via === 'new' ? 'new' : 'claim', requestedBy: u.requestedBy, runId });
+  const p = plan('V31', 'V31', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: u.unitKey, ref: u.ref, state: 'opened', via: u.via } }] });
+  p.thread.push({ by: 'dispatcher', kind: 'note', text: stepText('unit-claimed', { ref: oneLine(u.ref) }) });
+  return p;
+}
+
+async function releaseUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  const { tx } = env;
+  const r = ev as unknown as { requestedBy: string; unitKey: string };
+  if (!isOwnerActor(r.requestedBy)) return reject('not-owner');
+  const rows = await tx.find('artifacts', { where: { kind: 'change' } });
+  if (unitOwner(rows, r.unitKey) !== task.id) return reject('not-owned');
+  const last = rows.filter((x) => (x.meta as Rec).unitKey === r.unitKey).sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0)).at(-1)!;
+  const m = last.meta as Rec;
+  const art = await unitRegistration(env, task, { vcs: String(m.vcs), type: String(m.unitType ?? 'change'), ref: String(m.ref), unitKey: r.unitKey, machine: (m.machine as string | null) ?? null, project: (m.project as string | null) ?? null }, 'released', { via: 'release', requestedBy: r.requestedBy, runId: null });
+  const p = plan('V31', 'V31:release', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: r.unitKey, ref: String(m.ref), state: 'released' } }] });
+  p.thread.push({ by: 'dispatcher', kind: 'note', text: stepText('unit-released', { ref: oneLine(String(m.ref)) }) });
+  return p;
+}
+
+/** V30: the owner answered `adopt`. Each holder unit of the question becomes this task's, after the plugin said it exists, is pending and is the same identity. */
+async function adoptUnits(env: Env, task: TaskView, actor: string, ask: AskView, ans: Rec, answered: { id: string; patch: Rec }): Promise<Plan | Reject> {
+  const from = ask.fromWait as { on: { machine: string | null; project: string | null; conflicts: StoredConflict[] } };
+  if (!isOwnerActor(String(answered.patch.answeredBy ?? actor))) return reject('not-owner');
+  const holders = new Map<string, { type: string; ref: string; vcs: string }>();
+  for (const c of from.on.conflicts) {
+    // Every holder must be a unit the plugin can name; taking some of them would leave the next run in conflict again.
+    if (!c.holder.unit || !c.holder.unitKey) return reject('adopt-unverified');
+    holders.set(c.holder.unitKey, { type: c.holder.unit.type, ref: c.holder.unit.ref, vcs: c.vcs });
+  }
+  if (holders.size === 0) return reject('adopt-no-unit');
+  // The plugin's `describeUnit` was asked before this call; its answer is in the evidence and must say yes for every unit.
+  const described = Array.isArray(ans.describe) ? (ans.describe as Array<Rec>) : [];
+  for (const unitKey of holders.keys()) {
+    const d = described.find((x) => x.unitKey === unitKey);
+    if (!d || d.exists !== true || d.state !== 'pending' || d.sameIdentity !== true) return reject('adopt-unverified');
+  }
+  const rows = await env.tx.find('artifacts', { where: { kind: 'change' } });
+  const arts: Rec[] = [];
+  for (const [unitKey, h] of holders) {
+    const owner = unitOwner(rows, unitKey);
+    if (owner !== null && owner !== task.id) return reject('unit-owned');
+    arts.push(await unitRegistration(env, task, { vcs: h.vcs, type: h.type, ref: h.ref, unitKey, machine: from.on.machine, project: from.on.project }, 'opened', { via: 'claim', requestedBy: String(answered.patch.answeredBy ?? actor), runId: null }));
+  }
+  const refs = [...holders.values()].map((h) => oneLine(h.ref)).join(', ');
+  const p = plan('V30', 'V30', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, stepText('adopted', { subject: refs }), actor, env.now) }, {
+    askUpdates: [answered],
+    newArtifacts: arts,
+    logEvidence: { askId: ask.id, units: [...holders.keys()], describe: described },
+    events: [{ type: 'task.unit.changed', payload: { units: [...holders.keys()], state: 'opened', via: 'adopt' } }],
+  });
+  return p;
+}
+
+/** V29c: the VCS says the conflict is gone before the owner answered. The dispatcher checked it with the plugin; the ledger checks the question. */
+async function conflictCleared(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
+  if (task.state !== 'running') return reject('not-running');
+  const ask = await openAskOf(env.tx, task.id);
+  if (!ask) return reject('no-open-ask');
+  if (ask.id !== ev.askId) return reject('ask-mismatch');
+  if (ask.decision !== 'vcs-conflict') return reject('not-a-conflict-question');
+  const p = plan('V29', 'V29c', 'ready', { runId: null, nextRunAt: null }, { askUpdates: [{ id: ask.id, patch: { status: 'cancelled', answeredAt: iso(env.now), answer: { cleared: true }, answeredBy: 'dispatcher' } }], extra: { askId: ask.id } });
+  p.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('conflict-cleared') });
+  return p;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -501,8 +1012,26 @@ async function waitMet(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject
   if (wait.kind === 'judgment') return reject('judgment-wait-needs-judgment');
   if ((await isMet(tx, task, wait, now)) === false) return reject('wait-not-met');
   const close = { id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } };
-  if (task.state === 'held') return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
-  return plan('V12', 'V12', 'ready', { nextRunAt: null }, { waitUpdates: [close] });
+  // A `time` wait with a note (a wake) leaves the note as the next work step and says so in the thread (what V27 did).
+  const note = wait.kind === 'time' && typeof (wait.on as Rec).note === 'string' ? ((wait.on as Rec).note as string) : null;
+  if (task.state === 'held') {
+    // the task stays held; the note is kept as its next step for when it is resumed
+    if (note === null) return plan('V12', 'V12:held', 'held', {}, { waitUpdates: [close] });
+    const hp = plan('V12', 'V12:held', 'held', { nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
+    hp.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('woken', { note }) });
+    return hp;
+  }
+  if (note !== null) {
+    const p = await readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null, nextStep: { kind: 'work', text: note, by: 'dispatcher', at: iso(now) } }, { waitUpdates: [close], events: [{ type: 'task.woken', payload: { waitId: wait.id, at: (wait.on as Rec).at } }] });
+    p.thread.push({ by: 'dispatcher', kind: 'system', text: stepText('woken', { note }) });
+    return p;
+  }
+  // A wait on the predecessors (`task`, or a `composite` with a `task` part) already decided them, `any` included: rule X is for the other kinds.
+  // An `any` composite can be released by a part that is not about the predecessors, so only `all` counts.
+  const comp = wait.on as { mode?: string; parts?: Array<{ kind: string }> };
+  const onTasks = wait.kind === 'task' || (wait.kind === 'composite' && comp.mode !== 'any' && (comp.parts ?? []).some((x) => x.kind === 'task'));
+  if (onTasks) return plan('V12', 'V12', 'ready', { nextRunAt: null }, { waitUpdates: [close] });
+  return readyOrBlocked(env, task, 'V12', 'V12', { nextRunAt: null }, { waitUpdates: [close] });
 }
 
 function escalate(env: Env, task: TaskView, wait: WaitView, branch: string): Plan {
@@ -542,7 +1071,7 @@ async function resolveJudgment(env: Env, task: TaskView, ev: Rec): Promise<Plan 
   if (wait.kind !== 'judgment') return reject('not-a-judgment-wait');
   const verdict = ev.verdict as 'met' | 'extend' | 'escalate';
   if (verdict === 'met') {
-    return plan('V12', 'V12:judgment', 'ready', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } }] });
+    return readyOrBlocked(env, task, 'V12', 'V12:judgment', { nextRunAt: null }, { waitUpdates: [{ id: wait.id, patch: { resolvedAt: iso(now), resolution: 'met' } }] });
   }
   const escalateAt = Date.parse(wait.escalateAfter);
   if (verdict === 'escalate' || Date.parse(wait.until) >= escalateAt) return escalate(env, task, wait, 'V13e:judgment');
@@ -564,9 +1093,9 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   const answered = { id: ask.id, patch: { status: 'answered', answeredAt: iso(now), answer: ans, answeredBy: typeof ev.answeredBy === 'string' ? ev.answeredBy : actor } };
   const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan => plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra });
 
-  if (ask.kind === 'result_review') {
+  if (ask.decision === 'accept-result') {
     if (ans.approve === true || ans.choice === 'approve') return done('done', 'V14:approve', { nextStep: null });
-    const text = typeof ans.text === 'string' && ans.text ? ans.text : 'The result was not accepted. Do it again.';
+    const text = typeof ans.text === 'string' && ans.text ? ans.text : stepText('result-not-accepted');
     return done('ready', 'V14:changes', { nextRunAt: null, nextStep: { kind: 'work', text, by: 'user', at: iso(now) } });
   }
 
@@ -574,10 +1103,17 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   if (!from) return done('ready', 'V14', { nextRunAt: null });
 
   const choice = ans.choice;
-  if (typeof choice !== 'string' || !(ESCALATION_OPTIONS as readonly string[]).includes(choice)) return reject('invalid-choice');
+  const vcsAsk = ask.decision === 'vcs-conflict';
+  const known = vcsAsk ? [...ESCALATION_OPTIONS, 'adopt'] : (ESCALATION_OPTIONS as readonly string[]);
+  if (typeof choice !== 'string' || !known.includes(choice)) return reject('invalid-choice');
+  // A question that listed its options accepts only those (a conflict question without `keep-waiting` has nothing that could recheck).
+  const offered = ask.options as unknown;
+  if (Array.isArray(offered) && offered.length > 0 && !offered.includes(choice)) return reject('invalid-choice');
+  if (choice === 'adopt') return adoptUnits(env, task, actor, ask as AskView, ans, answered);
   switch (choice) {
     case 'hold':
-      return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null });
+      // A person's answer holds the task: the evidence names the reason and the decider like V15 does.
+      return done('held', 'V14:hold', { heldFrom: 'running', heldAt: iso(now), holdUntil: null, nextRunAt: null }, { logEvidence: { reason: vcsAsk ? `vcs-handover:${ask.subject.split(':')[1] ?? ''}` : `answer to ${ask.subject}`, decider: 'owner' } });
     case 'close':
       return done('done', 'V14:close', { nextStep: null, nextRunAt: null });
     case 'proceed':
@@ -586,10 +1122,10 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
       // keep-waiting: the same wait again, with a fresh clock. If it cannot be built any more, proceed (09 5.2).
       const w = env.cfg.waits;
       const spanMs = from.span * 1000;
-      const spec: WaitSpec = { kind: from.kind, on: from.on, until: iso(now + spanMs), label: '' };
+      const spec: WaitSpec = { kind: from.kind, on: from.on, until: iso(now + spanMs), label: from.kind === 'vcs' ? stepText('vcs-holder-wait') : '' };
       const built = await buildWait(env, task, spec, task.rev + 1);
       if (!built.ok) {
-        return done('ready', 'V14:proceed', { nextRunAt: null }, { thread: [{ by: 'ledger', kind: 'system', text: `keep-waiting could not rebuild the wait (${built.reason}); the task proceeds.` }] });
+        return done('ready', 'V14:proceed', { nextRunAt: null }, { thread: [{ by: 'ledger', kind: 'system', text: stepText('keep-waiting-failed', { reason: built.reason }) }] });
       }
       // Same span as before, not the minimum again.
       built.row.span = from.span;

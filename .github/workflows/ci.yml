@@ -1,9 +1,18 @@
 name: ci
+# Levels (docs/architecture/testing.md, "CI levels"): every push runs the build, the boundary check and the unit level on
+# both systems. The integration level (processes, servers and sockets) runs once at the end of a milestone: on a pushed
+# `milestone/*` tag or by hand (workflow_dispatch). A push to main is a fast-forward to a commit already checked on its
+# `ci/*` branch, so main runs only the gate.
 on:
   push:
+    branches: ['**']
+    tags: ['milestone/**']
   pull_request:
+  workflow_dispatch:
 jobs:
   test:
+    # Skipped only for a push to main; a manual run on main still runs every level.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -18,8 +27,13 @@ jobs:
       - run: npm run build
       - name: import boundaries
         run: npm run check:boundaries
-      - name: tests (fake provider CLI, no real model calls)
-        run: npx vitest run
+      # The two levels are run separately so the unit level runs with its guard (no process, no socket: tools/vitest/guard-setup.ts).
+      # The default configuration has no guard, so a unit test that started a process would pass there and fail on a developer machine.
+      - name: unit tests (guard on; fake provider CLI, no real model calls)
+        run: npx vitest run -c vitest.unit.config.ts
+      - name: integration tests (processes, servers and sockets, listed in integration.json; milestone end only)
+        if: startsWith(github.ref, 'refs/tags/milestone/') || github.event_name == 'workflow_dispatch'
+        run: npx vitest run -c vitest.integration.config.ts
   gate:
     runs-on: ubuntu-latest
     steps:
@@ -39,7 +53,7 @@ jobs:
         run: node tools/public-gate.mjs --commits HEAD
         env:
           KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}
-      - name: public gate (every added or removed line in history)
-        run: node tools/public-gate.mjs --history HEAD
+      - name: public gate (every added or removed line in history since the baseline)
+        run: node tools/public-gate.mjs --history-from-baseline
         env:
           KIM_DENYLIST: ${{ secrets.KIM_DENYLIST }}

@@ -1,0 +1,21 @@
+{
+  "name": "@kimbiseo/reports",
+  "version": "0.0.0",
+  "description": "Owner reports (progress and away): collect, build and render, shared by the CLI and the server",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  }
+}

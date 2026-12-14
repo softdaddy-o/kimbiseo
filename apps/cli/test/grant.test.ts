@@ -1,0 +1,312 @@
+import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it } from 'vitest';
+import { kim, kimProcess, makeHome } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+const serverBin = join(resolve(fileURLToPath(new URL('../../..', import.meta.url))), 'apps', 'server', 'dist', 'bin.js');
+
+const homes: TestHome[] = [];
+const fresh = () => {
+  const h = makeHome();
+  homes.push(h);
+  // One fake resource plugin and two resources of capacity 1.
+  const pluginsFile = join(h.home, 'config', 'plugins.json');
+  const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: unknown[] };
+  const world = { m1: { present: true, available: true }, m2: { present: true, available: true } };
+  plugins.plugins.push({ id: 'fake-res', slot: 'resource', package: '@kimbiseo/resource-fake', options: { world } });
+  writeFileSync(pluginsFile, JSON.stringify(plugins));
+  const dir = join(h.home, 'config', 'resources.d');
+  mkdirSync(dir, { recursive: true });
+  for (const id of ['m1', 'm2']) writeFileSync(join(dir, `${id}.json`), JSON.stringify({ schemaVersion: 1, id, plugin: 'fake', capacity: 1, readCapacity: 1, startWithinMin: null }));
+  return h;
+};
+afterEach(() => {
+  for (const h of homes.splice(0)) h.cleanup();
+});
+
+const json = (s: string) => JSON.parse(s) as Record<string, any>;
+
+describe('kim grant: a session asks for, holds and gives back a grant', () => {
+  it('grants a free resource, shows the queue place of a second request, hands over on release', async () => {
+    const home = fresh();
+    const a = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka', '--json']);
+    expect(a.code, a.stderr).toBe(0);
+    expect(json(a.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+
+    const b = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb', '--json']);
+    expect(b.code, b.stderr).toBe(0);
+    expect(json(b.stdout)).toMatchObject({ state: 'open', reply: { rank: 1 } });
+
+    // asking again with the same id gives the same grant
+    const again = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb', '--json']);
+    expect(json(again.stdout).leases.map((l: { id: string }) => l.id)).toEqual(json(b.stdout).leases.map((l: { id: string }) => l.id));
+
+    const list = await kim(home, ['grant', 'list', '--json']);
+    expect(json(`{"x":${list.stdout}}`).x).toHaveLength(2);
+
+    const rel = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free', '--json']);
+    expect(rel.code, rel.stderr).toBe(0);
+    expect(json(rel.stdout).released).toHaveLength(1);
+
+    const waited = await kim(home, ['grant', 'status', 'kb', '--json']);
+    expect(waited.code, waited.stderr).toBe(0);
+    expect(json(waited.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+    expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'ended', event: 'released' });
+  });
+
+  it('refuses a release by a session that does not hold the grant, and changes nothing', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    const r = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-other', '--contract-protection', 'free', '--json']);
+    expect(r.code).toBe(1);
+    expect(json(r.stdout).refusals[0].refusal).toBe('not-holder');
+    expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'held' });
+  });
+
+  it('a release without the contract protection check is refused: unreadable counts as needed', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    const r = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--json']);
+    expect(r.code).toBe(1);
+    expect(json(r.stdout).refusals[0].refusal).toBe('contract-needs-lease');
+    // the refusal says exactly what to pass
+    const plain = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a']);
+    expect(plain.stderr).toMatch(/kim grant release ka --session sess-a --contract-protection free/);
+    expect(json(r.stdout).refusals[0].hint).toMatch(/--contract-protection free/);
+    // and what it says works
+    const ok = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free', '--json']);
+    expect(ok.code).toBe(0);
+  });
+
+  it('a release by another session names the holder and the flags to pass', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    const r = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-other', '--json']);
+    const hint = json(r.stdout).refusals[0].hint as string;
+    expect(hint).toMatch(/holder is sess-a/);
+    expect(hint).not.toMatch(/--contract-protection free/);
+    expect(hint).toMatch(/ask that session, or the owner/);
+  });
+
+  it('R14-b: a wait or status on an id that no lease carries is refused unknown-request', async () => {
+    const home = fresh();
+    const w = await kim(home, ['grant', 'status', 'nothing', '--json']);
+    expect(w.code).toBe(2);
+    expect(json(w.stdout).refusal).toBe('unknown-request');
+  });
+
+  it('R14-a: a withdrawn request is told withdrawn', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    expect((await kim(home, ['grant', 'release', 'kb', '--session', 'sess-b', '--json'])).code).toBe(0);
+    const w = await kim(home, ['grant', 'status', 'kb', '--json']);
+    expect(json(w.stdout)).toMatchObject({ state: 'ended', event: 'withdrawn' });
+  });
+
+  it('R14-e: a free resource is granted with no work item and nothing else to read', async () => {
+    const home = fresh();
+    const r = await kim(home, ['grant', 'request', 'm2', '--session', 'sess-a', '--key', 'k2', '--json']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(json(r.stdout)).toMatchObject({ state: 'held', leases: [{ taskId: null, state: 'granted' }] });
+  });
+
+  it('without --key the same session can ask for the same resource again after it released it', async () => {
+    const home = fresh();
+    const first = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--json'])).stdout);
+    expect(first.state).toBe('held');
+    expect((await kim(home, ['grant', 'release', first.requestKey, '--session', 'sess-a', '--contract-protection', 'free'])).code).toBe(0);
+    const second = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--json']);
+    expect(second.code, second.stderr).toBe(0);
+    expect(json(second.stdout)).toMatchObject({ state: 'held' });
+    expect(json(second.stdout).requestKey).not.toBe(first.requestKey);
+  });
+
+  it('R9: a second keyless request of the same session, resource and task closes the older waiting one', async () => {
+    const home = fresh();
+    expect(json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka', '--json'])).stdout).state).toBe('held');
+    const first = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', 'T-9', '--json'])).stdout);
+    expect(first.state).toBe('open');
+    const second = json((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--task', 'T-9', '--json'])).stdout);
+    expect(second.state).toBe('open');
+    expect(second.requestKey).not.toBe(first.requestKey);
+    const old = json((await kim(home, ['grant', 'status', first.requestKey, '--json'])).stdout);
+    expect(old.leases[0]).toMatchObject({ state: 'released', endReason: 'superseded' });
+  });
+
+  it('a timeout that is not a number is refused', async () => {
+    const home = fresh();
+    const r = await kim(home, ['grant', 'wait', 'k', '--timeout', 'abc']);
+    expect(r.code).toBe(2);
+  });
+
+  it('a wait needs a server (it would hold the database lock) and says so', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    const r = await kim(home, ['grant', 'wait', 'ka']);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain('server');
+  });
+
+  it('with a server, a wait ends when another session releases', async () => {
+    const home = fresh();
+    const child = spawn(process.execPath, [serverBin, '--home', home.home], { env: home.env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    const exited = new Promise<void>((r) => child.once('exit', () => r()));
+    try {
+      const end = Date.now() + 90_000;
+      for (;;) {
+        const r = await kim(home, ['status', '--json', '--server']);
+        if (r.code === 0 && json(r.stdout).mode === 'server') break;
+        if (Date.now() > end) throw new Error('server did not come up');
+        await new Promise((res) => setTimeout(res, 300));
+      }
+      // R14-b: a wait on an id that no lease carries is refused
+      const none = await kim(home, ['grant', 'wait', 'nothing', '--json']);
+      expect(none.code).toBe(2);
+      expect(json(none.stdout).refusal).toBe('unknown-request');
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+      // A wait runs beside the release that ends it, so it must be its own process (the in-process kim runs one command at a time).
+      const waiting = kimProcess(home, ['grant', 'wait', 'kb', '--timeout', '60', '--json']);
+      await new Promise((r) => setTimeout(r, 1500));
+      const rel = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free']);
+      expect(rel.code, rel.stderr).toBe(0);
+      const w = await waiting;
+      expect(w.code, w.stderr).toBe(0);
+      expect(json(w.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+
+      // A wait on a request that its own retry supersedes ends at once with the reason (exit 1), so no waiter hangs.
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--task', 'w1', '--key', 'k7-x-1']);
+      const waitOld = kimProcess(home, ['grant', 'wait', 'k7-x-1', '--timeout', '60', '--json']);
+      await new Promise((r) => setTimeout(r, 1500));
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--task', 'w1', '--key', 'k7-x-2']);
+      const wo = await waitOld;
+      expect(wo.code, wo.stderr).toBe(1);
+      expect(json(wo.stdout)).toMatchObject({ state: 'ended', event: 'withdrawn', reason: 'superseded' });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
+  });
+
+  it('kim import grants: dry run writes nothing, the import keeps held grants and the queue order, a second run changes nothing', async () => {
+    const home = fresh();
+    const file = join(home.home, 'grants.json');
+    const e = (requestKey: string, extra: Record<string, unknown> = {}) => ({ requestKey, resource: 'm1', mode: 'write', holder: `session-${requestKey}`, requestedAt: '2020-12-31T10:00:00.000Z', ...extra });
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e('a', { grantedAt: '2020-12-31T10:05:00.000Z' }), e('b'), e('c', { requestedAt: '2020-12-31T10:00:00.000Z' })] }));
+    const dry = await kim(home, ['import', 'grants', file, '--dry-run', '--json']);
+    expect(dry.code, dry.stderr).toBe(0);
+    expect(json(dry.stdout)).toMatchObject({ dryRun: true, imported: { held: 1, waiting: 2 } });
+    expect(json(`{"x":${(await kim(home, ['grant', 'list', '--json'])).stdout}}`).x).toHaveLength(0);
+
+    const done = await kim(home, ['import', 'grants', file, '--json']);
+    expect(done.code, done.stderr).toBe(0);
+    expect(json((await kim(home, ['grant', 'status', 'a', '--json'])).stdout)).toMatchObject({ state: 'held' });
+    expect(json((await kim(home, ['grant', 'status', 'b', '--json'])).stdout).reply.rank).toBe(1);
+    expect(json((await kim(home, ['grant', 'status', 'c', '--json'])).stdout).reply.rank).toBe(2);
+
+    const again = await kim(home, ['import', 'grants', file, '--json']);
+    expect(json(again.stdout)).toMatchObject({ imported: { held: 0, waiting: 0 }, alreadyImported: ['a', 'b', 'c'] });
+    // a request that the adapter turned from the old REQ text into the typed call is answered by the same status the adapter reads for its GRANT line
+    const req = await kim(home, ['grant', 'request', 'm2', '--session', 'sess-new', '--key', 'kn', '--json']);
+    expect(json(req.stdout)).toMatchObject({ state: 'held', event: 'granted' });
+  });
+
+  it('a plain request id names the one imported request whose key lists it; an id that two requests list is refused with both keys', async () => {
+    const home = fresh();
+    const file = join(home.home, 'grants.json');
+    const held = JSON.stringify(['T-1', 'k1-pp-1', 'pc.editor']);
+    const waitA = JSON.stringify(['T-2', 'k2-pp-1', 'pc.editor']);
+    const waitB = JSON.stringify(['T-2', 'k2-pp-2', 'pc.editor']);
+    const e = (requestKey: string, holder: string, extra: Record<string, unknown> = {}) => ({ requestKey, resource: 'm1', mode: 'write', holder, requestedAt: '2020-12-31T10:00:00.000Z', ...extra });
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [e(held, 'sess-a', { grantedAt: '2020-12-31T10:05:00.000Z' }), e(waitA, 'sess-b'), e(waitB, 'sess-c'), e('[not json', 'sess-d')] }));
+    expect((await kim(home, ['import', 'grants', file])).code).toBe(0);
+
+    const st = await kim(home, ['grant', 'status', 'k1-pp-1', '--json']);
+    expect(st.code, st.stderr).toBe(0);
+    expect(json(st.stdout)).toMatchObject({ requestKey: held, state: 'held' });
+    expect(json((await kim(home, ['grant', 'status', 'k2-pp-2', '--json'])).stdout)).toMatchObject({ requestKey: waitB, reply: { rank: 2 } });
+
+    // T-2 is listed by two requests: refused, nothing picked, both keys named
+    const amb = await kim(home, ['grant', 'status', 'T-2', '--json']);
+    expect(amb.code).toBe(2);
+    expect(json(amb.stdout)).toMatchObject({ refusal: 'ambiguous-request', candidates: [waitA, waitB] });
+    const ambRel = await kim(home, ['grant', 'release', 'T-2', '--session', 'sess-b', '--contract-protection', 'free', '--json']);
+    expect(ambRel.code).toBe(2);
+    expect(json(ambRel.stdout)).toMatchObject({ refusal: 'ambiguous-request' });
+    const ambBeat = await kim(home, ['grant', 'heartbeat', 'T-2', '--session', 'sess-b', '--json']);
+    expect(ambBeat.code).toBe(2);
+    expect(json(ambBeat.stdout)).toMatchObject({ refusal: 'ambiguous-request' });
+    // the owner beats and extends with the plain id
+    const beat = await kim(home, ['grant', 'heartbeat', 'k1-pp-1', '--session', 'sess-a', '--json']);
+    expect(beat.code, beat.stderr).toBe(0);
+    const ext = await kim(home, ['grant', 'extend', 'k1-pp-1', '--session', 'sess-a', '--eta', '90', '--json']);
+    expect(ext.code, ext.stderr).toBe(0);
+    // a key that starts with [ but is not JSON is used as given and never lists a plain id
+    expect((await kim(home, ['grant', 'status', '[not json', '--json'])).code).toBe(0);
+    expect((await kim(home, ['grant', 'status', 'not json', '--json'])).code).toBe(2);
+    expect(json((await kim(home, ['grant', 'status', 'k2-pp-1', '--json'])).stdout).leases[0].state).toBe('requested');
+
+    // an id that nothing lists is still refused as unknown
+    expect((await kim(home, ['grant', 'status', 'k9-none', '--json'])).code).toBe(2);
+
+    // the owner releases with the plain id, and the next request is granted
+    const rel = await kim(home, ['grant', 'release', 'k1-pp-1', '--session', 'sess-a', '--contract-protection', 'free', '--json']);
+    expect(rel.code, rel.stderr).toBe(0);
+    expect(json(rel.stdout)).toMatchObject({ requestKey: held });
+    expect(json(rel.stdout).released).toHaveLength(1);
+    expect(json((await kim(home, ['grant', 'status', 'k2-pp-1', '--json'])).stdout)).toMatchObject({ state: 'held' });
+  });
+
+  it('kim import grants refuses a file that does not match the schema', async () => {
+    const home = fresh();
+    const file = join(home.home, 'bad.json');
+    writeFileSync(file, JSON.stringify({ schemaVersion: 1, entries: [{ requestKey: 'a' }] }));
+    const r = await kim(home, ['import', 'grants', file]);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain('refused');
+  });
+
+  it('heartbeat: the owner keeps the grant alive with a phase; another session is refused; a request that is not granted has nothing to beat', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    const ok = await kim(home, ['grant', 'heartbeat', 'ka', '--session', 'sess-a', '--phase', 'working', '--job-open', '--json']);
+    expect(ok.code, ok.stderr).toBe(0);
+    expect(json(ok.stdout).beaten).toHaveLength(1);
+    const lease = json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout).leases[0];
+    expect(lease).toMatchObject({ phase: 'working', jobOpen: true });
+    expect(lease.heartbeatAt).not.toBeNull();
+    const other = await kim(home, ['grant', 'heartbeat', 'ka', '--session', 'sess-other', '--json']);
+    expect(other.code).toBe(1);
+    expect(json(other.stdout).refusals[0].refusal).toBe('not-holder');
+    const waiting = await kim(home, ['grant', 'heartbeat', 'kb', '--session', 'sess-b', '--json']);
+    expect(waiting.code).toBe(2);
+    expect((await kim(home, ['grant', 'heartbeat', 'ka', '--session', 'sess-a', '--phase', 'nope'])).code).toBe(2);
+  });
+
+  it('extend: the owner raises the estimate; a lower one, another session and a bad number are refused', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka', '--eta', '30']);
+    const ok = await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-a', '--eta', '90', '--json']);
+    expect(ok.code, ok.stderr).toBe(0);
+    expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout).leases[0].etaMin).toBe(90);
+    const lower = await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-a', '--eta', '60', '--json']);
+    expect(lower.code).toBe(1);
+    expect(json(lower.stdout).refusals[0].refusal).toBe('not-raised');
+    const other = await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-other', '--eta', '200', '--json']);
+    expect(json(other.stdout).refusals[0].refusal).toBe('not-holder');
+    expect((await kim(home, ['grant', 'extend', 'ka', '--session', 'sess-a', '--eta', 'x'])).code).toBe(2);
+    expect((await kim(home, ['grant', 'extend', 'nothing', '--session', 'sess-a', '--eta', '5'])).code).toBe(2);
+  });
+
+  it('needs a session id', async () => {
+    const home = fresh();
+    const r = await kim(home, ['grant', 'request', 'm1']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain('--session');
+  });
+});

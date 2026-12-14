@@ -10,7 +10,9 @@
 // KIM_DENYLIST_FILE (path), or `git config kimbiseo.denylistFile`. The deny-list
 // itself is never stored in the repository and matches are reported by index only.
 // In CI (the CI variable is set) an empty deny-list fails the gate: publishing cannot be undone, so the
-// gate must not pass just because the secret is missing. Locally it only warns.
+// gate must not pass just because the secret is missing. Locally it fails too when a remote is on a public
+// code host (github.com, gitlab.com, bitbucket.org, codeberg.org), unless `git config kimbiseo.denylistOptional
+// true` says this clone never publishes; with no such remote it only warns.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 
@@ -91,8 +93,17 @@ if (mode === '--tree') {
     scanText(`commit ${short} message`, body ?? '');
     scanText(`commit ${short} author`, `${an}\n${cn}`);
   }
-} else if (mode === '--history') {
-  const range = argv[1];
+} else if (mode === '--history' || mode === '--history-from-baseline') {
+  // `--history-from-baseline` scans only the commits after the fixed baseline in tools/public-gate-baseline.txt.
+  // Why: the history before the baseline has known deny-list hits that cannot be removed without rewriting history
+  // (and a commit that removes such a line is itself reported, because removed lines are scanned too).
+  // Known debt: that older history must be cleaned up separately before the repository is made public.
+  let range = argv[1];
+  if (mode === '--history-from-baseline') {
+    const baseline = readFileSync(new URL('./public-gate-baseline.txt', import.meta.url), 'utf8').trim();
+    if (!/^[0-9a-f]{40}$/.test(baseline)) { console.error('tools/public-gate-baseline.txt must hold one full commit hash'); process.exit(2); }
+    range = `${baseline}..HEAD`;
+  }
   if (!range) { console.error('usage: --history <range>'); process.exit(2); }
   const out = execFileSync('git', ['log', '-p', '--no-color', '--format=@@commit %H', range], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   for (const chunk of out.split(/^@@commit /m).filter(Boolean)) {
@@ -108,13 +119,33 @@ if (mode === '--tree') {
   if (!email) { try { email = git(['config', '--get', 'user.email']).trim(); } catch { email = ''; } }
   if (!NOREPLY.test(email)) findings.push('author email is not a noreply address');
 } else {
-  console.error('usage: public-gate.mjs --tree | --commits <range> | --history <range> | --message-file <file>');
+  console.error('usage: public-gate.mjs --tree | --commits <range> | --history <range> | --history-from-baseline | --message-file <file>');
   process.exit(2);
+}
+
+/**
+ * The first remote whose URL is on a public code host, or null. One local `git remote -v`, no network:
+ * the host decides, because whether a repository there is public cannot be known offline.
+ */
+function publicRemote() {
+  let out = '';
+  try { out = git(['remote', '-v']); } catch { return null; }
+  const m = /^(\S+)\s+\S*(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)\S*\s/im.exec(out);
+  return m ? `${m[1]} (${m[2]})` : null;
+}
+
+function denylistOptional() {
+  try { return git(['config', '--get', '--bool', 'kimbiseo.denylistOptional']).trim() === 'true'; } catch { return false; }
 }
 
 if (deny.length === 0) {
   if (process.env.CI) findings.push('private deny-list is empty in CI (set the KIM_DENYLIST secret); refusing to pass without it');
-  else console.warn('warning: no private deny-list loaded; only the general rules were applied');
+  else {
+    // A clone or worktree without the list passed this check and pushed private terms to a public remote (2026-12-12).
+    const remote = denylistOptional() ? null : publicRemote();
+    if (remote) findings.push(`private deny-list is not loaded and the remote ${remote} is a public host; set \`git config kimbiseo.denylistFile <path>\` (or KIM_DENYLIST_FILE), or \`git config kimbiseo.denylistOptional true\` in a clone that never publishes`);
+    else console.warn('warning: no private deny-list loaded; only the general rules were applied');
+  }
 }
 
 if (findings.length) {

@@ -183,3 +183,34 @@ describe('kim plugin add, test and remove', () => {
     expect((await kim(home, ['plugin', 'test', 'packed-store'])).code).toBe(0);
   });
 });
+
+describe('kim plugin test --resource (MG5 rehearsal finding F3)', () => {
+  it('tests a resource plugin against a resource file of the home; an unknown resource or one of another plugin is refused', async () => {
+    const home = fresh();
+    const pluginsFile = join(home.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: unknown[] };
+    plugins.plugins.push({ id: 'fake-res', slot: 'resource', package: '@kimbiseo/resource-fake', options: { world: { m1: { present: true, available: true } }, failing: ['m2'] } });
+    writeFileSync(pluginsFile, JSON.stringify(plugins));
+    const dir = join(home.home, 'config', 'resources.d');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'm1.json'), JSON.stringify({ schemaVersion: 1, id: 'm1', plugin: 'fake', capacity: 1, readCapacity: 1, startWithinMin: null }));
+    writeFileSync(join(dir, 'm2.json'), JSON.stringify({ schemaVersion: 1, id: 'm2', plugin: 'fake', capacity: 1, readCapacity: 1, startWithinMin: null }));
+    writeFileSync(join(dir, 'p1.json'), JSON.stringify({ schemaVersion: 1, id: 'p1', plugin: 'process', capacity: 1, readCapacity: 1, startWithinMin: null }));
+    const ok = await kim(home, ['plugin', 'test', 'fake-res', '--resource', 'm1']);
+    expect(ok.code, ok.stderr + ok.stdout).toBe(0);
+    expect(ok.stdout).toMatch(/0 failed/);
+    // the given file is the one observed: m2 is a resource the fake fails on
+    const failing = await kim(home, ['plugin', 'test', 'fake-res', '--resource', 'm2']);
+    expect(failing.code).toBe(1);
+    expect(failing.stdout).toMatch(/cannot observe m2/);
+    const missing = await kim(home, ['plugin', 'test', 'fake-res', '--resource', 'nope']);
+    expect(missing.code).toBe(1);
+    expect(missing.stderr).toMatch(/no resource nope in .*resources\.d/);
+    const other = await kim(home, ['plugin', 'test', 'fake-res', '--resource', 'p1']);
+    expect(other.code).toBe(1);
+    expect(other.stderr).toMatch(/resource p1 is for plugin process, not fake/);
+    const notResource = await kim(home, ['plugin', 'test', 'main-db', '--resource', 'm1']);
+    expect(notResource.code).toBe(1);
+    expect(notResource.stderr).toMatch(/--resource needs a resource plugin; main-db is not one/);
+  });
+});

@@ -11,6 +11,16 @@ describe('in-process transport', () => {
     queries: { get: { req: z.object({}), res: z.object({ total: z.number() }) } },
   });
 
+  it('refuses a runner principal for every module but runner, and lets the other principals through', async () => {
+    const t = createInprocTransport();
+    t.mount(contract, { add: async () => ({ total: 1 }), get: async () => ({ total: 1 }) });
+    const runner = { principal: { kind: 'runner' as const, id: 'mac', credentialId: 'c' } };
+    await expect(t.call('demo', 'get', {}, runner)).rejects.toThrow(/runner credential may call only the runner module/);
+    await expect(t.call('demo', 'add', { commandId: 'a', n: 1 }, runner)).rejects.toThrow(ContractError);
+    expect(await t.call('demo', 'get', {}, { principal: { kind: 'session', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c' } })).toEqual({ total: 1 });
+    expect(await t.call('demo', 'get', {})).toEqual({ total: 1 });
+  });
+
   it('validates requests and responses at the in-process boundary and freezes results', async () => {
     let total = 0;
     const t = createInprocTransport({ validateResponses: true });

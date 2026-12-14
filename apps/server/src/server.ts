@@ -1,11 +1,15 @@
-import { ContractError, StorageLockedError, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
-import type { Handlers, ListeningServer, ServerInfo, Transport } from '@kimbiseo/contracts';
-import { appVersion, createHost, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
+import { chatPagesFor } from './chat-page.js';
+import { ContractError, SYSTEM_CONTEXT, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import type { ContractDef, CredentialLookup, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
+import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
+import { existsSync, readFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
 import { createHealthService, loadHealthRules } from './health.js';
+import { guardSource, reportHandlers } from './reports.js';
+import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from './notifier.js';
 import type { BackupJob } from './backup-job.js';
 
 export interface ServerOptions {
@@ -18,6 +22,8 @@ export interface ServerOptions {
   minRoundGapMs?: number;
   /** Listening endpoint; default is derived from the state folder. */
   endpoint?: string;
+  /** Name of this host in kimbiseo.topology.json (its `listen.http` entry turns the http transport on). Default "main". */
+  hostId?: string;
   /** Test hooks for the backup duty (core 4.20). */
   /** How long the start waits for the database lock when a `kim` command holds it. Default 60 seconds. */
   lockWaitMs?: number;
@@ -32,6 +38,10 @@ export interface ServerOptions {
   /** Length of the window of `server.load.window` (default 5 minutes) and the time between load samples (default 5 seconds). */
   loadWindowMs?: number;
   loadSampleMs?: number;
+  /** A load sample this late (the event loop was blocked) writes `server.loop.blocked` at once. Default 2 seconds. */
+  loopBlockedMs?: number;
+  /** @internal Test hook: called after every round has finished. A throw from it is ignored. */
+  onRoundDone?: () => void;
 }
 
 export interface RunningServer {
@@ -54,6 +64,41 @@ const WRITE_OPS = new Set(Object.keys(ledgerContract.commands));
 /** Tracker commands that change what a round has to do (a hand-over makes a ready task). `sync` and the trace acknowledgement do not. */
 const TRACKER_WAKE_OPS = new Set(['assign', 'release', 'relink', 'policyAnswer']);
 
+/** What the http entrance of this host will do, read and checked from the placement file before the server starts doing anything. */
+interface HttpPlan {
+  endpoint: string;
+  token: string;
+  /** Host names the Host header may use besides the bound address (topology `listen.httpHostNames`). */
+  hostNames: string[];
+}
+
+/**
+ * Reads this host's `listen.http` from the placement file and checks it, with the token in the environment. Returns undefined when the file
+ * or the entry is absent (nothing will listen). Throws, before any round has run or any socket is open, when the entry is not allowed.
+ */
+function planHttpEntrance(host: Host, opts: ServerOptions, secret: (name: string) => string | undefined): HttpPlan | undefined {
+  const file = join(host.configDir, 'kimbiseo.topology.json');
+  if (!existsSync(file)) return undefined;
+  const listen = loadTopologyFile(file, TOPOLOGY_BUILTIN_MODULES).hosts[opts.hostId ?? 'main']?.listen;
+  if (!listen?.http) return undefined;
+  const name = listen.httpTokenEnv ?? 'KIM_HTTP_TOKEN';
+  const token = secret(name);
+  const problem = httpTokenProblem(token, `the secret ${name} (state/secrets.env or the environment)`);
+  if (problem) throw new ContractError(problem);
+  return { endpoint: `http://${listen.http}`, token: token as string, hostNames: listen.httpHostNames ?? [] };
+}
+
+/** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
+async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[], credentials: CredentialLookup): Promise<ListeningServer> {
+  if (!kit.listen) throw new ContractError('the http transport cannot listen');
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames }, served);
+  host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
+  return server;
+}
+
+/** Modules the server hosts itself, so a placement file need not give them an implementation entry. */
+const TOPOLOGY_BUILTIN_MODULES = ['ledger', 'dispatcher', 'sessions', 'resources', 'tokens', 'tracker', 'notify', 'trace', 'health', 'hookd', 'server'];
+
 export function percentile(values: number[], p: number): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -68,6 +113,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const idleMs = opts.idleTickMs ?? 30_000;
   const minGap = opts.minRoundGapMs ?? 2_000;
   let accepting = true;
+  // True until the socket is open. The round before that only re-attaches to runs an earlier server left; it starts nothing, because a start can
+  // take minutes (a run on a linked machine: ssh probe, workspace and spawn took 228 s on 2026-12-12) and nobody can ask the server anything meanwhile.
+  let preListen = true;
   // A `kim` command that arrives first holds the database lock for a moment. Wait for it instead of exiting: a service wrapper
   // must not be left without a server because of a short-lived command.
   const lockDeadline = Date.now() + (opts.lockWaitMs ?? 60_000);
@@ -75,7 +123,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const stateHome = opts.home ?? defaultHome(opts.env ?? process.env);
   // The marker is renewed by a timer of its own, so a slow lock attempt does not let it grow old. A write that fails is only a missed renewal:
   // the marker is a hint to clients, and the start never fails because of it.
-  let waiting = false;
+  // It is written from the very start: the first database open (migration, plugin load) can take long too.
+  let waiting = true;
   const renew = (): void => {
     if (!waiting) return;
     try {
@@ -84,8 +133,17 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       opts.onProgress?.(`could not renew the starting marker: ${(e as Error).message}`);
     }
   };
-  const renewTimer = setInterval(renew, 250);
+  // The marker stays through the whole start (lock wait, and the round before the socket opens), so a client such as `kim service upgrade`
+  // can tell a server that is still starting from one that is gone.
+  let renewTimer: NodeJS.Timeout | undefined = setInterval(renew, 250);
   renewTimer.unref();
+  renew();
+  const endStarting = (): void => {
+    waiting = false;
+    clearInterval(renewTimer);
+    renewTimer = undefined;
+    removeStarting(stateHome, process.pid);
+  };
   try {
     for (;;) {
       try {
@@ -94,7 +152,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
           ...(opts.home ? { home: opts.home } : {}),
           ...(opts.env ? { env: opts.env } : {}),
           ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-          acceptNew: () => accepting,
+          acceptNew: () => accepting && !preListen,
           ...(opts.roundWindowMs !== undefined ? { roundWindowMs: opts.roundWindowMs } : {}),
           ...(opts.slowRoundMs !== undefined ? { slowRoundMs: opts.slowRoundMs } : {}),
         });
@@ -116,11 +174,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         await new Promise((r) => setTimeout(r, 250));
       }
     }
-  } finally {
-    // Whatever the outcome (started, refused, timed out), the marker is not left behind.
-    clearInterval(renewTimer);
-    removeStarting(stateHome, process.pid);
+  } catch (e) {
+    // Refused or timed out: the marker is not left behind.
+    endStarting();
+    throw e;
   }
+  // The lock is ours; from here the marker says "starting" until the socket is open (or the start fails).
+  waiting = true;
+  renew();
   const home = host.home;
   const startedAt = new Date().toISOString();
   const backupJob = createBackupJob({ host, startedAtMs: Date.now(), ...(opts.backup ?? {}) });
@@ -154,6 +215,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // ---- load window: what this machine and this process were doing, one event per window ---------------------------------------
   const loadWindowMs = opts.loadWindowMs ?? 300_000;
   const loadSampleMs = opts.loadSampleMs ?? 5_000;
+  const loopBlockedMs = opts.loopBlockedMs ?? 2_000;
   const cpuTotals = (): { idle: number; total: number } => {
     let idle = 0;
     let total = 0;
@@ -170,7 +232,18 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   let expectedAt = prevAt + loadSampleMs;
   const sampleLoad = (): void => {
     const at = performance.now();
-    load.lag.push(Math.max(0, at - expectedAt));
+    const lag = Math.max(0, at - expectedAt);
+    load.lag.push(lag);
+    // A block shows only after it ended, so this names it at once; the window event comes up to 5 minutes later. `inRound` and `roundMs` are read
+    // at the late sample, not at the block (callbacks due after the block may run first). They are declared below: the interval that calls this
+    // is started after them, keep it so.
+    if (lag >= loopBlockedMs) {
+      const roundMs = inRound ? Date.now() - lastStart : null;
+      host.logger.warn('the event loop was blocked', { event: 'server.loop.blocked', lagMs: Math.round(lag), inRound: inRound !== null, roundMs });
+      void host
+        .recordServerEvent({ kind: 'failure', name: 'server.loop.blocked', reason: 'loop-lag', inputs: { lagMs: Math.round(lag), blockedLoopMs: loopBlockedMs, inRound: inRound !== null, roundMs }, outcome: 'recorded' })
+        .catch((e: unknown) => host.logger.warn('server.loop.blocked was not recorded', { error: (e as Error).message }));
+    }
     const totals = cpuTotals();
     const dTotal = totals.total - prevTotals.total;
     if (dTotal > 0) load.cpu.push(Math.max(0, Math.min(100, (1 - (totals.idle - prevTotals.idle) / dTotal) * 100)));
@@ -222,6 +295,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   let rerun = false;
   let lastStart = 0;
   let listener: ListeningServer | undefined;
+  let httpListener: ListeningServer | undefined;
   let resolveStopped: () => void = () => {};
   const whenStopped = new Promise<void>((r) => {
     resolveStopped = r;
@@ -258,6 +332,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         stats.rounds++;
         stats.lastRoundAt = new Date().toISOString();
         stats.lastRoundMs = ms;
+        try {
+          opts.onRoundDone?.();
+        } catch {
+          /* a test hook must not break the round loop */
+        }
       }
     })().finally(() => {
       inRound = null;
@@ -301,6 +380,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     { host, configDir: host.configDir, rounds: () => roundLog, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups'), endpointProtection: () => protection },
     loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' })),
   );
+  const credentials = openCredentialStore(home);
+  // The server's secrets: the host read state/secrets.env first, then the environment (caller-identity.md).
+  const secrets = host.secrets;
   const inproc = await host.openTransport('inproc');
   const own = (inproc.local as NonNullable<typeof inproc.local>)();
   const handlers: Handlers<typeof serverContract> = {
@@ -331,6 +413,34 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
         draining: !accepting,
       };
     },
+    ...reportHandlers(() => guardSource({ ledger: host.ledger, sessions: host.sessions, resources: host.resources, dispatcher: host.dispatcher, health: { report: () => health.report() } } as never, (what, cause) => host.logger.warn('report read failed', { event: 'server.report_read_failed', source: what, error: (cause as Error).message }))),
+    async issueCredential(req, ctx) {
+      const r = credentials.issue(ctx.principal, principalString(ctx.principal), { kind: req.kind, ...(req.subject !== undefined ? { subject: req.subject } : {}), ttlMin: req.ttlMin });
+      if ('refusal' in r) {
+        host.logger.warn('credential refused', { event: 'server.credential.refused', kind: req.kind, by: principalString(ctx.principal), refusal: r.refusal });
+        return { ok: false as const, refusal: r.refusal };
+      }
+      const principal = principalString({ kind: r.row.kind, id: r.row.subject, credentialId: r.row.id });
+      host.logger.info('credential issued', { event: 'server.credential.issued', id: r.row.id, principal, by: r.row.issuedBy });
+      return { ok: true as const, id: r.row.id, token: r.token, principal, expiresAt: r.row.expiresAt };
+    },
+    async revokeCredential(req, ctx) {
+      const r = credentials.revoke(ctx.principal, principalString(ctx.principal), req.id);
+      if ('refusal' in r) return { ok: false as const, refusal: r.refusal };
+      host.logger.info('credential revoked', { event: 'server.credential.revoked', id: req.id, by: principalString(ctx.principal) });
+      return { ok: true as const };
+    },
+    async whoami(_req, ctx) {
+      return { principal: principalString(ctx.principal), kind: ctx.principal.kind, proven: isProven(ctx.principal) };
+    },
+    async credentials(_req, ctx) {
+      const me = principalString(ctx.principal);
+      const all = ctx.principal.kind === 'user' || ctx.principal.kind === 'system';
+      return credentials
+        .list()
+        .filter((r) => all || r.issuedBy === me)
+        .map(({ tokenHash: _h, ...rest }) => rest);
+    },
   };
   own.mount(serverContract, handlers);
   own.mount(healthContract, {
@@ -338,36 +448,76 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     signal: ({ id }) => health.signal(id),
   });
 
+  // A local session's claim lives as long as the session calls the server (dual-execution.md, NOD 4): any call by its principal renews the lease, at most once
+  // per 30 seconds per principal. The renewal never fails the call (fail open).
+  const lastTouch = new Map<string, number>();
+  const renewClaims = (ctx: { principal: Parameters<typeof principalString>[0] } | undefined): void => {
+    if (!ctx) return;
+    const kind = ctx.principal.kind;
+    if (kind !== 'session' && kind !== 'declared') return;
+    const who = principalString(ctx.principal);
+    const now = Date.now();
+    if (now - (lastTouch.get(who) ?? 0) < 30_000) return;
+    lastTouch.set(who, now);
+    if (lastTouch.size > 1000) for (const [k, t] of lastTouch) if (now - t >= 30_000) lastTouch.delete(k);
+    void host.transport.call('sessions', 'touch', { claimedBy: who }, SYSTEM_CONTEXT).catch(() => {});
+  };
+
   /** What the socket serves: the server's own module, and every module of the host, waking a round after a write. */
   const served: Transport = {
-    async call(module, op, req) {
-      if (module === 'server' || module === 'health') return own.call(module, op, req);
-      const res = await host.transport.call(module, op, req);
+    async call(module, op, req, ctx) {
+      if (module === 'server' || module === 'health') return own.call(module, op, req, ctx);
+      renewClaims(ctx);
+      const res = await host.transport.call(module, op, req, ctx);
       if ((module === 'ledger' && WRITE_OPS.has(op)) || (module === 'tracker' && TRACKER_WAKE_OPS.has(op))) wake();
       return res;
     },
   };
 
-  const token = newServerToken();
-  const endpoint = opts.endpoint ?? serverEndpoint(home);
-  const kit = await host.openTransport('socket');
-  if (!kit.listen) {
-    await host.close();
-    throw new ContractError('the socket transport cannot listen');
-  }
-
-  // Re-attach to runs left by an earlier server before anyone can talk to us.
-  await runRound();
-  try {
-    listener = await kit.listen({ endpoint, token }, served);
-  } catch (e) {
+  /** A start that fails gives back what it holds: the load timer and the database lock. */
+  const failStart = async (e: unknown): Promise<never> => {
+    endStarting();
+    clearInterval(loadTimer);
+    await httpListener?.close();
+    await listener?.close();
     await host.close();
     throw e;
+  };
+  // The http transport listens only when the placement file asks for it on this host. The entry is checked here, before the first
+  // round and before any socket is open, so a wildcard address or a missing token stops the start with nothing yet changed.
+  let httpPlan: HttpPlan | undefined;
+  let httpKit: TransportKit | undefined;
+  try {
+    httpPlan = planHttpEntrance(host, opts, secrets.get);
+    // The plugin is loaded here too, so a missing http plugin stops the start before the first round.
+    if (httpPlan) httpKit = await host.openTransport('http');
+  } catch (e) {
+    return failStart(e);
   }
+  const token = newServerToken();
+  const endpoint = opts.endpoint ?? serverEndpoint(home);
+  let kit: TransportKit;
+  try {
+    kit = await host.openTransport('socket');
+  } catch (e) {
+    return failStart(e);
+  }
+  if (!kit.listen) return failStart(new ContractError('the socket transport cannot listen'));
+
+  // Re-attach to runs left by an earlier server before anyone can talk to us (no new run is started in this round: see preListen).
+  await runRound();
+  try {
+    listener = await kit.listen({ endpoint, token, credentials: (t) => credentials.lookup(t) }, served);
+    if (httpPlan && httpKit) httpListener = await openHttpEntrance(host, httpPlan, httpKit, served, () => [...host.transport.mounted(), ...own.mounted()], (t) => credentials.lookup(t));
+  } catch (e) {
+    return failStart(e);
+  }
+  preListen = false;
   // We hold the database lock, so a server.json that is still here belongs to a server that is gone.
   const info: ServerInfoFile = { formatVersion: 1, pid: process.pid, endpoint, token, version: appVersion(), startedAt, home };
   protection = writeServerInfo(home, { pid: info.pid, endpoint, token, version: info.version, startedAt, home });
   if (!protection.ok) host.logger.warn('server.json could not be restricted to the current user; the token in it is readable by others', { event: 'server.file_protection_failed', reason: protection.reason });
+  endStarting();
   schedule(minGap);
   const evaluateHealth = async (): Promise<void> => {
     try {
@@ -383,15 +533,42 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   const healthTimer = setInterval(() => void evaluateHealth(), opts.healthIntervalMs ?? 60_000);
   healthTimer.unref();
 
+  // M18: push a message to the user when a question opens or a task finishes. Off unless notify.json enables it and the channel secrets are in the environment.
+  let notifyTimer: NodeJS.Timeout | undefined;
+  let notifyRun: Promise<unknown> = Promise.resolve();
+  // The M18 stop-gap and the 6.3 notify module never run at once (docs/architecture/notify-migration.md step 1): a channel with events wins.
+  // A configured channel with events turns the stop-gap off even while it cannot open, so the two never tell the same event.
+  const moduleTells = host.notify.tells;
+  const notifySettings = moduleTells ? undefined : loadNotifySettings(join(host.configDir, 'notify.json'));
+  if (moduleTells && existsSync(join(host.configDir, 'notify.json'))) host.logger.warn('notify.json is ignored: a channel in channels/ sends the notifications', { event: 'server.notify.stopgap_off' });
+  if (notifySettings) {
+    const token = secrets.get(notifySettings.channel.tokenEnv);
+    const chatId = secrets.get(notifySettings.channel.chatIdEnv);
+    if (!token || !chatId) host.logger.warn('notifications are enabled but the channel secrets are not in the secrets file or the environment', { event: 'notify.no_secrets' });
+    else {
+      const notifier = createNotifier({ ledger: host.ledger, channel: telegramChannel({ token, chatId, apiBase: notifySettings.channel.apiBase }), stateFile: join(host.home, 'notify-state.json'), settings: notifySettings, t: makeTranslate(readWebStrings(join(host.configDir, 'web-strings.json'))), logger: host.logger });
+      let busy = false;
+      notifyTimer = setInterval(() => {
+        if (busy) return;
+        busy = true;
+        notifyRun = notifier.poll().catch((e) => host.logger.warn('notification poll failed', { event: 'notify.poll_failed', error: (e as Error).message.slice(0, 200) })).finally(() => { busy = false; });
+      }, 15_000);
+      notifyTimer.unref();
+    }
+  }
+
   async function stop(): Promise<void> {
     if (stopping) return whenStopped;
     stopping = true;
     clearTimeout(timer);
     clearInterval(healthTimer);
     clearInterval(loadTimer);
+    if (notifyTimer) clearInterval(notifyTimer);
     try {
+      await notifyRun;
       await inRound;
       await backupJob.idle();
+      await httpListener?.close();
       await listener?.close();
       // A clean stop keeps what the open windows hold.
       try {
@@ -418,4 +595,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     stop,
     whenStopped,
   };
+}
+
+/** The page text of the reader's language: a JSON object {english text: translation} in the config folder. A missing or broken file means English (the page never fails over it). */
+function readWebStrings(file: string): Record<string, string> {
+  try {
+    const raw: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+    return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return {};
+  }
 }

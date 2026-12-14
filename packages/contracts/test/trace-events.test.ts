@@ -9,7 +9,7 @@ describe('trace event names for the observation', () => {
   });
 
   it('has the dispatcher, session and server names, each once, and the input of each is accepted as a trace input', () => {
-    const added = ['dispatcher.rounds.window', 'dispatcher.round.slow', 'dispatcher.round.discarded', 'sessions.run.idle', 'server.load.window', 'server.started', 'server.watchdog.killed', 'server.watchdog.cap_reached'];
+    const added = ['dispatcher.rounds.window', 'dispatcher.round.slow', 'dispatcher.round.discarded', 'sessions.run.idle', 'server.load.window', 'server.loop.blocked', 'server.started', 'server.watchdog.killed', 'server.watchdog.cap_reached'];
     for (const name of added) {
       expect(TRACE_NAMES.filter((n) => n === name)).toHaveLength(1);
       const component = name.split('.')[0]!;
@@ -74,6 +74,7 @@ const VALID: Record<keyof typeof TRACE_INPUT_SCHEMAS, Record<string, unknown>> =
     headlessRuns: 1,
     tokenRatePct: null,
   },
+  'server.loop.blocked': { lagMs: 60000, blockedLoopMs: 2000, inRound: true, roundMs: 61000 },
   'server.started': { previousExit: 'clean', downMs: 1000, pid: 123 },
   'server.watchdog.killed': { reason: 'no-heartbeat', silentMs: 120000, restartCount: 1 },
   'server.watchdog.cap_reached': { restartCount: 3, windowMs: 3600000 },
@@ -85,6 +86,7 @@ const BROKEN: Record<keyof typeof TRACE_INPUT_SCHEMAS, Record<string, unknown>> 
   'dispatcher.round.discarded': { ...VALID['dispatcher.round.discarded'], stage: 'warp' },
   'sessions.run.idle': { sinceOutputMs: 'long', lastEvent: 'x', idleAfterMs: 1 },
   'server.load.window': { ...VALID['server.load.window'], loopLagMs: { p95: 1 } },
+  'server.loop.blocked': { ...VALID['server.loop.blocked'], inRound: 'yes' },
   'server.started': { ...VALID['server.started'], previousExit: 'sleeping' },
   'server.watchdog.killed': { reason: 'x', silentMs: 1 },
   'server.watchdog.cap_reached': { restartCount: 'three', windowMs: 1 },
@@ -97,7 +99,7 @@ describe('the input schema of each measurement event', () => {
     expect(Object.keys(BROKEN).sort()).toEqual([...names].sort());
     for (const n of names) expect((TRACE_NAMES as readonly string[]).includes(n)).toBe(true);
   });
-  for (const name of ['dispatcher.rounds.window', 'dispatcher.round.slow', 'dispatcher.round.discarded', 'sessions.run.idle', 'server.load.window', 'server.started', 'server.watchdog.killed', 'server.watchdog.cap_reached'] as const) {
+  for (const name of ['dispatcher.rounds.window', 'dispatcher.round.slow', 'dispatcher.round.discarded', 'sessions.run.idle', 'server.load.window', 'server.loop.blocked', 'server.started', 'server.watchdog.killed', 'server.watchdog.cap_reached'] as const) {
     it(`${name}: a valid input passes and a broken one is refused with the field named`, () => {
       expect(parseTraceInputs(name, VALID[name])).toEqual({ ok: true });
       const bad = parseTraceInputs(name, BROKEN[name]);

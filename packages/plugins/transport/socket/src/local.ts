@@ -3,8 +3,8 @@ import { chmodSync, existsSync, unlinkSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { createInterface } from 'node:readline';
-import type { ListenOptions, ListeningServer, RemoteTransport, Transport } from '@kimbiseo/contracts';
-import { ContractError } from '@kimbiseo/contracts';
+import type { CallContext, ListenOptions, ListeningServer, RemoteTransport, Transport } from '@kimbiseo/contracts';
+import { ContractError, principalOf } from '@kimbiseo/contracts';
 
 // The resident entrance (M4): a Windows named pipe or a Unix socket carrying the same JSON lines as the loopback
 // entrance. A Unix socket file is made readable by the current user only (0600). A named pipe is protected by the
@@ -40,6 +40,9 @@ export async function listenLocal(o: ListenOptions, local: Transport): Promise<L
       if (!sock.destroyed) sock.write(JSON.stringify(obj) + '\n');
     };
     let authed = false;
+    // The caller of this connection, computed once from its first line (caller-identity.md); every call on it carries it.
+    let ctx: CallContext | null = null;
+    let authing = false;
     const authTimer = setTimeout(() => {
       if (!authed) sock.destroy();
     }, AUTH_TIMEOUT_MS);
@@ -51,22 +54,34 @@ export async function listenLocal(o: ListenOptions, local: Transport): Promise<L
       if (!authed && received > PRE_AUTH_MAX_BYTES) sock.destroy();
     });
     createInterface({ input: sock }).on('error', () => {}).on('line', (line) => {
-      let msg: { auth?: string; id: number; module: string; op: string; req: unknown };
+      let msg: { auth?: string; credential?: string; session?: string; id: number; module: string; op: string; req: unknown };
       try {
         msg = JSON.parse(line);
       } catch {
         return;
       }
       if (!authed) {
-        if (typeof msg.auth === 'string' && sameToken(msg.auth, o.token)) {
-          authed = true;
-          send({ ready: true });
-        } else sock.destroy();
+        if (authing) return;
+        if (typeof msg.auth !== 'string' || !sameToken(msg.auth, o.token)) {
+          sock.destroy();
+          return;
+        }
+        authing = true;
+        const hello = { ...(typeof msg.credential === 'string' ? { credential: msg.credential } : {}), ...(typeof msg.session === 'string' ? { session: msg.session } : {}) };
+        void principalOf(hello, o.credentials).then(
+          (principal) => {
+            if (!principal) return void sock.destroy();
+            ctx = { principal };
+            authed = true;
+            send({ ready: true });
+          },
+          () => sock.destroy(),
+        );
         return;
       }
       const job = (async () => {
         try {
-          send({ id: msg.id, ok: true, res: (await local.call(msg.module, msg.op, msg.req)) ?? null });
+          send({ id: msg.id, ok: true, res: (await local.call(msg.module, msg.op, msg.req, ctx as CallContext)) ?? null });
         } catch (e) {
           send({ id: msg.id, ok: false, error: { name: (e as Error).name, message: (e as Error).message } });
         }
@@ -130,7 +145,7 @@ export async function dialLocal(o: ListenOptions, opts: { timeoutMs?: number } =
       clearTimeout(t);
       rej(new ContractError('the server closed the connection (token refused?)'));
     });
-    s.once('connect', () => s.write(JSON.stringify({ auth: o.token }) + '\n'));
+    s.once('connect', () => s.write(JSON.stringify({ auth: o.token, ...(o.hello?.credential ? { credential: o.hello.credential } : {}), ...(o.hello?.session ? { session: o.hello.session } : {}) }) + '\n'));
     createInterface({ input: s }).on('error', () => {}).on('line', (line) => {
       let msg: { ready?: boolean; id?: number; ok?: boolean; res?: unknown; error?: { message?: string } };
       try {

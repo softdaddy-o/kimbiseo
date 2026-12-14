@@ -32,6 +32,10 @@ export const ResourceDefSchema = z
     exclusiveWith: z.array(z.string().min(1)).default([]),
     /** Resources whose `available` must be true before this one is leased (for example the presence resource of the PC the editor runs on). */
     gatedBy: z.array(z.string().min(1)).default([]),
+    /** The registered minimums that admission keeps free after a request's declared need (R4). Absent: admission does not look at memory and disk of this resource. */
+    minimum: z.object({ memGiB: z.number().min(0), diskGiB: z.number().min(0) }).strict().optional(),
+    /** True for a resource whose overdue, silent leases may be reclaimed (R11). Absent means false: never reclaimed. */
+    reclaimable: z.boolean().optional(),
     options: z.record(z.string(), z.unknown()).default({}),
   })
   .strict();
@@ -45,13 +49,23 @@ export interface ResourceObservation {
   busyReason?: string;
   pids?: number[];
   detail?: unknown;
+  /** Free memory and disk of the machine, null for a value that could not be read (R4, R5). Absent: the plugin reports none. */
+  free?: { memGiB: number | null; diskGiB: number | null };
+  /** The workspace revision of the machine and the head it is compared with; null for a value that could not be read (R6). */
+  workspace?: { revision: number | null; head: number | null };
+  /** The prepare step of the machine (R6). Absent means done. */
+  prepare?: 'done' | 'pending' | 'unknown';
+  /** The registered time window of the resource is open now (R7). Absent means open. */
+  windowOpen?: boolean;
+  /** Newest activity per process (R11). The module reads only the entries of the pids in a lease's own process record (D6); `lastAt` null when it could not be read. Absent: the plugin reports none. */
+  activity?: Array<{ pid: number; /** Start time of the process (ISO, UTC), so that a recycled pid is told from the lease's own process (grant-decisions.md 9.2). Absent: the plugin cannot say. */ bornAt?: string; lastAt: string | null }>;
 }
 
 /** The lease a binding is produced for. */
 export interface LeaseRef {
   leaseId: string;
   resourceId: string;
-  mode: 'exclusive' | 'shared';
+  mode: 'exclusive' | 'read' | 'write';
   holder: string;
   runId: string | null;
 }
@@ -93,4 +107,13 @@ export interface ResourcePluginObject {
 /** How a module finds the plugin for a resource. `kind` is the `plugin` field of the resource file. */
 export interface ResourcePluginLookup {
   get(kind: string): ResourcePlugin | undefined;
+}
+
+/** Two dotted resource paths overlap when they are equal or one is an ancestor of the other, compared by whole segments. */
+export function pathsOverlap(a: string, b: string): boolean {
+  const x = a.split('.');
+  const y = b.split('.');
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return false;
+  return true;
 }

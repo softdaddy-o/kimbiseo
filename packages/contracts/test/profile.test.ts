@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FORMAT_VERSIONS,
   MachinesFileSchema,
+  isProjectKey,
+  matchProjectKey,
+  workspaceEntryFor,
   ProfileBodySchema,
   extractJson,
   modelAllowed,
@@ -8,6 +12,7 @@ import {
   requiredContextItems,
   requiredGuards,
   resolveWorkspace,
+  upgradeMachinesDoc,
   validateAgainstSchema,
 } from '@kimbiseo/contracts';
 import type { ProviderCapabilities } from '@kimbiseo/contracts';
@@ -74,10 +79,10 @@ describe('structured result check', () => {
 
 describe('machines.json resolution', () => {
   const file = MachinesFileSchema.parse({
-    schemaVersion: 1,
+    schemaVersion: 3,
     machines: {
-      m1: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/a' } }, '*': { plugin: 'workspace-none', options: { dir: '/d' } } },
-      m2: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/b' } } },
+      m1: { workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/a' } }, '*': { plugin: 'workspace-none', options: { dir: '/d' } } } },
+      m2: { workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/b' } } } },
     },
   });
 
@@ -99,6 +104,118 @@ describe('machines.json resolution', () => {
 
   it('is a versioned file that refuses extra keys', () => {
     expect(MachinesFileSchema.safeParse({ machines: {} }).success).toBe(false);
-    expect(MachinesFileSchema.safeParse({ schemaVersion: 1, machines: { m: { p: { plugin: 'x', folder: '/no' } } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { workspaces: { p: { plugin: 'x', folder: '/no' } } } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { folder: '/no' } } }).success).toBe(false);
+    // The old shape is not read as version 2: it must go through the upgrade.
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 1, machines: {} }).success).toBe(false);
+  });
+
+  it('takes a link, a cap and per-machine provider executables; keeps the machine order of the file', () => {
+    const f = MachinesFileSchema.parse({
+      schemaVersion: 3,
+      machines: {
+        zed: { link: { plugin: 'link-ssh', options: { host: 'h' } }, maxRuns: 2, workspaces: {}, providers: { claude: { executable: '/opt/claude' } } },
+        alpha: { link: { plugin: 'link-ssh' } },
+      },
+    });
+    expect(Object.keys(f.machines)).toEqual(['zed', 'alpha']);
+    expect(f.machines.zed).toMatchObject({ maxRuns: 2, providers: { claude: { executable: '/opt/claude' } } });
+    expect(f.machines.alpha).toEqual({ link: { plugin: 'link-ssh', options: {} }, workspaces: {} });
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { maxRuns: 0 } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { m: { providers: { claude: { executable: '/x', args: [] } } } } }).success).toBe(false);
+  });
+});
+
+describe('machines.json upgrade', () => {
+  const v1 = { schemaVersion: 1, machines: { m1: { p1: { plugin: 'workspace-none', options: { dir: '/x' } }, '*': { plugin: 'workspace-none', options: {} } }, m2: {} } };
+
+  it('wraps each machine project map under workspaces, for version 1 and for a file with no version', () => {
+    for (const raw of [v1, { machines: v1.machines }]) {
+      const r = upgradeMachinesDoc('f', raw);
+      expect(r.migrated).toBe(true);
+      const parsed = MachinesFileSchema.parse(r.doc);
+      expect(parsed.schemaVersion).toBe(FORMAT_VERSIONS.machines);
+      expect(parsed.machines.m1?.workspaces.p1).toEqual({ plugin: 'workspace-none', options: { dir: '/x' } });
+      expect(parsed.machines.m2).toEqual({ workspaces: {} });
+      expect(resolveWorkspace(parsed, 'm1', 'p1')).toMatchObject({ kind: 'mapped' });
+    }
+  });
+
+  it('leaves a current file alone, refuses a newer one by name, and leaves a non-object for the schema', () => {
+    const cur = { schemaVersion: 3, machines: {} };
+    expect(upgradeMachinesDoc('f', cur)).toEqual({ doc: cur, migrated: false });
+    expect(() => upgradeMachinesDoc('machines.json', { schemaVersion: 4, machines: {} })).toThrow(/machines\.json.*newer version/s);
+    expect(() => upgradeMachinesDoc('f', { schemaVersion: 'x' })).toThrow(/whole number/);
+    expect(upgradeMachinesDoc('f', [1])).toEqual({ doc: [1], migrated: false });
+  });
+
+  it('does not touch the input and keeps an entry that is not an object for the schema to name', () => {
+    const raw = JSON.parse(JSON.stringify(v1));
+    upgradeMachinesDoc('f', raw);
+    expect(raw).toEqual(v1);
+    const bad = upgradeMachinesDoc('f', { schemaVersion: 1, machines: { m: 5 } });
+    expect(MachinesFileSchema.safeParse(bad.doc).success).toBe(false);
+  });
+});
+
+describe('profile placement', () => {
+  const base = { model: 'm', timeoutSec: 10, prefer: ['p'] };
+  it('is local or any, and absent means the profile keeps its runs local', () => {
+    expect(ProfileBodySchema.parse(base).placement).toBeUndefined();
+    expect(ProfileBodySchema.parse({ ...base, placement: 'any' }).placement).toBe('any');
+    expect(ProfileBodySchema.safeParse({ ...base, placement: 'remote' }).success).toBe(false);
+  });
+});
+
+describe('machines.json version 3 (resident runner)', () => {
+  it('accepts a runner entry, refuses a machine with both link and runner, and an unknown runner option', () => {
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { mac: { runner: {}, workspaces: {} } } }).success).toBe(true);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { mac: { runner: {}, link: { plugin: 'link-ssh' }, workspaces: {} } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { mac: { runner: { host: 'x' }, workspaces: {} } } }).success).toBe(false);
+  });
+
+  it('refuses a runner entry under a machine id that a runner credential cannot be issued for', () => {
+    const r = MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { build_pc: { runner: {}, workspaces: {} } } });
+    expect(r.success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ schemaVersion: 3, machines: { build_pc: { workspaces: {} } } }).success).toBe(true);
+  });
+
+  it('upgrades a version 2 file by the number only, and a version 1 file through the workspace step', () => {
+    const v2 = { schemaVersion: 2, machines: { b2: { link: { plugin: 'link-ssh' }, workspaces: {} } } };
+    expect(upgradeMachinesDoc('f', v2)).toEqual({ doc: { schemaVersion: 3, machines: v2.machines }, migrated: true });
+    const v1 = { schemaVersion: 1, machines: { m: { p: { plugin: 'x' } } } };
+    expect(upgradeMachinesDoc('f', v1)).toEqual({ doc: { schemaVersion: 3, machines: { m: { workspaces: { p: { plugin: 'x' } } } } }, migrated: true });
+  });
+});
+
+describe('project keys and provider limits of machines.json (placement.md 1)', () => {
+  it('a key is an id, one trailing * after a prefix, or * alone', () => {
+    for (const k of ['p', 'P-acme-*', '*']) expect(isProjectKey(k)).toBe(true);
+    for (const k of ['*x', 'a*b', 'a**', 'P-*-x']) expect(isProjectKey(k)).toBe(false);
+  });
+
+  it('the exact key wins, then the longest prefix; the bare * never serves a project', () => {
+    expect(matchProjectKey(['P-acme-*', 'P-acme-a', '*'], 'P-acme-a')).toBe('P-acme-a');
+    expect(matchProjectKey(['P-*', 'P-acme-*'], 'P-acme-b')).toBe('P-acme-*');
+    expect(matchProjectKey(['P-*'], 'Q-1')).toBeUndefined();
+    expect(matchProjectKey(['*'], 'p')).toBeUndefined();
+    expect(matchProjectKey(['P-acme-*'], 'P-acme-')).toBe('P-acme-*');
+  });
+
+  it('workspaceEntryFor: a task without a project uses *, a project never falls back to it', () => {
+    const ws = { '*': { plugin: 'n', options: {} }, 'P-*': { plugin: 'g', options: {} } };
+    expect(workspaceEntryFor(ws, null)?.plugin).toBe('n');
+    expect(workspaceEntryFor(ws, 'P-1')?.plugin).toBe('g');
+    expect(workspaceEntryFor(ws, 'Q-1')).toBeUndefined();
+  });
+
+  it('the file accepts providerLimits and pattern keys, and refuses a bad key, a zero limit and an unknown limit field', () => {
+    const base = { schemaVersion: FORMAT_VERSIONS.machines, machines: { m: { workspaces: { 'P-acme-*': { plugin: 'workspace-p4' } } } }, providerLimits: { claude: { maxRuns: 3 } } };
+    expect(MachinesFileSchema.safeParse(base).success).toBe(true);
+    expect(MachinesFileSchema.safeParse({ ...base, machines: { m: { workspaces: { 'a*b': { plugin: 'x' } } } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ ...base, providerLimits: { claude: { maxRuns: 0 } } }).success).toBe(false);
+    expect(MachinesFileSchema.safeParse({ ...base, providerLimits: { claude: { maxRuns: 1, extra: 1 } } }).success).toBe(false);
+    const { providerLimits: _drop, ...without } = base;
+    expect(MachinesFileSchema.safeParse(without).success).toBe(true);
   });
 });

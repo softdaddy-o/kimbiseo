@@ -1,19 +1,6 @@
 // Small interfaces that plugins and modules share besides Storage, Provider, Clock and Logger.
 
-export interface ChannelMessage {
-  title: string;
-  body: string;
-  level: 'info' | 'warn' | 'error';
-  /** Messages with the same key may be collapsed by the channel. */
-  dedupeKey?: string;
-}
-
-/** A way to reach the user (webhook, chat, ...). Implementations are plugins in the `channel` slot. */
-export interface Channel {
-  /** Opaque plugin id. */
-  id: string;
-  send(message: ChannelMessage): Promise<{ delivered: boolean; ref?: string }>;
-}
+// The `Channel` interface of the `channel` slot is in channel.ts (core-extensions 4.15.7).
 
 export type MetricLabels = Record<string, string>;
 

@@ -1,0 +1,281 @@
+import { runInNewContext } from 'node:vm';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { client, contractMajors, serverContract } from '@kimbiseo/contracts';
+import { ConfigError } from '@kimbiseo/contracts';
+import { createHost } from '@kimbiseo/host';
+import { startServer } from '@kimbiseo/server';
+import type { RunningServer } from '@kimbiseo/server';
+import { createTestRegistry } from '@kimbiseo/sdk/testing';
+import { makeHome } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+const TOKEN = 'a-long-enough-server-http-token-123';
+const MODULES = ['ledger', 'dispatcher', 'sessions', 'resources', 'tokens', 'tracker', 'notify', 'trace', 'health', 'hookd'];
+
+const homes: TestHome[] = [];
+const servers: RunningServer[] = [];
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.stop().catch(() => undefined);
+  for (const h of homes.splice(0)) h.cleanup();
+});
+
+async function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const port = (s.address() as { port: number }).port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+function withTopology(home: TestHome, listen: Record<string, string> | undefined): void {
+  const body = { schemaVersion: 1, hosts: { main: { modules: MODULES, ...(listen ? { listen } : {}) } } };
+  mkdirSync(join(home.home, 'config'), { recursive: true });
+  writeFileSync(join(home.home, 'config', 'kimbiseo.topology.json'), JSON.stringify(body));
+}
+
+const start = async (home: TestHome, env: NodeJS.ProcessEnv = home.env) => {
+  const server = await startServer({ home: home.home, env, idleTickMs: 60_000, minRoundGapMs: 20 });
+  servers.push(server);
+  return server;
+};
+
+const reachable = (port: number) => fetch(`http://127.0.0.1:${port}/api/server/v1/info`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}', signal: AbortSignal.timeout(3000) }).then(
+  () => true,
+  () => false,
+);
+
+describe('server and the http transport: on only when the placement file says so', () => {
+  it('opens nothing without a placement file, or with one that has no listen.http', async () => {
+    const port = await freePort();
+    const none = makeHome();
+    homes.push(none);
+    await start(none, { ...none.env, KIM_HTTP_TOKEN: TOKEN });
+    expect(await reachable(port)).toBe(false);
+
+    const noListen = makeHome();
+    homes.push(noListen);
+    withTopology(noListen, undefined);
+    const s = await start(noListen, { ...noListen.env, KIM_HTTP_TOKEN: TOKEN });
+    expect(await reachable(port)).toBe(false);
+    await s.stop();
+  });
+
+  it('listens when listen.http is set, serves the server module with the token, and stops listening at stop', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
+    const server = await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    const kit = (await registry.openTransport('http')).kit;
+    const remote = await (kit.dial as NonNullable<typeof kit.dial>)({ endpoint: `http://127.0.0.1:${port}`, token: TOKEN, contractMajor: contractMajors([serverContract]) });
+    expect((await client(serverContract, remote).info({})).pid).toBe(process.pid);
+    expect((await fetch(`http://127.0.0.1:${port}/api/server/v1/info`, { method: 'POST', body: '{}' })).status).toBe(401);
+    // the path carries the contract major: ledger is 2.x
+    const post = (path: string) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: '{}' }).then((r) => r.status);
+    expect(await post('/api/ledger/v1/get')).toBe(404);
+    expect(await post('/api/ledger/v2/get')).not.toBe(404);
+    await remote.close();
+    await server.stop();
+    expect(await reachable(port)).toBe(false);
+  });
+
+  it('V24 over http: the owner token sets a priority as the user whatever actor the body names, and the note names the principal', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
+    const server = await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
+    const post = async (op: string, body: unknown) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/ledger/v2/${op}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return (await r.json()) as { ok: boolean; res: any };
+    };
+    const made = await post('create', { commandId: 'c1', title: 'rank me', actor: 'user', ack: 'auto', state: 'ready' });
+    const id = made.res.id as string;
+    const r = await post('setPriority', { commandId: 'p1', taskId: id, actor: 'dispatcher', priority: 910, reason: 'owner says so' });
+    expect(r.res).toMatchObject({ ok: true, priority: { from: 500, to: 910 } });
+    expect((await post('get', { id })).res).toMatchObject({ priority: 910 });
+    expect((await post('thread', { taskId: id })).res.map((e: { by: string; text: string }) => [e.by, e.text])).toEqual([['user', 'priority 500 -> 910: owner says so']]);
+    await server.stop();
+  }, 150_000);
+
+  it('refuses to start, before any round or socket, when the placement asks for a wildcard or public bind or the token is missing', async () => {
+    for (const http of ['0.0.0.0:8787', '8.8.8.8:8787']) {
+      const home = makeHome();
+      homes.push(home);
+      withTopology(home, { http });
+      await expect(startServer({ home: home.home, env: { ...home.env, KIM_HTTP_TOKEN: TOKEN }, minRoundGapMs: 20 })).rejects.toBeInstanceOf(ConfigError);
+    }
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${await freePort()}` });
+    const env = { ...home.env };
+    delete env.KIM_HTTP_TOKEN;
+    await expect(startServer({ home: home.home, env, minRoundGapMs: 20 })).rejects.toThrow(/without a token/);
+  }, 150_000);
+
+  it('refuses to start, and runs no round, when the http plugin is switched off in the plugin list', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const pluginsFile = join(home.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: unknown[] };
+    plugins.plugins.push({ id: 'http', slot: 'transport', package: '@kimbiseo/transport-http', enabled: false });
+    writeFileSync(pluginsFile, JSON.stringify(plugins));
+    withTopology(home, { http: `127.0.0.1:${await freePort()}` });
+    let rounds = 0;
+    await expect(startServer({ home: home.home, env: { ...home.env, KIM_HTTP_TOKEN: TOKEN }, minRoundGapMs: 20, onRoundDone: () => void rounds++ })).rejects.toThrow(/no transport plugin with id http/);
+    expect(rounds).toBe(0);
+    // the same home with the plugin on starts, and the first round runs: the zero above is not because rounds never count
+    writeFileSync(pluginsFile, JSON.stringify({ plugins: plugins.plugins.slice(0, -1) }));
+    const server = await startServer({ home: home.home, env: { ...home.env, KIM_HTTP_TOKEN: TOKEN }, idleTickMs: 60_000, minRoundGapMs: 20, onRoundDone: () => void rounds++ });
+    servers.push(server);
+    expect(rounds).toBeGreaterThan(0);
+  }, 150_000);
+});
+
+describe('the chat page of the http entrance (CH3)', () => {
+  type Core = {
+    call(op: string, req: unknown): Promise<any>;
+    send(text: string, taskId: string | null, commandId?: string): Promise<any>;
+    answer(ask: unknown, typed: string): Promise<string>;
+    load(): Promise<any>;
+  };
+
+  it('is served at / without a token, and its script writes the same entry as the command line, shows a question, and one press writes one V14 answer', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    // the entries stay new: no judgment run is started in the background of this test
+    const pluginsFile = join(home.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: Array<Record<string, unknown>> };
+    plugins.plugins.push({ id: 'judgment-llm', enabled: false });
+    writeFileSync(pluginsFile, JSON.stringify(plugins));
+    // A running task is settled by a live server's rounds (it has no real run), so the question is seeded before the server starts: the task
+    // ends the seed waiting with an open question, a state no round touches.
+    const host = await createHost({ home: home.home, env: home.env });
+    let taskId = '';
+    try {
+      const created = await host.ledger.create({ commandId: 'seed', title: 'say hello', body: { prompt: 'say hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      if (!created.ok) throw new Error('seed refused');
+      taskId = created.id;
+      const started = await host.ledger.transition({ commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+      if (!started.ok) throw new Error(`seed start refused: ${started.reason}`);
+      const t = await host.ledger.get({ id: taskId });
+      const asked = await host.ledger.transition({
+        commandId: 'seed-ask',
+        taskId,
+        event: 'run-end:ask',
+        rev: t!.rev,
+        actor: 'dispatcher',
+        evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which-way', question: 'Which way?', options: ['a', 'b'] } },
+      });
+      if (!asked.ok) throw new Error(`seed ask refused: ${asked.reason}`);
+    } finally {
+      await host.close();
+    }
+    withTopology(home, { http: `127.0.0.1:${port}`, httpTokenEnv: 'MY_KIM_TOKEN' });
+    await start(home, { ...home.env, MY_KIM_TOKEN: TOKEN });
+    const base = `http://127.0.0.1:${port}`;
+
+    const page = await fetch(`${base}/`);
+    expect(page.status).toBe(200);
+    expect(page.headers.get('content-security-policy')).toContain("connect-src 'self'");
+    const html = await page.text();
+    const major = Number(/KIM_LEDGER_MAJOR = (\d+);/.exec(html)![1]);
+    expect(major).toBeGreaterThan(0);
+
+    // the page's own script, run against the real server: the same calls the browser makes (no document here, so only the core is built)
+    const scripts = [...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const root: Record<string, unknown> = {};
+    for (const s of scripts) runInNewContext(s, { window: root }, { timeout: 5000 });
+    const make = (token: string): Core =>
+      (root.KimChat as { makeCore(env: unknown): Core }).makeCore({ fetch: (p: string, i: RequestInit) => fetch(`${base}${p}`, i), token, major, now: Date.now, random: Math.random });
+    const core = make(TOKEN);
+
+    // the same entry as the command line writes: an inbox row by the user on the cli channel, status new
+    const sent = await core.send('please add a retry', null);
+    expect(sent).toMatchObject({ ok: true, entry: 'inbox' });
+    const viaCli = await core.call('addInbox', { commandId: 'cli-like', by: 'user', text: 'please add a retry', channel: 'cli' });
+    const rows = (await core.call('inbox', { statuses: ['new'] })) as Array<{ id: string; by: string; text: string; channel: string; status: string }>;
+    const shape = (r: { by: string; text: string; channel: string; status: string }) => ({ by: r.by, text: r.text, channel: r.channel, status: r.status });
+    expect(shape(rows.find((r) => r.id === sent.id)!)).toEqual(shape(rows.find((r) => r.id === viaCli.id)!));
+    // the same command id writes nothing more; an over-long text is refused before any write
+    await core.send('once', null, 'web:fixed');
+    await core.send('once', null, 'web:fixed');
+    expect(((await core.call('inbox', { statuses: ['new'] })) as Array<{ text: string }>).filter((r) => r.text === 'once')).toHaveLength(1);
+    expect(await core.send('x'.repeat(4001), null)).toMatchObject({ ok: false });
+
+    // the task with the open question was seeded before the server started: shown, one press answers, a second press writes nothing
+    const state = await core.load();
+    expect(state.questions).toHaveLength(1);
+    expect(state.questions[0]).toMatchObject({ question: 'Which way?', options: ['a', 'b'] });
+    expect(state.waiting.map((w: { text: string }) => w.text)).toContain('please add a retry');
+    expect(Object.values(state.tasks).flat().map((x: any) => x.id)).toContain(taskId);
+    expect(await core.answer(state.questions[0], 'b')).toMatch(/answered: task .* is now ready/);
+    expect(await core.answer(state.questions[0], 'b')).toMatch(/answered/); // the second press
+    expect(await core.answer(state.questions[0], 'a')).toMatch(/already answered/);
+    const transitions = (await core.call('transitions', { taskId })) as Array<{ rule: string }>;
+    expect(transitions.filter((r) => r.rule === 'V14')).toHaveLength(1);
+    expect((await core.call('asks', { taskId }))[0]).toMatchObject({ status: 'answered', answer: { choice: 'b' }, answeredBy: 'user' });
+
+    // a wrong token is refused by the same API
+    await expect(make('wrong-token-wrong-token-wrong-token').load()).rejects.toThrow();
+  }, 150_000);
+});
+
+describe('caller identity at the entrances', () => {
+  it('the web token is the owner; the owner issues a session credential that names its holder over the socket and the http entrance; a revoked one is refused', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}` });
+    const server = await start(home, { ...home.env, KIM_HTTP_TOKEN: TOKEN });
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }, { id: 'socket', package: '@kimbiseo/transport-socket' }] });
+    const http = (await registry.openTransport('http')).kit;
+    const socket = (await registry.openTransport('socket')).kit;
+    const dialHttp = (token: string) => (http.dial as NonNullable<typeof http.dial>)({ endpoint: `http://127.0.0.1:${port}`, token, contractMajor: contractMajors([serverContract]) });
+    const owner = client(serverContract, await dialHttp(TOKEN));
+    expect(await owner.whoami({})).toEqual({ principal: 'user', kind: 'user', proven: true });
+
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const issued = await owner.issueCredential({ commandId: 'i1', kind: 'session', subject: guid });
+    if (!issued.ok) throw new Error(issued.refusal);
+    expect(issued.principal).toBe(`session:${guid}`);
+    expect(readFileSync(join(home.home, 'state', 'credentials.json'), 'utf8')).not.toContain(issued.token);
+
+    const viaSocket = await (socket.dial as NonNullable<typeof socket.dial>)({ endpoint: server.info.endpoint, token: server.info.token, hello: { credential: issued.token } });
+    const asSession = client(serverContract, viaSocket);
+    expect(await asSession.whoami({})).toMatchObject({ principal: `session:${guid}`, proven: true });
+    // a session may not make a coordinator, and sees only the credentials it issued
+    expect(await asSession.issueCredential({ commandId: 'i2', kind: 'coordinator', subject: guid })).toEqual({ ok: false, refusal: 'not-allowed' });
+    expect(await asSession.credentials({})).toEqual([]);
+    await viaSocket.close();
+    expect(await client(serverContract, await dialHttp(issued.token)).whoami({})).toMatchObject({ principal: `session:${guid}` });
+
+    expect(await owner.revokeCredential({ commandId: 'r1', id: issued.id })).toEqual({ ok: true });
+    await expect(dialHttp(issued.token).then((r) => client(serverContract, r).whoami({}))).rejects.toThrow();
+    await expect((socket.dial as NonNullable<typeof socket.dial>)({ endpoint: server.info.endpoint, token: server.info.token, hello: { credential: issued.token } })).rejects.toThrow();
+  });
+});
+
+describe('the server secrets file', () => {
+  it('the http entrance takes its token from state/secrets.env when the environment has none', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    withTopology(home, { http: `127.0.0.1:${port}` });
+    mkdirSync(join(home.home, 'state'), { recursive: true });
+    writeFileSync(join(home.home, 'state', 'secrets.env'), `KIM_HTTP_TOKEN=${TOKEN}\n`);
+    const env = { ...home.env };
+    delete env.KIM_HTTP_TOKEN;
+    await start(home, env);
+    expect(await reachable(port)).toBe(true);
+    expect(process.env.KIM_HTTP_TOKEN === TOKEN).toBe(false);
+  });
+});

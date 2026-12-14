@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
-import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
-import type { ConfigProblem } from '@kimbiseo/contracts';
+import { PackRoleSchema, packRoleProblem, parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
+import type { ConfigProblem, PackRole } from '@kimbiseo/contracts';
 import { dropInDir, readPacksFile, readValuesFile } from './files.js';
 import type { PackEntry, PackPaths } from './files.js';
 import { readPackManifest } from './manifest.js';
@@ -57,6 +57,69 @@ export interface LayerSchedule extends ScheduleDef {
   packId: string;
 }
 
+/** One command file of a pack (`commands/*.json`, packs.md 1.10). */
+export const CommandFileSchema = z
+  .object({
+    name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'a command name uses lowercase letters, digits and dashes'),
+    description: z.string(),
+    entry: z.string().min(1),
+    args: z.array(z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9-]*$/, 'an argument name uses lowercase letters, digits and dashes'), required: z.boolean().default(false), description: z.string().default('') }).strict()).default([]),
+    options: z
+      .array(
+        z
+          .object({
+            flag: z.string().regex(/^--[a-z0-9][a-z0-9-]*$/, 'a flag looks like --name'),
+            /** The placeholder name of the value. Absent: the option is a switch. */
+            value: z.string().min(1).optional(),
+            description: z.string().default(''),
+            default: z.string().optional(),
+          })
+          .strict(),
+      )
+      .default([]),
+  })
+  .strict();
+export type CommandFile = z.infer<typeof CommandFileSchema>;
+
+/** A pack command that passed its checks. `entry` is the absolute real path of a file inside the pack folder. */
+export interface LayerCommand {
+  packId: string;
+  name: string;
+  description: string;
+  entry: string;
+  packDir: string;
+  args: CommandFile['args'];
+  options: CommandFile['options'];
+  file: string;
+}
+
+/** Why a command file is refused, or null. `raw` is the document before values are filled in. */
+function commandProblem(packDirReal: string, c: CommandFile, raw: unknown, values: Record<string, unknown>): { reason: string } | { entry: string } {
+  if (isAbsolute(c.entry) || /^[A-Za-z]:|^[\\/]/.test(c.entry)) return { reason: `entry "${c.entry}" must be a relative path inside the pack folder` };
+  if (c.entry.split(/[\\/]/).includes('..')) return { reason: `entry "${c.entry}" may not contain ..` };
+  const rawOptions = raw && typeof raw === 'object' ? (raw as { options?: unknown }).options : undefined;
+  if (Array.isArray(rawOptions)) {
+    for (const o of rawOptions) {
+      const d = o && typeof o === 'object' ? (o as { default?: unknown }).default : undefined;
+      if (typeof d !== 'string') continue;
+      for (const m of d.matchAll(/\$\{values\.([A-Za-z0-9_.-]+)\}/g)) {
+        const v = values[m[1] as string];
+        if (typeof v !== 'string') return { reason: `default of ${String((o as { flag?: unknown }).flag)} uses value ${m[1]}, which is ${v === undefined ? 'not set' : 'not a string'}` };
+      }
+    }
+  }
+  let real: string;
+  try {
+    real = realpathSync(resolve(packDirReal, c.entry));
+  } catch {
+    return { reason: `entry "${c.entry}" is not a file` };
+  }
+  const rel = relative(packDirReal, real);
+  if (rel === '' || rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) return { reason: `entry "${c.entry}" resolves outside the pack folder` };
+  if (!statSync(real).isFile()) return { reason: `entry "${c.entry}" is not a file` };
+  return { entry: real };
+}
+
 export interface LayerProfile {
   name: string;
   packId: string;
@@ -64,12 +127,37 @@ export interface LayerProfile {
   file: string;
 }
 
+/** A pack's persona contribution (layer 3), texts already read. */
+export interface LayerPersona {
+  packId: string;
+  name?: string;
+  tone?: string;
+  /** Appended instruction texts, in the pack's order. */
+  instructions: string[];
+}
+
+/** A pack role that passed its checks, with its prompt text read. */
+export interface LayerRole extends PackRole {
+  packId: string;
+  promptText: string;
+}
+
 export interface PackLayer {
   schedules: LayerSchedule[];
+  /** Persona contributions in application order (a later pack wins for name and tone; instructions add up). */
+  persona: LayerPersona[];
+  /** Site prompt overrides in application order (a later pack wins). */
+  judgmentPrompts: Array<{ packId: string; site: 'inbox' | 'thread' | 'wait'; text: string; file: string }>;
+  /** Pack roles that loaded. A role with ops outside its site, or a duplicate id, is left out and listed in `invalid`. */
+  roles: LayerRole[];
+  /** Settings a pack provides that were refused (`server.config.invalid`); the rest of the pack still applies. */
+  invalid: Array<{ packId: string; what: string; reason: string }>;
   /** Raw profile documents; the host validates them with its profile schema. */
   profiles: LayerProfile[];
   templates: Array<{ name: string; packId: string; doc: unknown }>;
   messages: Record<string, string>;
+  /** Commands of the enabled packs, in application order (packs.md 1.10). A refused command is left out and a line is added to `warnings`. */
+  commands: LayerCommand[];
   /** Folders to add to the registry's plugin search path (packs.md 1.3: found as if in `pluginDirs`). */
   pluginDirs: string[];
   /** Packs that were applied, in application order. */
@@ -114,7 +202,7 @@ function order(loaded: Array<{ entry: PackEntry; pack: LoadedPack }>): Array<{ e
  */
 export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLayer {
   const hostId = opts.hostId ?? 'main';
-  const layer: PackLayer = { schedules: [], profiles: [], templates: [], messages: {}, pluginDirs: [], applied: [], failures: [], warnings: [] };
+  const layer: PackLayer = { schedules: [], persona: [], judgmentPrompts: [], roles: [], invalid: [], profiles: [], templates: [], messages: {}, commands: [], pluginDirs: [], applied: [], failures: [], warnings: [] };
   const file = join(paths.configDir, 'packs.json');
   let entries: PackEntry[];
   try {
@@ -174,6 +262,58 @@ export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLa
           mine.push({ ...parsed.data, key: `${id}/${parsed.data.id}`, packId: id });
         }
       }
+      const commands: LayerCommand[] = [];
+      if (pack.manifest.provides.commands.length > 0) {
+        let packReal: string | null = null;
+        try {
+          packReal = realpathSync(pack.dir);
+        } catch {
+          layer.warnings.push(`pack ${id}: the pack folder cannot be resolved; its commands are left out`);
+        }
+        const seenFiles = new Set<string>();
+        const found: Array<{ f: string; raw: unknown; data?: CommandFile; error?: string }> = [];
+        for (const p of pack.manifest.provides.commands) {
+          let files: string[] = [];
+          try {
+            files = expandGlob(pack.dir, p);
+          } catch (e) {
+            layer.warnings.push(`pack ${id}: commands "${p}": ${(e as Error).message}`);
+          }
+          for (const f of packReal === null ? [] : files) {
+            // One file matched by two patterns is one command, not a duplicate.
+            if (seenFiles.has(f)) continue;
+            seenFiles.add(f);
+            try {
+              const raw = upgradeConfigDoc(f, parseJsonFile(f, readFileSync(f, 'utf8'))).doc;
+              const parsed = CommandFileSchema.safeParse(stripVersion(render(raw, values)));
+              if (!parsed.success) found.push({ f, raw, error: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
+              else found.push({ f, raw, data: parsed.data });
+            } catch (e) {
+              found.push({ f, raw: undefined, error: (e as Error).message });
+            }
+          }
+        }
+        // A name used by more than one file is refused in every one of them: keeping one would depend on the file order.
+        const count = new Map<string, number>();
+        for (const x of found) if (x.data) count.set(x.data.name, (count.get(x.data.name) ?? 0) + 1);
+        for (const x of found) {
+          const fail = (reason: string) => layer.warnings.push(`pack ${id}: command file ${stem(x.f)} is left out: ${reason}`);
+          if (!x.data) {
+            fail(x.error ?? 'unreadable');
+            continue;
+          }
+          if ((count.get(x.data.name) ?? 0) > 1) {
+            fail(`command name ${x.data.name} is used twice in this pack`);
+            continue;
+          }
+          const checked = commandProblem(packReal as string, x.data, x.raw, values);
+          if ('reason' in checked) {
+            fail(checked.reason);
+            continue;
+          }
+          commands.push({ packId: id, name: x.data.name, description: x.data.description, entry: checked.entry, packDir: packReal as string, args: x.data.args, options: x.data.options, file: x.f });
+        }
+      }
       const profiles: LayerProfile[] = [];
       for (const p of pack.manifest.provides.profiles) for (const { file: f, doc } of read(p)) profiles.push({ name: stem(f), packId: id, doc, file: f });
       const templates: PackLayer['templates'] = [];
@@ -182,7 +322,65 @@ export function loadPackLayer(paths: PackPaths, opts: LayerOptions = {}): PackLa
       for (const p of pack.manifest.provides.messages) {
         for (const { doc } of read(p)) Object.assign(messages, z.record(z.string(), z.string()).parse(stripVersion(doc)));
       }
+      // Text files of the persona layer (Markdown): read as they are, from inside the pack only.
+      const text = (pattern: string): Array<{ file: string; text: string }> => expandGlob(pack.dir, pattern).map((f) => ({ file: f, text: readFileSync(f, 'utf8').trim() }));
+      const prompts: PackLayer['judgmentPrompts'] = [];
+      for (const [site, p] of Object.entries(pack.manifest.provides.judgmentPrompts) as Array<['inbox' | 'thread' | 'wait', string]>) {
+        const found = text(p);
+        if (found.length !== 1) throw new Error(`judgmentPrompts.${site}: "${p}" must name exactly one file in the pack`);
+        prompts.push({ packId: id, site, text: (found[0] as { text: string }).text, file: (found[0] as { file: string }).file });
+      }
+      const personaDecl = pack.manifest.provides.persona;
+      const personaPart: LayerPersona | null = personaDecl
+        ? {
+            packId: id,
+            ...(personaDecl.name ? { name: personaDecl.name } : {}),
+            ...(personaDecl.tone ? { tone: personaDecl.tone } : {}),
+            instructions: personaDecl.instructions.flatMap((p) => {
+              const found = text(p);
+              if (found.length === 0) layer.warnings.push(`pack ${id}: persona instructions "${p}" match no file`);
+              return found.map((t) => t.text);
+            }),
+          }
+        : null;
+      const roles: LayerRole[] = [];
+      const invalid: PackLayer['invalid'] = [];
+      for (const p of pack.manifest.provides.roles) {
+        let docs: Array<{ file: string; doc: unknown }>;
+        try {
+          docs = read(p);
+        } catch (e) {
+          invalid.push({ packId: id, what: `roles ${p}`, reason: (e as Error).message });
+          continue;
+        }
+        for (const { file: f, doc } of docs) {
+          const parsed = PackRoleSchema.safeParse(stripVersion(doc));
+          if (!parsed.success) {
+            invalid.push({ packId: id, what: `role ${stem(f)}`, reason: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ') });
+            continue;
+          }
+          const problem = packRoleProblem(parsed.data) ?? (layer.roles.some((r) => r.id === parsed.data.id) || roles.some((r) => r.id === parsed.data.id) ? `role id ${parsed.data.id} is already loaded` : null);
+          let promptFile: Array<{ file: string; text: string }>;
+          try {
+            promptFile = text(parsed.data.prompt);
+          } catch (e) {
+            invalid.push({ packId: id, what: `role ${parsed.data.id}`, reason: (e as Error).message });
+            continue;
+          }
+          const reason = problem ?? (promptFile.length !== 1 ? `prompt "${parsed.data.prompt}" must name exactly one file in the pack` : null);
+          if (reason) {
+            invalid.push({ packId: id, what: `role ${parsed.data.id}`, reason });
+            continue;
+          }
+          roles.push({ ...parsed.data, packId: id, promptText: (promptFile[0] as { text: string }).text });
+        }
+      }
+      layer.judgmentPrompts.push(...prompts);
+      if (personaPart) layer.persona.push(personaPart);
+      layer.roles.push(...roles);
+      layer.invalid.push(...invalid);
       layer.schedules.push(...mine);
+      layer.commands.push(...commands);
       layer.profiles.push(...profiles);
       layer.templates.push(...templates);
       for (const [k, v] of Object.entries(messages)) layer.messages[k] = v;

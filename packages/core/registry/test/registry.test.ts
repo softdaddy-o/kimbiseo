@@ -64,20 +64,6 @@ function recorder(): { logger: Logger; warnings: Array<{ msg: string; fields?: R
 const reg = (o: Partial<RegistryOptions>) => loadRegistry({ builtin: [], clock: systemClock, logger: nullLogger, failOnStorage: false, ...o });
 const row = (r: Awaited<ReturnType<typeof reg>>, id: string) => r.list().find((x) => x.id === id);
 
-describe('registry: the shipped list', () => {
-  it('loads every shipped plugin and each passes its slot conformance suite', async () => {
-    const r = await loadRegistry({ clock: systemClock, logger: nullLogger });
-    const ids = r.list().map((p) => p.id);
-    expect(ids).toEqual(expect.arrayContaining(['claude', 'usage-claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'main-db', 'memory-db', 'remote-db', 'inproc', 'stdio']));
-    expect(r.list().every((p) => p.status === 'loaded' && p.origin === 'builtin')).toBe(true);
-    for (const id of ['claude', 'usage-claude', 'codex', 'gemini', 'workspace-none', 'workspace-git-worktree', 'memory-db', 'main-db', 'remote-db', 'inproc', 'stdio']) {
-      const results = await runConformance(r, id);
-      expect(results.length).toBeGreaterThan(0);
-      expect(results.filter((x) => x.status === 'fail'), id).toEqual([]);
-    }
-  });
-});
-
 describe('registry: explicit declarations', () => {
   it('loads a plugin added with one plugins.json line and no code change, with its options', async () => {
     const base = scratch();

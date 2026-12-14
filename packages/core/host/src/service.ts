@@ -135,6 +135,20 @@ export async function uninstallService(o: ServiceOptions = {}): Promise<{ remove
   return { removedTask: del.code === 0, removedWrapper };
 }
 
+/**
+ * True while the service task is running (its wrapper is alive: the server is loading, starting, or running, or the wrapper waits to start it
+ * again after a crash). This is the sign of life that exists before the server has written any file, while node loads the program.
+ */
+export async function serviceTaskRunning(o: ServiceOptions = {}): Promise<boolean> {
+  const r = resolveOpts(o);
+  if (r.platform !== 'win32') return false;
+  // A query that hangs must not hang the caller's wait.
+  const q = await Promise.race([r.exec('schtasks', ['/Query', '/TN', taskName(r.home), '/FO', 'LIST', '/V']), new Promise<null>((res) => setTimeout(() => res(null), 10_000).unref())]);
+  if (q === null || q.code !== 0) return false;
+  // The status value is matched in English; on a localized Windows this is false and the wait falls back to the marker and server.json.
+  return /^\s*Status\s*:\s*Running\s*$/im.test(q.stdout);
+}
+
 export interface ServiceStatus {
   name: string;
   registered: boolean;
@@ -148,6 +162,65 @@ export async function serviceStatus(o: ServiceOptions = {}): Promise<ServiceStat
   const name = taskName(r.home);
   const q = await r.exec('schtasks', ['/Query', '/TN', name]);
   return { name, registered: q.code === 0, wrapperExists: existsSync(wrapperPath(r.home)), detail: (q.code === 0 ? q.stdout : q.stderr).trim().split(/\r?\n/).slice(-1)[0] ?? '' };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Waiting for a server that was just started. A healthy boot can be slow (the round before the socket opens re-attaches to runs; on 2026-12-12 it took
+// 228 s), so "no answer yet" is a failure only when nothing shows the server is still starting.
+
+export interface ServingProbe {
+  /** The version the running server reports, or null when it does not answer. */
+  version(): Promise<string | null>;
+  /** True while a server process of this state folder is known to be loading, starting or running (the service task, the starting marker, or the pid in server.json). */
+  alive(): boolean | Promise<boolean>;
+  sleep(ms: number): Promise<void>;
+  now(): number;
+}
+
+export interface ServingWait {
+  ok: boolean;
+  version: string | null;
+  waitedMs: number;
+  /** Why the wait ended without an answer. */
+  reason?: string;
+}
+
+/**
+ * Whether the service task counts as a sign of life: only while the program is loading, that is until the starting marker or server.json
+ * has been seen once, and for at most `loadWindowMs`. After that a task that restarts a crashing server every 5 s would look alive for ever.
+ */
+export function loadingSignOf(o: { taskRunning: () => Promise<boolean>; seenOwnSign: () => boolean; now: () => number; loadWindowMs?: number }): () => Promise<boolean> {
+  const t0 = o.now();
+  let seen = false;
+  return async () => {
+    if (o.seenOwnSign()) {
+      seen = true;
+      return true;
+    }
+    if (seen || o.now() - t0 > (o.loadWindowMs ?? 240_000)) return false;
+    return o.taskRunning();
+  };
+}
+
+/**
+ * Polls until the server answers. While `alive()` is true the wait goes on up to `maxMs`; when no sign of life is seen for `graceMs`
+ * (the wrapper has not started the program yet, or it died at once) the wait ends early.
+ */
+export async function waitForServing(p: ServingProbe, o: { graceMs?: number; maxMs?: number; stepMs?: number } = {}): Promise<ServingWait> {
+  const graceMs = o.graceMs ?? 30_000;
+  const maxMs = o.maxMs ?? 900_000;
+  const stepMs = o.stepMs ?? 200;
+  const t0 = p.now();
+  let lastSign = t0;
+  for (;;) {
+    const v = await p.version();
+    const now = p.now();
+    if (v !== null) return { ok: true, version: v, waitedMs: now - t0 };
+    if (await p.alive()) lastSign = now;
+    if (now - lastSign >= graceMs) return { ok: false, version: null, waitedMs: now - t0, reason: 'no server process showed up in ' + Math.round(graceMs / 1000) + ' seconds' };
+    if (now - t0 >= maxMs) return { ok: false, version: null, waitedMs: now - t0, reason: 'the server process is alive but did not answer in ' + Math.round(maxMs / 1000) + ' seconds' };
+    await p.sleep(stepMs);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

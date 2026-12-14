@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import type { ChildTarget, PluginContext, RemoteTransport, StreamIo, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
+import type { CallContext, ChildTarget, PluginContext, RemoteTransport, StreamIo, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
 import { ContractError } from '@kimbiseo/contracts';
 
 export const manifest: TransportPlugin['manifest'] = {
@@ -76,12 +76,12 @@ export async function connectStdio(target: ChildTarget): Promise<RemoteTransport
   }
 
   return {
-    call(module, op, req) {
+    call(module, op, req, ctx) {
       if (ended) return Promise.reject(ended);
       return new Promise((resolve, reject) => {
         const id = nextId++;
         pending.set(id, { resolve, reject });
-        child.stdin.write(JSON.stringify({ id, module, op, req }) + '\n');
+        child.stdin.write(JSON.stringify({ id, module, op, req, ...(ctx ? { ctx } : {}) }) + '\n');
       });
     },
     async close() {
@@ -102,7 +102,7 @@ export async function serveStdio(io: StreamIo, local: Transport): Promise<void> 
   const rl = createInterface({ input: io.input });
   const inflight = new Set<Promise<void>>();
   rl.on('line', (line) => {
-    let msg: { id: number; module: string; op: string; req: unknown };
+    let msg: { id: number; module: string; op: string; req: unknown; ctx?: CallContext };
     try {
       msg = JSON.parse(line);
     } catch {
@@ -110,7 +110,7 @@ export async function serveStdio(io: StreamIo, local: Transport): Promise<void> 
     }
     const job = (async () => {
       try {
-        send({ id: msg.id, ok: true, res: (await local.call(msg.module, msg.op, msg.req)) ?? null });
+        send({ id: msg.id, ok: true, res: (await local.call(msg.module, msg.op, msg.req, msg.ctx)) ?? null });
       } catch (e) {
         send({ id: msg.id, ok: false, error: { name: (e as Error).name, message: (e as Error).message } });
       }

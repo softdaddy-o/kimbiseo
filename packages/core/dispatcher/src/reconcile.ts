@@ -1,10 +1,12 @@
+import { ACTIVE_RUN_STATUSES } from '@kimbiseo/contracts';
 import type { RunView, TaskView } from '@kimbiseo/contracts';
 
 // The reconciliation decision table of the saga coordinator (09 4.14), as data. Rows are tried from the top and
 // only the first match applies. Because V4 raises the task's rev, a task that runs normally has
 // `task.rev = run.taskRev + 1`, so the "normal" row has to stay above the "S3" row.
 
-export const LIVE_RUN: ReadonlyArray<RunView['status']> = ['reserved', 'launching', 'running'];
+/** The live statuses of a run: derived from the one list of the contract, so a status added there (`unknown`, a run on a linked machine) is live here too. */
+export const LIVE_RUN: ReadonlyArray<RunView['status']> = ACTIVE_RUN_STATUSES;
 const DEAD_RUN: ReadonlyArray<RunView['status']> = ['lost', 'cancelled'];
 
 export type ReconcileRow = 'S1-in-progress' | 'normal' | 'S3-cancel' | 'vanished' | 'S2-unapplied' | 'S5-unfinished';
@@ -47,6 +49,12 @@ export interface RowDef {
   matches(f: ReconcileFacts): boolean;
 }
 
+/**
+ * The only statuses a failed start may cancel: a run this call may have launched on this machine. An `unknown` run (a linked machine that cannot
+ * be reached) is never cancelled by a clean-up, because a process may exist there and nothing about it is known.
+ */
+export const cancellableAfterFailedStart = (status: RunView['status']): boolean => status === 'launching' || status === 'running';
+
 const live = (f: ReconcileFacts) => f.run !== null && LIVE_RUN.includes(f.run.status);
 
 export const RECONCILE_TABLE: ReadonlyArray<RowDef> = [
@@ -62,7 +70,7 @@ export const RECONCILE_TABLE: ReadonlyArray<RowDef> = [
     action: 'none',
     ageBasis: 'run.reservedAt',
     inconsistent: false,
-    matches: (f) => f.task !== null && f.task.state === 'running' && f.openAsks === 0 && f.run !== null && f.lastV4RunId === f.run.id && (f.run.status === 'launching' || f.run.status === 'running'),
+    matches: (f) => f.task !== null && f.task.state === 'running' && f.openAsks === 0 && f.run !== null && f.lastV4RunId === f.run.id && LIVE_RUN.includes(f.run.status) && f.run.status !== 'reserved',
   },
   {
     row: 'S3-cancel',

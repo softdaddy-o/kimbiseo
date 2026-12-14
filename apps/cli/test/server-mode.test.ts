@@ -1,10 +1,11 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHost } from '@kimbiseo/host';
-import { kim, makeHome, seedTask, waitSettled } from './helpers.js';
+import { openBackend } from '../src/backend.js';
+import { kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -48,7 +49,7 @@ async function startServerProc(home: TestHome) {
 }
 
 describe('kim with a resident server', { timeout: 180_000 }, () => {
-  it('a task put into the ledger while the server runs is run to done by the server; a failing one is held', async () => {
+  it('a task put into the ledger while the server runs is run to done by the server; a failing one goes to a judgment wait', async () => {
     const home = fresh({ maxAttempts: 1 });
     await startServerProc(home);
 
@@ -60,8 +61,8 @@ describe('kim with a resident server', { timeout: 180_000 }, () => {
     expect(trace.events.length).toBeGreaterThan(0);
 
     const failId = await seedTask(home, 'this fails [fail]');
-    expect((await waitSettled(home, failId)).task.state).toBe('held');
-    expect((await kim(home, ['show', failId])).stdout).toMatch(/state:  held/);
+    expect((await waitSettled(home, failId)).task.state).toBe('waiting');
+    expect((await kim(home, ['show', failId])).stdout).toMatch(/state:  waiting/);
   });
 
   it('status, show and trace work over the socket and every command has --json', async () => {
@@ -137,5 +138,104 @@ describe('kim while the server is down', { timeout: 180_000 }, () => {
     const s = await kim(home, ['status']);
     expect(s.stderr).toMatch(/not sent/);
     expect(existsSync(file)).toBe(true);
+  });
+});
+
+describe('kim chat with a resident server', { timeout: 180_000 }, () => {
+  it('shows an open question, takes /answer, and writes exactly one V14 answer through the server', async () => {
+    const home = fresh();
+    // no judgment run in the background of this test: the typed entries would otherwise be picked up
+    const file = join(home.home, 'config', 'plugins.json');
+    const doc = JSON.parse(readFileSync(file, 'utf8')) as { plugins: Array<Record<string, unknown>> };
+    doc.plugins.push({ id: 'judgment-llm', enabled: false });
+    writeFileSync(file, JSON.stringify(doc));
+    // A running task is settled by a live server's rounds (it has no real run), so the question is seeded before the server starts: the task
+    // ends the seed waiting with an open question, a state no round touches.
+    const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
+    if (!opened.ok) throw new Error(opened.reason);
+    const be = opened.backend;
+    let taskId = '';
+    let askId = '';
+    try {
+      const created = await be.ledger.create({ commandId: 'seed-q', title: 'say hello', body: { prompt: 'say hello' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      if (!created.ok) throw new Error('seed refused');
+      taskId = created.id;
+      const started = await be.ledger.transition({ commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+      if (!started.ok) throw new Error(`seed start refused: ${started.reason}`);
+      const t = await be.ledger.get({ id: taskId });
+      const r = await be.ledger.transition({
+        commandId: 'seed-ask',
+        taskId,
+        event: 'run-end:ask',
+        rev: t!.rev,
+        actor: 'dispatcher',
+        evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which-way', question: 'Which way?', options: ['a', 'b'] } },
+      });
+      if (!r.ok) throw new Error(`seed ask refused: ${r.reason}`);
+      askId = r.askId as string;
+    } finally {
+      await be.close();
+    }
+    await startServerProc(home);
+
+    // `kim chat` as a process: the question is shown, the typed /answer is one V14 answer, and the end of input ends it
+    const child = spawn(process.execPath, [kimBin, 'chat'], { env: home.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (err += d));
+    const done = new Promise<number | null>((r) => child.once('exit', (c) => r(c)));
+    const timer = setTimeout(() => child.kill(), 120_000);
+    child.stdin.write('/answer 1 b\n');
+    child.stdin.end();
+    const code = await done;
+    clearTimeout(timer);
+    expect({ code, err }).toEqual({ code: 0, err: '' });
+    expect(out).toMatch(/question \[1\] on task .* \(direction\): Which way\?/);
+    expect(out).toMatch(/options: 1\) a {2}2\) b/);
+    expect(out).toMatch(/answered: task .* is now ready/);
+
+    const after = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
+    if (!after.ok) throw new Error(after.reason);
+    try {
+      const asks = await after.backend.ledger.asks({ taskId });
+      expect(asks).toHaveLength(1);
+      // The server records who answered from the connection (caller-identity.md, ID1b): this socket has no credential and no session id, so `unknown`.
+      expect(asks[0]).toMatchObject({ id: askId, status: 'answered', answer: { choice: 'b' }, answeredBy: 'unknown' });
+      expect((await after.backend.ledger.transitions({ taskId })).filter((x) => x.rule === 'V14')).toHaveLength(1);
+    } finally {
+      await after.backend.close();
+    }
+  });
+});
+
+describe('caller identity over the socket', { timeout: 180_000 }, () => {
+  it('names the caller from KIM_SESSION_ID or nothing, and refuses to issue a credential to a caller that is not the owner', async () => {
+    const home = fresh();
+    await startServerProc(home);
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    expect(JSON.parse((await kim(home, ['auth', 'whoami', '--json'])).stdout)).toMatchObject({ principal: 'unknown', proven: false });
+    home.env.KIM_SESSION_ID = guid;
+    try {
+      expect(JSON.parse((await kim(home, ['auth', 'whoami', '--json'])).stdout)).toMatchObject({ principal: `declared:${guid}`, kind: 'declared', proven: false });
+      const refused = await kim(home, ['auth', 'issue', '--kind', 'session', '--session', guid, '--json']);
+      expect(refused.code).toBe(1);
+      expect(JSON.parse(refused.stdout)).toMatchObject({ ok: false, refusal: 'not-allowed' });
+      // a runner credential needs a machine id, and is the owner's to issue
+      expect((await kim(home, ['auth', 'issue', '--kind', 'runner', '--json'])).code).toBe(2);
+      const runnerRefused = await kim(home, ['auth', 'issue', '--kind', 'runner', '--machine', 'mac', '--json']);
+      expect(runnerRefused.code).toBe(1);
+      expect(JSON.parse(runnerRefused.stdout)).toMatchObject({ ok: false, refusal: 'not-allowed' });
+      expect(JSON.parse((await kim(home, ['auth', 'list', '--json'])).stdout)).toEqual([]);
+    } finally {
+      delete home.env.KIM_SESSION_ID;
+    }
+    // a credential the server does not know closes the connection: the command reports the server as unreachable instead of acting as someone
+    home.env.KIM_TOKEN = 'f'.repeat(64);
+    try {
+      expect((await kim(home, ['auth', 'whoami', '--json'])).code).not.toBe(0);
+    } finally {
+      delete home.env.KIM_TOKEN;
+    }
   });
 });

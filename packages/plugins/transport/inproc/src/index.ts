@@ -1,5 +1,5 @@
-import type { ContractDef, Handlers, MountableTransport, PluginContext, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
-import { ContractError, deepFreeze } from '@kimbiseo/contracts';
+import type { CallContext, ContractDef, Handlers, MountableTransport, PluginContext, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
+import { ContractError, SYSTEM_CONTEXT, deepFreeze } from '@kimbiseo/contracts';
 
 export const manifest: TransportPlugin['manifest'] = {
   slot: 'transport',
@@ -14,7 +14,7 @@ export interface InprocOptions {
 
 interface Mounted {
   contract: ContractDef;
-  handlers: Record<string, (req: unknown) => Promise<unknown>>;
+  handlers: Record<string, (req: unknown, ctx: CallContext) => Promise<unknown>>;
 }
 
 /** Same-process transport: validates at the boundary and hands out frozen objects instead of copies. */
@@ -30,7 +30,11 @@ export function createInprocTransport(opts: InprocOptions = {}): MountableTransp
       }
       mounted.set(contract.module, { contract, handlers: handlers as unknown as Mounted['handlers'] });
     },
-    async call(module, op, req) {
+    mounted: () => [...mounted.values()].map((m) => m.contract),
+    async call(module, op, req, ctx) {
+      // Every entrance (socket, http, stdio) ends in this call. A machine's runner credential is for the runner module only (resident-runner.md, section 3);
+      // every other module would otherwise treat it as a proven caller it has no rule for.
+      if (ctx?.principal.kind === 'runner' && module !== 'runner') throw new ContractError(`a runner credential may call only the runner module, not ${module}`);
       const m = mounted.get(module);
       if (!m) throw new ContractError(`module ${module} is not mounted`);
       const spec = m.contract.commands[op] ?? m.contract.queries[op];
@@ -38,7 +42,7 @@ export function createInprocTransport(opts: InprocOptions = {}): MountableTransp
       const parsed = spec.req.safeParse(req);
       if (!parsed.success) throw new ContractError(`${module}.${op} request invalid: ${parsed.error.message}`);
       const handler = m.handlers[op]!;
-      const res = await handler(parsed.data);
+      const res = await handler(parsed.data, ctx ?? SYSTEM_CONTEXT);
       if (opts.validateResponses) {
         const checked = spec.res.safeParse(res);
         if (!checked.success) throw new ContractError(`${module}.${op} response invalid: ${checked.error.message}`);

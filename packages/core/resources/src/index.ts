@@ -1,10 +1,15 @@
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, resourcesContract as resourcesContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, START_TOLERANCE_MS, SCHEMA_VERSIONS, ensureSchema, resourcesContract as resourcesContractDef } from '@kimbiseo/contracts';
 import type {
+  CallContext,
   Clock,
   CollectionSchema,
+  DbMigration,
   DirectiveState,
   DirectiveView,
+  GrantSnapshotEntry,
   Handlers,
+  HoldDetail,
+  HoldReason as StoredHoldReason,
   IdFactory,
   LeaseState,
   LeaseView,
@@ -18,14 +23,79 @@ import type {
   Tx,
   resourcesContract,
 } from '@kimbiseo/contracts';
-import { createOutbox, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
+import { CREDENTIAL_SESSION, ContractError, SYSTEM_CONTEXT, createOutbox, principalString, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import { DIRECTIVE_OPEN, directiveNext, escalationOptions, leaseNext } from './tables.js';
 import type { DirectiveEvent, LeaseEvent } from './tables.js';
-import { decideGrant, queueOrder } from './grant.js';
+import { queueOrder } from './grant.js';
+import { waiterView } from './status.js';
+import { groupMachines } from './machines.js';
+import {
+  admit,
+  approvalWaitOver,
+  decideAccess,
+  decideRelease,
+  decideRepeat,
+  evaluateRequest,
+  headBlocksFollower,
+  HOLD_PRIORITY,
+  holdEventNeeded,
+  isHolderOrActor,
+  needsApproval,
+  notStarted,
+  pathsOverlap,
+  modesCompatible,
+  reclaimDecision,
+  requestReply,
+  startByMs,
+  validateRequest,
+  yieldIgnored,
+  RESERVE_CAP_MINUTES,
+  YIELD_IGNORED_MINUTES,
+} from './decisions.js';
+import type { AccessDecision, AccessMode, AdmissionDecision, HeldLease, HoldReason, LeaseKind, LeasePhase } from './decisions.js';
 
 export * from './tables.js';
 export * from './grant.js';
 export * from './decisions.js';
+export * from './request-family.js';
+import { supersedes } from './request-family.js';
+export * from './review-note.js';
+export * from './machines.js';
+
+/** Version 3: the lease row carries `evidenceSource`; a row written before it stays null (unknown), which a reader treats as substituted (the safe side: no made-up use). */
+/** Version 2: the three modes (`shared` became `read`), the typed request and lease properties of grant-decisions.md section 3, `ttlSec` 0 for a lease with no time limit of its own. */
+const MIGRATIONS: DbMigration[] = [
+  ADOPT_UNVERSIONED,
+  {
+    from: 1,
+    to: 2,
+    name: 'shared leases become read leases',
+    run: async (tx) => {
+      const codes = new Set<string>(HOLD_PRIORITY);
+      for (const l of await tx.find('leases', {})) {
+        const patch: Rec = {};
+        if ((l.mode as string) === 'shared') patch.mode = 'read';
+        // Version 1 stored free text such as `busy:<text>` and `exclusive-with:<id>`, and did not clear it when a lease ended.
+        // A waiting lease gets the closed code with a typed detail; any other lease loses it.
+        const text = (l.blockedReason as string | null) ?? null;
+        if (text !== null && !codes.has(text)) {
+          if (l.state !== 'requested') patch.blockedReason = null;
+          else {
+            patch.blockedReason = 'resource-lock';
+            if (text.startsWith('busy')) patch.holdDetail = { cause: 'busy' };
+            else if (text.startsWith('exclusive-with:')) patch.holdDetail = { cause: 'exclusive-with', with: text.slice('exclusive-with:'.length) };
+            else if (text === 'directive-open') patch.holdDetail = { cause: 'directive-open' };
+          }
+        } else if (text !== null && l.state !== 'requested') patch.blockedReason = null;
+        if (Object.keys(patch).length > 0) await tx.update('leases', l.id as string, patch);
+      }
+    },
+  },
+  // Version 3 adds a nullable column and fills nothing: a lease written before it has an unknown evidence source (null), never a guess.
+  { from: 2, to: 3, name: 'leases carry the source of their evidence times', run: async () => undefined },
+];
+
+const OPEN_STATES = ['requested', 'granted'] as const;
 
 export const resourcesSchema: CollectionSchema[] = [
   {
@@ -56,7 +126,7 @@ export const resourcesSchema: CollectionSchema[] = [
     fields: {
       requestKey: { type: 'string' },
       resourceId: { type: 'string' },
-      mode: { type: 'string', enum: ['exclusive', 'shared'] },
+      mode: { type: 'string', enum: ['exclusive', 'read', 'write'] },
       state: { type: 'string', enum: ['requested', 'granted', 'revoked', 'expired', 'released'] },
       holder: { type: 'string' },
       holderKind: { type: 'string', enum: ['run', 'external'] },
@@ -67,17 +137,59 @@ export const resourcesSchema: CollectionSchema[] = [
       requestedAt: { type: 'timestamp' },
       grantedAt: { type: 'timestamp', nullable: true },
       startBy: { type: 'timestamp', nullable: true },
+      /** Only a run-bound lease has an end of its own. A session grant ends by release or reclaim (grant-decisions.md section 6). */
       expiresAt: { type: 'timestamp', nullable: true },
       heartbeatAt: { type: 'timestamp', nullable: true },
+      /** Seconds of the run-bound time limit; 0 for a lease that has none. */
       ttlSec: { type: 'int' },
       endedAt: { type: 'timestamp', nullable: true },
-      endReason: { type: 'string', nullable: true, enum: ['not-started', 'expired', 'returned', 'withdrawn'] },
+      endReason: { type: 'string', nullable: true, enum: ['not-started', 'expired', 'returned', 'withdrawn', 'superseded', 'denied', 'inactive'] },
+      /** The hold reason code of the last decision (closed set); its typed detail is `holdDetail`. */
       blockedReason: { type: 'string', nullable: true },
       reclaim: { type: 'string', enum: ['none', 'pending', 'confirmed'] },
       binding: { type: 'json', nullable: true },
+      // Grant design (RG1b-2). All nullable: a column cannot be added as required to a table that has rows.
+      holdDetail: { type: 'json', nullable: true },
+      /** Start of the current run of consecutive holds; cleared when the lease is granted or ends. */
+      holdSince: { type: 'timestamp', nullable: true },
+      /** The need as asked (`resource` id or `kind:<kind>`): what a repeat of the request id is compared with (R9). */
+      needKey: { type: 'string', nullable: true },
+      leaseKind: { type: 'string', nullable: true },
+      /** Where `startedAt` and `heartbeatAt` came from (R15-b): `recorded` (the holder's own) or `substituted` (filled at the grant import). Null: unknown. */
+      evidenceSource: { type: 'string', nullable: true, enum: ['recorded', 'substituted'] },
+      actors: { type: 'json', nullable: true },
+      etaMin: { type: 'int', nullable: true },
+      startedAt: { type: 'timestamp', nullable: true },
+      phase: { type: 'string', nullable: true },
+      jobOpen: { type: 'bool', nullable: true },
+      denyReason: { type: 'string', nullable: true },
+      outcome: { type: 'string', nullable: true },
+      reference: { type: 'json', nullable: true },
+      need: { type: 'json', nullable: true },
+      irreversible: { type: 'bool', nullable: true },
+      touchesOrphan: { type: 'bool', nullable: true },
+      approvalRef: { type: 'string', nullable: true },
+      /** Free text: stored and shown, never read by a decision (G4). */
+      note: { type: 'string', nullable: true },
+      notices: { type: 'json', nullable: true },
+      /** The process that was still running at release (pids and time). It counts an instance while `leftoverOpen` is true (R12). */
+      leftover: { type: 'json', nullable: true },
+      leftoverOpen: { type: 'bool', nullable: true },
+      /** The process record of the lease: who started which process (pid and start time). Reclaim evidence and the leftover read only these (D6). */
+      processes: { type: 'json', nullable: true },
     },
     unique: [['requestKey', 'resourceId']],
-    indexes: [['resourceId'], ['state']],
+    indexes: [['resourceId'], ['state'], ['leftoverOpen']],
+  },
+  {
+    name: 'approvals',
+    fields: {
+      requestKey: { type: 'string' },
+      scope: { type: 'string', enum: ['irreversible', 'touchesOrphan'] },
+      approver: { type: 'string' },
+      at: { type: 'timestamp' },
+    },
+    indexes: [['requestKey']],
   },
   {
     name: 'directives',
@@ -109,23 +221,36 @@ export interface ResourcesOptions {
   logger?: Logger;
   /** Who this server is when it claims the lease authority of a machine. */
   authorityId?: string;
-  /** Lease length when the request gives none. */
+  /** Time limit of a run-bound lease when the request gives none. */
   ttlDefaultSec?: number;
-  /** Time a granted lease has to send its first heartbeat (core 5.5: 2 minutes). */
-  startBySec?: number;
   /** Time a release directive waits for someone to take it (core 4.6: 2 minutes). */
   ackBySec?: number;
-  /** Waiting time that raises a request by one priority step. */
-  agingMinutes?: number;
   /** How long past expiry a lease may stay unreclaimed before `resources.lease_overrun` warns. */
   overrunGraceSec?: number;
+  /** Minutes a reserving hold of the head of a queue keeps followers back (manager setting `reserveCapMin`). */
+  reserveCapMin?: number;
+  /** Minutes a `needs-approval` hold waits before the request is denied (manager setting `approvalWaitMin`). */
+  approvalWaitMin?: number;
+  /** Minutes without evidence of use before an overdue lease can be reclaimed (manager setting `inactiveMin`). */
+  inactiveMin?: number;
+  /** Minutes a `yield` notice may stay without a release before it is raised (manager setting `yieldIgnoredMin`). */
+  yieldIgnoredMin?: number;
+  /** Seconds between evaluations, for the `nextEvaluationAt` of a reply. */
+  roundSec?: number;
+  /** Milliseconds a resource plugin may take to answer `observe` (G7). A later answer is dropped and the observation counts as failed. */
+  observeTimeoutMs?: number;
 }
+
+const MODES: ReadonlySet<string> = new Set(['read', 'write', 'exclusive']);
+
+/** The contract's `shared` is `read` (G3). */
+const storedMode = (m: string): AccessMode => (m === 'shared' ? 'read' : (m as AccessMode));
 
 const leaseView = (r: Rec): LeaseView => ({
   id: r.id as string,
   requestKey: r.requestKey as string,
   resourceId: r.resourceId as string,
-  mode: r.mode as LeaseView['mode'],
+  mode: storedMode(r.mode as string),
   state: r.state as LeaseState,
   holder: r.holder as string,
   holderKind: r.holderKind as LeaseView['holderKind'],
@@ -138,10 +263,29 @@ const leaseView = (r: Rec): LeaseView => ({
   startBy: (r.startBy as string | null) ?? null,
   expiresAt: (r.expiresAt as string | null) ?? null,
   heartbeatAt: (r.heartbeatAt as string | null) ?? null,
-  ttlSec: r.ttlSec as number,
+  ttlSec: (r.ttlSec as number) > 0 ? (r.ttlSec as number) : null,
   endedAt: (r.endedAt as string | null) ?? null,
   endReason: (r.endReason as LeaseView['endReason']) ?? null,
-  blockedReason: (r.blockedReason as string | null) ?? null,
+  blockedReason: (r.blockedReason as StoredHoldReason | null) ?? null,
+  holdDetail: (r.holdDetail as HoldDetail | null) ?? null,
+  workItem: (r.taskId as string | null) ?? null,
+  actors: (r.actors as string[] | null) ?? [],
+  leaseKind: ((r.leaseKind as LeaseKind | null) ?? 'normal') as LeaseView['leaseKind'],
+  evidenceSource: (r.evidenceSource as LeaseView['evidenceSource'] | null | undefined) ?? null,
+  etaMin: (r.etaMin as number | null) ?? null,
+  startedAt: (r.startedAt as string | null) ?? null,
+  phase: (r.phase as LeaseView['phase']) ?? null,
+  jobOpen: (r.jobOpen as boolean | null) ?? false,
+  denyReason: (r.denyReason as LeaseView['denyReason']) ?? null,
+  outcome: (r.outcome as LeaseView['outcome']) ?? null,
+  reference: (r.reference as LeaseView['reference']) ?? null,
+  need: (r.need as LeaseView['need'] | null) ?? { memGiB: 0, diskGiB: 0 },
+  irreversible: (r.irreversible as boolean | null) ?? false,
+  touchesOrphan: (r.touchesOrphan as boolean | null) ?? false,
+  approvalRef: (r.approvalRef as string | null) ?? null,
+  note: (r.note as string | null) ?? '',
+  notices: (r.notices as LeaseView['notices'] | null) ?? [],
+  leftover: (r.leftover as LeaseView['leftover']) ?? null,
   reclaim: r.reclaim as LeaseView['reclaim'],
 });
 
@@ -159,9 +303,7 @@ const directiveView = (r: Rec): DirectiveView => ({
 });
 
 const addSec = (d: Date, sec: number): Date => new Date(d.getTime() + sec * 1000);
-
-/** Priority is stored as a whole number; a fraction is rounded down. */
-const storedPriority = (p: number | null): number | null => (p === null ? null : Math.trunc(p));
+const minutesBetween = (fromIso: string | null | undefined, to: Date): number => (fromIso ? Math.max(0, (to.getTime() - Date.parse(fromIso)) / 60_000) : 0);
 
 export class TransitionError extends Error {
   override name = 'TransitionError';
@@ -179,6 +321,12 @@ function stepDirective(from: DirectiveState | null, event: DirectiveEvent) {
   return row;
 }
 
+/** The first lock cause that holds a request for a reason other than the mode and count rules (typed, G4). */
+interface LockCause {
+  cause: 'busy' | 'directive-open' | 'exclusive-with' | 'user-lease';
+  with?: string;
+}
+
 export async function createResources(opts: ResourcesOptions): Promise<{ handlers: Handlers<typeof resourcesContract> }> {
   const { storage } = opts;
   const clock = opts.clock ?? systemClock;
@@ -186,13 +334,18 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const logger = opts.logger ?? nullLogger;
   const authorityId = opts.authorityId ?? 'local';
   const ttlDefaultSec = opts.ttlDefaultSec ?? 1800;
-  const startBySec = opts.startBySec ?? 120;
   const ackBySec = opts.ackBySec ?? 120;
-  const agingMs = (opts.agingMinutes ?? 10) * 60_000;
   const overrunGraceSec = opts.overrunGraceSec ?? 60;
+  const reserveCapMin = opts.reserveCapMin ?? RESERVE_CAP_MINUTES;
+  const approvalWaitMin = opts.approvalWaitMin ?? 60;
+  const inactiveMin = opts.inactiveMin ?? 30;
+  const yieldIgnoredMin = opts.yieldIgnoredMin ?? YIELD_IGNORED_MINUTES;
+  const roundSec = opts.roundSec ?? 60;
+  const observeTimeoutMs = opts.observeTimeoutMs ?? 15_000;
 
   await storage.define(resourcesSchema);
-  await ensureSchema({ storage, namespace: 'resources', migrations: [ADOPT_UNVERSIONED], current: SCHEMA_VERSIONS.resources!, appVersion: resourcesContractDef.version, now: () => clock.now() });
+  // `ensureSchema` validates an enum check that was added NOT VALID once the migration has rewritten the old rows.
+  await ensureSchema({ storage, namespace: 'resources', migrations: MIGRATIONS, current: SCHEMA_VERSIONS.resources!, appVersion: resourcesContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
 
   // One lease decision at a time. The database transaction checks again, so this only saves repeated observation.
@@ -209,10 +362,17 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   async function observe(r: Rec): Promise<{ obs: ResourceObservation | null; failure: string | null }> {
     const plugin = opts.plugins.get(r.plugin as string);
     if (!plugin) return { obs: null, failure: `no resource plugin of kind ${String(r.plugin)}` };
+    // G7: a read of the outside world has a time limit; a plugin that does not answer is a failed observation (unknown, R5).
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return { obs: await plugin.observe(defOf(r)), failure: null };
+      const limit = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`observation timed out after ${observeTimeoutMs} ms`)), observeTimeoutMs);
+      });
+      return { obs: await Promise.race([plugin.observe(defOf(r)), limit]), failure: null };
     } catch (e) {
       return { obs: null, failure: (e as Error).message };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -236,6 +396,10 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       inputs: extra.inputs ?? {},
       outcome: extra.outcome ?? null,
     });
+
+  /** The trace of a lease event: the lease ids and the typed inputs, never the note. */
+  const recordLease = (tx: Tx, name: Parameters<typeof outbox.record>[1]['name'], l: Rec, extra: { kind?: 'decision' | 'action' | 'failure'; commandId?: string | null; reason?: string | null; inputs?: Record<string, unknown>; outcome?: string | null } = {}) =>
+    record(tx, name, { kind: extra.kind ?? 'action', leaseId: l.id as string, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, commandId: extra.commandId ?? null, reason: extra.reason ?? null, inputs: { resourceId: l.resourceId, ...(extra.inputs ?? {}) }, outcome: extra.outcome ?? null });
 
   async function leaseById(tx: Tx, id: string): Promise<Rec | null> {
     return tx.get('leases', id);
@@ -281,9 +445,306 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
 
   // ---- grant ------------------------------------------------------------------------------------
 
-  /** Grants what can be granted on the given resources (all with waiting leases when none are given). */
-  function grantPass(only?: string[]): Promise<{ granted: number; observeFailures: number }> {
-    return serial(() => grantPassInner(only));
+  /** One evaluation round over every waiting request. Safe to repeat. */
+  function grantPass(_only?: string[]): Promise<{ granted: number; observeFailures: number }> {
+    return serial(() => grantPassInner());
+  }
+
+  interface ResourceReading {
+    obs: ResourceObservation | null;
+    failure: string | null;
+    presenceUnknown: boolean;
+    busy: boolean;
+  }
+
+  /** Reads one resource and the gates that name it, outside any transaction (G7). A read that cannot be read is `unknown`, never `busy` or `available` (R5). */
+  async function readResource(def: Rec, allDefs: Rec[], gateCache: Map<string, { obs: ResourceObservation | null; failure: string | null }>): Promise<{ reading: ResourceReading; failures: number }> {
+    const resourceId = def.id as string;
+    const own = await observe(def);
+    if (own.failure) await traceObserveFailure(resourceId, own.failure);
+    let failures = own.failure ? 1 : 0;
+    // The user's presence is read by the resources that other resources name in `gatedBy`. A failure to read presence holds the
+    // lease (R5: a read that decides a grant and cannot be read never grants). A failure to observe any other resource is advisory.
+    const isGate = allDefs.some((d) => d.active === true && ((d.def as ResourceDef).gatedBy ?? []).some((g) => g === resourceId));
+    let presenceUnknown = isGate && own.failure !== null;
+    let busy = own.obs?.available === false;
+    for (const gateId of defOf(def).gatedBy ?? []) {
+      const gate = allDefs.find((d) => d.id === gateId && d.active === true);
+      if (!gate) {
+        presenceUnknown = true;
+        await outbox.recordAlone({ component: 'resources', kind: 'failure', name: 'resources.observe.failed', actor: 'resources', reason: 'gate-missing', inputs: { resourceId, gateId }, outcome: 'blocked', error: { class: 'config', message: `gatedBy names ${gateId}, which is not a registered resource` } });
+        continue;
+      }
+      let g = gateCache.get(gateId);
+      if (!g) {
+        g = await observe(gate);
+        gateCache.set(gateId, g);
+        if (g.failure) {
+          failures++;
+          await traceObserveFailure(gateId, g.failure);
+        }
+      }
+      if (g.failure) {
+        presenceUnknown = true;
+        continue;
+      }
+      if (g.obs?.available === false) busy = true;
+    }
+    return { reading: { obs: own.obs, failure: own.failure, presenceUnknown, busy }, failures };
+  }
+
+  /**
+   * One round of grants over every waiting request, in the one queue order (R2). A request is granted as a unit: every lease of it
+   * or none (G9, grant-decisions.md R2 atomic acquisition). A held request reserves the paths of all its leases for the
+   * followers that overlap them, so a request for an ancestor path is not pushed back by a stream of requests for its descendants.
+   * `alsoHeld` (a sweep) also refreshes the observation of resources that are only held, so what `resources` shows stays current.
+   */
+  async function grantPassInner(alsoHeld = false): Promise<{ granted: number; observeFailures: number }> {
+    const { waiting, held0, leftover0, allDefs } = await storage.transaction(async (tx) => ({
+      waiting: await tx.find('leases', { where: { state: 'requested' } }),
+      held0: alsoHeld ? await tx.find('leases', { where: { state: 'granted' } }) : [],
+      leftover0: await tx.find('leases', { where: { leftoverOpen: true } }),
+      allDefs: await tx.find('resource_defs', {}),
+    }));
+    const wanted = [...new Set([...waiting, ...held0, ...leftover0].map((l) => l.resourceId as string))];
+    const readings = new Map<string, ResourceReading>();
+    const gateCache = new Map<string, { obs: ResourceObservation | null; failure: string | null }>();
+    let observeFailures = 0;
+    for (const id of wanted) {
+      const def = allDefs.find((d) => d.id === id);
+      if (!def) continue;
+      const r = await readResource(def, allDefs, gateCache);
+      readings.set(id, r.reading);
+      observeFailures += r.failures;
+    }
+    const now = clock.now();
+
+    const granted = await storage.transaction(async (tx) => {
+      for (const [id, r] of readings) if (r.obs) await tx.update('resource_defs', id, { observedAt: iso(now), present: r.obs.present, available: r.obs.available ?? null, busyReason: r.obs.busyReason ?? null });
+
+      // A process that outlived its lease keeps counting an instance until it is observed gone (R12). The lease's own pids are
+      // looked for in the observation of its resource; an unreadable observation keeps it counting.
+      const leftovers = await tx.find('leases', { where: { leftoverOpen: true } });
+      for (const o of leftovers) {
+        const r = readings.get(o.resourceId as string);
+        if (!r?.obs) continue;
+        const mine = ((o.leftover as { pids: number[] } | null)?.pids ?? []).filter((p) => (r.obs?.pids ?? []).some((q) => q === p));
+        if (mine.length > 0) continue;
+        await tx.update('leases', o.id as string, { leftoverOpen: false });
+        await recordLease(tx, 'resources.lease.leftover', o, { reason: 'ended', outcome: 'ended' });
+        o.leftoverOpen = false;
+      }
+
+      const grantedRows = await tx.find('leases', { where: { state: 'granted' } });
+      const held: HeldLease[] = [...grantedRows, ...leftovers.filter((o) => o.leftoverOpen === true)].map((l) => ({ path: l.resourceId as string, mode: storedMode(l.mode as string) }));
+      const requested = (await tx.find('leases', { where: { state: 'requested' } })).map((l) => ({ id: l.id as string, priority: (l.priority as number | null) ?? 0, requestedAt: l.requestedAt as string, row: l }));
+      if (requested.length === 0) return 0;
+      const queue = queueOrder(requested);
+      const defRows = new Map((await tx.find('resource_defs', {})).map((d) => [d.id as string, d]));
+      const machineOf = new Map([...defRows].map(([id, d]) => [id, (d.machine as string | null) ?? null]));
+      const userMachines = new Set(grantedRows.filter((g) => g.leaseKind === 'user').map((g) => machineOf.get(g.resourceId as string) ?? null).filter((m): m is string => m !== null));
+      const openDirectives = new Set((await tx.find('directives', { where: { state: { in: [...DIRECTIVE_OPEN] } } })).map((d) => d.resourceId as string));
+      const approvals = await tx.find('approvals', {});
+      const byRequest = new Map<string, Rec[]>();
+      for (const q of queue) byRequest.set(q.row.requestKey as string, [...(byRequest.get(q.row.requestKey as string) ?? []), q.row]);
+
+      type Verdict = { grant: true; lag: number | null } | { grant: false; reason: HoldReason; detail: HoldDetail | null };
+      const evaluate = (l: Rec, group: Rec[], heads: Array<{ path: string; mode: AccessMode; reason: HoldReason; heldMinutes: number }>): Verdict | null => {
+        const resourceId = l.resourceId as string;
+        const fresh = defRows.get(resourceId);
+        const rd = readings.get(resourceId);
+        if (!fresh || fresh.active !== true || !rd) return null;
+        const rdef = defOf(fresh);
+        const obs = rd.obs;
+        const mode = storedMode(l.mode as string);
+        const kind = ((l.leaseKind as string | null) ?? 'normal') as LeaseKind;
+        const linked = new Set<string>(((fresh.exclusiveWith as string[]) ?? []).filter(Boolean));
+        for (const d of defRows.values()) if (((d.exclusiveWith as string[]) ?? []).some((x) => x === resourceId)) linked.add(d.id as string);
+        const exclusiveWithHeld = [...linked].find((other) => grantedRows.some((g) => g.resourceId === other));
+        const machine = (fresh.machine as string | null) ?? null;
+        const lockCause: LockCause | null = openDirectives.has(resourceId)
+          ? { cause: 'directive-open' }
+          : rd.busy
+            ? { cause: 'busy' }
+            : exclusiveWithHeld !== undefined
+              ? { cause: 'exclusive-with', with: exclusiveWithHeld }
+              : machine !== null && userMachines.has(machine) && kind !== 'user' && kind !== 'fasttrack'
+                ? { cause: 'user-lease' }
+                : null;
+        const access: AccessDecision = lockCause ? { ok: false, reason: 'resource-lock' } : decideAccess({ path: resourceId, mode, held, capacity: rdef.capacity ?? (fresh.capacity as number), readCapacity: rdef.readCapacity ?? 1 });
+
+        const reference = (l.reference as { type: 'head' } | { type: 'revision'; revision: number } | null) ?? null;
+        let workspace: 'ok' | 'behind' | 'unknown' = 'ok';
+        let lag: number | null = null;
+        const ws = obs?.workspace;
+        if (reference) {
+          if (!ws || ws.revision === null) workspace = 'unknown';
+          else if (reference.type === 'head') workspace = ws.head === null ? 'unknown' : ws.revision < ws.head ? 'behind' : 'ok';
+          else workspace = ws.revision < reference.revision ? 'behind' : 'ok';
+        } else if (ws && ws.revision !== null && ws.head !== null && ws.revision < ws.head) lag = ws.head - ws.revision;
+
+        const readOnly = group.every((x) => storedMode(x.mode as string) === 'read');
+        const need = (l.need as { memGiB: number; diskGiB: number } | null) ?? { memGiB: 0, diskGiB: 0 };
+        const minimum = rdef.minimum;
+        const free = obs?.free ?? { memGiB: null, diskGiB: null };
+        const admission: AdmissionDecision = minimum ? admit({ readOnly, need, free, minimum }) : { ok: true };
+        const scopes = approvals.filter((a) => a.requestKey === l.requestKey).map((a) => a.scope as 'irreversible' | 'touchesOrphan');
+        const exempt = kind === 'user' || kind === 'fasttrack';
+        // R2: a follower is held back only on the paths the head wants, and a read does not contend with a write (G3, R3-b).
+        const reservedByHead = !exempt && heads.some((h) => pathsOverlap(h.path, resourceId) && headBlocksFollower(h, h.mode === 'exclusive' || mode === 'exclusive' || h.mode === mode, reserveCapMin));
+        const ev = evaluateRequest({
+          needsApproval: needsApproval({ irreversible: l.irreversible === true, touchesOrphan: l.touchesOrphan === true, approvalScopes: scopes }),
+          windowOpen: obs?.windowOpen !== false,
+          presenceUnknown: rd.presenceUnknown,
+          workspace,
+          prepare: obs?.prepare ?? 'done',
+          access,
+          admission,
+          reservedByHead,
+        });
+        if (ev.grant) return { grant: true, lag };
+        let detail: HoldDetail | null = ev.detail ?? null;
+        if (!detail && (ev.reason === 'capacity-disk' || ev.reason === 'capacity-memory') && minimum) {
+          const f = ev.reason === 'capacity-disk' ? free.diskGiB : free.memGiB;
+          if (f !== null) detail = { freeGiB: f, minimumGiB: ev.reason === 'capacity-disk' ? minimum.diskGiB : minimum.memGiB };
+        }
+        if (!detail && ev.reason === 'resource-lock' && lockCause) detail = lockCause.with ? { cause: lockCause.cause, with: lockCause.with } : { cause: lockCause.cause };
+        return { grant: false, reason: ev.reason, detail };
+      };
+
+      let count = 0;
+      /** The held requests ahead of the one being decided (R2): their paths, mode, reason and how long they have been held. */
+      const heads: Array<{ path: string; mode: AccessMode; reason: HoldReason; heldMinutes: number }> = [];
+      const done = new Set<string>();
+      for (const item of queue) {
+        const key = item.row.requestKey as string;
+        if (done.has(key)) continue;
+        done.add(key);
+        const group = byRequest.get(key) ?? [];
+        const verdicts = group.map((l) => ({ l, v: evaluate(l, group, heads) }));
+        // A lease whose resource is gone or switched off cannot be decided: the request waits (a sweep denies it).
+        if (verdicts.some((x) => x.v === null)) continue;
+        const blocking = verdicts
+          .map((x) => x.v as Verdict)
+          .filter((v): v is Extract<Verdict, { grant: false }> => !v.grant)
+          .sort((a, b) => HOLD_PRIORITY.indexOf(a.reason) - HOLD_PRIORITY.indexOf(b.reason))[0];
+
+        if (blocking) {
+          // The whole request holds, and every lease of it shows the reason of the one that stops it.
+          for (const { l } of verdicts) {
+            const prevReason = (l.blockedReason as HoldReason | null) ?? null;
+            const patch: Rec = {};
+            // An event only when the reason code changes; the numbers of the detail are updated in place (R14).
+            if (holdEventNeeded(prevReason, blocking.reason)) patch.blockedReason = blocking.reason;
+            if (JSON.stringify(blocking.detail) !== JSON.stringify((l.holdDetail as HoldDetail | null) ?? null)) patch.holdDetail = blocking.detail;
+            if (!l.holdSince) patch.holdSince = iso(now);
+            if (Object.keys(patch).length > 0) await tx.update('leases', l.id as string, patch);
+            if (holdEventNeeded(prevReason, blocking.reason)) await recordLease(tx, 'resources.lease.blocked', l, { kind: 'decision', reason: blocking.reason, outcome: 'blocked' });
+            heads.push({ path: l.resourceId as string, mode: storedMode(l.mode as string), reason: blocking.reason, heldMinutes: minutesBetween((patch.holdSince as string | undefined) ?? (l.holdSince as string | null), now) });
+          }
+          continue;
+        }
+
+        // Every lease can be granted: grant them together.
+        const toHold: HeldLease[] = [];
+        for (const { l, v } of verdicts) {
+          const resourceId = l.resourceId as string;
+          const rdef = defOf(defRows.get(resourceId)!);
+          const step = stepLease('requested', 'grant');
+          const ttl = l.ttlSec as number;
+          const by = startByMs(now.getTime(), rdef.startWithinMin ?? null);
+          const patch: Rec = { state: step.to, grantedAt: iso(now), startBy: by === null ? null : new Date(by).toISOString(), expiresAt: ttl > 0 ? iso(addSec(now, ttl)) : null, blockedReason: null, holdDetail: null, holdSince: null };
+          // The round holds the serial slot, so the row cannot have changed; a failure here rolls the whole transaction back and no lease of the request is granted.
+          if (!(await tx.update('leases', l.id as string, patch, { state: 'requested' }))) throw new TransitionError(`lease ${l.id as string} changed under the grant`);
+          toHold.push({ path: resourceId, mode: storedMode(l.mode as string) });
+          count++;
+          const lag = v && v.grant ? v.lag : null;
+          await recordLease(tx, 'resources.lease.granted', l, { kind: 'decision', inputs: { mode: storedMode(l.mode as string), holder: l.holder, ...(lag !== null ? { workspaceLag: lag } : {}) }, outcome: 'granted' });
+        }
+        held.push(...toHold);
+      }
+      return count;
+    });
+    return { granted, observeFailures };
+  }
+
+  // ---- reclaim, deny, release -------------------------------------------------------------------
+
+  /** Two start times name the same process when they are within the tolerance. An entry without a start time cannot be told apart, so it is taken as the same (it only delays a reclaim). */
+  function sameBirth(recorded: string, observed: string | undefined): boolean {
+    if (observed === undefined) return true;
+    const a = Date.parse(recorded);
+    const b = Date.parse(observed);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
+    return Math.abs(a - b) <= START_TOLERANCE_MS;
+  }
+
+  type ReclaimWhy = 'reclaimed' | 'unknown-lease' | 'not-granted' | 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active';
+
+  /** R11 for one lease. The reads happen first, each with its own failure handling (G7); the decision and the event share one transaction. */
+  async function tryReclaim(leaseId: string, now: Date): Promise<ReclaimWhy> {
+    const pre = await storage.transaction((tx) => leaseById(tx, leaseId));
+    if (!pre) return 'unknown-lease';
+    if (pre.state !== 'granted') return 'not-granted';
+    if (pre.etaMin === null || pre.etaMin === undefined) return 'exempt';
+    const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
+    // The evidence is the activity of the processes in this lease's own record (D6). The activity of the resource as a whole,
+    // which other leases make, says nothing about this one.
+    let activityMs: number | null = null;
+    let readable = true;
+    const own = (pre.processes as Array<{ pid: number; bornAt: string }> | null) ?? [];
+    if (def) {
+      const { obs, failure } = await observe(def);
+      if (failure) {
+        readable = false;
+        await traceObserveFailure(pre.resourceId as string, failure);
+      } else if (obs?.activity && own.length > 0) {
+        for (const a of obs.activity) {
+          // The same process is the same pid and the same start time. A pid that was recycled has a later start time and is not this lease's process (M-3).
+          if (!own.some((p) => p.pid === a.pid && sameBirth(p.bornAt, a.bornAt))) continue;
+          if (a.lastAt === null) readable = false;
+          else activityMs = Math.max(activityMs ?? 0, Date.parse(a.lastAt));
+        }
+      }
+    }
+    return storage.transaction(async (tx) => {
+      const l = await leaseById(tx, leaseId);
+      if (!l) return 'unknown-lease';
+      if (l.state !== 'granted') return 'not-granted';
+      const rdef = def ? defOf(def) : null;
+      const machine = (def?.machine as string | null) ?? null;
+      let machineHasUserLease = false;
+      if (machine !== null) {
+        const defs = await tx.find('resource_defs', { where: { machine } });
+        for (const d of defs) if ((await tx.find('leases', { where: { resourceId: d.id as string, state: 'granted', leaseKind: 'user' }, limit: 1 })).length > 0) machineHasUserLease = true;
+      }
+      const grantedAtMs = Date.parse(l.grantedAt as string);
+      const evidence = readable ? Math.max(grantedAtMs, l.heartbeatAt ? Date.parse(l.heartbeatAt as string) : 0, activityMs ?? 0) : null;
+      const d = reclaimDecision({
+        nowMs: now.getTime(),
+        grantedAtMs,
+        etaMin: (l.etaMin as number | null) ?? Number.POSITIVE_INFINITY,
+        lastEvidenceMs: evidence,
+        inactiveMin,
+        kind: ((l.leaseKind as string | null) ?? 'normal') as LeaseKind,
+        reclaimable: rdef?.reclaimable === true,
+        phase: ((l.phase as string | null) ?? 'idle') as LeasePhase,
+        jobOpen: l.jobOpen === true,
+        machineHasUserLease,
+      });
+      if (d.action === 'none') return d.why;
+      const step = stepLease('granted', 'reclaim');
+      const patch: Rec = { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, outcome: 'aborted' };
+      if (!(await tx.update('leases', leaseId, patch, { state: 'granted' }))) return 'not-granted';
+      await recordLease(tx, 'resources.lease.reclaimed', l, { kind: 'decision', reason: d.endReason, inputs: { etaMin: l.etaMin, inactiveMin }, outcome: 'released' });
+      return 'reclaimed';
+    });
+  }
+
+  async function denyLease(tx: Tx, l: Rec, reason: 'invalid-request' | 'unknown-resource' | 'approval-expired', at: Date, commandId?: string): Promise<void> {
+    const step = stepLease('requested', 'deny');
+    await tx.update('leases', l.id as string, { state: step.to, endedAt: iso(at), endReason: step.endReason ?? null, denyReason: reason, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'requested' });
+    await recordLease(tx, 'resources.lease.denied', l, { kind: 'decision', commandId: commandId ?? null, reason, outcome: 'released' });
   }
 
   // ---- sweep ------------------------------------------------------------------------------------
@@ -291,21 +752,45 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   function sweep(nowIso?: string) {
     return serial(async () => {
       const now = nowIso ? new Date(nowIso) : clock.now();
-      const report = { granted: 0, revoked: 0, expired: 0, directivesDone: 0, directivesEscalated: 0, observeFailures: 0 };
+      const report = { granted: 0, revoked: 0, expired: 0, directivesDone: 0, directivesEscalated: 0, observeFailures: 0, reclaimed: 0, reclaimUnknown: 0, denied: 0 };
+
+      // 0. A request that has waited for an approval for `approvalWaitMin` minutes is denied (R7).
+      await storage.transaction(async (tx) => {
+        for (const l of await tx.find('leases', { where: { state: 'requested', blockedReason: 'needs-approval' } })) {
+          if (!approvalWaitOver(minutesBetween(l.holdSince as string | null, now), approvalWaitMin)) continue;
+          await denyLease(tx, l, 'approval-expired', now);
+          report.denied++;
+        }
+      });
+
+      // 0b. A waiting request whose resource is gone or switched off is denied as a unit (R1, 6).
+      await storage.transaction(async (tx) => {
+        const gone = new Set<string>();
+        for (const l of await tx.find('leases', { where: { state: 'requested' } })) {
+          const d = await tx.get('resource_defs', l.resourceId as string);
+          if (!d || d.active !== true) gone.add(l.requestKey as string);
+        }
+        for (const l of await tx.find('leases', { where: { state: 'requested' } })) {
+          if (!gone.has(l.requestKey as string)) continue;
+          await denyLease(tx, l, 'unknown-resource', now);
+          report.denied++;
+        }
+      });
 
       // 1. Leases that never started and leases past their end.
       const expiredExternal = await storage.transaction(async (tx) => {
         const out: Array<{ leaseId: string; resourceId: string }> = [];
         for (const l of await tx.find('leases', { where: { state: 'granted' } })) {
           const nowMs = now.getTime();
-          const notStarted = l.heartbeatAt === null && nowMs > Date.parse(l.startBy as string);
-          const expired = !notStarted && nowMs > Date.parse(l.expiresAt as string);
-          if (!notStarted && !expired) continue;
-          const step = stepLease('granted', notStarted ? 'not-started' : 'expire');
+          const startedAt = (l.startedAt as string | null) ?? (l.heartbeatAt as string | null);
+          const never = notStarted({ nowMs, startByMs: l.startBy ? Date.parse(l.startBy as string) : null, startedAtMs: startedAt ? Date.parse(startedAt) : null });
+          const expired = !never && l.expiresAt !== null && l.expiresAt !== undefined && nowMs > Date.parse(l.expiresAt as string);
+          if (!never && !expired) continue;
+          const step = stepLease('granted', never ? 'not-started' : 'expire');
           const reclaim = expired && l.holderKind === 'run' ? 'pending' : 'none';
           const patch: Rec = { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, reclaim };
           if (!(await tx.update('leases', l.id as string, patch, { state: 'granted' }))) continue;
-          if (notStarted) {
+          if (never) {
             report.revoked++;
             await record(tx, 'resources.lease.revoked', { kind: 'decision', leaseId: l.id as string, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, reason: 'not-started', inputs: { resourceId: l.resourceId, startBy: l.startBy }, outcome: 'revoked' });
           } else {
@@ -315,6 +800,32 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           }
         }
         return out;
+      });
+
+      // 1b. Overdue session grants: reclaim only when every condition of R11 holds. Unreadable evidence is no reclaim and marks the round `unknown`.
+      const candidates = await storage.transaction((tx) => tx.find('leases', { where: { state: 'granted' } }));
+      for (const l of candidates) {
+        if (l.etaMin === null || l.etaMin === undefined) continue;
+        if (now.getTime() <= Date.parse(l.grantedAt as string) + (l.etaMin as number) * 60_000) continue;
+        const why = await tryReclaim(l.id as string, now);
+        if (why === 'reclaimed') report.reclaimed++;
+        else if (why === 'unknown') report.reclaimUnknown++;
+      }
+
+      // 1c. A `yield` notice that nobody followed with a release is raised once (R13).
+      await storage.transaction(async (tx) => {
+        for (const l of await tx.find('leases', { where: { state: 'granted' } })) {
+          const notices = (l.notices as Array<{ kind: 'hold' | 'yield'; at: string; ignoredAt: string | null }> | null) ?? [];
+          let changed = false;
+          const next = notices.map((n) => {
+            if (n.kind !== 'yield' || n.ignoredAt !== null || !yieldIgnored(Date.parse(n.at), now.getTime(), false, yieldIgnoredMin)) return n;
+            changed = true;
+            return { ...n, ignoredAt: iso(now) };
+          });
+          if (!changed) continue;
+          await tx.update('leases', l.id as string, { notices: next });
+          await recordLease(tx, 'resources.lease.yield_ignored', l, { kind: 'decision', reason: 'yield-ignored', inputs: { owner: l.holder }, outcome: 'raised' });
+        }
       });
 
       // 2. A resource that an outside holder still has up after the lease ended gets a release directive.
@@ -360,100 +871,11 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       }
 
       // 4. Grant what the cleanup freed.
-      const g = await grantPassInner(undefined, true);
+      const g = await grantPassInner(true);
       report.granted = g.granted;
       report.observeFailures += g.observeFailures;
       return report;
     });
-  }
-
-  // `sweep` already holds the serial slot, so it runs the pass body directly (`grantPass` would wait behind itself).
-  async function grantPassInner(only?: string[], alsoHeld = false): Promise<{ granted: number; observeFailures: number }> {
-    let granted = 0;
-    let observeFailures = 0;
-    // A sweep also looks at resources that are only held, so what `resources` shows stays current.
-    const live = await storage.transaction((tx) => tx.find('leases', { where: { state: alsoHeld ? { in: ['requested', 'granted'] } : 'requested' } }));
-    for (const resourceId of [...new Set(live.map((l) => l.resourceId as string))].filter((id) => !only || only.includes(id))) {
-      const r = await grantResource(resourceId);
-      granted += r.granted;
-      observeFailures += r.observeFailures;
-    }
-    return { granted, observeFailures };
-  }
-
-  // One resource: observe, then grant in queue order. Shared by grantPass and sweep.
-  async function grantResource(resourceId: string): Promise<{ granted: number; observeFailures: number }> {
-    const def = await storage.transaction((tx) => tx.get('resource_defs', resourceId));
-    if (!def) return { granted: 0, observeFailures: 0 };
-    const own = await observe(def);
-    if (own.failure) await traceObserveFailure(resourceId, own.failure);
-    let failures = own.failure ? 1 : 0;
-    // The user's presence is read by the resources that other resources name in `gatedBy`. Only a failure to read
-    // presence blocks a lease (fail-closed: a lease on a PC the user is using breaks `available=false` means no lease).
-    // A failure to observe any other resource follows that resource's own rule (fail-open).
-    const allDefs = await storage.transaction((tx) => tx.find('resource_defs', {}));
-    const isGate = allDefs.some((d) => d.active === true && ((d.def as ResourceDef).gatedBy ?? []).includes(resourceId));
-    let presenceUnknown = isGate && own.failure !== null;
-    // Gates: the resource is usable only while every resource that gates it says `available`. A gate that is not
-    // registered (or switched off) cannot be read, so presence is unknown and no lease is granted.
-    let obs = own.obs;
-    for (const gateId of ((def.def as ResourceDef).gatedBy ?? [])) {
-      const gate = allDefs.find((d) => d.id === gateId && d.active === true);
-      if (!gate) {
-        presenceUnknown = true;
-        await outbox.recordAlone({ component: 'resources', kind: 'failure', name: 'resources.observe.failed', actor: 'resources', reason: 'gate-missing', inputs: { resourceId, gateId }, outcome: 'blocked', error: { class: 'config', message: `gatedBy names ${gateId}, which is not a registered resource` } });
-        continue;
-      }
-      const g = await observe(gate);
-      if (g.failure) {
-        failures++;
-        presenceUnknown = true;
-        await traceObserveFailure(gateId, g.failure);
-        continue;
-      }
-      if (g.obs?.available === false && obs?.available !== false) obs = { present: obs?.present ?? true, ...(obs?.pids ? { pids: obs.pids } : {}), available: false, busyReason: g.obs.busyReason ?? `gated-by:${gateId}` };
-      else if (g.obs?.available === false && !obs) obs = { present: true, available: false, busyReason: g.obs.busyReason ?? `gated-by:${gateId}` };
-    }
-    const now = clock.now();
-    const granted = await storage.transaction(async (tx) => {
-      const fresh = await tx.get('resource_defs', resourceId);
-      if (!fresh || fresh.active !== true) return 0;
-      if (obs) await tx.update('resource_defs', resourceId, { observedAt: iso(now), present: obs.present, available: obs.available ?? null, busyReason: obs.busyReason ?? null });
-      const leases = await tx.find('leases', { where: { resourceId } });
-      const heldModes = leases.filter((l) => l.state === 'granted').map((l) => l.mode as 'exclusive' | 'shared');
-      const queue = queueOrder(
-        leases.filter((l) => l.state === 'requested').map((l) => ({ id: l.id as string, priority: (l.priority as number | null) ?? null, requestedAt: l.requestedAt as string, row: l })),
-        now.getTime(),
-        agingMs,
-      );
-      const directiveOpen = (await tx.find('directives', { where: { openKey: resourceId }, limit: 1 })).length > 0;
-      const linked = new Set<string>(((fresh.exclusiveWith as string[]) ?? []).filter(Boolean));
-      for (const d of await tx.find('resource_defs', {})) if (((d.exclusiveWith as string[]) ?? []).includes(resourceId)) linked.add(d.id as string);
-      const conflicts: string[] = [];
-      for (const other of linked) if ((await tx.find('leases', { where: { resourceId: other, state: 'granted' }, limit: 1 })).length > 0) conflicts.push(other);
-      let count = 0;
-      let blockedAhead = false;
-      for (const item of queue) {
-        const l = item.row;
-        const decision = decideGrant({ capacity: fresh.capacity as number, mode: l.mode as 'exclusive' | 'shared', held: heldModes, waitingAhead: blockedAhead, conflicts, available: obs?.available !== false, busyReason: obs?.busyReason, directiveOpen, presenceUnknown });
-        if (!decision.grant) {
-          blockedAhead = true;
-          if (l.blockedReason !== decision.reason) {
-            await tx.update('leases', l.id as string, { blockedReason: decision.reason });
-            await record(tx, 'resources.lease.blocked', { kind: 'decision', leaseId: l.id as string, taskId: (l.taskId as string | null) ?? null, reason: decision.reason, inputs: { resourceId }, outcome: 'blocked' });
-          }
-          continue;
-        }
-        const step = stepLease('requested', 'grant');
-        const patch: Rec = { state: step.to, grantedAt: iso(now), startBy: iso(addSec(now, startBySec)), expiresAt: iso(addSec(now, l.ttlSec as number)), blockedReason: null };
-        if (!(await tx.update('leases', l.id as string, patch, { state: 'requested' }))) continue;
-        heldModes.push(l.mode as 'exclusive' | 'shared');
-        count++;
-        await record(tx, 'resources.lease.granted', { kind: 'decision', leaseId: l.id as string, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, inputs: { resourceId, mode: l.mode, holder: l.holder }, outcome: 'granted' });
-      }
-      return count;
-    });
-    return { granted, observeFailures: failures };
   }
 
   const once = async <T>(commandId: string, fn: (tx: Tx) => Promise<T>): Promise<T> =>
@@ -475,9 +897,61 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       return out;
     });
 
+  /** The reply of a request or amend (R9): hold reason, rank, next evaluation, the resources and the leases it waits for. */
+  async function replyFor(requestKey: string): Promise<ReturnType<typeof requestReply> & { resources: string[]; conflicts: string[] }> {
+    return storage.transaction(async (tx) => {
+      const own = (await tx.find('leases', { where: { requestKey }, orderBy: [{ field: 'id' }] })).filter((l) => l.state === 'requested' || l.state === 'granted');
+      const granted = await tx.find('leases', { where: { state: 'granted' } });
+      let holdReason: HoldReason | null = null;
+      let rank = 0;
+      const conflicts = new Set<string>();
+      for (const l of own) {
+        if (l.state !== 'requested') continue;
+        const reason = (l.blockedReason as HoldReason | null) ?? null;
+        if (reason && !holdReason) holdReason = reason;
+        const queue = queueOrder((await tx.find('leases', { where: { resourceId: l.resourceId as string, state: 'requested' } })).map((x) => ({ id: x.id as string, priority: (x.priority as number | null) ?? 0, requestedAt: x.requestedAt as string })));
+        const place = queue.findIndex((x) => x.id === l.id) + 1;
+        if (place > 0 && (rank === 0 || place < rank)) rank = place;
+        if (reason === 'resource-lock' || reason === 'capacity') {
+          const mode = storedMode(l.mode as string);
+          for (const g of granted) if (pathsOverlap(g.resourceId as string, l.resourceId as string) && (reason === 'resource-lock' ? !modesCompatible(storedMode(g.mode as string), mode) : storedMode(g.mode as string) === mode)) conflicts.add(g.id as string);
+        }
+      }
+      return { ...requestReply({ holdReason, rank, nowMs: clock.now().getTime(), roundSec }), resources: own.map((l) => l.resourceId as string), conflicts: [...conflicts].sort() };
+    });
+  }
+
+  /** Every resource with the number of grants it holds, read inside the caller's transaction. */
+  const resourceViews = async (tx: Tx): Promise<ResourceView[]> => {
+    const out: ResourceView[] = [];
+    for (const d of await tx.find('resource_defs', { orderBy: [{ field: 'id' }] })) {
+      const held = (await tx.find('leases', { where: { resourceId: d.id as string, state: 'granted' } })).length;
+      const rdef = defOf(d);
+      out.push({
+        id: d.id as string,
+        plugin: d.plugin as string,
+        kind: d.kind as string,
+        machine: (d.machine as string | null) ?? null,
+        capacity: d.capacity as number,
+        readCapacity: rdef.readCapacity ?? 1,
+        startWithinMin: rdef.startWithinMin ?? null,
+        userProtected: d.userProtected as boolean,
+        active: d.active as boolean,
+        exclusiveWith: (d.exclusiveWith as string[]) ?? [],
+        observedAt: (d.observedAt as string | null) ?? null,
+        present: (d.present as boolean | null) ?? null,
+        available: (d.available as boolean | null) ?? null,
+        busyReason: (d.busyReason as string | null) ?? null,
+        held,
+      });
+    }
+    return out;
+  };
+
   const handlers: Handlers<typeof resourcesContract> = {
-    async syncDefs({ commandId, defs }) {
-      return once(commandId, async (tx) => {
+    // No command cache: loading the list is the same for the same input, and a repeat of an old list (A, B, A) must apply again.
+    async syncDefs({ defs }) {
+      return storage.transaction(async (tx) => {
         const seen = new Set<string>();
         let active = 0;
         for (const d of defs) {
@@ -507,6 +981,127 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       });
     },
 
+    async importGrants({ commandId, dryRun, entries }) {
+      const now = clock.now();
+      const run = async (tx: Tx, write: boolean) => {
+        const defs = new Map((await tx.find('resource_defs', {})).map((d) => [d.id as string, d]));
+        const held: HeldLease[] = (await tx.find('leases', { where: { state: 'granted' } })).map((l) => ({ path: l.resourceId as string, mode: storedMode(l.mode as string) }));
+        const groups = new Map<string, GrantSnapshotEntry[]>();
+        for (const e of entries) groups.set(e.requestKey, [...(groups.get(e.requestKey) ?? []), e]);
+        const report = { dryRun, imported: { held: 0, waiting: 0 }, alreadyImported: [] as string[], refused: [] as Array<{ requestKey: string; reason: 'unknown-resource' | 'mixed-state' | 'conflicts-with-held' | 'duplicate-resource' | 'invalid-time' | 'inactive-resource' | 'mixed-holder' }>, orderDiffers: [] as string[] };
+        // The last request time per resource and priority: a later waiting request is never earlier than an earlier one, so the queue keeps the snapshot order.
+        const lastAt = new Map<string, number>();
+        const waitingOrder = new Map<string, Array<{ key: string; priority: number; at: string }>>();
+        for (const [requestKey, group] of groups) {
+          if ((await tx.find('leases', { where: { requestKey }, limit: 1 })).length > 0) {
+            report.alreadyImported.push(requestKey);
+            continue;
+          }
+          const refuse = (reason: (typeof report.refused)[number]['reason']) => void report.refused.push({ requestKey, reason });
+          if (group.some((e) => !defs.get(e.resource))) { refuse('unknown-resource'); continue; }
+          if (group.some((e) => defs.get(e.resource)!.active !== true)) { refuse('inactive-resource'); continue; }
+          if (new Set(group.map((e) => `${e.holder}
+${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
+          if (new Set(group.map((e) => e.resource)).size !== group.length) { refuse('duplicate-resource'); continue; }
+          if (new Set(group.map((e) => e.grantedAt === null)).size > 1) { refuse('mixed-state'); continue; }
+          // Every time field must be a real ISO UTC time (the storage refuses anything else, which would fail the whole import), a grant is not earlier than its request, and no time is in the future.
+          const iso_ = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+          const bad = (t: string | null): boolean => t !== null && (!iso_.test(t) || Number.isNaN(Date.parse(t)) || Date.parse(t) > now.getTime());
+          if (group.some((e) => bad(e.requestedAt) || bad(e.grantedAt) || bad(e.startedAt) || bad(e.heartbeatAt) || (e.grantedAt !== null && Date.parse(e.grantedAt) < Date.parse(e.requestedAt)))) { refuse('invalid-time'); continue; }
+          const isHeld = group[0]!.grantedAt !== null;
+          if (isHeld) {
+            const added: HeldLease[] = [];
+            const ok = group.every((e) => {
+              const d = defOf(defs.get(e.resource)!);
+              const verdict = decideAccess({ path: e.resource, mode: e.mode, held: [...held, ...added], capacity: d.capacity, readCapacity: d.readCapacity });
+              if (verdict.ok) added.push({ path: e.resource, mode: e.mode });
+              return verdict.ok;
+            });
+            if (!ok) { refuse('conflicts-with-held'); continue; }
+            held.push(...added);
+            report.imported.held++;
+          } else report.imported.waiting++;
+          const times = group.map((e) => {
+            if (isHeld) return e.requestedAt;
+            const k = `${e.resource}:${e.priority}`;
+            const prev = lastAt.get(k);
+            const at = Date.parse(e.requestedAt);
+            const fixed = prev !== undefined && at <= prev ? prev + 1 : at;
+            lastAt.set(k, fixed);
+            const text = new Date(fixed).toISOString();
+            waitingOrder.set(e.resource, [...(waitingOrder.get(e.resource) ?? []), { key: requestKey, priority: e.priority, at: text }]);
+            return text;
+          });
+          if (!write) continue;
+          for (const [i, e] of group.entries()) {
+            const requestedAt = times[i]!;
+            stepLease(null, 'request');
+            if (isHeld) stepLease('requested', 'grant');
+            const id = ids();
+            const row: Rec = {
+              id,
+              requestKey,
+              resourceId: e.resource,
+              mode: e.mode,
+              state: isHeld ? 'granted' : 'requested',
+              holder: e.holder,
+              holderKind: 'external',
+              taskId: e.taskId,
+              runId: null,
+              host: null,
+              priority: e.priority,
+              requestedAt,
+              grantedAt: e.grantedAt,
+              startBy: null,
+              expiresAt: null,
+              heartbeatAt: isHeld ? (e.heartbeatAt ?? iso(now)) : null,
+              ttlSec: 0,
+              endedAt: null,
+              endReason: null,
+              blockedReason: null,
+              reclaim: 'none',
+              binding: null,
+              holdDetail: null,
+              holdSince: null,
+              needKey: e.resource,
+              leaseKind: e.leaseKind,
+              // A held lease whose old record had no start or no heartbeat gets those times from code (below): its evidence is substituted.
+              evidenceSource: isHeld && (e.startedAt == null || e.heartbeatAt == null) ? 'substituted' : 'recorded',
+              actors: [],
+              etaMin: e.etaMin,
+              startedAt: isHeld ? (e.startedAt ?? e.grantedAt) : null,
+              phase: null,
+              jobOpen: false,
+              denyReason: null,
+              outcome: null,
+              reference: null,
+              need: e.need,
+              irreversible: false,
+              touchesOrphan: false,
+              approvalRef: null,
+              note: e.note,
+              notices: [],
+              leftover: null,
+              leftoverOpen: false,
+            };
+            await tx.insert('leases', row);
+            await recordLease(tx, 'resources.lease.requested', row, { commandId, reason: 'imported', inputs: { mode: e.mode, priority: e.priority }, outcome: 'imported' });
+            if (isHeld) await recordLease(tx, 'resources.lease.granted', row, { kind: 'decision', commandId, reason: 'imported', inputs: { mode: e.mode, holder: e.holder }, outcome: 'granted' });
+          }
+        }
+        // The order the rules give (priority, then request time) against the order of the snapshot, per resource.
+        for (const [resource, list] of waitingOrder) {
+          const rules = queueOrder(list.map((x) => ({ id: x.key, priority: x.priority, requestedAt: x.at }))).map((x) => x.id);
+          if (rules.join('\n') !== list.map((x) => x.key).join('\n')) for (const k of new Set(list.map((x) => x.key))) if (!report.orderDiffers.includes(k) && resource) report.orderDiffers.push(k);
+        }
+        return report;
+      };
+      if (dryRun) return storage.transaction((tx) => run(tx, false));
+      const report = await once(commandId, (tx) => run(tx, true));
+      if (report.imported.waiting > 0) await grantPass();
+      return report;
+    },
+
     async claimAuthority({ commandId, machineId, authorityId: who }) {
       return once(commandId, async (tx) => {
         const row = await tx.get('authority', machineId);
@@ -526,19 +1121,38 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       const result = await once(req.commandId, async (tx) => {
         const now = clock.now();
         const defs = await tx.find('resource_defs', {});
-        const leaseIds: string[] = [];
+        const needKeyOf = (n: { resource?: string | undefined; kind?: string | undefined }): string => n.resource ?? `kind:${n.kind ?? ''}`;
+        // R1: a request with no need, or a need that names neither a resource nor a kind, has no kind: denied at entry with a typed error.
+        if (req.needs.length === 0 || req.needs.some((n) => !n.resource && !n.kind)) {
+          const errors = validateRequest({ requestId: req.requestKey, workItem: req.holder.taskId ?? req.holder.key, sessionId: req.holder.key, kind: '', resources: [], etaMin: req.etaMin ?? 1, priority: req.priority, need: req.need }, new Set());
+          await record(tx, 'resources.lease.denied', { kind: 'decision', commandId: req.commandId, taskId: req.holder.taskId, reason: 'invalid-request', inputs: { requestKey: req.requestKey, errors }, outcome: 'denied' });
+          return { leaseIds: [] as string[], rejected: [] as Array<{ need: string; reason: string }>, errors, refusal: null as 'request-conflict' | 'request-closed' | null, requestKey: req.requestKey };
+        }
+        const incoming = req.needs.map((n) => ({ path: needKeyOf(n), mode: storedMode(n.mode) }));
+
+        // R9: a request id seen before. The same needs are a no-op, other needs are a conflict, a closed id is never reused.
+        const existing = await tx.find('leases', { where: { requestKey: req.requestKey } });
+        if (existing.length > 0) {
+          // G8: another session's request id is not this session's; it is never answered with the other session's leases.
+          const verdict = existing.some((l) => l.holder !== req.holder.key) ? ({ ok: false, reason: 'request-conflict' } as const) : decideRepeat(
+            { open: existing.some((l) => l.state === 'requested' || l.state === 'granted'), kind: '', resources: existing.map((l) => ({ path: (l.needKey as string | null) ?? (l.resourceId as string), mode: storedMode(l.mode as string) })) },
+            { kind: '', resources: incoming },
+          );
+          if (!verdict.ok) {
+            await record(tx, 'resources.lease.refused', { kind: 'decision', commandId: req.commandId, taskId: req.holder.taskId, reason: verdict.reason, inputs: { requestKey: req.requestKey }, outcome: 'refused' });
+            return { leaseIds: [] as string[], rejected: [] as Array<{ need: string; reason: string }>, errors: [] as Array<{ field: string; code: 'required' | 'not-integer' | 'below-minimum' | 'bad-mode' | 'empty' }>, refusal: verdict.reason as 'request-conflict' | 'request-closed' | null, requestKey: req.requestKey };
+          }
+          return { leaseIds: existing.map((l) => l.id as string), rejected: [], errors: [], refusal: null, requestKey: req.requestKey };
+        }
+
+        // Resolve each need to the resource it will be leased on.
+        const picked: Array<{ need: (typeof req.needs)[number]; d: Rec }> = [];
         const rejected: Array<{ need: string; reason: string }> = [];
         for (const need of req.needs) {
           const label = need.resource ?? `kind:${need.kind}`;
           const matching = defs.filter((d) => (need.resource ? d.id === need.resource : d.kind === need.kind));
           if (matching.length === 0) {
             rejected.push({ need: label, reason: need.resource ? 'unknown-resource' : 'no-resource-of-kind' });
-            continue;
-          }
-          const existing = await tx.find('leases', { where: { requestKey: req.requestKey } });
-          const again = existing.find((l) => matching.some((d) => d.id === l.resourceId) && l.mode === need.mode);
-          if (again) {
-            leaseIds.push(again.id as string);
             continue;
           }
           // Only resources this server may lease: switched on, and (when tied to a machine) the machine's authority is ours.
@@ -567,74 +1181,338 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           let best: Rec | null = null;
           let bestLoad = Infinity;
           for (const d of [...usable].sort((a, b) => ((a.id as string) < (b.id as string) ? -1 : 1))) {
-            const load = (await tx.find('leases', { where: { resourceId: d.id as string, state: { in: ['requested', 'granted'] } } })).length;
+            const load = (await tx.find('leases', { where: { resourceId: d.id as string, state: { in: [...OPEN_STATES] } } })).length + picked.filter((p) => p.d.id === d.id).length;
             if (load < bestLoad) {
               best = d;
               bestLoad = load;
             }
           }
-          const d = best as Rec;
+          picked.push({ need, d: best as Rec });
+        }
+        // A request is one unit (R2, atomic acquisition): when any need cannot be leased, none is.
+        if (rejected.length > 0) return { leaseIds: [], rejected, errors: [], refusal: null, requestKey: req.requestKey };
+
+        // R1: the typed check at entry. A request that fails is denied at once; it never waits and never reserves.
+        const etaMin = req.etaMin ?? Math.ceil((req.ttlSec ?? ttlDefaultSec) / 60);
+        const errors = validateRequest(
+          {
+            requestId: req.requestKey,
+            workItem: req.holder.taskId ?? req.holder.key,
+            sessionId: req.holder.key,
+            kind: picked[0]!.need.kind ?? (picked[0]!.d.kind as string),
+            resources: picked.map((p) => ({ path: p.d.id as string, mode: storedMode(p.need.mode) })),
+            etaMin,
+            priority: req.priority,
+            need: req.need,
+          },
+          new Set(defs.map((d) => d.kind as string)),
+        );
+        if (errors.length > 0) {
+          await record(tx, 'resources.lease.denied', { kind: 'decision', commandId: req.commandId, taskId: req.holder.taskId, reason: 'invalid-request', inputs: { requestKey: req.requestKey, errors }, outcome: 'denied' });
+          return { leaseIds: [], rejected, errors, refusal: null, requestKey: req.requestKey };
+        }
+
+        // R9 supersede: a new request id of the same family from the same work item and session closes the older request that
+        // still waits. Another family (a subagent's own request under the shared session id) waits beside it.
+        if (!req.additional && req.holder.taskId !== null) {
+          for (const old of await tx.find('leases', { where: { taskId: req.holder.taskId, holder: req.holder.key, state: 'requested' } })) {
+            if (!supersedes(req.requestKey, old.requestKey as string)) continue;
+            const step = stepLease('requested', 'supersede');
+            await tx.update('leases', old.id as string, { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'requested' });
+            await recordLease(tx, 'resources.lease.superseded', old, { kind: 'decision', commandId: req.commandId, reason: 'superseded', inputs: { by: req.requestKey }, outcome: 'released' });
+          }
+        }
+
+        const leaseIds: string[] = [];
+        for (const { need, d } of picked) {
           const step = stepLease(null, 'request');
           const id = ids();
+          const sessionGrant = req.etaMin !== undefined && req.ttlSec === undefined;
           await tx.insert('leases', {
             id,
             requestKey: req.requestKey,
             resourceId: d.id as string,
-            mode: need.mode,
+            mode: storedMode(need.mode),
             state: step.to,
             holder: req.holder.key,
             holderKind: req.holder.kind,
             taskId: req.holder.taskId,
             runId: req.holder.runId,
             host: null,
-            priority: storedPriority(req.priority),
+            priority: Math.trunc(req.priority),
             requestedAt: iso(now),
             grantedAt: null,
             startBy: null,
             expiresAt: null,
             heartbeatAt: null,
-            ttlSec: req.ttlSec ?? ttlDefaultSec,
+            ttlSec: sessionGrant ? 0 : (req.ttlSec ?? ttlDefaultSec),
             endedAt: null,
             endReason: null,
             blockedReason: null,
             reclaim: 'none',
             binding: null,
+            holdDetail: null,
+            holdSince: null,
+            needKey: needKeyOf(need),
+            leaseKind: req.leaseKind,
+            evidenceSource: 'recorded',
+            actors: [],
+            etaMin: req.etaMin ?? null,
+            startedAt: null,
+            phase: null,
+            jobOpen: false,
+            denyReason: null,
+            outcome: null,
+            reference: req.reference,
+            need: req.need,
+            irreversible: req.irreversible,
+            touchesOrphan: req.touchesOrphan,
+            approvalRef: req.approvalRef,
+            note: req.note,
+            notices: [],
+            leftover: null,
+            leftoverOpen: false,
           });
           leaseIds.push(id);
-          await record(tx, 'resources.lease.requested', { leaseId: id, commandId: req.commandId, taskId: req.holder.taskId, runId: req.holder.runId, inputs: { resourceId: d.id, mode: need.mode, priority: req.priority }, outcome: 'requested' });
+          await record(tx, 'resources.lease.requested', { leaseId: id, commandId: req.commandId, taskId: req.holder.taskId, runId: req.holder.runId, inputs: { resourceId: d.id, mode: storedMode(need.mode), priority: req.priority }, outcome: 'requested' });
         }
-        return { leaseIds, rejected };
+        return { leaseIds, rejected, errors: [], refusal: null, requestKey: req.requestKey };
       });
-      await grantPass();
-      return { leases: await views(result.leaseIds), rejected: result.rejected };
+      if (result.leaseIds.length > 0) await grantPass();
+      const reply = result.leaseIds.length > 0 ? await replyFor(result.requestKey) : null;
+      return { leases: await views(result.leaseIds), rejected: result.rejected, errors: result.errors, refusal: result.refusal, reply };
     },
 
-    async heartbeat({ leaseId }) {
+    async heartbeat({ leaseId, caller, phase, jobOpen }) {
       const now = clock.now();
       return storage.transaction(async (tx) => {
         const l = await leaseById(tx, leaseId);
-        if (!l) return { ok: false, state: null };
-        if (l.state !== 'granted') return { ok: false, state: l.state as LeaseState };
+        if (!l) return { ok: false, state: null, refusal: null };
+        if (l.state !== 'granted') return { ok: false, state: l.state as LeaseState, refusal: null };
+        // R10: the evidence of use is the holder's own. A session grant needs its caller; a run-bound lease is beaten by the module that started the run.
+        if ((caller || l.holderKind !== 'run') && !(caller && isHolderOrActor(caller.sessionId, { owner: l.holder as string, actors: (l.actors as string[] | null) ?? [] }))) return { ok: false, state: 'granted' as LeaseState, refusal: 'not-holder' as const };
         stepLease('granted', 'heartbeat');
-        await tx.update('leases', leaseId, { heartbeatAt: iso(now), expiresAt: iso(addSec(now, l.ttlSec as number)) }, { state: 'granted' });
-        return { ok: true, state: 'granted' as LeaseState };
+        const patch: Rec = { heartbeatAt: iso(now) };
+        if (!l.startedAt) patch.startedAt = iso(now);
+        if ((l.ttlSec as number) > 0) patch.expiresAt = iso(addSec(now, l.ttlSec as number));
+        if (phase !== undefined) patch.phase = phase;
+        if (jobOpen !== undefined) patch.jobOpen = jobOpen;
+        await tx.update('leases', leaseId, patch, { state: 'granted' });
+        return { ok: true, state: 'granted' as LeaseState, refusal: null };
       });
     },
 
-    async release({ commandId, leaseId, reason }) {
+    async release({ commandId, leaseId, reason, caller, outcome, contractProtection }) {
+      // What still runs on the resource is read before the transaction (G7) and recorded as a leftover (R12).
+      const pre = await storage.transaction((tx) => leaseById(tx, leaseId));
+      let pids: number[] = [];
+      if (pre && pre.state === 'granted') {
+        const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
+        if (def) {
+          const { obs, failure } = await observe(def);
+          if (failure) await traceObserveFailure(pre.resourceId as string, failure);
+          // Only the processes in this lease's own record count (R11, R12, D6); other leases of the resource make their own.
+          const own = ((pre.processes as Array<{ pid: number }> | null) ?? []).map((p) => p.pid);
+          pids = (obs?.pids ?? []).filter((p) => own.some((q) => q === p));
+        }
+      }
       const out = await once(commandId, async (tx) => {
         const l = await leaseById(tx, leaseId);
-        if (!l) return { id: null as string | null };
+        if (!l) return { id: null as string | null, refusal: null as 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' | 'caller-required' | null, already: false };
+        const already = l.state !== 'granted' && l.state !== 'requested';
+        // R10, R12: only a lease that a run started is returned by the module itself; a session grant needs its caller.
+        if (!caller && l.holderKind !== 'run') {
+          await recordLease(tx, 'resources.lease.refused', l, { kind: 'decision', commandId, reason: 'caller-required', outcome: 'refused' });
+          return { id: leaseId, refusal: 'caller-required' as 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' | 'caller-required' | null, already: false };
+        }
+        if (caller) {
+          const d = decideRelease({
+            caller: { requestId: caller.requestId ?? (l.requestKey as string), sessionId: caller.sessionId },
+            lease: { requestId: l.requestKey as string, owner: l.holder as string, actors: (l.actors as string[] | null) ?? [] },
+            contractProtection: l.state === 'granted' ? (contractProtection ?? 'unreadable') : 'free',
+            alreadyReleased: already,
+          });
+          if (!d.ok) {
+            await recordLease(tx, 'resources.lease.refused', l, { kind: 'decision', commandId, reason: d.reason, outcome: 'refused' });
+            return { id: leaseId, refusal: d.reason, already: false };
+          }
+        }
         const event: LeaseEvent | null = l.state === 'granted' ? 'return' : l.state === 'requested' ? 'withdraw' : null;
-        if (!event) return { id: leaseId }; // already ended: nothing to do
+        if (!event) return { id: leaseId, refusal: null, already };
         const step = stepLease(l.state as LeaseState, event);
-        await tx.update('leases', leaseId, { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null }, { state: l.state });
+        const patch: Rec = { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null };
+        if (l.state === 'granted') patch.outcome = outcome ?? 'ok';
+        if (l.state === 'granted' && pids.length > 0) {
+          patch.leftover = { pids, at: iso(clock.now()) };
+          patch.leftoverOpen = true;
+        }
+        await tx.update('leases', leaseId, patch, { state: l.state });
         await record(tx, 'resources.lease.released', { leaseId, commandId, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, reason, inputs: { resourceId: l.resourceId, from: l.state }, outcome: step.to });
-        return { id: leaseId };
+        if (patch.leftover) await recordLease(tx, 'resources.lease.leftover', l, { kind: 'decision', commandId, reason: 'leftover', inputs: { owner: l.holder, pids }, outcome: 'recorded' });
+        return { id: leaseId, refusal: null, already: false };
       });
-      if (!out.id) return { lease: null };
+      if (!out.id) return { lease: null, refusal: null, alreadyReleased: false };
+      if (!out.refusal) await grantPass();
+      return { lease: (await views([out.id]))[0] ?? null, refusal: out.refusal, alreadyReleased: out.already };
+    },
+
+    async amend({ commandId, leaseId, caller, changes }) {
+      const out = await once(commandId, async (tx) => {
+        const l = await leaseById(tx, leaseId);
+        if (!l) return { refusal: 'unknown-lease' as const, errors: [] as Array<{ field: string; code: 'required' | 'not-integer' | 'below-minimum' | 'bad-mode' | 'empty' }> };
+        if (!isHolderOrActor(caller.sessionId, { owner: l.holder as string, actors: (l.actors as string[] | null) ?? [] })) return { refusal: 'not-holder' as const, errors: [] };
+        if (l.state !== 'requested') return { refusal: 'not-requested' as const, errors: [] };
+        // R9: a move to another resource keeps the id and the place in the queue. The target must be usable by this server, as in `request`.
+        let target: Rec | null = null;
+        if (changes.resource !== undefined && changes.resource !== l.resourceId) {
+          target = await tx.get('resource_defs', changes.resource);
+          if (!target || target.active !== true) return { refusal: 'unknown-resource' as const, errors: [] };
+          if (typeof target.machine === 'string') {
+            const auth = await tx.get('authority', target.machine);
+            if (!auth || auth.holder !== authorityId) return { refusal: 'unknown-resource' as const, errors: [] };
+          }
+          if ((await tx.find('leases', { where: { requestKey: l.requestKey as string, resourceId: changes.resource }, limit: 1 })).length > 0) return { refusal: 'request-conflict' as const, errors: [] };
+        }
+        const mode = changes.mode !== undefined ? storedMode(changes.mode) : storedMode(l.mode as string);
+        const next = {
+          etaMin: changes.etaMin ?? (l.etaMin as number | null) ?? Math.ceil((((l.ttlSec as number) || ttlDefaultSec)) / 60),
+          priority: changes.priority ?? ((l.priority as number | null) ?? 0),
+          need: changes.need ?? (l.need as { memGiB: number; diskGiB: number } | null) ?? { memGiB: 0, diskGiB: 0 },
+        };
+        const errors = validateRequest(
+          { requestId: l.requestKey as string, workItem: (l.taskId as string | null) ?? (l.holder as string), sessionId: l.holder as string, kind: '', resources: [{ path: (target?.id as string | undefined) ?? (l.resourceId as string), mode }], ...next },
+          new Set(['']),
+        );
+        if (errors.length > 0) return { refusal: 'invalid-request' as const, errors };
+        stepLease('requested', 'amend');
+        const patch: Rec = { mode, etaMin: next.etaMin, priority: Math.trunc(next.priority), need: next.need };
+        if (target) Object.assign(patch, { resourceId: target.id as string, needKey: target.id as string, blockedReason: null, holdDetail: null, holdSince: null });
+        if (changes.reference !== undefined) patch.reference = changes.reference;
+        if (changes.note !== undefined) patch.note = changes.note;
+        await tx.update('leases', leaseId, patch, { state: 'requested' });
+        await recordLease(tx, 'resources.lease.amended', l, { commandId, inputs: { fields: Object.keys(changes).sort() }, outcome: 'requested' });
+        return { refusal: null, errors: [] };
+      });
+      if (out.refusal === null) await grantPass();
+      const lease = (await views([leaseId]))[0] ?? null;
+      return { lease, refusal: out.refusal, errors: out.errors, reply: lease && out.refusal === null ? await replyFor(lease.requestKey) : null };
+    },
+
+    async requeue({ commandId, leaseId, caller }) {
+      const { refusal } = await once(commandId, async (tx) => {
+        const l = await leaseById(tx, leaseId);
+        if (!l) return { refusal: 'unknown-lease' as const };
+        if (!isHolderOrActor(caller.sessionId, { owner: l.holder as string, actors: (l.actors as string[] | null) ?? [] })) return { refusal: 'not-holder' as const };
+        if (l.state !== 'granted') return { refusal: 'not-granted' as const };
+        if (l.startedAt || l.heartbeatAt) return { refusal: 'already-started' as const };
+        const step = stepLease('granted', 'requeue');
+        // The request time is kept, so the lease is back at its original place in the queue.
+        await tx.update('leases', leaseId, { state: step.to, grantedAt: null, startBy: null, expiresAt: null, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'granted' });
+        await recordLease(tx, 'resources.lease.requeued', l, { commandId, outcome: 'requested' });
+        return { refusal: null };
+      });
+      // The freed slot is evaluated now. The lease keeps its original place, so a request that is ahead of it by priority takes the slot.
+      if (refusal === null) await grantPass();
+      return { lease: (await views([leaseId]))[0] ?? null, refusal };
+    },
+
+    async extend({ commandId, leaseId, caller, etaMin }) {
+      const { refusal } = await once(commandId, async (tx) => {
+        const l = await leaseById(tx, leaseId);
+        if (!l) return { refusal: 'unknown-lease' as const };
+        if (caller.sessionId !== l.holder) return { refusal: 'not-holder' as const };
+        if (l.state !== 'granted') return { refusal: 'not-granted' as const };
+        if (!Number.isInteger(etaMin) || etaMin < 1) return { refusal: 'invalid-request' as const };
+        if (l.etaMin !== null && l.etaMin !== undefined && etaMin <= (l.etaMin as number)) return { refusal: 'not-raised' as const };
+        stepLease('granted', 'extend');
+        await tx.update('leases', leaseId, { etaMin }, { state: 'granted' });
+        await recordLease(tx, 'resources.lease.extended', l, { commandId, inputs: { from: l.etaMin ?? null, to: etaMin }, outcome: 'granted' });
+        return { refusal: null };
+      });
+      return { lease: (await views([leaseId]))[0] ?? null, refusal };
+    },
+
+    async reclaim({ commandId, leaseId }) {
+      const why = await serial(async () => {
+        const prev = await storage.transaction((tx) => tx.get('commands', commandId));
+        if (prev) return (prev.result as { why: ReclaimWhy }).why;
+        const w = await tryReclaim(leaseId, clock.now());
+        await storage.transaction((tx) => tx.insert('commands', { id: commandId, result: { why: w }, at: iso(clock.now()) }));
+        return w;
+      });
+      if (why === 'reclaimed') await grantPass();
+      return { lease: (await views([leaseId]))[0] ?? null, reclaimed: why === 'reclaimed', why };
+    },
+
+    async deny({ commandId, leaseId, reason }) {
+      const { refusal } = await once(commandId, async (tx) => {
+        const l = await leaseById(tx, leaseId);
+        if (!l) return { refusal: 'unknown-lease' as const };
+        if (l.state !== 'requested') return { refusal: 'not-requested' as const };
+        await denyLease(tx, l, reason, clock.now(), commandId);
+        return { refusal: null };
+      });
+      if (refusal === null) await grantPass();
+      return { lease: (await views([leaseId]))[0] ?? null, refusal };
+    },
+
+    async notice({ commandId, leaseId, kind }) {
+      const { refusal } = await once(commandId, async (tx) => {
+        const l = await leaseById(tx, leaseId);
+        if (!l) return { refusal: 'unknown-lease' as const };
+        if (l.state !== 'granted') return { refusal: 'not-granted' as const };
+        const notices = ((l.notices as unknown[] | null) ?? []).concat([{ kind, at: iso(clock.now()), ignoredAt: null }]);
+        await tx.update('leases', leaseId, { notices });
+        await recordLease(tx, 'resources.lease.notice', l, { commandId, reason: kind, outcome: 'recorded' });
+        return { refusal: null };
+      });
+      return { lease: (await views([leaseId]))[0] ?? null, refusal };
+    },
+
+    async registerActor({ commandId, leaseId, caller, actor }) {
+      const { refusal } = await once(commandId, async (tx) => {
+        const l = await leaseById(tx, leaseId);
+        if (!l) return { refusal: 'unknown-lease' as const };
+        if (caller.sessionId !== l.holder) return { refusal: 'not-holder' as const };
+        if (l.state !== 'requested' && l.state !== 'granted') return { refusal: 'not-open' as const };
+        const actors = (l.actors as string[] | null) ?? [];
+        if (!actors.some((a) => a === actor)) await tx.update('leases', leaseId, { actors: [...actors, actor] });
+        await recordLease(tx, 'resources.lease.actor_registered', l, { commandId, inputs: { actor }, outcome: 'recorded' });
+        return { refusal: null };
+      });
+      return { lease: (await views([leaseId]))[0] ?? null, refusal };
+    },
+
+    async transferOwner({ commandId, leaseId, caller, target }) {
+      const { refusal } = await once(commandId, async (tx) => {
+        const l = await leaseById(tx, leaseId);
+        if (!l) return { refusal: 'unknown-lease' as const };
+        if (caller.sessionId !== l.holder) return { refusal: 'not-holder' as const };
+        if (l.state !== 'requested' && l.state !== 'granted') return { refusal: 'not-open' as const };
+        const actors = (l.actors as string[] | null) ?? [];
+        if (!actors.some((a) => a === target)) return { refusal: 'target-not-registered' as const };
+        await tx.update('leases', leaseId, { holder: target, actors: [...actors.filter((a) => a !== target), l.holder as string] });
+        await recordLease(tx, 'resources.lease.owner_transferred', l, { commandId, inputs: { from: l.holder, to: target }, outcome: 'recorded' });
+        return { refusal: null };
+      });
+      return { lease: (await views([leaseId]))[0] ?? null, refusal };
+    },
+
+    async approve({ commandId, requestKey, scope, approver }) {
+      const out = await once(commandId, async (tx) => {
+        // R7: the record is for one open request, and its author is never the requester.
+        const own = await tx.find('leases', { where: { requestKey } });
+        if (own.length === 0) return { approvalId: null as string | null, refusal: 'unknown-request' as 'unknown-request' | 'not-open' | 'self-approval' | null };
+        if (!own.some((l) => l.state === 'requested' || l.state === 'granted')) return { approvalId: null, refusal: 'not-open' as const };
+        if (own.some((l) => l.holder === approver)) return { approvalId: null, refusal: 'self-approval' as const };
+        const id = ids();
+        await tx.insert('approvals', { id, requestKey, scope, approver, at: iso(clock.now()) });
+        for (const l of await tx.find('leases', { where: { requestKey } })) await tx.update('leases', l.id as string, { approvalRef: id });
+        await record(tx, 'resources.approval.recorded', { commandId, inputs: { requestKey, scope, approver }, outcome: 'recorded' });
+        return { approvalId: id as string | null, refusal: null };
+      });
       await grantPass();
-      return { lease: (await views([out.id]))[0] ?? null };
+      return out;
     },
 
     async bind({ commandId, leaseId }) {
@@ -644,15 +1522,15 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       const def = await storage.transaction((tx) => tx.get('resource_defs', lease.resourceId as string));
       const plugin = def ? opts.plugins.get(def.plugin as string) : undefined;
       if (!def || !plugin?.bind) return { env: {}, contextLines: [] };
-      const b = await plugin.bind(defOf(def), { leaseId, resourceId: lease.resourceId as string, mode: lease.mode as 'exclusive' | 'shared', holder: lease.holder as string, runId: (lease.runId as string | null) ?? null });
+      const b = await plugin.bind(defOf(def), { leaseId, resourceId: lease.resourceId as string, mode: storedMode(lease.mode as string), holder: lease.holder as string, runId: (lease.runId as string | null) ?? null });
       await storage.transaction((tx) => tx.update('leases', leaseId, { binding: b }));
       return b;
     },
 
-    async attribute({ commandId, leaseId, runId, host }) {
+    async attribute({ commandId, leaseId, runId, host, processes }) {
       await once(commandId, async (tx) => {
         const l = await leaseById(tx, leaseId);
-        if (l) await tx.update('leases', leaseId, { runId: runId ?? (l.runId as string | null) ?? null, host });
+        if (l) await tx.update('leases', leaseId, { runId: runId ?? (l.runId as string | null) ?? null, host, ...(processes ? { processes } : {}) });
         return { ok: true };
       });
       return { lease: (await views([leaseId]))[0] ?? null };
@@ -717,28 +1595,25 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       return rows.map(leaseView);
     },
 
+    async requestStatus({ requestKey }) {
+      const leases = await handlers.leases({ requestKey }, SYSTEM_CONTEXT);
+      const w = waiterView(leases);
+      if (!w) return { refusal: 'unknown-request', state: null, event: null, reason: null, reply: null, leases: [] };
+      return { refusal: null, state: w.state, event: w.event, reason: w.reason, reply: w.state === 'open' ? await replyFor(requestKey) : null, leases };
+    },
+
     async resources() {
+      return storage.transaction((tx) => resourceViews(tx));
+    },
+
+    async machines() {
+      // one transaction: the resources, the grants and the waiting requests are one snapshot, so a lease never shows under a state the resources do not match
       return storage.transaction(async (tx) => {
-        const out: ResourceView[] = [];
-        for (const d of await tx.find('resource_defs', { orderBy: [{ field: 'id' }] })) {
-          const held = (await tx.find('leases', { where: { resourceId: d.id as string, state: 'granted' } })).length;
-          out.push({
-            id: d.id as string,
-            plugin: d.plugin as string,
-            kind: d.kind as string,
-            machine: (d.machine as string | null) ?? null,
-            capacity: d.capacity as number,
-            userProtected: d.userProtected as boolean,
-            active: d.active as boolean,
-            exclusiveWith: (d.exclusiveWith as string[]) ?? [],
-            observedAt: (d.observedAt as string | null) ?? null,
-            present: (d.present as boolean | null) ?? null,
-            available: (d.available as boolean | null) ?? null,
-            busyReason: (d.busyReason as string | null) ?? null,
-            held,
-          });
-        }
-        return out;
+        const defs = await resourceViews(tx);
+        const find = (state: string) => tx.find('leases', { where: { state }, orderBy: [{ field: 'requestedAt' }, { field: 'id' }], limit: 1000 });
+        const granted = await find('granted');
+        const requested = await find('requested');
+        return groupMachines(defs, [...granted, ...requested].map(leaseView));
       });
     },
 
@@ -768,6 +1643,17 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       });
     },
 
+    async leaseEscalations() {
+      return storage.transaction(async (tx) => {
+        const out = [];
+        for (const l of await tx.find('leases', { where: { state: 'granted' }, orderBy: [{ field: 'requestedAt' }, { field: 'id' }] })) {
+          const raised = ((l.notices as Array<{ kind: string; ignoredAt: string | null }> | null) ?? []).some((n) => n.kind === 'yield' && n.ignoredAt !== null);
+          if (raised) out.push({ leaseId: l.id as string, resourceId: l.resourceId as string, owner: l.holder as string, subject: `yield:${l.resourceId as string}` });
+        }
+        return out;
+      });
+    },
+
     async healthSignals({ now: nowIso }) {
       const now = nowIso ? new Date(nowIso) : clock.now();
       const graceMs = overrunGraceSec * 1000;
@@ -775,17 +1661,38 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       // Overrun: still `granted` past its end (a sweep has not run), or expired and nobody confirmed the reclaim.
       const ages: number[] = [];
       for (const l of leases) {
-        if (l.state === 'granted' && now.getTime() - Date.parse(l.expiresAt as string) > graceMs) ages.push(now.getTime() - Date.parse(l.expiresAt as string));
+        if (l.state === 'granted' && l.expiresAt && now.getTime() - Date.parse(l.expiresAt as string) > graceMs) ages.push(now.getTime() - Date.parse(l.expiresAt as string));
         if (l.state === 'expired' && l.reclaim === 'pending' && now.getTime() - Date.parse(l.endedAt as string) > graceMs) ages.push(now.getTime() - Date.parse(l.endedAt as string));
       }
       const oldest = ages.length ? Math.max(...ages) : 0;
       const level = ages.length === 0 ? 'ok' : oldest > graceMs * 10 ? 'critical' : 'warn';
+      const leftovers = await storage.transaction((tx) => tx.find('leases', { where: { leftoverOpen: true } }));
+      const pendingChecks = (await storage.pendingChecks?.()) ?? [];
+      const ignored = (await storage.transaction((tx) => tx.find('leases', { where: { state: 'granted' } }))).filter((l) => ((l.notices as Array<{ kind: string; ignoredAt: string | null }> | null) ?? []).some((n) => n.kind === 'yield' && n.ignoredAt !== null));
       return [
         {
           name: 'resources.lease_overrun',
           level,
           value: ages.length,
           reason: ages.length === 0 ? 'no lease is past its end' : `${ages.length} lease(s) past their end, the oldest by ${Math.round(oldest / 1000)} s`,
+        },
+        {
+          name: 'resources.lease_leftover',
+          level: leftovers.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: leftovers.length,
+          reason: leftovers.length === 0 ? 'no process is left after a release' : `${leftovers.length} released lease(s) left a process running`,
+        },
+        {
+          name: 'resources.enum_check_pending',
+          level: pendingChecks.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: pendingChecks.reduce((n, p) => n + p.rows, 0),
+          reason: pendingChecks.length === 0 ? 'every enum check is validated' : pendingChecks.map((p) => `${p.collection}.${p.field}: ${p.rows} row(s) hold a value outside the list`).join('; '),
+        },
+        {
+          name: 'resources.yield_ignored',
+          level: ignored.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: ignored.length,
+          reason: ignored.length === 0 ? 'no yield notice is ignored' : `${ignored.length} lease(s) did not release after a yield notice`,
         },
       ];
     },
@@ -797,5 +1704,52 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       return { removed: await outbox.ack(uptoSeq) };
     },
   };
-  return { handlers };
+  return { handlers: bindResourceCaller(handlers, logger) };
+}
+
+/**
+ * Binds the caller of a grant call (caller-identity.md, ID1c). A session, a declared session or a worker acts only as itself:
+ * `caller.sessionId`, the key of an external holder and `approver` become its id (a different name is replaced and logged as
+ * `identity.claim.overridden`). The user and a coordinator act for other sessions (a release left by a session that is gone),
+ * so their names stand; an unknown caller's names stand too, as before identity was bound. Calls of the host itself are not touched.
+ * The placeholder a client sends when it has a credential and no session id (`CREDENTIAL_SESSION`) becomes the id of any principal
+ * that has one (the owner is `owner`); for a principal that has none the call is refused, so the placeholder is never stored.
+ * A `run` holder belongs to the module: no principal but the host may name one.
+ */
+export function bindResourceCaller<H extends Record<string, (req: never, ctx: CallContext) => Promise<unknown>>>(handlers: H, logger?: Pick<Logger, 'info'>): H {
+  const out: Record<string, (req: never, ctx: CallContext) => Promise<unknown>> = {};
+  for (const [op, fn] of Object.entries(handlers)) {
+    out[op] = async (req, ctx) => {
+      const p = ctx?.principal;
+      if (!p || p.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
+      const r = { ...(req as Record<string, unknown>) };
+      const caller = r.caller as { sessionId?: unknown } | undefined;
+      const holder = r.holder as { key?: unknown; kind?: unknown } | undefined;
+      if (holder && typeof holder === 'object' && holder.kind === 'run') throw new ContractError(`resources.${op}: a run holder belongs to the module; a caller names itself with an external holder`);
+      const itself = (p.kind === 'session' || p.kind === 'declared' || p.kind === 'worker') && p.id !== null;
+      const me = p.id;
+      const hasPlaceholder = (caller && typeof caller === 'object' && caller.sessionId === CREDENTIAL_SESSION) || (holder && typeof holder === 'object' && holder.key === CREDENTIAL_SESSION) || r.approver === CREDENTIAL_SESSION;
+      if (hasPlaceholder && me === null) throw new ContractError(`resources.${op}: the session is taken from a credential, and this caller (${principalString(p)}) has none; give the session id`);
+      if (me === null) return fn(r as never, ctx);
+      const note = (field: string, claimed: unknown): void => {
+        if (claimed !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'resources.' + op, field, claimed: String(claimed), principal: principalString(p) });
+      };
+      // Whose name is replaced: every name of a caller that acts only as itself, and the placeholder of any other.
+      const takes = (v: unknown): boolean => itself || v === CREDENTIAL_SESSION;
+      if (caller && typeof caller === 'object' && takes(caller.sessionId)) {
+        note('caller.sessionId', caller.sessionId);
+        r.caller = { ...caller, sessionId: me };
+      }
+      if (holder && typeof holder === 'object' && holder.kind === 'external' && takes(holder.key)) {
+        note('holder.key', holder.key);
+        r.holder = { ...holder, key: me };
+      }
+      if (typeof r.approver === 'string' && takes(r.approver)) {
+        note('approver', r.approver);
+        r.approver = me;
+      }
+      return fn(r as never, ctx);
+    };
+  }
+  return out as H;
 }

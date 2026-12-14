@@ -100,9 +100,13 @@ One entry for the user, a few commands around it. There is no shortcut that crea
 
 | Command | What it does |
 |---|---|
-| `kim chat` (*planned*) | an interactive console loop in the same terminal (no window, browser or server): replies, open questions and their answers are shown in place, and every line you type is one entry |
-| `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` (*planned*) | one-shot, then exits: sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result |
+| `kim chat` | an interactive console loop in the same terminal (no window or browser; it needs the resident server and says so when there is none): replies, open questions and their answers are shown in place, and every line you type is one entry |
+| `kim chat "<text>" [--task <id>]`, or the shorthand `kim "<text>" [--task <id>]` | one-shot, then exits: sends one entry: the text becomes an inbox or thread entry, a judgment run interprets it, and code applies the result (with no judgment plugin installed the entry stays `new` and the command says so); `--json` prints the result |
 | `kim import task\|dir\|issue` (`issue` replaces `kim take`, which stays as a hidden alias) | imports a task file or a folder of them with their history, or hands over an outside tracker issue |
+| `kim grant heartbeat <key> --session <id> [--phase idle\|working\|critical] [--job-open]`, `kim grant extend <key> --session <id> --eta <minutes>` | the holder says it is alive (keeps a grant past its estimate from being reclaimed) and raises its own estimate |
+| `kim import projects <file> [--tasks <folder>] [--dry-run]` | creates the projects that the task files name and the ledger lacks, from the adapter's projects file (`kimbiseo.import-projects` v1); a project that exists is never changed, a difference is a warning; `--tasks` refuses the run when a task file names a project that is neither in the file nor here; run it before `kim import dir` |
+| `kim import grants <file> [--dry-run]` | writes the grants and the queue of an earlier system (a file the private adapter wrote) as leases and waiting requests; running it twice changes nothing |
+| `kim grant request <resource...> --session <id> [--mode read\|write\|exclusive]`, `status`, `wait`, `list`, `release <key> --session <id> --contract-protection free\|needed` | a session asks for, waits for, lists and gives back a grant of a machine or editor; request ids are idempotent; only the caller's own lease can be released |
 | `kim show`, `kim trace`, `kim status`, `kim events`, `kim run`, `kim release` | read state, follow events, finish ready tasks, give an issue back |
 
 ## Quick start
@@ -122,7 +126,7 @@ State lives under `~/.kimbiseo` (override with `KIMBISEO_HOME`).
 
 - `packages/contracts`: interfaces, per-module contracts, plugin manifest schemas, trace event schema
 - `packages/core/<module>`: ledger, trace, sessions, tokens, dispatcher, tracker, policy, health, resources, packs; registry (plugin sources, manifest checks, per-slot contract tests); host (configuration, module layout, backup, plugin commands, and the in-process composition of the built-in modules)
-- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/{claude,codex,gemini}`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio,socket}`, `tracker/{fake,jira}`, `policy/content`, `usage/claude`, `resource/process`, `workspace/{none,git-worktree}`
+- `packages/plugins/<slot>/<name>`: built-in plugins: `provider/{claude,codex,gemini}`, `storage/{pglite,memory,remote}`, `transport/{inproc,stdio,socket}`, `tracker/{fake,jira}`, `policy/content`, `usage/claude`, `resource/process`, `workspace/{none,git-worktree,git-clone}`
 - `packages/sdk`: testing kit (scripted stand-in CLI and fake provider, fake modules, golden replay, `createTestRegistry`); `@kimbiseo/sdk/testing` also re-exports the shared contract test suites
 - `apps/cli`: the `kim` command; `apps/server`: the resident server; `apps/runner`: the remote runner; `apps/kim-tools`: stand-alone tools that serve a module layout or one module over stdin and stdout
 - `tools/`: folder-based import-boundary check and the public gate

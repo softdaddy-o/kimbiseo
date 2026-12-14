@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FORMAT_VERSIONS } from '@kimbiseo/contracts';
-import { buildWrapper, installService, migrateConfigFiles, planInstall, serviceStatus, taskName, uninstallService, upgradeService } from '@kimbiseo/host';
+import { buildWrapper, installService, migrateConfigFiles, planInstall, serviceStatus, taskName, uninstallService, loadingSignOf, serviceTaskRunning, upgradeService, waitForServing } from '@kimbiseo/host';
 import type { Exec, UpgradeSteps } from '@kimbiseo/host';
 
 const dirs: string[] = [];
@@ -108,6 +108,16 @@ describe('service install', () => {
   });
 });
 
+describe('serviceTaskRunning', () => {
+  const exec = (stdout: string, code = 0) => async () => ({ code, stdout, stderr: '' });
+  it('is true only while the task status is Running', async () => {
+    expect(await serviceTaskRunning({ platform: 'win32', home: '/h', exec: exec('HostName: X\r\nTaskName: \\K\r\nStatus:                               Running\r\n') })).toBe(true);
+    expect(await serviceTaskRunning({ platform: 'win32', home: '/h', exec: exec('Status:                               Ready\r\n') })).toBe(false);
+    expect(await serviceTaskRunning({ platform: 'win32', home: '/h', exec: exec('', 1) })).toBe(false);
+    expect(await serviceTaskRunning({ platform: 'linux', home: '/h', exec: exec('Status: Running') })).toBe(false);
+  });
+});
+
 describe('upgrade steps (a row per outcome)', () => {
   const steps = (log: string[], over: Partial<UpgradeSteps> = {}, versions: Array<string | null> = ['1.0.0', '1.1.0']): UpgradeSteps => ({
     runningVersion: async () => versions.shift() ?? null,
@@ -154,6 +164,88 @@ describe('upgrade steps (a row per outcome)', () => {
     const r = await upgradeService(steps(log, { backup: async () => Promise.reject(new Error('disk full')) }), '1.1.0');
     expect(r.failed?.step).toBe('backup');
     expect(log).not.toContain('install');
+  });
+});
+
+describe('waitForServing (a slow but healthy boot is not a failure)', () => {
+  const clock = (answerAtMs: number | null, aliveUntilMs: number) => {
+    let t = 0;
+    return {
+      version: async () => (answerAtMs !== null && t >= answerAtMs ? '1.1.0' : null),
+      alive: () => t < aliveUntilMs,
+      sleep: async (ms: number) => void (t += ms),
+      now: () => t,
+    };
+  };
+  it('waits 228 seconds for an answer while the process is alive (the 2026-12-12 boot)', async () => {
+    const r = await waitForServing(clock(228_000, Infinity));
+    expect(r).toMatchObject({ ok: true, version: '1.1.0' });
+    expect(r.waitedMs).toBeGreaterThanOrEqual(228_000);
+  });
+  it('an upgrade whose first boot migrates for 150 s, with only the service task as a sign of life, succeeds (2026-12-12 04:51Z: failed after 30 s)', async () => {
+    const log: string[] = [];
+    const t = clock(150_000, 0);
+    const probe = { ...t, alive: () => true };
+    const versions: Array<string | null> = ['1.0.0'];
+    const r = await upgradeService(
+      {
+        runningVersion: async () => (versions.length > 0 ? (versions.shift() as string | null) : await probe.version()),
+        drain: async () => void log.push('drain'),
+        stop: async () => void log.push('stop'),
+        backup: async () => '/b/1',
+        install: async () => void log.push('install'),
+        start: async () => {
+          const w = await waitForServing(probe);
+          if (!w.ok) throw new Error(w.reason);
+        },
+      },
+      '1.1.0',
+    );
+    expect(r).toMatchObject({ ok: true, to: '1.1.0' });
+    expect(t.now()).toBeGreaterThanOrEqual(150_000);
+  });
+  it('an async sign of life is awaited: an async false ends the wait after the grace (a Promise is truthy)', async () => {
+    const t = clock(null, 0);
+    const r = await waitForServing({ ...t, alive: async () => false });
+    expect(r.ok).toBe(false);
+    expect(r.waitedMs).toBeLessThan(40_000);
+  });
+  it('the running service task keeps the wait going while node loads (no marker yet), 150 s, then the own sign takes over', async () => {
+    const t = clock(150_000, 0);
+    let ownAfter = 120_000;
+    const alive = loadingSignOf({ taskRunning: async () => true, seenOwnSign: () => t.now() >= ownAfter, now: t.now });
+    const r = await waitForServing({ ...t, alive });
+    expect(r.ok).toBe(true);
+  });
+  it('a task that restarts a crashing server for ever does not keep the wait alive past the load window', async () => {
+    const t = clock(null, 0);
+    const alive = loadingSignOf({ taskRunning: async () => true, seenOwnSign: () => false, now: t.now, loadWindowMs: 120_000 });
+    const r = await waitForServing({ ...t, alive });
+    expect(r.ok).toBe(false);
+    expect(r.waitedMs).toBeLessThan(160_000);
+  });
+  it('the task alone does not count again after the own sign was seen and is gone (the server died)', async () => {
+    const t = clock(null, 0);
+    const alive = loadingSignOf({ taskRunning: async () => true, seenOwnSign: () => t.now() < 20_000, now: t.now });
+    const r = await waitForServing({ ...t, alive });
+    expect(r.ok).toBe(false);
+    expect(r.waitedMs).toBeLessThan(60_000);
+  });
+  it('ends early when no process shows up', async () => {
+    const r = await waitForServing(clock(null, 0));
+    expect(r.ok).toBe(false);
+    expect(r.waitedMs).toBeLessThan(40_000);
+    expect(r.reason).toMatch(/no server process/);
+  });
+  it('ends early when the process dies without answering', async () => {
+    const r = await waitForServing(clock(null, 10_000));
+    expect(r.ok).toBe(false);
+    expect(r.waitedMs).toBeLessThan(50_000);
+  });
+  it('a process that stays alive but never answers ends at the maximum', async () => {
+    const r = await waitForServing(clock(null, Infinity), { maxMs: 60_000 });
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/alive but did not answer/);
   });
 });
 

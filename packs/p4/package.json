@@ -12,10 +12,11 @@
       "plugins": ["workspace-p4"],
       "workspaces": ["workspaces/*.json"],
       "policies": ["policies/*.json"],
-      "signals": ["signals/*.json"]
+      "signals": ["signals/*.json"],
+      "commands": ["commands/*.json"]
     },
     "configSchema": "config.schema.json",
-    "permissions": { "exec": ["p4"], "network": [], "files": [] },
+    "permissions": { "exec": ["p4", "node"], "network": [], "files": [] },
     "secrets": ["P4_PASSWORD"]
   }
 }

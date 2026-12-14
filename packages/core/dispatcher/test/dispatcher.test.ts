@@ -83,6 +83,16 @@ interface World {
   startResult: { ok: boolean; reason: string | null; run: RunView } | null;
   reserveRunKeys: string[];
   reserveRequests: Array<Record<string, unknown>>;
+  /** When set, `reserveRun` refuses with this live run (the task already has a run). */
+  refuseReserveWith?: RunView;
+  /** Projects the scripted ledger answers with (`settings.executor` is the one field the dispatcher reads). */
+  projects?: Array<{ id: string; settings: Record<string, unknown> }>;
+  /** A run that appears right after the first `setExecutor` write (a claim that raced it); `holds` also makes the task `running`, so the undo is refused. */
+  raceAfterWrite?: { holds: boolean };
+  /** A transition event the scripted ledger refuses with this reason (the wake tests). */
+  refuseEvent?: { event: string; reason: string };
+  /** Calls of `setExecutor` that reached the ledger. */
+  executorWrites?: Array<Record<string, unknown>>;
 }
 
 function world(initial: { tasks: TaskView[]; runs: RunView[] }): World {
@@ -104,9 +114,29 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
     transitions: async () => [],
     asks: async () => [],
     get: async ({ id }: { id: string }) => w.tasks.get(id) ?? null,
+    projects: async () => w.projects ?? [],
+    setExecutor: async (req: Record<string, unknown>) => {
+      (w.executorWrites ??= []).push(req);
+      const t = w.tasks.get(req.taskId as string) as TaskView;
+      const refused = (w.tasks.get(t.id) as TaskView).state === 'running' && String(req.commandId).endsWith(':undo');
+      if (refused) return { ok: false, reason: 'running-task', state: t.state, rev: t.rev };
+      w.tasks.set(t.id, { ...t, executor: req.executor } as TaskView);
+      if (w.raceAfterWrite && !String(req.commandId).endsWith(':undo')) {
+        w.runs.push(run({ id: 'raced', taskId: t.id, status: 'running' }));
+        if (w.raceAfterWrite.holds) w.tasks.set(t.id, { ...(w.tasks.get(t.id) as TaskView), state: 'running' } as TaskView);
+      }
+      return { ok: true, state: t.state, rev: t.rev };
+    },
+    setTier: async (req: Record<string, unknown>) => {
+      const t = w.tasks.get(req.taskId as string) as TaskView;
+      w.tasks.set(t.id, { ...t, tier: req.tier } as TaskView);
+      if (w.raceAfterWrite && !String(req.commandId).endsWith(':undo')) w.runs.push(run({ id: 'raced', taskId: t.id, status: 'running' }));
+      return { ok: true, state: t.state, rev: t.rev };
+    },
     find: async ({ states }: { states?: string[] }) => [...w.tasks.values()].filter((t) => !states || states.includes(t.state)),
     transition: async (req: { commandId: string; event: string; taskId: string }) => {
       log(`transition ${req.event} ${req.commandId}`);
+      if (w.refuseEvent && w.refuseEvent.event === req.event) return { ok: false, reason: w.refuseEvent.reason, state: null, rev: null };
       if (w.failNextTransition) {
         w.failNextTransition = false;
         throw new Error('simulated crash');
@@ -137,6 +167,7 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
       log(`reserveRun ${req.runKey}`);
       w.reserveRequests.push(req as unknown as Record<string, unknown>);
       w.reserveRunKeys.push(req.runKey);
+      if (w.refuseReserveWith) return { run: w.refuseReserveWith, created: false, refused: 'task-has-live-run' };
       const r = run({ id: `new-${w.reserveRunKeys.length}`, runKey: req.runKey, status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, taskRev: req.taskRev, attempt: req.attempt });
       w.runs.push(r);
       return { run: r, created: true };
@@ -218,20 +249,141 @@ describe('dispatcher saga recovery', () => {
     const d = await build(w, 3);
     await d.tick();
     expect(w.reserveRunKeys).toEqual(['t1:1:1']);
-    // Second failure: still not held. Third failure (counted from stored runs): held.
-    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(false);
+    // Second failure: nothing yet. Third failure (counted from stored runs): V11 from ready (a judgment wait); code never holds a task.
+    expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
     w.runs = [lost(0), lost(1)];
     w.calls.length = 0;
     await d.tick();
     expect(w.reserveRunKeys.at(-1)).toBe('t1:1:2');
-    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(true);
+    expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(true);
+    expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(false);
+  });
+});
+
+describe('dispatcher: runs on linked machines (start contract)', () => {
+  const linked = (over: Partial<RunView> = {}) => run({ status: 'launching', machine: 'build-2', step: 'awaiting-receipt', ...over } as Partial<RunView>);
+
+  it('a start that answers ok with a live run that has no receipt yet records V4 as for a local run, and never cancels it', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    w.startResult = { ok: true, reason: null, run: linked() };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls).toContain('transition run-start v4:t1:1:0');
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    expect(w.calls.some((c) => c.startsWith('release'))).toBe(false);
+  });
+
+  it('a start that ends with the run `unknown` is not cancelled and its budget is not released while the run may exist', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    w.startResult = { ok: true, reason: null, run: linked({ status: 'unknown', step: 'spawning' }) };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    expect(w.tasks.get('t1')?.state).toBe('running');
+  });
+
+  it('a failed start (ok false) whose run is `unknown` is never cancelled', async () => {
+    const w = world({ tasks: [task()], runs: [] });
+    w.startResult = { ok: false, reason: 'weird', run: linked({ status: 'unknown', step: 'spawning' }) };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    // A failed start of a run that did not start still cancels it, as before.
+    const w2 = world({ tasks: [task()], runs: [] });
+    w2.startResult = { ok: false, reason: 'weird', run: run({ status: 'launching', pid: null }) };
+    const d2 = await build(w2);
+    await d2.tick();
+    expect(w2.calls.some((c) => c.startsWith('cancel'))).toBe(true);
+  });
+
+  it('a reserved run carried on after a restart whose start fails with the run `unknown` is not cancelled either', async () => {
+    const reserved = run({ status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null });
+    const w = world({ tasks: [task()], runs: [reserved] });
+    w.startResult = { ok: false, reason: 'weird', run: linked({ status: 'unknown', step: 'spawning' }) };
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls).toContain('start start:t1:1:0');
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+  });
+
+  it('one run per task: a refused reserve (the task has a live run, also an `unknown` one) starts nothing, releases only its own budget and skips the task', async () => {
+    const live = run({ id: 'live-1', status: 'unknown', machine: 'build-2', runKey: 't1:1:0' } as Partial<RunView>);
+    const w = world({ tasks: [task()], runs: [] });
+    w.refuseReserveWith = live;
+    const d = await build(w);
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual(['t1:1:0']);
+    expect(w.calls.some((c) => c.startsWith('start'))).toBe(false);
+    expect(w.calls.some((c) => c.startsWith('transition'))).toBe(false);
+    expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    // The token reservation of this try goes back under its own command id, never the id of the live run's release.
+    expect(w.calls).toContain('release release:refused:t1:1:0');
+    expect(w.calls).not.toContain('release release:live-1');
+    expect(r.stalled).toMatch(/live run/);
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 });
+    expect(out.filter((e) => e.name === 'dispatcher.candidate.skipped').some((e) => e.reason === 'task-has-live-run')).toBe(true);
   });
 });
 
 describe('dispatcher placement (machines.json)', () => {
   const machines = (m: Record<string, Record<string, { plugin: string; options?: Record<string, unknown> }>>) => ({
-    schemaVersion: 1,
-    machines: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).map(([p, e]) => [p, { plugin: e.plugin, options: e.options ?? {} }]))])),
+    schemaVersion: 3 as const,
+    machines: Object.fromEntries(Object.entries(m).map(([k, v]) => [k, { workspaces: Object.fromEntries(Object.entries(v).map(([p, e]) => [p, { plugin: e.plugin, options: e.options ?? {} }])) }])),
+  });
+
+  it('queue lists ready tasks in dispatch order with the reason the last round passed one over, and external ones last', async () => {
+    const w = world({ tasks: [task({ id: 'a', project: 'p1', priority: 5 } as Partial<TaskView>), task({ id: 'b', priority: 9, executor: 'external' } as Partial<TaskView>), task({ id: 'c', priority: 1 } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ other: { p1: { plugin: 'workspace-none' } } }) } });
+    const before = await d.handlers.queue({ limit: 10 }, undefined as never);
+    expect(before.rows.map((r) => [r.taskId, r.status])).toEqual([['a', 'next'], ['c', 'next'], ['b', 'external']]);
+    await d.tick();
+    const after = await d.handlers.queue({ limit: 10 }, undefined as never);
+    expect(after.rows[0]).toMatchObject({ taskId: 'a', status: 'skipped', reason: 'workspace-unmapped' });
+    expect(after.rows.at(-1)).toMatchObject({ taskId: 'b', status: 'external', reason: null });
+  });
+
+  it('changeLink fills the submitLink of the workspace entry that serves the project, without listing anything', async () => {
+    const w = world({ tasks: [], runs: [] });
+    const entry = (link?: string) => ({ plugin: 'workspace-p4', ...(link ? { options: { submitLink: link } } : {}) });
+    const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': entry() } }) } });
+    expect(await none.handlers.changeLink({ items: [{ ref: '5', project: null }] }, undefined as never)).toEqual({ rows: [{ ref: '5', link: null }] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'P-a': entry('http://a/{change}/go'), 'P-b*': entry('http://b/{change}'), '*': entry('http://any/{change}') } }) } });
+    expect(await d.handlers.changeLink({ items: [{ ref: '5', project: 'P-a' }, { ref: '6', project: 'P-b2' }, { ref: '7', project: null }, { ref: '8', project: 'P-zzz' }] }, undefined as never)).toEqual({
+      rows: [{ ref: '5', link: 'http://a/5/go' }, { ref: '6', link: 'http://b/6' }, { ref: '7', link: 'http://any/7' }, { ref: '8', link: null }],
+    });
+  });
+
+  it('pendingChanges lists what the workspace plugin lists and says when no workspace can', async () => {
+    const w = world({ tasks: [], runs: [] });
+    const none = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4' } } }) } });
+    expect(await none.handlers.pendingChanges({}, undefined as never)).toEqual({ available: false, error: null, rows: [] });
+    const workspaces = { open: async () => ({ pending: async () => [{ change: '5', description: 'one', files: 2, ready: true, notReady: [], link: 'x/5' }] }) };
+    const d = await build(w, 3, { workspaces, placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4', options: { listPending: true } }, other: { plugin: 'workspace-p4' }, 'docs-code': { plugin: 'workspace-git-clone' } } }) } });
+    expect(await d.handlers.pendingChanges({}, undefined as never)).toEqual({ available: true, error: null, rows: [{ workspace: 'p4-read', change: '5', description: 'one', files: 2, ready: true, notReady: [], link: 'x/5' }] });
+  });
+
+  it('pendingChanges shares one read between callers and keeps a failure for a short time', async () => {
+    const w = world({ tasks: [], runs: [] });
+    let opens = 0;
+    const workspaces = { open: async () => { opens += 1; throw new Error('p4 down'); } };
+    const d = await build(w, 3, { workspaces, placement: { machineId: 'm1', machines: machines({ m1: { 'p4-read': { plugin: 'workspace-p4', options: { listPending: true } } } }) } });
+    const [x, y] = await Promise.all([d.handlers.pendingChanges({}, undefined as never), d.handlers.pendingChanges({}, undefined as never)]);
+    expect(x.error).toBe('the change list read failed');
+    expect(y).toEqual(x);
+    await d.handlers.pendingChanges({}, undefined as never);
+    expect(opens).toBe(1);
+  });
+
+  it('queue forgets the reason of a task that left ready', async () => {
+    const w = world({ tasks: [task({ id: 'a', project: 'p1', priority: 5 } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ other: { p1: { plugin: 'workspace-none' } } }) } });
+    await d.tick();
+    expect((await d.handlers.queue({ limit: 10 }, undefined as never)).rows[0]).toMatchObject({ status: 'skipped' });
+    const held = w.tasks.get('a')!;
+    w.tasks.set('a', { ...held, state: 'held' } as TaskView);
+    await d.tick();
+    w.tasks.set('a', held);
+    expect((await d.handlers.queue({ limit: 10 }, undefined as never)).rows[0]).toMatchObject({ status: 'next' });
   });
 
   it('does not start a task whose project has no workspace on this machine, and says so once per change', async () => {
@@ -247,6 +399,157 @@ describe('dispatcher placement (machines.json)', () => {
     expect(skipped[0]).toMatchObject({ reason: 'workspace-unmapped', taskId: 't1', inputs: { project: 'p1', machineId: 'm1' } });
   });
 
+  describe('workspace lease (workspace-lease.md)', () => {
+    type L = { id: string; requestKey: string; resourceId: string; state: string; holder: string; holderKind: 'run' | 'external'; runId: string | null; requestedAt: string };
+    const lease = (o: Partial<L> = {}): L => ({ id: 'l1', requestKey: 'ext', resourceId: 'pc.workspace.a', state: 'granted', holder: 'sess', holderKind: 'external', runId: null, requestedAt: '2000-01-01T00:00:00.000Z', ...o });
+    const fakeResources = (leases: L[], over: Record<string, unknown> = {}) => {
+      const calls: string[] = [];
+      return {
+        calls,
+        leases,
+        client: {
+          leases: async (q: { resourceId?: string; requestKey?: string }) => leases.filter((l) => (!q.resourceId || l.resourceId === q.resourceId) && (!q.requestKey || l.requestKey === q.requestKey)),
+          request: async (req: { requestKey: string; holder: { key: string; runId: string | null }; needs: Array<{ resource: string }>; ttlSec?: number }) => {
+            calls.push(`request ${req.requestKey} ${req.needs[0]?.resource} ${req.ttlSec}`);
+            const l = lease({ id: `l-${req.requestKey}`, requestKey: req.requestKey, resourceId: req.needs[0]?.resource ?? '', holder: req.holder.key, holderKind: 'run', runId: req.holder.runId, state: 'granted' });
+            leases.push(l);
+            return { leases: [l], rejected: [], errors: [], refusal: null, reply: null };
+          },
+          heartbeat: async (req: { leaseId: string }) => { calls.push(`heartbeat ${req.leaseId}`); return { ok: true, state: 'granted', refusal: null }; },
+          release: async (req: { leaseId: string; reason: string }) => {
+            calls.push(`release ${req.leaseId} ${req.reason}`);
+            const l = leases.find((x) => x.id === req.leaseId);
+            if (l) l.state = 'released';
+            return { lease: l ?? null, refusal: null, alreadyReleased: false };
+          },
+          ...over,
+        },
+      };
+    };
+    const placement = () => ({ machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a' } }, p2: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a' } } } }) });
+
+    it('WL0: a workspace that another holder uses or waits for is not started in; nothing is reserved', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      const r = fakeResources([lease({ state: 'requested', holder: 'sess-x' })]);
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      const first = await d.tick();
+      expect(w.reserveRunKeys).toEqual([]);
+      expect(r.calls).toEqual([]);
+      expect(first.stalled).toMatch(/workspace pc.workspace.a is in use by sess-x/);
+      const q = await d.handlers.queue({ limit: 10 }, undefined as never);
+      expect(q.rows[0]).toMatchObject({ status: 'skipped', reason: 'workspace-busy' });
+    });
+
+    it('WL1: a free workspace is leased for the run (the run id is the request id) before it starts, and WL6 releases the lease when the run is no longer live', async () => {
+      const w = world({ tasks: [task({ project: 'p2' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([]);
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(r.calls[0]).toBe('request ws:new-1 pc.workspace.a 605');
+      expect(w.calls.indexOf('start start:t1:1:0')).toBeGreaterThan(-1);
+      // the run is live: the next round keeps the lease alive
+      await d.tick();
+      expect(r.calls).toContain('heartbeat l-ws:new-1');
+      // the run ended: the lease is given back within one round
+      w.runs = w.runs.map((x) => (x.id === 'new-1' ? { ...x, status: 'ended' } : x));
+      await d.tick();
+      expect(r.calls).toContain('release l-ws:new-1 returned');
+      expect(r.leases.find((l) => l.id === 'l-ws:new-1')?.state).toBe('released');
+    });
+
+    it('WL2: the workspace taken between the check and the request undoes the run without counting a failed start', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      const r = fakeResources([], {
+        request: async (req: { requestKey: string }) => ({ leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null }),
+      });
+      const d = await build(w, 1, { placement: placement(), resources: r.client });
+      const first = await d.tick();
+      expect(first.stalled).toMatch(/was taken while the run was starting/);
+      expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+      expect(w.calls.some((c) => c.startsWith('cancel cancel:new-1'))).toBe(true);
+      expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+    });
+
+    it('WL3: a resources module that cannot answer lets the run start without a lease, and the trace says so', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([], { leases: async () => { throw new Error('down'); } });
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(w.calls).toContain('start start:t1:1:0');
+      const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 });
+      expect(out.find((e) => e.name === 'dispatcher.workspace.lease_unknown')).toMatchObject({ reason: 'workspace-lease-unknown' });
+    });
+
+    it('a rejected request (unknown resource) also starts without a lease', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([], { request: async () => ({ leases: [], rejected: [{ need: 'pc.workspace.a', reason: 'unknown-resource' }], errors: [], refusal: null, reply: null }) });
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(w.calls).toContain('start start:t1:1:0');
+    });
+
+    it('an entry without the option takes no lease', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const r = fakeResources([]);
+      const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-none' } } }) }, resources: r.client });
+      await d.tick();
+      expect(r.calls).toEqual([]);
+      expect(w.calls).toContain('start start:t1:1:0');
+    });
+
+    it('WL0 reads the open leases by state: a long history of closed leases does not hide a live one', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      const all = [lease({ id: 'old', state: 'released' }), lease({ id: 'live', state: 'granted', holder: 'sess-y' })];
+      const queries: Array<{ state?: string }> = [];
+      // the fake answers a read without a state with the closed history only (as a page cut at the oldest does)
+      const r = fakeResources([], { leases: async (q: { state?: string }) => { queries.push(q); return q.state ? all.filter((l) => l.state === q.state) : all.filter((l) => l.state === 'released'); } });
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      const first = await d.tick();
+      expect(first.stalled).toMatch(/workspace pc.workspace.a is in use by sess-y/);
+      expect(w.reserveRunKeys).toEqual([]);
+      expect([...new Set(queries.map((q) => q.state))].sort()).toEqual(['granted', 'requested']);
+      expect(queries.every((q) => q.state !== undefined)).toBe(true);
+    });
+
+    it('a start that found the workspace taken waits a minute before the next try: no run is made and cancelled every round', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      let requests = 0;
+      const r = fakeResources([], {
+        request: async (req: { requestKey: string }) => { requests++; return { leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null }; },
+      });
+      let nowMs = Date.parse('2030-01-01T00:00:00.000Z');
+      const d = await build(w, 1, { placement: placement(), resources: r.client, clock: { ...systemClock, now: () => new Date(nowMs) } });
+      const first = await d.tick();
+      expect(first.stalled).toMatch(/was taken while the run was starting/);
+      expect(requests).toBe(1);
+      // the fake cancel leaves the run as it was: a real cancel ends it
+      w.runs = w.runs.map((x) => ({ ...x, status: 'cancelled' }));
+      // 30 s later: the task is passed over without a new run, request or start
+      nowMs += 30_000;
+      await d.tick();
+      expect(requests).toBe(1);
+      expect(w.calls.filter((c) => c.startsWith('reserveRun')).length).toBe(1);
+      expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+      // after the minute the start is tried again
+      nowMs += 31_000;
+      await d.tick();
+      expect(requests).toBe(2);
+    });
+
+    it('a start that fails gives the lease back at once', async () => {
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };
+      const r = fakeResources([]);
+      const d = await build(w, 3, { placement: placement(), resources: r.client });
+      await d.tick();
+      expect(r.calls).toContain('release l-ws:new-1 returned');
+    });
+  });
+
   it('hands the mapped workspace of this machine to the run, and uses the default folder when the task has no project', async () => {
     const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
     const d = await build(w, 3, { placement: { machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/r' } } }, other: { p1: { plugin: 'workspace-none' } } }) } });
@@ -260,6 +563,223 @@ describe('dispatcher placement (machines.json)', () => {
   });
 });
 
+describe('dispatcher without links or maxRuns', () => {
+  it('a stuck reserved run never makes the next candidate skip as machine-full, and sessions.active is not read per candidate', async () => {
+    const w = world({ tasks: [task({ id: 't1' }), task({ id: 't2', createdAt: '2030-01-01T00:00:01.000Z' } as Partial<TaskView>)], runs: [] });
+    w.startResult = { ok: false, reason: 'weird', run: run({ id: 'new-1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null }) };
+    const machines = { schemaVersion: 3 as const, machines: { m1: { workspaces: { '*': { plugin: 'workspace-none', options: {} } } } } };
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines } });
+    const r = await d.tick();
+    expect(r.stalled ?? '').not.toMatch(/maxRuns/);
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.some((e) => e.reason === 'machine-full')).toBe(false);
+    expect(w.reserveRunKeys.length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('dispatcher placement on linked machines (machine-transport.md, 5.1)', () => {
+  type Entry = { link?: { plugin: string }; maxRuns?: number; workspaces?: Record<string, { plugin: string; options?: Record<string, unknown> }> };
+  const file = (m: Record<string, Entry>) => ({
+    schemaVersion: 3 as const,
+    machines: Object.fromEntries(
+      Object.entries(m).map(([k, v]) => [
+        k,
+        {
+          ...(v.link ? { link: { plugin: v.link.plugin, options: {} } } : {}),
+          ...(v.maxRuns !== undefined ? { maxRuns: v.maxRuns } : {}),
+          workspaces: Object.fromEntries(Object.entries(v.workspaces ?? {}).map(([pr, e]) => [pr, { plugin: e.plugin, options: e.options ?? {} }])),
+        },
+      ]),
+    ),
+  });
+  const LINK = { plugin: 'link-ssh' };
+  const remoteProvider = { id: 'fake', capabilities: { structuredOutput: 'none', remote: true } };
+  const localProvider = { id: 'fake', capabilities: { structuredOutput: 'none' } };
+  const any = { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'], placement: 'any' } };
+  const ready = (ids: string[]) => ({ ready: async (id: string) => ids.includes(id) });
+  const setup = (machines: Record<string, Entry>, o: { provider?: unknown; profiles?: unknown; ready?: string[] } = {}) => ({
+    placement: { machineId: 'm1', machines: file(machines), linked: ready(o.ready ?? ['b2']) },
+    providers: () => [o.provider ?? remoteProvider],
+    profiles: o.profiles ?? any,
+  });
+
+  it('keeps a run local when this machine has a mapping, even for a profile that says any', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, setup({ m1: { workspaces: { p1: { plugin: 'workspace-none' } } }, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }));
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ workspace: { plugin: 'workspace-none' } });
+    expect(w.reserveRequests[0]).not.toHaveProperty('machine');
+  });
+
+  it('places the run on the first ready linked machine that maps the project when this machine does not, passing machine and its workspace', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(
+      w,
+      3,
+      setup(
+        { m1: {}, b1: { link: LINK, workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/r1' } } } }, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-git-worktree', options: { repo: '/r2' } } } } },
+        { ready: ['b2'] },
+      ),
+    );
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ machine: 'b2', workspace: { plugin: 'workspace-git-worktree', options: { repo: '/r2' }, project: 'p1' } });
+  });
+
+  it('a profile that keeps its runs local never leaves this machine', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }, { profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } } }));
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toMatch(/no workspace for project p1 on machine m1/);
+  });
+
+  it('a task without a project goes to a linked machine, with the shared folder there, when this machine is at its own cap', async () => {
+    const w = world({ tasks: [task()], runs: [run({ id: 'local-1', taskId: 'other', status: 'running' })] });
+    const d = await build(w, 3, setup({ m1: { maxRuns: 1 }, b2: { link: LINK } }));
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ machine: 'b2', workspace: { plugin: 'workspace-none', options: {}, project: null } });
+  });
+
+  it('skips a task when this machine is full and no linked machine can take it, saying machine-full', async () => {
+    const w = world({ tasks: [task()], runs: [run({ id: 'local-1', taskId: 'other', status: 'running' })] });
+    const d = await build(w, 3, setup({ m1: { maxRuns: 1 } }));
+    const r = await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toMatch(/at its maxRuns/);
+  });
+
+  it('respects maxRuns of a linked machine (default 1) and skips one whose link is not ready', async () => {
+    const busy = run({ id: 'r-b2', taskId: 'other', status: 'launching', machine: 'b2' } as Partial<RunView>);
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [busy] });
+    const d = await build(w, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } }, b3: { link: LINK, maxRuns: 2, workspaces: { p1: { plugin: 'workspace-none' } } } }, { ready: ['b2', 'b3'] }));
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ machine: 'b3' });
+    const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d2 = await build(w2, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }, { ready: [] }));
+    await d2.tick();
+    expect(w2.reserveRunKeys).toEqual([]);
+  });
+
+  it('never places a run whose providers cannot run remotely, and tries only remote providers on a linked machine', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } }, { provider: localProvider }));
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+  });
+
+  it('without linked machines in the host (no links), a profile that says any behaves exactly like local', async () => {
+    const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+    const cfg = setup({ m1: {}, b2: { link: LINK, workspaces: { p1: { plugin: 'workspace-none' } } } });
+    delete (cfg.placement as { linked?: unknown }).linked;
+    const d = await build(w, 3, cfg);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual([]);
+  });
+});
+
+describe('dispatcher: provider limits and workspace patterns (placement.md)', () => {
+  const machinesWith = (extra: Record<string, unknown>, workspaces: Record<string, { plugin: string; options?: Record<string, unknown> }> = {}) => ({
+    schemaVersion: 3 as const,
+    machines: { m1: { workspaces: Object.fromEntries(Object.entries({ '*': { plugin: 'workspace-none' }, ...workspaces }).map(([k, e]) => [k, { plugin: e.plugin, options: e.options ?? {} }])) } },
+    ...extra,
+  });
+  const two = [{ id: 'fake', capabilities: { structuredOutput: 'none' } }, { id: 'other', capabilities: { structuredOutput: 'none' } }];
+  const both = { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake', 'other'] } };
+
+  it('does not start on a provider at its limit, tries the next fitting provider, and says so when all are full', async () => {
+    const busy = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => two, profiles: both, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ provider: 'other' });
+    const w2 = world({ tasks: [task()], runs: [busy] });
+    const d2 = await build(w2, 3, { providers: () => [two[0]], profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } }, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    const r = await d2.tick();
+    expect(w2.reserveRunKeys).toEqual([]);
+    expect(r.stalled).toBe('every fitting provider is at its limit');
+    const out = await d2.handlers.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.some((e) => e.reason === 'provider-full')).toBe(true);
+  });
+
+  it('a limit above the live count lets a second run start while another lives, and a judgment run is not counted', async () => {
+    const live = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [live, run({ id: 'r-j', taskId: 'y', kind: 'judgment', status: 'running', provider: 'fake' } as Partial<RunView>)] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 2 } } }) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(1);
+  });
+
+  it('an external run is not counted toward a provider cap', async () => {
+    const ext = run({ id: 'r-ext', taskId: 'e1', runKey: 'e1:1:external:1', kind: 'external', status: 'running', provider: 'fake' } as Partial<RunView>);
+    const w = world({ tasks: [task()], runs: [ext] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(1);
+  });
+
+  it('writes the provider-full trace once, not on every tick', async () => {
+    const busy = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => [two[0]], profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] } }, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 1 } } }) } });
+    await d.tick();
+    await d.tick();
+    const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 });
+    expect(out.filter((e) => e.reason === 'provider-full').length).toBe(1);
+  });
+
+  it('a provider without its own cap keeps one live run while only provider caps are set', async () => {
+    const busy = run({ id: 'r-other', taskId: 'x', status: 'running', provider: 'other' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => [two[1]], profiles: { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['other'] } }, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 3 } } }) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(0);
+  });
+
+  it('without providerLimits and machine caps nothing changes: one live run at a time, and placement says no limits', async () => {
+    const busy = run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' });
+    const w = world({ tasks: [task()], runs: [busy] });
+    const d = await build(w, 3, { providers: () => two, profiles: both, placement: { machineId: 'm1', machines: machinesWith({}) } });
+    await d.tick();
+    expect(w.reserveRunKeys.length).toBe(0);
+    const p = await d.handlers.placement({});
+    expect(p.providers.every((x) => x.maxRuns === null)).toBe(true);
+    expect(p.machines[0]).toMatchObject({ id: 'm1', local: true, maxRuns: null, effectiveMax: 1 });
+  });
+
+  it('placement reports provider limits with live counts and the machine cap in force', async () => {
+    const w = world({ tasks: [], runs: [run({ id: 'r-fake', taskId: 'x', status: 'running', provider: 'fake' })] });
+    const d = await build(w, 3, { providers: () => two, placement: { machineId: 'm1', machines: machinesWith({ providerLimits: { fake: { maxRuns: 3 } } }, { 'P-acme-*': { plugin: 'workspace-p4' } }) } });
+    const p = await d.handlers.placement({});
+    expect(p.providers).toEqual([{ id: 'fake', maxRuns: 3, live: 1 }, { id: 'other', maxRuns: null, live: 0 }]);
+    expect(p.machines).toEqual([{ id: 'm1', local: true, via: null, maxRuns: null, effectiveMax: null, live: 1, workspaces: [{ key: '*', plugin: 'workspace-none' }, { key: 'P-acme-*', plugin: 'workspace-p4' }] }]);
+  });
+
+  it('a project that matches a prefix pattern gets that workspace, and the exact key wins over the pattern', async () => {
+    const w = world({ tasks: [task({ project: 'P-acme-hlod' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w, 3, { placement: { machineId: 'm1', machines: machinesWith({}, { 'P-acme-*': { plugin: 'workspace-p4', options: { a: 1 } }, 'P-acme-hlod': { plugin: 'workspace-git-clone' } }) } });
+    await d.tick();
+    expect(w.reserveRequests[0]).toMatchObject({ workspace: { plugin: 'workspace-git-clone', project: 'P-acme-hlod' } });
+    const w2 = world({ tasks: [task({ project: 'P-acme-other' } as Partial<TaskView>)], runs: [] });
+    const d2 = await build(w2, 3, { placement: { machineId: 'm1', machines: machinesWith({}, { 'P-acme-*': { plugin: 'workspace-p4', options: { a: 1 } } }) } });
+    await d2.tick();
+    expect(w2.reserveRequests[0]).toMatchObject({ workspace: { plugin: 'workspace-p4', options: { a: 1 }, project: 'P-acme-other' } });
+  });
+
+  it('a workspace entry names the profile of its projects; the exact <tier>@<project> wins, and a missing profile file means the tier profile', async () => {
+    const profiles = { 'worker-small': { model: 'm', timeoutSec: 5, prefer: ['fake'] }, 'worker-small@p4-read': { model: 'm', timeoutSec: 7, prefer: ['fake'] }, 'worker-small@P-acme-x': { model: 'm', timeoutSec: 9, prefer: ['fake'] } };
+    const placement = { machineId: 'm1', machines: { schemaVersion: 3 as const, machines: { m1: { workspaces: { 'P-acme-*': { plugin: 'workspace-p4', options: {}, profile: 'p4-read' }, 'Q-*': { plugin: 'workspace-p4', options: {}, profile: 'absent' } } } } } };
+    const w = world({ tasks: [task({ project: 'P-acme-a' } as Partial<TaskView>)], runs: [] });
+    await (await build(w, 3, { profiles, placement })).tick();
+    expect(w.reserveRequests[0]).toMatchObject({ profile: 'worker-small@p4-read' });
+    const w2 = world({ tasks: [task({ project: 'P-acme-x' } as Partial<TaskView>)], runs: [] });
+    await (await build(w2, 3, { profiles, placement })).tick();
+    expect(w2.reserveRequests[0]).toMatchObject({ profile: 'worker-small@P-acme-x' });
+    const w3 = world({ tasks: [task({ project: 'Q-1' } as Partial<TaskView>)], runs: [] });
+    await (await build(w3, 3, { profiles, placement })).tick();
+    expect(w3.reserveRequests[0]).toMatchObject({ profile: 'worker-small' });
+  });
+});
+
 describe('dispatcher: a run that broke its guards', () => {
   it('goes to a judgment wait (policy), never to a retry', async () => {
     const policy = ended({ outcome: 'policy', result: { reason: 'policy', retryable: false, detail: 'a model outside the allowed list ran: x' } as never, modelsUsed: ['x'] });
@@ -267,5 +787,104 @@ describe('dispatcher: a run that broke its guards', () => {
     const d = await build(w);
     await d.tick();
     expect(w.calls).toContain('transition run-end:policy apply:r1');
+  });
+});
+
+describe('executor: a task meant for a local session is never started (dual-execution.md, X1)', () => {
+  const skipped = async (d: Awaited<ReturnType<typeof build>>) => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 })).filter((e) => e.name === 'dispatcher.candidate.skipped');
+
+  it('a live external run of another task does not take the one-run slot, and the dispatcher leaves it alone (no refresh, no cancel)', async () => {
+    const ext = run({ id: 'x1', taskId: 'e1', runKey: 'e1:1:external:1', kind: 'external', claimedBy: 'declared:0f8fad5b-d9cb-469f-a165-70867728950e', workerKind: 'session', status: 'running' });
+    const w = world({ tasks: [task({ id: 'e1', state: 'running', rev: 2, runId: 'x1', executor: 'external' } as Partial<TaskView>), task({ id: 'k1', executor: 'kim' } as Partial<TaskView>)], runs: [ext] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['k1:1:0']);
+    expect(w.runs.find((r) => r.id === 'x1')!.status).toBe('running');
+  });
+
+  it('an executor value it does not know is skipped, never started', async () => {
+    const w = world({ tasks: [task({ id: 'x1', executor: 'robot' } as unknown as Partial<TaskView>), task({ id: 'k1', executor: 'kim' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['k1:1:0']);
+  });
+
+  it('skips a task whose own executor is external, and starts one whose executor is kim whatever its project says', async () => {
+    const w = world({ tasks: [task({ id: 's1', executor: 'external' } as Partial<TaskView>), task({ id: 'k1', executor: 'kim', project: 'p1' } as Partial<TaskView>)], runs: [] });
+    w.projects = [{ id: 'p1', settings: { executor: 'external' } }];
+    const d = await build(w);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['k1:1:0']);
+  });
+
+  it('a task without its own executor follows its project: session is skipped, no setting or no project is started', async () => {
+    const w = world({ tasks: [task({ id: 'a', project: 'ps' } as Partial<TaskView>)], runs: [] });
+    w.projects = [{ id: 'ps', settings: { executor: 'external' } }];
+    await (await build(w)).tick();
+    expect(w.reserveRunKeys).toEqual([]);
+
+    // a project without the setting, and a task without a project, are both `kim`
+    for (const t of [task({ id: 'b', project: 'pk' } as Partial<TaskView>), task({ id: 'c' })]) {
+      const w2 = world({ tasks: [t], runs: [] });
+      w2.projects = [{ id: 'pk', settings: {} }];
+      await (await build(w2)).tick();
+      expect(w2.reserveRunKeys).toEqual([`${t.id}:1:0`]);
+    }
+  });
+
+  it('a skipped task is not a stall and is not read as pending by drain', async () => {
+    const w = world({ tasks: [task({ executor: 'external' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w);
+    const r = await d.tick();
+    expect(r).toMatchObject({ started: 0, stalled: null });
+    expect(await d.drain()).toEqual({ stalled: null });
+  });
+
+  it('setTier refuses while a run of the task is live, sets it otherwise, and puts it back when a run raced the write', async () => {
+    const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+    expect(await (await build(w)).handlers.setTier({ commandId: 'c1', taskId: 't1', actor: 'user', tier: 'large', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    const w2 = world({ tasks: [task()], runs: [] });
+    expect(await (await build(w2)).handlers.setTier({ commandId: 'c2', taskId: 't1', actor: 'user', tier: 'large', reason: '' }, undefined as never)).toMatchObject({ ok: true });
+    expect((w2.tasks.get('t1') as TaskView).tier).toBe('large');
+    const w3 = world({ tasks: [task()], runs: [] });
+    w3.raceAfterWrite = { holds: false };
+    const before = (w3.tasks.get('t1') as TaskView).tier;
+    expect(await (await build(w3)).handlers.setTier({ commandId: 'c3', taskId: 't1', actor: 'user', tier: before === 'large' ? 'small' : 'large', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect((w3.tasks.get('t1') as TaskView).tier).toBe(before);
+  });
+
+  it('setExecutor refuses while a run of the task is live, writes as the caller principal and undoes a write that raced a claim', async () => {
+    const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+    const d = await build(w);
+    expect(await d.handlers.setExecutor({ commandId: 'c1', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, { principal: { kind: 'session', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: null } } as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect(w.executorWrites ?? []).toEqual([]);
+
+    const w2 = world({ tasks: [task()], runs: [] });
+    const d2 = await build(w2);
+    const ok = await d2.handlers.setExecutor({ commandId: 'c2', taskId: 't1', actor: 'user', executor: 'external', reason: 'mine' }, { principal: { kind: 'coordinator', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c' } } as never);
+    expect(ok).toMatchObject({ ok: true });
+    expect(w2.executorWrites![0]).toMatchObject({ actor: 'coordinator:0f8fad5b-d9cb-469f-a165-70867728950e', executor: 'external', reason: 'mine' });
+    // a claim that starts right after the write: the value goes back and the caller is told
+    const w3 = world({ tasks: [task()], runs: [] });
+    w3.raceAfterWrite = { holds: false };
+    const d3 = await build(w3);
+    expect(await d3.handlers.setExecutor({ commandId: 'c4', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect(w3.executorWrites!.map((x) => [x.commandId, x.executor])).toEqual([['c4', 'external'], ['c4:undo', null]]);
+    expect((w3.tasks.get('t1') as TaskView & { executor: unknown }).executor).toBeNull();
+    // the run already holds the task, so the ledger refuses the undo and the answer says the value stayed
+    const w4 = world({ tasks: [task()], runs: [] });
+    w4.raceAfterWrite = { holds: true };
+    const d4 = await build(w4);
+    expect(await d4.handlers.setExecutor({ commandId: 'c5', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'run-started-value-kept' });
+    expect(await d2.handlers.setExecutor({ commandId: 'c3', taskId: 'nope', actor: 'user', executor: 'kim', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'unknown-task' });
+  });
+});
+
+describe('wake: V27 is retired (held-and-waiting.md)', () => {
+  it('the round sends no wake, even for a task that still carries an old wake time: a wake is a time wait that the wait step releases', async () => {
+    const w = world({ tasks: [task({ id: 'w1', state: 'done', wakeAt: '2020-01-01T00:00:00.000Z', wakeEverySec: null, wakeNote: 'again' } as Partial<TaskView>)], runs: [] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.calls.filter((c) => c.startsWith('transition wake'))).toEqual([]);
   });
 });

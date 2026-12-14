@@ -109,3 +109,16 @@ describe('configuration files', () => {
     expect(existsSync(join(h, 'runs'))).toBe(false);
   });
 });
+
+describe('channel files (M6 6.3)', () => {
+  it('loads channels/*.json with the file name as id; a bad name or a plain secret is a problem', () => {
+    const c = loadConfig({ home: home({ 'channels/hook.json': { plugin: 'channel-webhook', events: ['done'], options: { url: { env: 'HOOK_URL' } } } }) });
+    expect(c.channels).toEqual([expect.objectContaining({ id: 'hook', doc: expect.objectContaining({ plugin: 'channel-webhook', events: ['done'], enabled: true, allowFrom: [] }) })]);
+    expect(problemsOf(() => loadConfig({ home: home({ 'channels/Bad_Name.json': { plugin: 'channel-webhook' } }) })).map((p) => p.field)).toContain('id');
+    expect(problemsOf(() => loadConfig({ home: home({ 'channels/x.json': { plugin: 'channel-webhook', events: ['sometimes'] } }) })).length).toBeGreaterThan(0);
+    const plain = problemsOf(() => loadConfig({ home: home({ 'channels/x.json': { plugin: 'channel-webhook', options: { headers: { authorization: 'Bearer plain' } } } }) }));
+    expect(plain.map((p) => p.field)).toContain('options.headers.authorization');
+    expect(JSON.stringify(plain)).not.toContain('Bearer plain');
+    expect(findPlainSecrets('x.json', { options: { headers: { authorization: { env: 'HOOK_TOKEN' } } } })).toEqual([]);
+  });
+});

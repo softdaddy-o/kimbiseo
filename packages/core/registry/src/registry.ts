@@ -34,6 +34,15 @@ import type {
   JudgmentLookup,
   JudgmentPlugin,
   JudgmentEngine,
+  ChannelKit,
+  ChannelLookup,
+  ChannelCapabilities,
+  ChannelPlugin,
+  SecretResolver,
+  SecretsPlugin,
+  MachineLink,
+  MachineLinkLookup,
+  MachineLinkPlugin,
   UsagePlugin,
   UsageReader,
 } from '@kimbiseo/contracts';
@@ -143,6 +152,12 @@ export interface Registry {
   usage: UsageLookup;
   /** Loaded judgment engines (core-extensions 4.17.3). */
   judgment: JudgmentLookup;
+  /** Loaded channel plugins (core-extensions 4.15.7); each opens one channel per `channels/<id>.json`. */
+  channels: ChannelLookup;
+  /** Opens machine-link plugins by id with the options of a machine's `link` entry (machine-transport.md, section 1). */
+  links: MachineLinkLookup;
+  /** The secret resolver (4.15.14): the loaded `secrets` plugins, asked in load order; the first value found wins. With none loaded, no secret resolves. */
+  secrets: SecretResolver;
   /** Opens the storage plugin chosen by id (or the only one loaded). `extraOptions` win over configured options. */
   openStorage(id?: string, extraOptions?: Record<string, unknown>): Promise<{ id: string; storage: Storage }>;
   /** The transport kit of the plugin with this id. */
@@ -286,12 +301,15 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
   const providers = new Map<string, Provider>();
   const usageReaders = new Map<string, UsageReader>();
   const judgmentEngines = new Map<string, JudgmentEngine>();
+  const channelKits = new Map<string, { kit: ChannelKit; capabilities: ChannelCapabilities }>();
+  const secretResolvers: SecretResolver[] = [];
   const usageCatalog = new Map<string, { providers: string[]; windows: string[] }>();
   const storagePlugins = new Map<string, { plugin: StoragePlugin; options: Record<string, unknown> }>();
   const transportKits = new Map<string, TransportKit>();
   const workspacePlugins = new Map<string, { plugin: WorkspacePlugin; options: Record<string, unknown> }>();
   const workspaceInstances = new Map<string, WorkspaceInstance>();
   const resourcePlugins = new Map<string, ResourcePlugin>();
+  const linkPlugins = new Map<string, { plugin: MachineLinkPlugin; options: Record<string, unknown> }>();
   const manifests = new Map<string, Manifest>();
   const trackers = new Map<string, TrackerPlugin>();
   const policies = new Map<string, PolicyPlugin>();
@@ -450,6 +468,14 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         if (typeof engine.prepare !== 'function') throw new Error('judgment plugin does not implement prepare');
         if (Boolean(engine.capabilities?.llm) !== manifest.capabilities.llm) throw new Error('judgment capability "llm" differs from its manifest');
         judgmentEngines.set(id, engine);
+      } else if (manifest.slot === 'channel') {
+        const kit = await ({ manifest, create: mod.create } as unknown as ChannelPlugin).create(ctx);
+        if (typeof kit.open !== 'function') throw new Error('channel plugin does not implement open');
+        channelKits.set(id, { kit, capabilities: manifest.capabilities });
+      } else if (manifest.slot === 'secrets') {
+        const resolver = await ({ manifest, create: mod.create } as unknown as SecretsPlugin).create(ctx);
+        if (typeof resolver.resolve !== 'function') throw new Error('secrets plugin does not implement resolve');
+        secretResolvers.push(resolver);
       } else if (manifest.slot === 'storage') {
         storagePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as StoragePlugin, options });
       } else if (manifest.slot === 'tracker') {
@@ -469,6 +495,8 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
         policies.set(id, plugin);
       } else if (manifest.slot === 'workspace') {
         workspacePlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as WorkspacePlugin, options });
+      } else if (manifest.slot === 'machine-link') {
+        linkPlugins.set(id, { plugin: { manifest, create: mod.create } as unknown as MachineLinkPlugin, options });
       } else if (manifest.slot === 'resource') {
         const plugin = await ({ manifest, create: mod.create } as unknown as ResourcePluginObject).create({ id, options });
         if (Boolean(plugin.bind) !== manifest.capabilities.bind || Boolean(plugin.stop) !== manifest.capabilities.stop) throw new Error('resource plugin capabilities differ from its manifest');
@@ -504,17 +532,30 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
       list: () => [...providers.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })),
     },
     workspaces: {
-      async open(id, extra) {
+      conflictsOf: (id) => workspacePlugins.get(id)?.plugin.manifest.capabilities.conflicts,
+      async open(id, extra, machine) {
         const found = workspacePlugins.get(id);
         if (!found) return undefined;
-        const options = { ...found.options, ...extra };
-        const key = `${id} ${stableJson(options)}`;
+        // For a linked machine only a plugin that says it can work through a link is opened; any other would prepare folders on the server.
+        if (machine && found.plugin.manifest.capabilities.remote !== true) return undefined;
+        // The options of a plugin on another machine are only the ones its `machines.json` entry gives: the host's own defaults (a server folder) never travel to a target.
+        const options = machine ? { ...extra } : { ...found.options, ...extra };
+        const key = `${machine ? `machine:${machine.id}` : ''}${id} ${stableJson(options)}`;
         let inst = workspaceInstances.get(key);
         if (!inst) {
-          inst = await found.plugin.create({ id, options, clock: opts.clock, logger: opts.logger });
+          inst = await found.plugin.create({ id, options, clock: opts.clock, logger: opts.logger, ...(machine ? { link: machine.link } : {}) });
           workspaceInstances.set(key, inst);
         }
         return inst;
+      },
+    },
+    links: {
+      async open(id, extra) {
+        const found = linkPlugins.get(id);
+        if (!found) return undefined;
+        // A link keeps per-machine state of its own, so each open is a new instance; the caller keeps the one it opened.
+        const link: MachineLink = await found.plugin.create({ id, options: { ...found.options, ...extra }, clock: opts.clock, logger: opts.logger });
+        return link;
       },
     },
     resources: {
@@ -527,6 +568,19 @@ export async function loadRegistry(opts: RegistryOptions): Promise<Registry> {
     judgment: {
       get: (id) => judgmentEngines.get(id),
       list: () => [...judgmentEngines.entries()].map(([id, e]) => ({ id, llm: e.capabilities.llm })),
+    },
+    channels: {
+      get: (id) => channelKits.get(id)?.kit,
+      list: () => [...channelKits.entries()].map(([id, c]) => ({ id, capabilities: { ...c.capabilities } })),
+    },
+    secrets: {
+      async resolve(name) {
+        for (const r of secretResolvers) {
+          const v = await r.resolve(name);
+          if (v !== undefined) return v;
+        }
+        return undefined;
+      },
     },
     async openStorage(id, extraOptions) {
       const chosen = id ? storagePlugins.get(id) : storagePlugins.size === 1 ? [...storagePlugins.entries()][0]?.[1] : undefined;

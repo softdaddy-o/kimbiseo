@@ -15,21 +15,26 @@ export interface PersonaSettings {
   appended?: string[];
   /** How many recent exchanges of the author J1 reads (0 to 50; default 12). */
   recentCount?: number;
+  /** Site prompts from packs (layer 3) that replace the built-in ones. Settings values never change a site prompt. */
+  sitePrompts?: Partial<Record<string, string>>;
 }
 
 const DEFAULT_NAME = 'KimBiseo';
+const DEFAULT_TONE = 'conclusion first, short declarative sentences, plain words';
 
-/** The persona for one site, with the settings applied. The wait site (J3) and roles of packs are not built yet. */
-export function resolvePersona(site: 'inbox' | 'thread', settings: PersonaSettings = {}): ResolvedPersona {
+/** The persona for one site, with layers 1 and 3 applied (core-extensions 4.17.3). A pack's site prompt replaces the built-in one. */
+export function resolvePersona(site: 'inbox' | 'thread' | 'wait' | 'spec', settings: PersonaSettings = {}): ResolvedPersona {
   const name = settings.name?.trim() || DEFAULT_NAME;
+  const tone = settings.tone?.trim().replace(/\.$/, '') || DEFAULT_TONE;
   const identity = read('identity.md').replaceAll(DEFAULT_NAME, name);
   return {
     name,
-    tone: settings.tone ?? 'conclusion first, short declarative sentences',
-    identity: settings.tone ? `${identity}\nTone: ${settings.tone}` : identity,
+    tone,
+    // The tone fills the one tone line of identity.md: a layer's tone replaces the built-in one, it is never added next to it.
+    identity: identity.replaceAll('{{tone}}', tone),
     rules: read('rules.md'),
     appended: [...(settings.appended ?? [])],
-    sitePrompt: read(`sites/${site}.md`),
+    sitePrompt: settings.sitePrompts?.[site] ?? read(`sites/${site}.md`),
     allowedOps: [...judgmentSiteOps(site)],
   };
 }

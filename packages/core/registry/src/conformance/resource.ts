@@ -67,6 +67,19 @@ export const resourceCases: ConformanceCase<ResourceSubject>[] = [
     },
   },
   {
+    name: 'activity entries name a reported process and carry bornAt, or say lastAt null (a plugin that reports activity)',
+    async run({ plugin, def }) {
+      const o = await plugin.observe(def);
+      for (const a of o.activity ?? []) {
+        if (!Number.isInteger(a.pid) || a.pid <= 0) throw new Error('activity pid must be a positive whole number');
+        if (o.pids && !o.pids.includes(a.pid)) throw new Error('activity names a pid that pids does not list');
+        if (a.lastAt !== null && Number.isNaN(Date.parse(a.lastAt))) throw new Error('activity lastAt must be an ISO time or null');
+        if (a.bornAt === undefined && a.lastAt !== null) throw new Error('activity with a lastAt must carry bornAt, so that a recycled pid is told from the lease process (M-3)');
+        if (a.bornAt !== undefined && Number.isNaN(Date.parse(a.bornAt))) throw new Error('activity bornAt must be an ISO time');
+      }
+    },
+  },
+  {
     name: 'bind (when implemented) returns string env values and context lines',
     async run({ plugin, def }) {
       if (!plugin.bind) return;

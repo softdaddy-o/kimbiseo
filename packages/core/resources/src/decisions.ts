@@ -7,14 +7,9 @@
 /** The three modes of a lease (G3). The contract's `shared` is `read`. */
 export type AccessMode = 'read' | 'write' | 'exclusive';
 
-/** Two dotted resource paths overlap when they are equal or one is an ancestor of the other, compared by whole segments. */
-export function pathsOverlap(a: string, b: string): boolean {
-  const x = a.split('.');
-  const y = b.split('.');
-  const n = Math.min(x.length, y.length);
-  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return false;
-  return true;
-}
+// The one overlap rule lives in `contracts` (the report shows a held parent on its children by the same rule); re-exported here for the decisions and their tests.
+import { pathsOverlap } from '@kimbiseo/contracts';
+export { pathsOverlap };
 
 /** `exclusive` conflicts with every overlapping lease; `read` and `write` never conflict with each other. Counts are limited in `decideAccess`. */
 export function modesCompatible(a: AccessMode, b: AccessMode): boolean {
@@ -369,4 +364,11 @@ export const YIELD_IGNORED_MINUTES = 30;
 /** R13: a `yield` that was not followed by a release raises `lease.yield_ignored` after `yieldIgnoredMin` minutes. */
 export function yieldIgnored(yieldAtMs: number, nowMs: number, released: boolean, yieldIgnoredMin: number = YIELD_IGNORED_MINUTES): boolean {
   return !released && nowMs - yieldAtMs >= yieldIgnoredMin * 60_000;
+}
+
+// ---- R10: holder and actors ---------------------------------------------------------------------------------------------
+
+/** R10: the caller is the owner or a registered actor. Ids are compared whole, never shortened (G8). */
+export function isHolderOrActor(sessionId: string, lease: { owner: string; actors: readonly string[] }): boolean {
+  return sessionId === lease.owner || lease.actors.some((a) => a === sessionId);
 }

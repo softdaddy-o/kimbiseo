@@ -1,6 +1,6 @@
 import { nullLogger, resourcesContract, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, ResourceDef, ResourceObservation, ResourcePlugin, Storage } from '@kimbiseo/contracts';
-import { client, createInprocTransport, createMemoryStorage, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createInprocTransport, createDatabaseStorage, createMemoryStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createResources } from '@kimbiseo/resources';
 import type { ResourcesOptions } from '@kimbiseo/resources';
 
@@ -11,6 +11,8 @@ export interface FakeWorld {
   obs: Map<string, ResourceObservation>;
   /** Resource ids whose observation throws. */
   failing: Set<string>;
+  /** Resource ids whose observation never answers. */
+  hang?: Set<string>;
   stopCalls: string[];
   bindCalls: string[];
 }
@@ -29,14 +31,15 @@ export interface Booted {
 
 let counter = 0;
 
-export async function boot(o: { db?: boolean; stop?: boolean; bind?: boolean; options?: Partial<ResourcesOptions> } = {}): Promise<Booted> {
-  const storage = o.db ? await createTestStorage({ id: 's', options: {}, clock: systemClock, logger: nullLogger }) : await createMemoryStorage();
+export async function boot(o: { db?: boolean; dataDir?: string; ns?: string; stop?: boolean; bind?: boolean; options?: Partial<ResourcesOptions> } = {}): Promise<Booted> {
+  const storage = o.db ? await createDatabaseStorage({ id: 's', options: o.dataDir ? { dataDir: o.dataDir } : {}, clock: systemClock, logger: nullLogger }) : await createMemoryStorage();
   const clock = fixedClock(START, 0);
   const world: FakeWorld = { obs: new Map(), failing: new Set(), stopCalls: [], bindCalls: [] };
   const plugin: ResourcePlugin = {
     kind: 'fake',
     async observe(d) {
       if (world.failing.has(d.id)) throw new Error(`cannot observe ${d.id}`);
+      if (world.hang?.has(d.id)) await new Promise(() => undefined);
       return world.obs.get(d.id) ?? { present: true };
     },
     ...(o.bind
@@ -57,7 +60,7 @@ export async function boot(o: { db?: boolean; stop?: boolean; bind?: boolean; op
       : {}),
   };
   const mod = await createResources({
-    storage: storage.namespace(`resources${counter++}`),
+    storage: storage.namespace(o.ns ?? `resources${counter++}`),
     plugins: { get: (kind) => (kind === 'fake' ? plugin : undefined) },
     clock,
     ids: sequentialIds('r'),
@@ -76,13 +79,13 @@ export async function sync(b: Booted, ...defs: ResourceDef[]): Promise<void> {
   await b.c.syncDefs({ commandId: cid(), defs });
 }
 
-export async function ask(b: Booted, key: string, resource: string, extra: { mode?: 'exclusive' | 'shared'; priority?: number | null; kind?: 'run' | 'external'; ttlSec?: number } = {}) {
+export async function ask(b: Booted, key: string, resource: string, extra: { mode?: 'exclusive' | 'shared' | 'read' | 'write'; priority?: number; kind?: 'run' | 'external'; ttlSec?: number } = {}) {
   const r = await b.c.request({
     commandId: cid(),
     requestKey: key,
     holder: { key, taskId: `task-${key}`, kind: extra.kind ?? 'run', runId: null },
     needs: [{ resource, mode: extra.mode ?? 'exclusive' }],
-    priority: extra.priority === undefined ? 0 : extra.priority,
+    priority: extra.priority ?? 0,
     ...(extra.ttlSec ? { ttlSec: extra.ttlSec } : {}),
   });
   return r.leases[0]!;

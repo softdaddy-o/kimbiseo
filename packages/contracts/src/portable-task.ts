@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { ImportOutcome, ThreadKind } from './modules/ledger.js';
+import type { ImportProfile } from './modules/ledger.js';
 
 /**
  * The portable task file (roadmap MG2a): one versioned JSON file describes one task of another system, so that
@@ -12,7 +14,9 @@ import { z } from 'zod';
  */
 
 export const PORTABLE_TASK_SCHEMA = 'kimbiseo.portable-task';
-export const PORTABLE_TASK_VERSION = 1;
+/** The newest version this build writes and reads. Version 1 files are still read (every entry kept, 5.1 profile `full`). */
+export const PORTABLE_TASK_VERSION = 2;
+export const PORTABLE_TASK_VERSIONS = [1, 2] as const;
 
 const ISO_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
@@ -35,16 +39,17 @@ const relativeFile = z.string().refine(
 
 const json = z.record(z.string(), z.unknown());
 
-export const PortableThreadEntry = z
-  .object({
-    at: time,
-    /** The author as a role (`user`, `worker`, `system`, a reviewer role), not a person's name. */
-    by: z.string().min(1),
-    kind: z.enum(['comment', 'note', 'system']).default('comment'),
-    text: z.string().min(1),
-    ref: json.nullable().default(null),
-  })
-  .strict();
+const threadEntryShape = {
+  at: time,
+  /** The author as a role (`user`, `worker`, `system`, a reviewer role), not a person's name. */
+  by: z.string().min(1),
+  text: z.string().min(1),
+  ref: json.nullable().default(null),
+};
+/** Version 1 knows three kinds. */
+export const PortableThreadEntryV1 = z.object({ ...threadEntryShape, kind: z.enum(['comment', 'note', 'system']).default('comment') }).strict();
+/** Version 2 adds `decision`, `question`, `answer` and `result`; the adapter sets the kind from the legacy entry type, never from text. */
+export const PortableThreadEntry = z.object({ ...threadEntryShape, kind: ThreadKind.default('comment') }).strict();
 
 export const PortableArtifact = z
   .object({
@@ -57,32 +62,65 @@ export const PortableArtifact = z
   })
   .strict();
 
+const taskShape = {
+  schema: z.literal(PORTABLE_TASK_SCHEMA),
+  source: z.string().min(1).max(64),
+  sourceId: z.string().min(1).max(200),
+  title: z.string().refine((s) => s.trim().length > 0, { message: 'is empty' }),
+  body: json.default({}),
+  state: z.enum(['backlog', 'ready', 'held', 'done']),
+  priority: z.number().int().min(0).max(1000).default(500),
+  tier: z.enum(['small', 'large']).default('small'),
+  ack: z.enum(['auto', 'user']).default('user'),
+  project: z.string().nullable().default(null),
+  heldFrom: z.enum(['backlog', 'ready']).default('ready'),
+  heldAt: time.optional(),
+  createdAt: time,
+  updatedAt: time,
+  artifacts: z.array(PortableArtifact).max(500).default([]),
+};
+
+function checkTask(t: { createdAt: string; updatedAt: string; state: string; heldAt?: string | undefined; importOutcome?: string | null }, ctx: z.RefinementCtx): void {
+  if (Date.parse(t.updatedAt) < Date.parse(t.createdAt)) ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'is earlier than createdAt' });
+  if (t.state === 'held' && !t.heldAt) ctx.addIssue({ code: 'custom', path: ['heldAt'], message: 'is required for a held task' });
+  if (t.importOutcome != null && t.state !== 'done') ctx.addIssue({ code: 'custom', path: ['importOutcome'], message: 'is allowed only for a task whose state is done' });
+}
+
 export const PortableTaskV1 = z
+  .object({ ...taskShape, version: z.literal(1), thread: z.array(PortableThreadEntryV1).max(2000).default([]) })
+  .strict()
+  .superRefine(checkTask);
+
+/**
+ * Version 2 (MG2c): the thread entry kinds `decision`, `question`, `answer` and `result`, and `importOutcome`. The file carries no import
+ * profile: a `profile` key is an unknown key of the strict schema and is refused. The profile is derived by `ledger.importTask`.
+ */
+export const PortableTaskV2 = z
   .object({
-    schema: z.literal(PORTABLE_TASK_SCHEMA),
-    version: z.literal(PORTABLE_TASK_VERSION),
-    source: z.string().min(1).max(64),
-    sourceId: z.string().min(1).max(200),
-    title: z.string().refine((s) => s.trim().length > 0, { message: 'is empty' }),
-    body: json.default({}),
-    state: z.enum(['backlog', 'ready', 'held', 'done']),
-    priority: z.number().int().min(0).max(1000).default(500),
-    tier: z.enum(['small', 'large']).default('small'),
-    ack: z.enum(['auto', 'user']).default('user'),
-    project: z.string().nullable().default(null),
-    heldFrom: z.enum(['backlog', 'ready']).default('ready'),
-    heldAt: time.optional(),
-    createdAt: time,
-    updatedAt: time,
+    ...taskShape,
+    version: z.literal(2),
+    /** How the source ended the task, from its legacy state (a cancelled task is `done` with `cancelled`); null when the source has none. */
+    importOutcome: ImportOutcome.nullable().default(null),
     thread: z.array(PortableThreadEntry).max(2000).default([]),
-    artifacts: z.array(PortableArtifact).max(500).default([]),
   })
   .strict()
-  .superRefine((t, ctx) => {
-    if (Date.parse(t.updatedAt) < Date.parse(t.createdAt)) ctx.addIssue({ code: 'custom', path: ['updatedAt'], message: 'is earlier than createdAt' });
-    if (t.state === 'held' && !t.heldAt) ctx.addIssue({ code: 'custom', path: ['heldAt'], message: 'is required for a held task' });
-  });
-export type PortableTask = z.infer<typeof PortableTaskV1>;
+  .superRefine(checkTask);
+
+/** A validated file of either version, normalised: a version 1 file has `importOutcome` null. `version` tells which one it was. */
+export type PortableTask = Omit<z.infer<typeof PortableTaskV2>, 'version'> & { version: 1 | 2 };
+
+/** The key-entry table (MG2c): the kinds a `history` import keeps. `comment`, `note` and `system` are not selected. */
+export const KEY_ENTRY_KINDS: readonly ThreadKind[] = ['decision', 'question', 'answer', 'result'];
+
+/** Applies the key-entry table: keeps exactly the entries of the four selected kinds, in their original order. Pure; reads the typed `kind` only. */
+export function selectKeyEntries<T extends { kind: ThreadKind }>(entries: readonly T[]): T[] {
+  return entries.filter((e) => KEY_ENTRY_KINDS.includes(e.kind));
+}
+
+/** The profile rule (MG2c): `history` only for a version 2 file whose state is `done`; every other import, and every version 1 file, is `full`. */
+export function importProfileOf(portableVersion: 1 | 2, state: string): ImportProfile {
+  return portableVersion === 2 && state === 'done' ? 'history' : 'full';
+}
 
 export interface PortableTaskError {
   /** Dotted path of the field, for example `thread.3.at`. Empty for the whole document. */
@@ -95,11 +133,11 @@ export type PortableTaskResult = { ok: true; value: PortableTask } | { ok: false
 export function validatePortableTask(doc: unknown): PortableTaskResult {
   if (typeof doc !== 'object' || doc === null || Array.isArray(doc)) return { ok: false, errors: [{ field: '', message: 'the document must be a JSON object' }] };
   const v = (doc as { version?: unknown }).version;
-  if (v !== undefined && v !== PORTABLE_TASK_VERSION) {
-    return { ok: false, errors: [{ field: 'version', message: `unsupported portable-task version ${JSON.stringify(v)}; this build reads version ${PORTABLE_TASK_VERSION}` }] };
+  if (v !== undefined && v !== 1 && v !== 2) {
+    return { ok: false, errors: [{ field: 'version', message: `unsupported portable-task version ${JSON.stringify(v)}; this build reads versions ${PORTABLE_TASK_VERSIONS.join(' and ')}` }] };
   }
-  const r = PortableTaskV1.safeParse(doc);
-  if (r.success) return { ok: true, value: r.data };
+  const r = v === 1 ? PortableTaskV1.safeParse(doc) : PortableTaskV2.safeParse(doc);
+  if (r.success) return { ok: true, value: { ...r.data, importOutcome: 'importOutcome' in r.data ? r.data.importOutcome : null } as PortableTask };
   return { ok: false, errors: r.error.issues.map((i) => ({ field: i.path.map(String).join('.'), message: i.message })) };
 }
 
@@ -111,6 +149,8 @@ export interface ImportTaskRequestFromFile {
   title: string;
   body: Record<string, unknown>;
   state: 'backlog' | 'ready' | 'held' | 'done';
+  portableVersion: 1 | 2;
+  importOutcome: ImportOutcome | null;
   priority: number;
   tier: 'small' | 'large';
   ack: 'auto' | 'user';
@@ -119,7 +159,7 @@ export interface ImportTaskRequestFromFile {
   heldAt?: string;
   createdAt: string;
   updatedAt: string;
-  thread: Array<{ at: string; by: string; kind: 'comment' | 'note' | 'system'; text: string; ref: Record<string, unknown> | null }>;
+  thread: Array<{ at: string; by: string; kind: ThreadKind; text: string; ref: Record<string, unknown> | null }>;
   artifacts: Array<{ kind: 'result' | 'report' | 'evidence'; path: string; hash: string; meta: Record<string, unknown>; at: string }>;
 }
 
@@ -135,6 +175,8 @@ export function portableTaskToImportRequest(t: PortableTask, o: { commandId: str
     title: t.title,
     body: t.body,
     state: t.state,
+    portableVersion: t.version,
+    importOutcome: t.importOutcome,
     priority: t.priority,
     tier: t.tier,
     ack: t.ack,

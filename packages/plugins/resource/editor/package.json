@@ -1,0 +1,30 @@
+{
+  "name": "@kimbiseo/resource-editor",
+  "version": "0.0.0",
+  "description": "Resource plugin: an editor application is running or not, with per-process activity; never stops it (RG1c, grant-decisions.md section 9)",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "resource",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

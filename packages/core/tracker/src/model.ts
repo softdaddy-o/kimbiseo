@@ -23,6 +23,7 @@ export interface FieldRule {
 export const FIELD_RULES: readonly FieldRule[] = [
   { field: 'title', authority: 'external', direction: 'pull', opposite: 'read-only-copy' },
   { field: 'body', authority: 'external', direction: 'pull', opposite: 'read-only-copy' },
+  // Three-way: a pull writes the external priority only when it differs from the value pulled last time (`fieldHashes.priority`), so an owner's V24 stays until the tracker changes the value again.
   { field: 'priority', authority: 'external', direction: 'pull', opposite: 'read-only-copy' },
   { field: 'closure', authority: 'external', direction: 'pull', opposite: 'projection' },
   { field: 'state', authority: 'local', direction: 'push', opposite: 'projection' },
@@ -157,7 +158,7 @@ export const trackerSchema: CollectionSchema[] = [
   {
     name: 'links',
     fields: {
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       tracker: { type: 'string' },
       externalId: { type: 'string' },
       externalUrl: { type: 'string', nullable: true },
@@ -191,7 +192,7 @@ export const trackerSchema: CollectionSchema[] = [
       via: { type: 'string' },
       state: { type: 'string', enum: ['assigning', 'done', 'cancelled'] },
       at: { type: 'timestamp' },
-      taskId: { type: 'string', nullable: true },
+      taskId: { type: 'intid', nullable: true },
       reason: { type: 'string', nullable: true },
     },
     unique: [['commandId']],
@@ -201,7 +202,7 @@ export const trackerSchema: CollectionSchema[] = [
     name: 'policyHolds',
     fields: {
       key: { type: 'string' },
-      taskId: { type: 'string' },
+      taskId: { type: 'intid' },
       action: { type: 'string' },
       field: { type: 'string' },
       payloadHash: { type: 'string' },

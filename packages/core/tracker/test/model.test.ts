@@ -133,8 +133,8 @@ describe('hash and commands', () => {
 
 describe('stored data', () => {
   it('the tracker namespace has a version and the collections of the design', () => {
-    expect(TRACKER_SCHEMA_VERSION).toBe(1);
-    expect(SCHEMA_VERSIONS.tracker).toBe(1);
+    expect(TRACKER_SCHEMA_VERSION).toBe(2);
+    expect(SCHEMA_VERSIONS.tracker).toBe(2);
     expect(trackerSchema.map((c) => c.name).sort()).toEqual(['assignments', 'cursors', 'links', 'policyHolds', 'trace_outbox']);
   });
   it('links are unique by (tracker, externalId) and by (taskId, tracker)', () => {

@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeProviderCliPath, removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { CommanderError } from 'commander';
 import { openBackend } from '../src/backend.js';
+import { main } from '../src/main.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 export const kimBin = join(root, 'apps', 'cli', 'dist', 'bin.js');
@@ -62,8 +64,98 @@ export interface Finished {
   stderr: string;
 }
 
-/** Runs `kim <args>` to completion. */
-export function kim(home: TestHome, args: string[], timeoutMs = 90_000): Promise<Finished> {
+/**
+ * Runs `kim <args>` to completion in this process: the same `main` the binary calls, with the home's environment applied and
+ * the output and exit code captured. Starting a node process and loading every module for each command was most of the time
+ * of the command-line tests. Commands that must be proven as a process (exit code of the binary, signals) use `kimProcess`.
+ * One call at a time: it swaps process-wide state (environment, output, exit code) and restores it.
+ */
+let inProcess: Promise<unknown> = Promise.resolve();
+/** The `main` call of the last command, kept until it has really ended, also after a timeout. */
+let running: Promise<unknown> = Promise.resolve();
+// Shorter than the test timeout of every configuration, so a stuck command fails here with its output, not as a bare test timeout.
+const KIM_LIMIT_MS = 50_000;
+export function kim(home: TestHome, args: string[], timeoutMs = KIM_LIMIT_MS): Promise<Finished> {
+  // KIM_TEST_PROCESS=1 runs every command as a node process again, to measure the old way or to compare behavior.
+  if (process.env.KIM_TEST_PROCESS === '1') return kimProcess(home, args, timeoutMs);
+  const run = inProcess.then(async () => {
+    // A command that timed out may still be running and holds the process-wide output, environment and exit code: never
+    // start the next one on top of it.
+    const ended = await Promise.race([running.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 20_000))]);
+    if (!ended) throw new Error(`kim ${args.join(' ')} not started: an earlier command is still running`);
+    const t0 = Date.now();
+    try {
+      return await runInProcess(home, args, timeoutMs);
+    } finally {
+      if (process.env.KIM_TEST_TRACE === '1') process.stderr.write(`[kim ${Date.now() - t0} ms] ${args.join(' ')}\n`);
+    }
+  });
+  inProcess = run.catch(() => undefined);
+  return run;
+}
+
+async function runInProcess(home: TestHome, args: string[], timeoutMs: number): Promise<Finished> {
+  const savedEnv = new Map<string, string | undefined>();
+  for (const [k, v] of Object.entries(home.env)) {
+    if (process.env[k] !== v) {
+      savedEnv.set(k, process.env[k]);
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+  for (const k of Object.keys(process.env)) {
+    if (!(k in home.env)) {
+      savedEnv.set(k, process.env[k]);
+      delete process.env[k];
+    }
+  }
+  const out = process.stdout.write;
+  const err = process.stderr.write;
+  const exitCode = process.exitCode;
+  let stdout = '';
+  let stderr = '';
+  const take = (into: 'out' | 'err') =>
+    ((chunk: string | Uint8Array, enc?: unknown, cb?: unknown) => {
+      const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+      if (into === 'out') stdout += text;
+      else stderr += text;
+      const done = typeof enc === 'function' ? enc : cb;
+      if (typeof done === 'function') (done as () => void)();
+      return true;
+    }) as typeof process.stdout.write;
+  process.stdout.write = take('out');
+  process.stderr.write = take('err');
+  process.exitCode = undefined;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`kim ${args.join(' ')} timed out\n${stdout}\n${stderr}`)), timeoutMs);
+    });
+    const ended = main(args).catch((e: unknown) => {
+      if (e instanceof CommanderError) process.exitCode = e.exitCode;
+      else {
+        stderr += `error: ${(e as Error).message}\n`;
+        process.exitCode = 1;
+      }
+    });
+    running = ended;
+    await Promise.race([ended, timeout]);
+    const code = typeof process.exitCode === 'number' ? process.exitCode : 0;
+    return { code, stdout, stderr };
+  } finally {
+    if (timer) clearTimeout(timer);
+    process.stdout.write = out;
+    process.stderr.write = err;
+    process.exitCode = exitCode;
+    for (const [k, v] of savedEnv) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+/** Runs `kim <args>` to completion as a node process, like a user does. */
+export function kimProcess(home: TestHome, args: string[], timeoutMs = 90_000): Promise<Finished> {
   return new Promise((resolveP, reject) => {
     const child = spawn(process.execPath, [kimBin, ...args], { env: home.env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -109,7 +201,7 @@ export function readLines(path: string): string[] {
  * Puts one task into the ledger of a throwaway home through the ledger's own JSON input (the same request a script or an adapter
  * sends), without any user command. It works with or without a resident server (the backend finds out which).
  */
-export async function seedTask(home: TestHome, text: string, over: { state?: 'backlog' | 'ready' } = {}): Promise<string> {
+export async function seedTask(home: TestHome, text: string, over: { state?: 'backlog' | 'ready'; needs?: Array<{ resource: string; mode: 'exclusive' | 'shared' }>; ack?: 'auto' | 'user' } = {}): Promise<string> {
   const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
   if (!opened.ok) throw new Error(`could not open the ledger: ${opened.reason}`);
   const b = opened.backend;
@@ -120,8 +212,9 @@ export async function seedTask(home: TestHome, text: string, over: { state?: 'ba
       body: { prompt: text },
       lane: over.state ? 'normal' : 'fast',
       ...(over.state ? { state: over.state } : {}),
+      ...(over.needs ? { needs: over.needs } : {}),
       actor: 'user',
-      ack: 'auto',
+      ack: over.ack ?? 'auto',
     });
     if (!created.ok) throw new Error(`could not create the task: ${created.reason}`);
     return created.id;
@@ -137,7 +230,8 @@ export async function waitSettled(home: TestHome, id: string, timeoutMs = 90_000
     const r = await kim(home, ['show', id, '--json']);
     if (r.code === 0) {
       const doc = JSON.parse(r.stdout) as { task: { state: string } } & Record<string, unknown>;
-      if (doc.task.state === 'done' || doc.task.state === 'held') return doc;
+      // A task that used its retries waits on a judgment (V11), so 'waiting' is settled too.
+      if (doc.task.state === 'done' || doc.task.state === 'held' || doc.task.state === 'waiting') return doc;
     }
     if (Date.now() > end) throw new Error(`task ${id} did not settle`);
     await new Promise((res) => setTimeout(res, 300));
@@ -160,3 +254,6 @@ export async function runToEnd(home: TestHome, text: string): Promise<RanTask> {
   const done = /state:\s+done/.test(show.stdout);
   return { taskId, code: done && run.code === 0 ? 0 : 1, stdout: `${show.stdout}trace:\n${trace.stdout}`, stderr: run.stderr + show.stderr };
 }
+
+/** `main` deps that read no pack layer: tests that call `main` without a home of their own must not read the user's real configuration. */
+export const noPackCommands = { loadLayer: () => ({ commands: [], warnings: [] }) as never };

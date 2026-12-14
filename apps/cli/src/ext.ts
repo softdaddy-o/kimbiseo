@@ -6,7 +6,7 @@ import type { Command } from 'commander';
 import { FORMAT_VERSIONS, SCHEMA_VERSIONS, client, healthContract, npmCommand, pidExists, serverContract, sleep, splitCommandLine } from '@kimbiseo/contracts';
 import { addPack, initValues, listPacks, removePack, rollbackPack, testPack, upgradePack } from '@kimbiseo/packs';
 import type { PackOps } from '@kimbiseo/packs';
-import { appVersion, backupHome, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, serviceStatus, startService, uninstallService, upgradeService } from '@kimbiseo/host';
+import { appVersion, backupHome, readSecrets, storeSecrets, installService, loadConfig, migrateConfigFiles, probeServer, readServerInfo, readStarting, serviceStatus, loadingSignOf, serviceTaskRunning, startService, uninstallService, upgradeService, waitForServing } from '@kimbiseo/host';
 
 interface Io {
   out: (line: string) => void;
@@ -250,7 +250,10 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
           process.exitCode = 1;
           return;
         }
-        const child = spawn(process.execPath, [entry, '--home', loadConfig().home], { detached: true, stdio: 'ignore', windowsHide: true });
+        // The started server sets its own priority; a test-only opt-out in this environment must not reach it.
+        const env = { ...process.env };
+        delete env.KIM_SERVER_PRIORITY;
+        const child = spawn(process.execPath, [entry, '--home', loadConfig().home], { detached: true, stdio: 'ignore', windowsHide: true, env });
         child.unref();
         for (let i = 0; i < 300; i++) {
           await sleep(200);
@@ -409,7 +412,24 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
             install: () => runInstallCommand(o.installCmd),
             start: async () => {
               await startService({ home });
-              for (let i = 0; i < 150 && (await version()) === null; i++) await sleep(200);
+              // A slow but healthy boot is not a failure: wait while a server process of this folder is starting or running.
+              const w = await waitForServing({
+                version,
+                // Before the server writes anything, node is still loading the program (2 minutes after a build on a busy machine): the
+                // running service task counts then, for the load window only.
+                alive: loadingSignOf({
+                  taskRunning: () => serviceTaskRunning({ home }),
+                  seenOwnSign: () => {
+                    if (readStarting(home) !== null) return true;
+                    const f = readServerInfo(home);
+                    return f.status === 'ok' && pidExists(f.info.pid);
+                  },
+                  now: Date.now,
+                }),
+                sleep,
+                now: Date.now,
+              });
+              if (!w.ok) io.err('the server did not answer after the start: ' + (w.reason ?? '') + ' (what the server process said when it ended: ' + join(home, 'logs', 'server-exit.log') + ')');
             },
           },
           o.expect,
@@ -423,6 +443,153 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
           }
         });
         if (!r.ok) process.exitCode = 1;
+      } catch (e) {
+        process.exitCode = d.reportFailure(io, e);
+      }
+    });
+
+  // ---- auth (caller identity, docs/architecture/caller-identity.md) ---------------------------------------------------
+  // The socket names the caller from KIM_TOKEN (a credential) or KIM_SESSION_ID (declared). --http calls the web entrance with
+  // the owner's bearer token instead (KIM_HTTP_TOKEN), which is how the owner gets the first user credential.
+  const authCmd = program.command('auth').description('caller identity: who am I, and issue, revoke and list credentials');
+  type Srv = ReturnType<typeof client<typeof serverContract>>;
+  const viaHttp = (base: string): Srv => {
+    const token = process.env.KIM_HTTP_TOKEN ?? '';
+    if (token === '') throw new Error('--http needs the owner token in KIM_HTTP_TOKEN');
+    const call = async (op: string, req: unknown): Promise<unknown> => {
+      const r = await fetch(new URL('/api/server/v1/' + op, base), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify(req ?? {}) });
+      const body = (await r.json()) as { ok: boolean; res?: unknown; error?: { message?: string } };
+      if (!body.ok) throw new Error(body.error?.message ?? 'the call failed with HTTP ' + r.status);
+      return body.res;
+    };
+    return client(serverContract, { call: (_m, op, req) => call(op, req) });
+  };
+  const withSrv = async (o: { http?: string }, fn: (srv: Srv) => Promise<void>): Promise<void> => {
+    try {
+      if (o.http) return await fn(viaHttp(o.http));
+      const c = await serverClient();
+      if (!c) throw new Error('no server answers; start it first (kim server start)');
+      try {
+        await fn(c.srv);
+      } finally {
+        await c.remote.close();
+      }
+    } catch (e) {
+      process.exitCode = d.reportFailure(io, e);
+    }
+  };
+  const authId = (): string => 'auth:' + Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 8);
+  authCmd
+    .command('whoami')
+    .option('--http <url>', 'ask the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
+    .option('--json', 'print one JSON document')
+    .description('the caller this process is, as the server records it')
+    .action(async (o: { http?: string; json?: boolean }) =>
+      withSrv(o, async (srv) => {
+        const r = await srv.whoami({});
+        d.emit(io, o.json, r, () => io.out(r.principal + (r.proven ? '' : ' (not proven)')));
+      }),
+    );
+  authCmd
+    .command('issue')
+    .requiredOption('--kind <kind>', 'user, coordinator, session or runner')
+    .option('--session <guid>', 'the session the credential is for (coordinator and session)')
+    .option('--machine <id>', 'the machine id the credential is for (runner): the key of its entry in machines.json')
+    .option('--ttl <minutes>', 'expire after this many minutes')
+    .option('--http <url>', 'call the web entrance with KIM_HTTP_TOKEN (the owner)')
+    .option('--json', 'print one JSON document')
+    .description('issue a credential; the token is printed once: give it to the caller as KIM_TOKEN')
+    .action(async (o: { kind: string; session?: string; machine?: string; ttl?: string; http?: string; json?: boolean }) => {
+      if (!['user', 'coordinator', 'session', 'runner'].includes(o.kind)) {
+        io.err('error: --kind is user, coordinator, session or runner');
+        process.exitCode = 2;
+        return;
+      }
+      if (o.kind === 'runner' && !o.machine) {
+        io.err('error: --kind runner needs --machine <id>');
+        process.exitCode = 2;
+        return;
+      }
+      const ttl = o.ttl === undefined ? null : Number(o.ttl);
+      if (ttl !== null && !(Number.isInteger(ttl) && ttl >= 1)) {
+        io.err('error: --ttl is a whole number of minutes');
+        process.exitCode = 2;
+        return;
+      }
+      await withSrv(o, async (srv) => {
+        const r = await srv.issueCredential({ commandId: authId(), kind: o.kind as 'user', ...(o.kind === 'runner' ? { subject: o.machine as string } : o.session ? { subject: o.session } : {}), ttlMin: ttl });
+        if (!r.ok) process.exitCode = 1;
+        d.emit(io, o.json, r, () => {
+          if (!r.ok) io.err('refused: ' + r.refusal);
+          else {
+            io.out('credential ' + r.id + ' for ' + r.principal + (r.expiresAt ? ' (expires ' + r.expiresAt + ')' : ''));
+            io.out('KIM_TOKEN=' + r.token);
+          }
+        });
+      });
+    });
+  authCmd
+    .command('revoke')
+    .argument('<id>', 'the credential id')
+    .option('--http <url>', 'call the web entrance with KIM_HTTP_TOKEN (the owner)')
+    .option('--json', 'print one JSON document')
+    .description('revoke a credential (the owner any, an issuer its own)')
+    .action(async (id: string, o: { http?: string; json?: boolean }) =>
+      withSrv(o, async (srv) => {
+        const r = await srv.revokeCredential({ commandId: authId(), id });
+        if (!r.ok) process.exitCode = 1;
+        d.emit(io, o.json, r, () => (r.ok ? io.out('revoked ' + id) : io.err('refused: ' + r.refusal)));
+      }),
+    );
+  authCmd
+    .command('list')
+    .option('--http <url>', 'call the web entrance with KIM_HTTP_TOKEN (the owner sees all)')
+    .option('--json', 'print one JSON document')
+    .description('the credentials (the owner sees all, others those they issued); hashes are never shown')
+    .action(async (o: { http?: string; json?: boolean }) =>
+      withSrv(o, async (srv) => {
+        const rows = await srv.credentials({});
+        d.emit(io, o.json, rows, () => {
+          if (rows.length === 0) io.out('no credentials');
+          for (const r of rows) io.out(r.id + ' ' + r.kind + ':' + r.subject + ' by ' + r.issuedBy + (r.revokedAt ? ' revoked' : r.expiresAt ? ' expires ' + r.expiresAt : ''));
+        });
+      }),
+    );
+
+  // ---- secrets (the server's own, state/secrets.env; values are never printed) ---------------------------------------
+  const secretsCmd = program.command('secrets').description("the server's secrets file (state/secrets.env): only the server reads it; names are shown, values never");
+  secretsCmd
+    .command('store')
+    .argument('<names...>', 'environment variable names to copy from this shell into the file')
+    .option('--json', 'print one JSON document')
+    .description('copy the named variables from this environment into the secrets file (user-only); the server reads it at its next start')
+    .action((names: string[], o: { json?: boolean }) => {
+      try {
+        const home = loadConfig().home;
+        const r = storeSecrets(home, names);
+        if (r.missing.length > 0 || r.rejected.length > 0 || !r.protection.ok) process.exitCode = 1;
+        d.emit(io, o.json, { written: r.written, missing: r.missing, rejected: r.rejected, protected: r.protection.ok, ...(r.protection.ok ? {} : { reason: r.protection.reason }) }, () => {
+          if (r.written.length > 0) io.out('stored: ' + r.written.join(', ') + ' (restart the server to use them)');
+          if (r.missing.length > 0) io.err('not in this environment, not stored: ' + r.missing.join(', '));
+          if (r.rejected.length > 0) io.err('the value has a line break, not stored: ' + r.rejected.join(', '));
+          if (!r.protection.ok) io.err('the file could not be restricted to the current user: ' + r.protection.reason);
+        });
+      } catch (e) {
+        process.exitCode = d.reportFailure(io, e);
+      }
+    });
+  secretsCmd
+    .command('list')
+    .option('--json', 'print one JSON document')
+    .description('the names the secrets file holds')
+    .action((o: { json?: boolean }) => {
+      try {
+        const r = readSecrets(loadConfig().home, {});
+        if (r.problem) process.exitCode = 1;
+        d.emit(io, o.json, { names: r.names, ...(r.problem ? { problem: r.problem } : {}) }, () => {
+          if (r.problem) io.err(r.problem);
+          else io.out(r.names.length > 0 ? r.names.join('\n') : 'the secrets file holds nothing');
+        });
       } catch (e) {
         process.exitCode = d.reportFailure(io, e);
       }

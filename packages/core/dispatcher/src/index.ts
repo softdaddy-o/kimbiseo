@@ -1,20 +1,28 @@
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, stepText, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
-import type { Logger, RunView, TaskView, ledgerContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { dispatcherContract, providerFits, resolveWorkspace } from '@kimbiseo/contracts';
-import type { MachinesFile, ProfileBody } from '@kimbiseo/contracts';
-import { classify, due } from './reconcile.js';
+import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
+import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
+import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
+import type { TaskContextMeta } from './run-context.js';
 import { parseCron, planCron, planSchedule } from './schedules.js';
 import type { CronExpr } from './schedules.js';
 import type { ScheduleSpec } from './schedules.js';
 import type { Inconsistency } from './reconcile.js';
+import { createJudgmentBatch, judgmentSchema } from './judgment-batch.js';
+import type { JudgmentBatchOptions } from './judgment-batch.js';
+import { createWaitEngine, liveFacts } from './waits.js';
+import type { WaitEngineOptions } from './waits.js';
 
 export * from './reconcile.js';
 export * from './judgment.js';
+export * from './judgment-batch.js';
 export * from './persona.js';
 export * from './schedules.js';
+export * from './waits.js';
 
 
 export type Profile = ProfileBody;
@@ -41,10 +49,12 @@ export function selectProviders(catalog: ProviderCatalogEntry[], profile: Profil
 /** The last slot each schedule handled, so a restart does not run a slot twice or forget a missed one. */
 export const scheduleStateSchema: CollectionSchema = { name: 'schedule_state', fields: { lastSlot: { type: 'int' }, updatedAt: { type: 'timestamp' } } };
 
-export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema, scheduleStateSchema];
+export const dispatcherSchema: CollectionSchema[] = [traceOutboxSchema, scheduleStateSchema, ...judgmentSchema];
 
 /** 1 -> 2: adds the `schedule_state` collection. Existing data is unchanged. */
 const ADD_SCHEDULE_STATE: DbMigration = { from: 1, to: 2, name: 'add schedule_state', run: async () => {} };
+/** 2 -> 3: adds `judgment_log` and `judgment_cursor` (the judgment batch). Existing data is unchanged. */
+const ADD_JUDGMENT_STATE: DbMigration = { from: 2, to: 3, name: 'add judgment_log and judgment_cursor', run: async () => {} };
 
 export interface DispatcherOptions {
   /** Storage handle scoped to this module (only holds its trace outbox). */
@@ -57,6 +67,10 @@ export interface DispatcherOptions {
    * rows of chat assignments (S5 row, core 4.14). Without it the dispatcher knows nothing about trackers.
    */
   tracker?: ContractClient<typeof trackerContract>;
+  /** The resources module, read to decide `lease` waits. Without it a `lease` wait is never released by code; it rechecks at `until` and then escalates. */
+  resources?: ContractClient<typeof resourcesContract>;
+  /** The wait engine (core-schema 5.2 and 5.6 steps 1 and 2). On by default; `false` turns it off (tests that drive waits by hand). */
+  waits?: WaitEngineOptions | false;
   /** Loaded provider plugins and their declared capabilities. */
   providers: () => ProviderCatalogEntry[];
   profiles: Record<string, Profile>;
@@ -68,12 +82,29 @@ export interface DispatcherOptions {
    * Which machine this dispatcher places runs on and what `machines.json` says about its workspaces (core 4.15.1).
    * Without it every run starts in `workDir`, as on a machine with no mapping at all.
    */
-  placement?: { machineId: string; machines: MachinesFile };
+  placement?: {
+    machineId: string;
+    machines: MachinesFile;
+    /**
+     * The linked machines of `machines` (the entries with a `link`), when the host has links for them. `ready` says whether the machine's last probe
+     * (kept fresh by the host) reached it and found it able to start a detached process. Without it every run stays on this machine.
+     */
+    linked?: { ready(machineId: string): Promise<boolean> };
+  };
+  /** Opens a workspace plugin by id; only `pendingChanges` uses it (read-only listing of the owner's change lists). */
+  workspaces?: WorkspaceLookup;
   clock?: Clock;
   logger?: Logger;
   pollIntervalMs?: number;
+  /** How many of the last thread entries of a task go into the run prompt (MG3). Default 20; 0 turns the block off. */
+  contextEntries?: number;
   /** Consecutive failed starts of one task before it is held. */
   maxStartFailures?: number;
+  /**
+   * The judgment batch (roadmap CH2b-2): with it, a `new` inbox entry or a user comment on a task thread wakes one judgment run in the background,
+   * subject to the minimum interval and the daily cap; the answer is applied by code. Without it entries stay `new`.
+   */
+  judgment?: JudgmentBatchOptions;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
@@ -105,17 +136,37 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   drain(): Promise<DrainResult>;
   /** Writes the measurements of the open window now (the server calls it when it stops, so a clean stop loses nothing). */
   flushRoundWindow(): Promise<void>;
+  /** Resolves when no judgment run is in flight (tests, drain). */
+  judgmentIdle(): Promise<void>;
 }> {
   const { ledger, sessions, tokens } = opts;
   const clock = opts.clock ?? systemClock;
+  const contextEntries = opts.contextEntries ?? CONTEXT_DEFAULT_ENTRIES;
+
+  /** The bounded history block of a task, or an empty text when there is nothing to show (or it cannot be read: the run goes on without it). */
+  async function taskHistory(taskId: string, startBudget: number | undefined): Promise<{ text: string; meta: TaskContextMeta }> {
+    const none = { text: '', meta: { entries: 0, artifacts: 0, bytes: 0, cap: 0, truncated: false } };
+    if (contextEntries <= 0) return none;
+    let newestFirst: Awaited<ReturnType<typeof ledger.thread>>;
+    let files: Awaited<ReturnType<typeof ledger.artifactsList>>;
+    try {
+      newestFirst = await ledger.thread({ taskId, limit: contextEntries + 1, order: 'desc' });
+      files = await ledger.artifactsList({ taskId, limit: CONTEXT_MAX_FILES + 1 });
+    } catch (e) {
+      say(`task ${taskId}: its history could not be read, the run starts with the prompt alone (${(e as Error).message})`);
+      return none;
+    }
+    return buildTaskContext({ thread: [...newestFirst].reverse(), artifacts: files, maxEntries: contextEntries, ...(startBudget !== undefined ? { startBudget } : {}) });
+  }
   const logger = opts.logger ?? nullLogger;
   const pollMs = opts.pollIntervalMs ?? 500;
   const maxStartFailures = opts.maxStartFailures ?? 3;
   const tierProfiles = opts.tierProfiles ?? { small: 'worker-small', large: 'worker-large' };
   const say = opts.onProgress ?? (() => {});
   await opts.storage.define(dispatcherSchema);
-  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED, ADD_SCHEDULE_STATE], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
+  await ensureSchema({ storage: opts.storage, namespace: 'dispatcher', migrations: [ADOPT_UNVERSIONED, ADD_SCHEDULE_STATE, ADD_JUDGMENT_STATE], current: SCHEMA_VERSIONS.dispatcher!, appVersion: dispatcherContractDef.version, now: () => clock.now() });
   const outbox = createOutbox(opts.storage, clock);
+  let batch: ReturnType<typeof createJudgmentBatch> | null = null;
   /** Runs this process started itself; any other running run found at settle time was left by an earlier process. */
   const startedHere = new Set<string>();
   /** Unmapped (task, project) pairs already reported for the current `machines.json`, so a repeated skip is recorded once. */
@@ -141,15 +192,28 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   let roundWindow: RoundWindow | null = null;
   let lastRoundStartMono: number | null = null;
   let roundCandidates: number | null = null;
+  /** The parts of the `schedules` step of the current round, for the slow-round event; null until that step has run. */
+  let scheduleParts: { cron: number; batch: number; specGaps: number } | null = null;
 
   /** Counts one skipped candidate in the open window. Every skip is counted, also the ones whose trace event is written once per key. */
   const countSkip = (reason: string): void => {
     if (roundWindow) roundWindow.skipped[reason] = (roundWindow.skipped[reason] ?? 0) + 1;
   };
 
+  /** What the last round that reached a ready task did with it when it did not start it: the reason code, the sentence and the time (`queue` reads it; never stored). */
+  let lastStartRoundAt: string | null = null;
+  const passedOver = new Map<string, { reason: string; detail: string; at: string }>();
+  const passOver = (taskId: string, reason: string, detail: string): void => {
+    passedOver.set(taskId, { reason, detail, at: iso(clock.now()) });
+  };
+
   const trace = (t: Omit<TraceInput, 'component' | 'actor'>) => {
     return outbox.recordAlone({ component: 'dispatcher', actor: ACTOR, ...t });
   };
+  const waitEngine = opts.waits === false ? null : createWaitEngine({ ledger, facts: liveFacts(ledger, opts.resources), clock, ...(opts.waits ? { opts: opts.waits } : {}), trace });
+  if (opts.judgment) {
+    batch = createJudgmentBatch({ ledger, sessions, tokens, storage: opts.storage, clock, opts: opts.judgment, profile: opts.profiles.judgment, providers: opts.providers, pickProvider: (p) => selectProviders(opts.providers(), p), trace, say });
+  }
 
   async function flushRoundWindow(): Promise<void> {
     const w = roundWindow;
@@ -195,6 +259,33 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     });
   }
 
+  /**
+   * The evidence of `run-end:conflict`: the confirmed conflicts without their raw facts, each with the relation of its holder to the ledger (3.4), derived here because only the
+   * dispatcher sees the ledger's units and the live runs. The ledger takes the disposition from this and the task's own history.
+   */
+  async function conflictEvidence(run: RunView, task: TaskView, base: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const result = run.result as { summary: string; phase: 'prepare' | 'run'; conflicts: Parameters<typeof storedConflict>[0][]; supportsRecheck?: boolean; adopt?: boolean };
+    const ownedUnits = new Map((await ledger.unitOwners({})).owners.map((o) => [o.unitKey, o.taskId] as const));
+    // The units of the live runs of other tasks on the same machine and project: a branch name means nothing across repositories.
+    const project = run.workspace?.project ?? null;
+    const liveRunUnits = (await sessions.active({})).flatMap((r) =>
+      r.id === run.id || r.taskId === null || r.taskId === task.id || (r.machine ?? null) !== (run.machine ?? null) || (r.workspace?.project ?? null) !== project ? [] : (r.workspace?.units ?? []).map((u) => ({ type: u.type, ref: u.ref, taskId: r.taskId as string, runId: r.id })),
+    );
+    const conflicts = result.conflicts.slice(0, 50).map((c) => ({ ...storedConflict(c), holderKind: attributeHolder(c, { taskId: task.id, ownedUnits, liveRunUnits }) }));
+    return {
+      runId: base.runId,
+      attempt: base.attempt,
+      phase: result.phase,
+      machine: run.machine ?? null,
+      project,
+      plugin: run.workspace?.plugin ?? 'unknown',
+      supportsRecheck: result.supportsRecheck === true,
+      adopt: result.adopt === true,
+      summary: result.summary.slice(0, 500),
+      conflicts,
+    };
+  }
+
   async function applyRun(run: RunView): Promise<boolean> {
     if (!run.taskId) return false;
     let task = await ledger.get({ id: run.taskId });
@@ -204,14 +295,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     await recordUsage(run, task.id);
 
     // S1 was interrupted before the V4 transition: the run exists and has a receipt (or even a result).
-    if (task.state === 'ready' && task.rev === run.taskRev && run.pid !== null) {
+    if (task.state === 'ready' && task.rev === run.taskRev && (run.pid !== null || run.kind === 'external')) {
       const r = await ledger.transition({
         commandId: `v4:${run.runKey}`,
         taskId: task.id,
         event: 'run-start',
         rev: task.rev,
         actor: ACTOR,
-        evidence: { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
+        evidence: run.kind === 'external' ? { runId: run.id, claimedBy: run.claimedBy, repaired: true } : { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
       });
       if (r.ok) task = (await ledger.get({ id: task.id })) as TaskView;
     }
@@ -222,50 +313,52 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
     const attempt = run.attempt;
     const evidenceBase = { runId: run.id, attempt, outcome: run.outcome, status: run.status };
-    let event: 'run-end:result' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
+    let event: 'run-end:conflict' | 'run-end:result' | 'run-end:wait' | 'run-end:next' | 'run-end:fail' | 'run-end:invalid' | 'run-end:lost' | 'run-end:policy';
     let evidence: Record<string, unknown>;
     if (run.status === 'ended' && run.outcome === 'result' && run.result && 'summary' in run.result) {
       event = 'run-end:result';
       // The ledger wants the result as an artifact (09 5.3 V5/V6). The first slice records the run's summary as one.
-      const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary } });
+      const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'result', path: `run:${run.id}`, meta: { summary: run.result.summary, kind: 'kind' in run.result ? run.result.kind : 'done' } });
       if (!art.ok) throw new Error(`could not register the result of run ${run.id}: ${art.reason}`);
-      evidence = { ...evidenceBase, artifactId: art.id, summary: run.result.summary, usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
+      evidence = { ...evidenceBase, artifactId: art.id, summary: run.result.summary, resultKind: 'kind' in run.result ? run.result.kind : 'done', usage: run.usage, sessionId: run.sessionId, models: run.modelsUsed };
+    } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'wait' in run.result && run.result.wait) {
+      // A worker outside the dispatcher parked its own task (X11 with a wait): V8 with the wait it named.
+      event = 'run-end:wait';
+      evidence = { ...evidenceBase, wait: { kind: run.result.wait.kind, on: run.result.wait.on, ...(run.result.wait.until ? { until: run.result.wait.until } : {}), label: run.result.wait.label ?? stepText('handed-back-to-wait') } };
+    } else if (run.kind === 'external' && run.status === 'ended' && run.outcome === 'wait' && run.result && 'text' in run.result) {
+      // A wait outcome without its wait: the task is given back with the note.
+      event = 'run-end:next';
+      evidence = { ...evidenceBase, next: { text: run.result.text } };
+    } else if (run.status === 'ended' && run.outcome === 'next' && run.result && 'text' in run.result) {
+      // A worker outside the dispatcher gave the task back with a note (V7): the note is the next step.
+      event = 'run-end:next';
+      evidence = { ...evidenceBase, next: { text: run.result.text } };
     } else if (run.status === 'ended' && run.outcome === 'fail' && run.result && 'retryable' in run.result) {
       event = 'run-end:fail';
       evidence = { ...evidenceBase, retryable: run.result.retryable, reason: run.result.reason, detail: run.result.detail };
     } else if (run.status === 'ended' && run.outcome === 'policy') {
       // Not retried: it goes to a judgment wait so the same forbidden model is not used again.
       event = 'run-end:policy';
-      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'policy violation', models: run.modelsUsed };
+      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : stepText('policy-violation'), models: run.modelsUsed };
+    } else if (run.status === 'ended' && run.outcome === 'conflict' && run.result && 'conflicts' in run.result && run.result.phase === 'run') {
+      // The run met a version-control conflict the plugin confirmed (vcs-conflicts.md V29): the ledger decides between a retry, a wait, a question and a re-plan.
+      // A conflict at prepare is not applied here: that run never started the task from `ready`, so it stays on the old path (run-end:invalid, retried) until the start site applies V29 itself.
+      event = 'run-end:conflict';
+      evidence = await conflictEvidence(run, task, evidenceBase);
     } else if (run.status === 'ended') {
       event = 'run-end:invalid';
-      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : 'invalid result' };
+      evidence = { ...evidenceBase, detail: run.result && 'detail' in run.result ? run.result.detail : stepText('invalid-result') };
     } else {
       event = 'run-end:lost';
       evidence = { ...evidenceBase, detail: run.status === 'cancelled' ? 'cancelled' : 'lost' };
     }
 
+    // The host runs the ledger with `exhaustion: judgment`, so the last failure is V11 (a judgment wait). Code never holds a task (held-and-waiting.md).
     let res = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event, rev: task.rev, actor: ACTOR, evidence });
-    let heldReason: string | null = null;
-    if (!res.ok && res.reason === 'retry-exhausted') {
-      heldReason = 'failed';
-      res = await ledger.transition({
-        commandId: `hold:${run.id}`,
-        taskId: task.id,
-        event: 'hold',
-        rev: task.rev,
-        actor: ACTOR,
-        evidence: { ...evidence, reason: 'failed' },
-      });
-      await trace({
-        kind: 'action',
-        name: 'dispatcher.task.held',
-        taskId: task.id,
-        runId: run.id,
-        reason: 'retry-exhausted',
-        inputs: { attempt, lastEvent: event },
-        outcome: res.ok ? 'held' : `rejected:${res.reason}`,
-      });
+    if (!res.ok && event === 'run-end:wait') {
+      // The ledger refused the wait (a task wait whose blockers finished meanwhile, a cycle): the task goes back to ready with the note instead of staying with a dead run.
+      const text = run.result && 'text' in run.result ? run.result.text : stepText('handed-back');
+      res = await ledger.transition({ commandId: `apply-wait-fallback:${run.id}`, taskId: task.id, event: 'run-end:next', rev: task.rev, actor: ACTOR, evidence: { ...evidenceBase, next: { text: stepText('wait-refused', { reason: res.reason, note: text }) } } });
     }
 
     await trace({
@@ -274,7 +367,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       taskId: task.id,
       runId: run.id,
       commandId: `apply:${run.id}`,
-      reason: heldReason ?? event,
+      reason: event,
       inputs: { attempt },
       outcome: res.ok ? res.state : `rejected:${res.reason}`,
     });
@@ -287,14 +380,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   /** S1 step 5 repair: the run has a receipt but the task never left `ready`. Idempotent by command id. */
   async function repairV4(run: RunView): Promise<void> {
     const task = run.taskId ? await ledger.get({ id: run.taskId }) : null;
-    if (task && task.state === 'ready' && task.rev === run.taskRev && run.pid !== null) {
+    if (task && task.state === 'ready' && task.rev === run.taskRev && (run.pid !== null || run.kind === 'external')) {
       await ledger.transition({
         commandId: `v4:${run.runKey}`,
         taskId: task.id,
         event: 'run-start',
         rev: task.rev,
         actor: ACTOR,
-        evidence: { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
+        evidence: run.kind === 'external' ? { runId: run.id, claimedBy: run.claimedBy, repaired: true } : { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
       });
     }
   }
@@ -303,6 +396,15 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     let applied = 0;
     const active = await sessions.active({});
     for (const run of active) {
+      // A judgment run belongs to the judgment batch, which follows it and applies its answer.
+      if (run.kind === 'judgment') continue;
+      // An external run (a session, a person, the owner) has no process: refresh only lets a lease that ran out end it (V10 puts the task back to `ready`).
+      if (run.kind === 'external') {
+        const { run: ext } = await sessions.refresh({ runId: run.id });
+        if (ext && ext.status === 'running') await repairV4(ext);
+        else if (ext && TERMINAL.includes(ext.status) && (await applyRun(ext))) applied++;
+        continue;
+      }
       let { run: fresh } = await sessions.refresh({ runId: run.id });
       if (!fresh) continue;
 
@@ -314,7 +416,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         startedHere.add(fresh.id);
         if (!started.ok && fresh.status !== 'ended') {
           if (fresh.reservationId) await tokens.release({ commandId: `release:${fresh.id}`, reservationId: fresh.reservationId });
-          if (fresh.status === 'launching' || fresh.status === 'running') await sessions.cancel({ commandId: `cancel:${fresh.id}`, runId: fresh.id, reason: 'start-failed' });
+          if (cancellableAfterFailedStart(fresh.status)) await sessions.cancel({ commandId: `cancel:${fresh.id}`, runId: fresh.id, reason: 'start-failed' });
           continue;
         }
       }
@@ -358,9 +460,75 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   /** How long a task has been `ready`, from the time of its last ledger change. */
   const readyMs = (task: TaskView): number => Math.max(0, clock.now().getTime() - Date.parse(task.updatedAt));
 
+  /** True when machines.json sets a `link` or a `maxRuns` anywhere: only then may several runs be live, each machine within its own cap. */
+  const machineCaps = (): boolean => Object.values(opts.placement?.machines.machines ?? {}).some((m) => m.link !== undefined || m.maxRuns !== undefined);
+  /** A provider cap also lets several runs live at once (placement.md 2); the machine default of one live run follows `machineCaps` only. */
+  const severalPlaces = (): boolean => machineCaps() || Object.keys(opts.placement?.machines.providerLimits ?? {}).length > 0;
+
+  /** Live runs of the dispatcher (kind `work`: judgment runs and external runs of a local session or a person are not its own) of one provider on all machines. */
+  async function liveOfProvider(provider: string): Promise<number> {
+    return (await sessions.active({})).filter((r) => r.kind === 'work' && r.provider === provider).length;
+  }
+  /** The `provider-full` trace is written once for a task, provider and cap (a provider at its cap is the steady state, not an event for every round). */
+  const reportedFull = new Set<string>();
+
+  /** Live runs (judgment runs excluded) placed on a machine: `null` is this machine. Counted from the stored runs at the moment of the call. */
+  async function liveOn(machine: string | null): Promise<number> {
+    return (await sessions.active({})).filter((r) => r.kind === 'work' && (r.machine ?? null) === machine).length;
+  }
+
+  /**
+   * The first linked machine, in `machines.json` order, that can take this task (machine-transport.md, 5.1): it has a mapping for the project (a task
+   * without a project uses the shared folder of `workspace-none` there), the host says its link is ready, it is below its `maxRuns` (default 1), and at
+   * least one of the fitting providers can run remotely (only those are tried). Undefined when there is none: the task is then skipped as before.
+   */
+  async function chooseLinked(task: TaskView, fitting: ProviderCatalogEntry[]): Promise<{ machine: string; workspace: { plugin: string; options: Record<string, unknown>; project: string | null }; providers: ProviderCatalogEntry[] } | undefined> {
+    const placement = opts.placement;
+    if (!placement?.linked) return undefined;
+    const remote = fitting.filter((p) => p.capabilities.remote === true);
+    if (remote.length === 0) {
+      countSkip('provider-not-remote');
+      return undefined;
+    }
+    for (const [id, m] of Object.entries(placement.machines.machines)) {
+      if (id === placement.machineId || !m.link) continue;
+      const mapped = workspaceEntryFor(m.workspaces, task.project ?? null);
+      if (task.project != null && !mapped) continue;
+      if ((await liveOn(id)) >= (m.maxRuns ?? 1)) continue;
+      if (!(await placement.linked.ready(id))) continue;
+      return { machine: id, workspace: mapped ? { plugin: mapped.plugin, options: mapped.options, project: task.project ?? null } : { plugin: 'workspace-none', options: {}, project: task.project ?? null }, providers: remote };
+    }
+    return undefined;
+  }
+
+  /** The settings of every project, by id, for the executor rule. */
+  async function projectsById(tasks: ReadonlyArray<{ executor?: unknown; project: string | null }>): Promise<Map<string, { settings: { executor?: 'kim' | 'external' } }>> {
+    // Only a task with a project and no executor of its own needs the project's value.
+    if (!tasks.some((t) => !t.executor && t.project)) return new Map();
+    return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { executor?: 'kim' | 'external' } }]));
+  }
+
+  let changesInFlight: Promise<{ available: boolean; error: string | null; rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> }> | null = null;
+  let changesCache: { at: number; value: { available: boolean; error: string | null; rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> } } | null = null;
+
   async function startOne(): Promise<{ started: boolean; stalled: string | null; applied: number }> {
-    const due = [...(await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 200 }))];
+    // A task meant for an external worker (a local session, a person, the owner) (its own executor, else its project's) is never started here (docs/architecture/dual-execution.md).
+    // Due tasks only (the ledger applies the time in the query), up to the ledger's largest page: tasks for an external worker are skipped below and must not push a kim task out of the window.
+    const ready = await ledger.find({ states: ['ready'], dueBy: iso(clock.now()), limit: 1000 });
+    const projects = await projectsById(ready);
+    const due = [];
+    for (const t of ready) {
+      if (effectiveExecutor(t, t.project ? projects.get(t.project) : null) !== 'kim') countSkip('executor-external');
+      else due.push(t);
+    }
     roundCandidates = due.length;
+    lastStartRoundAt = iso(clock.now());
+    // A reason is kept only while the task is still waiting here: one that left `ready` (claimed, held, done) loses it.
+    {
+      const waiting = new Set(ready.map((t) => t.id));
+      for (const id of [...passedOver.keys()]) if (!waiting.has(id)) passedOver.delete(id);
+      for (const k of [...reportedFull]) if (!waiting.has(k.split('|')[0] ?? '')) reportedFull.delete(k);
+    }
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
     due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
     let stalled: string | null = null;
@@ -375,12 +543,18 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         continue;
       }
 
-      const profileName = tierProfiles[task.tier] ?? 'worker-small';
+      // A project may carry its own profile (`<tier profile>@<project>`, e.g. one that lets the worker edit files in a git worktree).
+      // Only the profile file decides: a task without that file keeps the tier profile, so no project gets wider tools by accident.
+      const tierProfile = tierProfiles[task.tier] ?? 'worker-small';
+      // The profile of the project is `<tier>@<project>`; failing that, the `profile` its workspace entry names on this machine (placement.md 1): `<tier>@<that>`.
+      const entryProfile = task.project && opts.placement ? workspaceEntryFor(opts.placement.machines.machines[opts.placement.machineId]?.workspaces ?? {}, task.project)?.profile : undefined;
+      const profileName = task.project && opts.profiles[`${tierProfile}@${task.project}`] ? `${tierProfile}@${task.project}` : entryProfile && opts.profiles[`${tierProfile}@${entryProfile}`] ? `${tierProfile}@${entryProfile}` : tierProfile;
       const profile = opts.profiles[profileName];
       if (!profile) {
         countSkip('no-profile');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-profile', inputs: { profile: profileName, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = `no profile ${profileName}`;
+        passOver(task.id, 'no-profile', stalled);
         continue;
       }
       const { fit: providers, dropped } = pickProvider(profile);
@@ -388,14 +562,35 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         countSkip('no-provider-with-required-capabilities');
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'no-provider-with-required-capabilities', inputs: { profile: profileName, dropped, waitedMs: readyMs(task) }, outcome: 'skipped' });
         stalled = 'no provider declares the capabilities this profile requires';
+        passOver(task.id, 'no-provider-with-required-capabilities', stalled);
         continue;
       }
 
       // Where the run starts is a property of this machine (machines.json), decided by code. An unmapped project never starts in a guessed folder.
       let workspace: { plugin: string; options: Record<string, unknown>; project: string | null } | null = null;
+      let machine: string | null = null;
+      let providersToTry = providers;
       if (opts.placement) {
         const res = resolveWorkspace(opts.placement.machines, opts.placement.machineId, task.project ?? null);
-        if (res.kind === 'unmapped') {
+        const localCap = opts.placement.machines.machines[opts.placement.machineId]?.maxRuns;
+        // Without a cap this machine keeps its old limit of one live run.
+        const localFull = machineCaps() ? (await liveOn(null)) >= (localCap ?? 1) : false;
+        // Only a profile that says `any` may leave this machine, and only when this one cannot take the run (no mapping for the project, or its own cap reached).
+        if ((res.kind === 'unmapped' || localFull) && profile.placement === 'any') {
+          const chosen = await chooseLinked(task, providers);
+          if (chosen) {
+            machine = chosen.machine;
+            workspace = chosen.workspace;
+            providersToTry = chosen.providers;
+          }
+        }
+        if (machine === null && localFull && res.kind !== 'unmapped') {
+          countSkip('machine-full');
+          stalled = `machine ${opts.placement.machineId} is at its maxRuns`;
+          passOver(task.id, 'machine-full', stalled);
+          continue;
+        }
+        if (machine === null && res.kind === 'unmapped') {
           countSkip('workspace-unmapped');
           const key = `${task.id}|${res.project}|${machinesStamp}`;
           if (!reportedUnmapped.has(key)) {
@@ -403,18 +598,50 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
             await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'workspace-unmapped', inputs: { project: res.project, machineId: res.machineId, waitedMs: readyMs(task) }, outcome: 'skipped' });
           }
           stalled = `no workspace for project ${res.project} on machine ${res.machineId}`;
+          passOver(task.id, 'workspace-unmapped', stalled);
           continue;
         }
-        if (res.kind === 'mapped') workspace = { plugin: res.entry.plugin, options: res.entry.options, project: task.project ?? null };
+        if (machine === null && res.kind === 'mapped') workspace = { plugin: res.entry.plugin, options: res.entry.options, project: task.project ?? null };
       }
 
       const attempt = runs.length + 1;
       // One key per start attempt of this task revision, counted from the stored runs (never from memory).
       const sameRev = runs.filter((r) => r.taskRev === task.rev);
       const runKey = `${task.id}:${task.rev}:${sameRev.length}`;
-      const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled')).length;
+      const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled') && !busyCancelled.has(r.id)).length;
+      // WL0: a workspace that another holder uses or waits for is not started in. Read only; nothing is reserved yet.
+      const wsResource = machine === null && opts.resources ? workspaceResource(workspace) : null;
+      if (wsResource && opts.resources) {
+        try {
+          const held = await openLeasesOf(wsResource);
+          const cooling = (workspaceBusyAt.get(task.id) ?? 0) + 60_000 > clock.now().getTime();
+          if (held.length > 0 || cooling) {
+            countSkip('workspace-busy');
+            stalled = `workspace ${wsResource} is in use by ${held[0]?.holder ?? 'another holder'}${held.length === 0 ? ' (the last start found it taken)' : ''}`;
+            passOver(task.id, 'workspace-busy', stalled);
+            continue;
+          }
+        } catch (e) {
+          await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: task.id, reason: 'workspace-lease-unknown', inputs: { resource: wsResource, why: e instanceof Error ? e.message.slice(0, 120) : 'read-failed' }, outcome: 'started-without-lease' });
+        }
+      }
       let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
-      for (const provider of providers) {
+      let lastBudgetReason = 'budget';
+      let providerFull = 0;
+      for (const provider of providersToTry) {
+        // A provider at its cap (machines.json providerLimits, all machines together) is not tried; the next fitting one is.
+        // Provider caps without any machine cap: a provider that has no cap of its own keeps the old limit of one live run (the caps must not lift every other provider's limit).
+        const cap = opts.placement?.machines.providerLimits?.[provider.id]?.maxRuns ?? (!machineCaps() && Object.keys(opts.placement?.machines.providerLimits ?? {}).length > 0 ? 1 : undefined);
+        if (cap !== undefined && (await liveOfProvider(provider.id)) >= cap) {
+          providerFull++;
+          countSkip('provider-full');
+          const fullKey = `${task.id}|${provider.id}|${cap}`;
+          if (!reportedFull.has(fullKey)) {
+            reportedFull.add(fullKey);
+            await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: 'provider-full', inputs: { provider: provider.id, cap, waitedMs: readyMs(task) }, outcome: 'skipped' });
+          }
+          continue;
+        }
         const r = await tokens.reserve({
           commandId: `reserve:${runKey}:${provider.id}`,
           runKey: `${runKey}:${provider.id}`,
@@ -428,10 +655,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           break;
         }
         countSkip(r.reasonCode ?? 'unknown');
+        lastBudgetReason = r.reasonCode ?? 'unknown';
         await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, reason: r.reasonCode, inputs: { provider: provider.id, waitedMs: readyMs(task), limit: 'budget' }, outcome: 'denied' });
       }
       if (!reservation) {
-        stalled = 'no provider could reserve budget';
+        stalled = providerFull === providersToTry.length ? 'every fitting provider is at its limit' : `no provider could reserve budget${providerFull > 0 ? ` (${providerFull} at their limit)` : ''}`;
+        passOver(task.id, providerFull === providersToTry.length ? 'provider-at-limit' : lastBudgetReason, stalled);
         continue;
       }
 
@@ -444,7 +673,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         outcome: 'selected',
       });
 
-      const prompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
+      const basePrompt = typeof task.body.prompt === 'string' && task.body.prompt ? task.body.prompt : task.title;
+      // The history of the task (MG3). Fail-open: a task whose thread cannot be read still runs with its prompt alone.
+      const history = await taskHistory(task.id, profile.startBudget);
+      const prompt = history.text ? `${basePrompt}
+
+${history.text}` : basePrompt;
       const reserved = await sessions.reserveRun({
         commandId: `run:${runKey}`,
         runKey,
@@ -457,6 +691,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         reservationId: reservation.reservationId,
         attempt,
         workspace,
+        ...(machine !== null ? { machine } : {}),
         spec: {
           prompt,
           cwd: opts.workDir,
@@ -466,6 +701,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           ...(profile.effort ? { effort: profile.effort } : {}),
           ...(profile.role ? { role: profile.role } : {}),
           ...(profile.startBudget ? { startBudget: profile.startBudget } : {}),
+          ...(history.text ? { taskContext: history.meta } : {}),
           ...(task.body.resultSchema && typeof task.body.resultSchema === 'object' ? { schema: task.body.resultSchema as Record<string, unknown> } : {}),
           ...(profile.instructions !== undefined ? { instructions: profile.instructions } : {}),
           ...(profile.context ? { context: profile.context } : {}),
@@ -473,7 +709,50 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           runId: 'assigned-by-sessions',
         },
       });
+      if (reserved.refused) {
+        // The task already has a live run (on any machine, also an `unknown` one): no second one starts, and the budget held for this try goes back.
+        if (reservation.reservationId) await tokens.release({ commandId: `release:refused:${runKey}`, reservationId: reservation.reservationId });
+        countSkip('task-has-live-run');
+        await trace({ kind: 'decision', name: 'dispatcher.candidate.skipped', taskId: task.id, runId: reserved.run.id, reason: 'task-has-live-run', inputs: { liveStatus: reserved.run.status, waitedMs: readyMs(task) }, outcome: 'skipped' });
+        stalled = 'the task already has a live run';
+        passOver(task.id, 'task-has-live-run', stalled);
+        continue;
+      }
       const run = reserved.run;
+      // WL1: the lease of the workspace, asked for when the run exists (the request id is the run's, so a later try is a new request).
+      if (wsResource && opts.resources) {
+        let leased: 'granted' | 'busy' | 'unknown' = 'unknown';
+        let why = 'no-answer';
+        try {
+          const rr = await opts.resources.request({
+            commandId: `ws:${run.id}`,
+            requestKey: `ws:${run.id}`,
+            holder: { key: runKey, taskId: task.id, kind: 'run', runId: run.id },
+            needs: [{ resource: wsResource, mode: 'exclusive' }],
+            ttlSec: profile.timeoutSec + 600,
+          });
+          if (rr.refusal || rr.errors.length > 0 || rr.rejected.length > 0) why = rr.refusal ?? rr.rejected[0]?.reason ?? 'invalid-request';
+          else if (rr.leases.length > 0 && rr.leases.every((l) => l.state === 'granted')) leased = 'granted';
+          else if (rr.leases.length > 0) leased = 'busy';
+        } catch (e) {
+          why = e instanceof Error ? e.message.slice(0, 120) : 'request-failed';
+          // The request may have been stored before the call failed: it is given back, so a lease the run does not know about never waits in the queue (a run that starts without a lease holds none).
+          await releaseWorkspaceLease(run.id, 'returned');
+        }
+        if (leased === 'busy') {
+          // WL2: another holder took the workspace between the check and the request. The run is undone; it is not a failed start.
+          busyCancelled.add(run.id);
+          workspaceBusyAt.set(task.id, clock.now().getTime());
+          await releaseWorkspaceLease(run.id, 'withdrawn');
+          if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
+          await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy' });
+          countSkip('workspace-busy');
+          stalled = `workspace ${wsResource} was taken while the run was starting`;
+          passOver(task.id, 'workspace-busy', stalled);
+          continue;
+        }
+        if (leased === 'unknown') await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: task.id, runId: run.id, reason: 'workspace-lease-unknown', inputs: { resource: wsResource, why }, outcome: 'started-without-lease' });
+      }
       say(`starting run ${run.id} (attempt ${attempt})`);
       const started = await sessions.start({ commandId: `start:${runKey}`, runId: run.id });
       const sRun = started.run;
@@ -482,16 +761,19 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         const n = neverStarted + 1;
         await trace({ kind: 'failure', name: 'dispatcher.run.start_failed', taskId: task.id, runId: run.id, reason: started.reason ?? 'start-failed', inputs: { failures: n }, outcome: 'failed' });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
-        if (sRun.status === 'launching' || sRun.status === 'running') await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
+        await releaseWorkspaceLease(run.id, 'returned');
+        if (cancellableAfterFailedStart(sRun.status)) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
         if (n >= maxStartFailures) {
           const cur = await ledger.get({ id: task.id });
           if (cur && cur.state === 'ready') {
-            await ledger.transition({ commandId: `hold-start:${task.id}:${cur.rev}`, taskId: task.id, event: 'hold', rev: cur.rev, actor: ACTOR, evidence: { reason: 'start-failed', detail: started.reason } });
-            await trace({ kind: 'action', name: 'dispatcher.task.held', taskId: task.id, runId: run.id, reason: 'start-failed', inputs: { failures: n }, outcome: 'held' });
-            say(`task ${task.id} held after ${n} failed starts: ${started.reason ?? ''}`);
+            // V11 from `ready`: the task waits for a judgment instead of being held (code never holds a task, held-and-waiting.md).
+            const r = await ledger.transition({ commandId: `start-failed:${task.id}:${cur.rev}`, taskId: task.id, event: 'start-failed', rev: cur.rev, actor: ACTOR, evidence: { failures: n, lastReason: started.reason ?? '' } });
+            await trace({ kind: 'action', name: 'dispatcher.task.start_failed_wait', taskId: task.id, runId: run.id, reason: 'start-failed', inputs: { failures: n }, outcome: r.ok ? r.state : `rejected:${r.reason}` });
+            say(`task ${task.id} waits for a judgment after ${n} failed starts: ${started.reason ?? ''}`);
           }
         }
         stalled = `start failed: ${started.reason ?? 'unknown'}`;
+        passOver(task.id, 'start-failed', stalled);
         continue;
       }
 
@@ -507,10 +789,13 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         // The task changed while the run was starting (S1 step 5 rejected): undo the run.
         await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
+        await releaseWorkspaceLease(run.id, 'returned');
         stalled = `task changed while starting (${v4.reason})`;
+        passOver(task.id, 'task-changed', stalled);
         continue;
       }
       startedHere.add(run.id);
+      passedOver.delete(task.id);
       return { started: true, stalled: null, applied };
     }
     return { started: false, stalled, applied };
@@ -526,12 +811,79 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
    * wins) and acts when the inconsistency is at least `G` old. Ages come from timestamps stored by the modules, never
    * from memory, so a restart does not reset them. Every action uses the same commandId as the step it repeats.
    */
+  // ---- Workspace lease (docs/architecture/workspace-lease.md): a workspace entry may name the resource that guards it ----------------
+
+  /** Runs that were cancelled because the workspace was taken between the check and the request: they are not failed starts. */
+  const busyCancelled = new Set<string>();
+  /** When a start of a task last found the workspace taken after the check (a hold the check does not see, such as a lease on a parent path): the task waits a minute before the next try, so no run is made and cancelled every round. */
+  const workspaceBusyAt = new Map<string, number>();
+  /** The granted and the requested leases of a resource (two reads by state: a read of all of them is cut at a page and misses the open ones once the history is long). */
+  async function openLeasesOf(resourceId: string) {
+    const res = opts.resources;
+    if (!res) return [];
+    return [...(await res.leases({ resourceId, state: 'granted' })), ...(await res.leases({ resourceId, state: 'requested' }))];
+  }
+  const workspaceResource = (w: { options: Record<string, unknown> } | null): string | null => (typeof w?.options?.resource === 'string' ? w.options.resource : null);
+  /** The resources that guard a workspace of this machine. */
+  const workspaceResourceIds = (): Set<string> => {
+    const out = new Set<string>();
+    for (const e of Object.values(opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {})) {
+      const id = workspaceResource({ options: e.options ?? {} });
+      if (id) out.add(id);
+    }
+    return out;
+  };
+  /** Gives back the lease request of a run (WL5, WL2); a failure is logged, the round goes on (WL6 finds what is left). */
+  async function releaseWorkspaceLease(runId: string, reason: string): Promise<void> {
+    if (!opts.resources) return;
+    try {
+      for (const l of await opts.resources.leases({ requestKey: `ws:${runId}` })) {
+        if (l.state === 'granted' || l.state === 'requested') await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason });
+      }
+    } catch (e) {
+      opts.logger?.warn?.('workspace lease release failed', { runId, reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  /** WL4 and WL6, every round: the lease of a live run is kept alive; the lease of a run that is not live (it ended, was lost or cancelled, or the server restarted) is released. */
+  async function workspaceLeases(): Promise<number> {
+    const ids = workspaceResourceIds();
+    if (!opts.resources || ids.size === 0) return 0;
+    let n = 0;
+    try {
+      const live = new Set((await sessions.active({})).map((r) => r.id));
+      const nowMs = clock.now().getTime();
+      for (const resourceId of ids) {
+        for (const l of await openLeasesOf(resourceId)) {
+          if (l.holderKind !== 'run') continue;
+          try {
+            if (l.runId !== null && live.has(l.runId)) {
+              if (l.state === 'granted') await opts.resources.heartbeat({ leaseId: l.id });
+              continue;
+            }
+            // A request with no run yet is left for one minute: the start step may be between the request and the run.
+            if (l.runId === null && nowMs - Date.parse(l.requestedAt) < 60_000) continue;
+            await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason: 'returned' });
+            n++;
+          } catch (e) {
+            // One lease that cannot be read or changed does not stop the others.
+            opts.logger?.warn?.('workspace lease step failed', { leaseId: l.id, reason: e instanceof Error ? e.message : String(e) });
+          }
+        }
+      }
+    } catch (e) {
+      opts.logger?.warn?.('workspace lease round failed', { reason: e instanceof Error ? e.message : String(e) });
+    }
+    return n;
+  }
+
   async function reconcile(): Promise<number> {
     const nowMs = clock.now().getTime();
     const pairs = new Map<string, { task: TaskView; run: RunView | null }>();
     for (const run of await sessions.active({})) {
       if (!run.taskId) continue;
       const task = await ledger.get({ id: run.taskId });
+      // A run outside the dispatcher is judged only when the task does not run it (a claim that stopped before V4, or a task that moved): then the S3 row closes it.
+      if (run.kind === 'external' && task && task.state === 'running' && task.runId === run.id) continue;
       if (task) pairs.set(`${task.id}:${run.id}`, { task, run });
     }
     for (const task of await ledger.find({ states: ['running'], limit: 200 })) {
@@ -567,7 +919,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       }
       const ageMs = Math.max(0, nowMs - Date.parse(basis ?? task.updatedAt));
       now.push({ row: d.row as Inconsistency['row'], taskId: task.id, runId: run?.id ?? null, ageMs });
-      if (!due(d, ageMs, graceMs)) continue;
+      // A person's stop (hold, close, back to backlog) is not a crash to wait out: the run is cancelled in this round. Only a revision drift
+      // without a stop keeps the grace period, which exists for a start that is still being applied.
+      const explicitStop = d.row === 'S3-cancel' && (task.state === 'held' || task.state === 'done' || task.state === 'backlog');
+      if (!explicitStop && !due(d, ageMs, graceMs)) continue;
       await trace({ kind: 'action', name: 'dispatcher.reconcile.acted', taskId: task.id, ...(run ? { runId: run.id } : {}), reason: d.row as string, inputs: { action: d.action, ageSec: Math.round(ageMs / 1000), graceSec: Math.round(graceMs / 1000) }, outcome: d.action });
       switch (d.action) {
         case 'repair-v4':
@@ -717,6 +1072,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     roundCandidates = null;
     // Only the steps that ran are in here: a discarded round does not add zeros for the steps it never reached.
     const stageMs: Partial<Record<RoundStage, number>> = {};
+    scheduleParts = null;
     let stage: RoundStage = 'settle';
     const step = async <T>(name: RoundStage, fn: () => Promise<T>): Promise<T> => {
       stage = name;
@@ -729,15 +1085,37 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     };
     let started = 0;
     try {
-      let applied = await step('settle', () => settle());
+      // Steps 1 and 2 (waits) run inside the settle step, before the runs are refreshed (step 4); the step timer measures them together.
+      let applied = await step('settle', async () => (waitEngine ? await waitEngine.tick() : 0) + (await settle()));
       await step('tracker', () => trackerRound());
       // Step 3.5 of the round (09 5.6), after the runs were refreshed so the table reads settled rows.
-      applied += await step('reconcile', () => reconcile());
-      await step('schedules', () => runSchedules());
+      applied += await step('reconcile', async () => (await reconcile()) + (await workspaceLeases()));
+      await step('schedules', async () => {
+        // The three parts are timed apart so a slow schedules step names its cause (a stall of 60 s was found in this step with no further detail).
+        const parts = { cron: 0, batch: 0, specGaps: 0 };
+        scheduleParts = parts;
+        let p0 = timer();
+        const fired = await runSchedules();
+        parts.cron = timer() - p0;
+        p0 = timer();
+        await batch?.tick();
+        parts.batch = timer() - p0;
+        p0 = timer();
+        // SV20: a specification question that nobody answered for the project's days is reported once (an event); the question stays open. A failure here never stops the round.
+        try {
+          await ledger.markStaleSpecGaps({});
+        } catch (e) {
+          opts.logger?.warn?.('spec_gap stale marking failed', { reason: e instanceof Error ? e.message : String(e) });
+        }
+        parts.specGaps = timer() - p0;
+        return fired;
+      });
       let stalled: string | null = null;
       await step('start', async () => {
-        const active = await sessions.active({});
-        if (active.length === 0 && (opts.acceptNew?.() ?? true)) {
+        const active = (await sessions.active({})).filter((r) => r.kind === 'work');
+        // One live run at a time, as before, unless the owner set up several places to run (a `maxRuns` or a linked machine in machines.json):
+        // then a start is tried while others live, and `startOne` keeps each machine within its own cap.
+        if ((active.length === 0 || severalPlaces()) && (opts.acceptNew?.() ?? true)) {
           const r = await startOne();
           applied += r.applied;
           if (r.started) started = 1;
@@ -779,7 +1157,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           kind: 'decision',
           name: 'dispatcher.round.slow',
           reason: 'over-slow-round-ms',
-          inputs: { durationMs: Math.round(durationMs), slowRoundMs, stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, Math.round(stageMs[k] ?? 0)])), started, candidates: roundCandidates },
+          inputs: {
+            durationMs: Math.round(durationMs),
+            slowRoundMs,
+            stages: Object.fromEntries(ROUND_STAGES.map((k) => [k, Math.round(stageMs[k] ?? 0)])),
+            started,
+            candidates: roundCandidates,
+            ...(scheduleParts ? { scheduleParts: { cron: Math.round(scheduleParts.cron), batch: Math.round(scheduleParts.batch), specGaps: Math.round(scheduleParts.specGaps) } } : {}),
+          },
           outcome: 'slow',
           durationMs: Math.round(durationMs),
         });
@@ -795,9 +1180,15 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     let stalledRounds = 0;
     for (;;) {
       const t = await tick();
-      const pending = await ledger.find({ states: ['ready', 'running'], limit: 500 });
-      const active = await sessions.active({});
-      if (pending.length === 0 && active.length === 0) return { stalled: null };
+      const found = await ledger.find({ states: ['ready', 'running'], limit: 500 });
+      const projects = await projectsById(found);
+      // A task meant for a session is not this dispatcher's to finish: leaving it in `pending` would report a stall for ever.
+      const pending = found.filter((t) => effectiveExecutor(t, t.project ? projects.get(t.project) : null) === 'kim');
+      const active = (await sessions.active({})).filter((r) => r.kind === 'work');
+      if (pending.length === 0 && active.length === 0) {
+        await batch?.idle();
+        return { stalled: null };
+      }
       if (t.started > 0 || t.applied > 0) stalledRounds = 0;
       let wait = pollMs;
       if (active.length === 0) {
@@ -815,17 +1206,182 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
   }
 
+  /** The caller as the stored principal string: a bound principal wins; `system` (the host) keeps the name it gives. */
+  const actorOf = (given: string, ctx: { principal: Parameters<typeof principalString>[0] } | undefined): string => (ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : given);
+  const callerClass = (actor: string): 'user' | 'coordinator' | 'session' | 'declared' | 'unknown' | 'other' =>
+    actor === 'user' ? 'user' : actor.startsWith('coordinator:') ? 'coordinator' : actor.startsWith('session:') ? 'session' : actor.startsWith('declared:') ? 'declared' : actor === 'unknown' ? 'unknown' : 'other';
+  type ClaimAnswer = { ok: boolean; reason: string | null; run: RunView | null; state: string | null; rev: number | null };
+  const refusedClaim = (reason: string): ClaimAnswer => ({ ok: false, reason, run: null, state: null, rev: null });
+  /** Whether `actor` may act for the run: the claimer, or the user for a person or owner run. */
+  const mayAct = (actor: string, r: RunView): boolean => r.claimedBy === actor || (callerClass(actor) === 'user' && r.workerKind !== 'session');
+  /** The live external run of a task and whether `actor` may act for it (the claimer, or the user for a person or owner run); else the reason it may not. */
+  async function heldRun(taskId: string, actor: string): Promise<{ run: RunView } | { reason: string }> {
+    const runs = (await sessions.byTask({ taskId })).filter((r) => r.kind === 'external');
+    const live = runs.find((r) => r.status === 'running');
+    if (!live) {
+      const last = runs[runs.length - 1];
+      if (last && last.claimedBy === actor && last.status === 'lost') return { reason: 'claim-lapsed' };
+      if (last && last.claimedBy === actor && last.status === 'cancelled') return { reason: 'claim-cancelled' };
+      return { reason: 'no-claim' };
+    }
+    if (mayAct(actor, live)) return { run: live };
+    return { reason: 'not-claimer' };
+  }
+
+  /** True when the review a task waits for would be done by the worker who did the work under review. */
+  async function isOwnReview(task: TaskView, actor: string, personId: string | null): Promise<boolean> {
+    const author = (task.nextStep as { authorRunId?: string } | null)?.authorRunId;
+    const authorRun = author ? await sessions.get({ runId: author }) : null;
+    if (!authorRun || authorRun.kind !== 'external') return false;
+    return authorRun.claimedBy === actor || (personId !== null && workerOf(authorRun).id === personId);
+  }
+  /** Whether the end of `runId` was applied to the task (V5/V6/V7/V8..: a run-end transition naming it). */
+  async function wasApplied(taskId: string, runId: string): Promise<boolean> {
+    return (await ledger.transitions({ taskId })).some((r) => r.event !== 'run-start' && r.evidence.runId === runId);
+  }
+
+  /** The steps of a claim once the caller is allowed to make it (shared by `claim` and `handover`). */
+  async function claimCore(task: TaskView, actor: string, req: { commandId: string; workerKind: 'session' | 'person' | 'owner'; workerId: string | null; ttlSec: number | null; due: string | null; provider: string; model: string; account: string | null; host: string; cwd: string }): Promise<ClaimAnswer> {
+    const projects = await projectsById([task]);
+    if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
+    const live = (await sessions.byTask({ taskId: task.id })).find((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+    const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && (req.workerKind !== 'person' || live.workerId === req.workerId);
+    if (live && !mine) return refusedClaim('task-has-live-run');
+    if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
+    if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, req.workerKind === 'person' ? req.workerId : null))) return refusedClaim('self-review');
+    const ttl = req.workerKind === 'session' ? (req.ttlSec ?? 3600) : null;
+    const due = req.workerKind === 'session' ? req.due : (req.due ?? iso(new Date(clock.now().getTime() + 7 * 86_400_000)));
+    const known = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external' && r.taskRev === task.rev).length;
+    const runKey = mine ? live!.runKey : `${task.id}:${task.rev}:external:${known + 1}`;
+    const opened = await sessions.openExternal({
+      commandId: `claim:${actor}:${req.commandId}`,
+      runKey,
+      taskId: task.id,
+      taskRev: mine ? live!.taskRev : task.rev,
+      claimedBy: actor,
+      workerKind: req.workerKind,
+      workerId: req.workerKind === 'session' ? null : req.workerKind === 'owner' ? 'owner' : req.workerId,
+      provider: req.provider,
+      model: req.model,
+      account: req.account,
+      leaseTtlSec: ttl,
+      due,
+      host: req.host,
+      cwd: req.cwd,
+    });
+    if (opened.refused) return refusedClaim(opened.refused);
+    // A receipt answers by command id only: a command id used before for another task must neither start nor cancel anything here.
+    if (opened.run.taskId !== task.id) return refusedClaim('command-id-reused');
+    const run = opened.run;
+    // V4 (also again for a repeat while the task is still `ready`, which repairs a claim that stopped between the two steps). The evidence names the claimer.
+    const fresh = (await ledger.get({ id: task.id })) as TaskView;
+    if (fresh.state === 'ready' && fresh.rev === run.taskRev) {
+      const v4 = await ledger.transition({ commandId: `v4:${run.runKey}`, taskId: task.id, event: 'run-start', rev: fresh.rev, actor: ACTOR, evidence: { runId: run.id, claimedBy: actor } });
+      if (!v4.ok) {
+        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
+        return refusedClaim(v4.reason);
+      }
+      return { ok: true, reason: null, run, state: v4.state, rev: v4.rev };
+    }
+    if (fresh.state === 'running' && fresh.runId === run.id) return { ok: true, reason: null, run, state: fresh.state, rev: fresh.rev };
+    // The task moved between the two steps: a run that never started is closed now, so it cannot block later claims or the dispatcher.
+    if (!mine) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `not-ready:${fresh.state}` });
+    return { ok: false, reason: `not-ready:${fresh.state}`, run, state: fresh.state, rev: fresh.rev };
+  }
+
   const handlers: Handlers<typeof dispatcherContract> = {
     async tick() {
       const r = await tick();
       return { applied: r.applied, started: r.started, stalled: r.stalled };
     },
+    async queue({ limit }) {
+      const ready = await ledger.find({ states: ['ready'], limit: 500 });
+      const projects = await projectsById(ready);
+      const nowIso = iso(clock.now());
+      const rows = ready.map((t) => {
+        const executor = effectiveExecutor(t, t.project ? projects.get(t.project) : null);
+        const notBefore = t.nextRunAt !== null && t.nextRunAt > nowIso ? t.nextRunAt : null;
+        // A reason older than the last round that looked at the ready tasks is not shown: no round has tried the task since.
+        const seen = passedOver.get(t.id);
+        const passed = seen && lastStartRoundAt !== null && seen.at >= lastStartRoundAt ? seen : undefined;
+        const status = executor !== 'kim' ? ('external' as const) : notBefore ? ('not-due' as const) : passed ? ('skipped' as const) : ('next' as const);
+        return { t, executor, notBefore, passed, status };
+      });
+      const rank = (s: string): number => (s === 'external' ? 2 : s === 'not-due' ? 1 : 0);
+      rows.sort((a, b) => rank(a.status) - rank(b.status) || (a.t.lane === b.t.lane ? 0 : a.t.lane === 'fast' ? -1 : 1) || b.t.priority - a.t.priority || a.t.createdAt.localeCompare(b.t.createdAt));
+      return {
+        total: rows.length,
+        rows: rows.slice(0, limit).map(({ t, executor, notBefore, passed, status }) => ({
+          taskId: t.id,
+          title: t.title,
+          project: t.project,
+          priority: t.priority,
+          executor,
+          notBefore,
+          status,
+          reason: status === 'skipped' ? (passed?.reason ?? null) : null,
+          detail: status === 'skipped' ? (passed?.detail ?? null) : null,
+          since: status === 'skipped' ? (passed?.at ?? null) : null,
+        })),
+      };
+    },
+    async changeLink({ items }) {
+      const spaces = opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {};
+      return {
+        rows: items.map(({ ref, project }) => {
+          // No project given: the project of the task is not known, so any template of this machine serves (the old rule).
+          const entry = project === undefined ? Object.values(spaces).find((e) => typeof e.options?.submitLink === 'string') : workspaceEntryFor(spaces, project);
+          const link = entry?.options?.submitLink;
+          return { ref, link: typeof link === 'string' ? link.split('{change}').join(ref) : null };
+        }),
+      };
+    },
+    async pendingChanges() {
+      if (!opts.workspaces || !opts.placement) return { available: false, error: null, rows: [] };
+      const now = clock.now().getTime();
+      if (changesCache && now - changesCache.at < (changesCache.value.error === null ? 60_000 : 15_000)) return changesCache.value;
+      if (changesInFlight) return changesInFlight;
+      const placement = opts.placement;
+      const workspaces = opts.workspaces;
+      const run = (async () => {
+      const machine = placement.machines.machines[placement.machineId];
+      const rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> = [];
+      let available = false;
+      let error: string | null = null;
+      const seen = new Set<string>();
+      // Only an entry that asks for it (`listPending: true`) is listed: the workspace of a project run is on the same client and would list the same change lists again.
+      for (const [key, entry] of Object.entries(machine?.workspaces ?? {})) {
+        if (entry.options?.listPending !== true) continue;
+        try {
+          const inst = await workspaces.open(entry.plugin, entry.options ?? {});
+          if (!inst?.pending) continue;
+          available = true;
+          for (const c of await inst.pending()) if (!seen.has(c.change) && seen.add(c.change)) rows.push({ workspace: key, change: c.change, description: c.description, files: c.files, ready: c.ready, notReady: c.notReady, link: c.link });
+        } catch (e) {
+          error = 'the change list read failed';
+          logger.warn('pending changes read failed', { event: 'dispatcher.pending_changes_failed', workspace: key, error: (e as Error).message });
+        }
+      }
+      const value = { available, error, rows };
+      changesCache = { at: now, value };
+      return value;
+      })();
+      changesInFlight = run;
+      try {
+        return await run;
+      } finally {
+        changesInFlight = null;
+      }
+    },
     async status() {
-      const [ready, running, active] = await Promise.all([
+      const [readyAll, running, active] = await Promise.all([
         ledger.find({ states: ['ready'], limit: 1000 }),
         ledger.find({ states: ['running'], limit: 1000 }),
         sessions.active({}),
       ]);
+      // `ready` counts the ready tasks this dispatcher is responsible for (executor kim): a task for an external worker waits for its worker, not for a slot here.
+      const readyProjects = await projectsById(readyAll);
+      const ready = readyAll.filter((t) => effectiveExecutor(t, t.project ? readyProjects.get(t.project) : null) === 'kim');
       const oldest = found.length ? Math.max(...found.map((f) => f.ageMs)) : null;
       return {
         activeRuns: active.length,
@@ -835,6 +1391,262 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         oldestInconsistencyAgeSec: oldest === null ? null : Math.round(oldest / 1000),
       };
     },
+    async placement() {
+      const file = opts.placement?.machines;
+      const local = opts.placement?.machineId ?? null;
+      const active = (await sessions.active({})).filter((r) => r.kind === 'work');
+      const providerIds = new Set<string>([...opts.providers().map((p) => p.id), ...Object.keys(file?.providerLimits ?? {})]);
+      const providers = [...providerIds].sort().map((id) => ({ id, maxRuns: file?.providerLimits?.[id]?.maxRuns ?? null, live: active.filter((r) => r.provider === id).length }));
+      const ids = new Set<string>(Object.keys(file?.machines ?? {}));
+      if (local !== null) ids.add(local);
+      const machines = [...ids].map((id) => {
+        const m = file?.machines[id];
+        const isLocal = id === local;
+        const maxRuns = m?.maxRuns ?? null;
+        const effectiveMax = isLocal ? (maxRuns ?? (machineCaps() ? 1 : severalPlaces() ? null : 1)) : (maxRuns ?? 1);
+        return {
+          id,
+          local: isLocal,
+          via: isLocal ? null : (m?.link?.plugin ?? (m?.runner ? 'runner' : null)),
+          maxRuns,
+          effectiveMax,
+          live: active.filter((r) => (r.machine ?? null) === (isLocal ? null : id)).length,
+          workspaces: Object.entries(m?.workspaces ?? {}).map(([key, w]) => ({ key, plugin: w.plugin })),
+        };
+      });
+      return { providers, machines };
+    },
+    async setExecutor(req, ctx) {
+      // The transport has already read the old name `session` as `external`; a direct caller may not have been through it.
+      const wanted = (req.executor as string | null) === 'session' ? 'external' : req.executor;
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      // `system` is the host itself and keeps the name it gives; any other caller acts as its principal.
+      const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
+      const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+      if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      const res = await ledger.setExecutor({ commandId: req.commandId, taskId: req.taskId, actor, executor: wanted, reason: req.reason });
+      if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+      // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
+      // The answer is ok only when the value is in place and no run is live.
+      const now = await ledger.get({ id: req.taskId });
+      if (now && (now.executor ?? null) === wanted && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
+      if (now && (now.executor ?? null) !== (task.executor ?? null) && (await live())) {
+        const undone = await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: stepText('undo-concurrent-run') });
+        // The ledger refuses the undo when the run already holds the task (V25): the value stays and the caller is told so.
+        if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
+      }
+      return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+    },
+    async setTier(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
+      const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+      if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      const res = await ledger.setTier({ commandId: req.commandId, taskId: req.taskId, actor, tier: req.tier, reason: req.reason });
+      if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+      // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
+      const now = await ledger.get({ id: req.taskId });
+      if (now && now.tier === req.tier && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
+      if (now && now.tier !== task.tier && (await live())) {
+        const undone = await ledger.setTier({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, tier: task.tier, reason: stepText('undo-concurrent-run') });
+        if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
+      }
+      return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+    },
+    async setProject(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
+      const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+      if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      const res = await ledger.setProject({ commandId: req.commandId, taskId: req.taskId, actor, project: req.project, reason: req.reason });
+      if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+      // A run may start between the check and the write: the value is put back when the ledger still allows it.
+      if (await live()) {
+        const undone = await ledger.setProject({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, project: task.project ?? null, reason: stepText('undo-concurrent-run') });
+        if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: task.state, rev: task.rev };
+        return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      }
+      return { ok: true, reason: null, state: res.state, rev: res.rev };
+    },
+    // ---- workers outside the dispatcher (dual-execution.md section 13): claim, submit, handback ----------------------------------
+    async claim(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return refusedClaim('unknown-task');
+      const actor = actorOf(req.actor, ctx);
+      const who = callerClass(actor);
+      // Who may claim for whom. A session claims for itself; a person is recorded by the owner or a coordinator; the owner only by the user.
+      if (req.workerKind === 'session') {
+        if (who === 'unknown') return refusedClaim('identity-required');
+        if (who !== 'session' && who !== 'declared') return refusedClaim('claimer-must-be-a-session');
+        if (req.workerId !== null) return refusedClaim('session-has-no-worker-id');
+      } else if (req.workerKind === 'person') {
+        if (who !== 'user' && who !== 'coordinator') return refusedClaim('not-owner');
+        if (req.workerId === null || !/^person:\S{1,64}$/.test(req.workerId)) return refusedClaim('person-id-invalid');
+      } else {
+        if (who !== 'user') return refusedClaim('not-owner');
+        if (req.workerId !== null && req.workerId !== 'owner') return refusedClaim('owner-id-invalid');
+      }
+      return claimCore(task, actor, req);
+    },
+
+    async handover(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return refusedClaim('unknown-task');
+      const actor = actorOf(req.actor, ctx);
+      const who = callerClass(actor);
+      const owner = who === 'user' || who === 'coordinator';
+      const toOwner = req.to === 'owner';
+      if (!toOwner && !/^person:\S{1,64}$/.test(req.to)) return refusedClaim('person-id-invalid');
+      const endId = `handover:${actor}:${req.commandId}:end`;
+      const claimId = `handover:${req.commandId}`;
+      const newClaim = (t: TaskView) => claimCore(t, actor, { commandId: claimId, workerKind: toOwner ? 'owner' : 'person', workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
+      const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
+      const live = externals.find((r) => r.status === 'running');
+      // What step 2 would refuse is checked before step 1, so a refusal never costs the claimer its run.
+      const projects = await projectsById([task]);
+      if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
+      if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? null : req.to))) return refusedClaim('self-review');
+      const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text.split('\n')[0]!.slice(0, 300)})` : '';
+      const note = stepText('handed-over', { subject: req.to, note: req.note.trim(), reason: prevText });
+      const endIt = (r: RunView, usage: typeof req.usage = null) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage });
+      // Step 1 ends the old run. Its receipt is keyed by the command (and the caller), so a repeat gets the old answer and never touches a newer run.
+      if (live) {
+        const holds = mayAct(actor, live);
+        if (!holds && !owner) return refusedClaim('not-claimer');
+        if (toOwner && who !== 'user' && !holds) return refusedClaim('not-owner');
+        // The numbers belong to the run's own worker: an owner ending someone else's run records none.
+        const ended = await endIt(live, holds ? req.usage : null);
+        if (!ended.run || ended.run.taskId !== task.id) return refusedClaim(ended.run ? 'command-id-reused' : 'no-claim');
+        if (!ended.ended) return refusedClaim(`status-${ended.run.status}`);
+        if (ended.run.status === 'ended') await applyRun(ended.run);
+      } else {
+        // No live run: a repeat after step 1 (the receipt exists), or the owner delegating a task that is ready.
+        const last = externals[externals.length - 1];
+        const probe = last ? await endIt(last, null) : null;
+        // The stored answer of step 1 is a repeat of the same handover only when it is about this task and the run that is still the last one.
+        const retry = probe?.ended === true && probe.run?.taskId === task.id && probe.run.id === last?.id;
+        if (retry && probe?.run?.status === 'ended') await applyRun(probe.run);
+        if (!retry && !owner) return refusedClaim('no-claim');
+        if (!retry && toOwner && who !== 'user') return refusedClaim('not-owner');
+      }
+      const mid = (await ledger.get({ id: task.id })) as TaskView;
+      // Step 2: the new run. The dispatcher skips the task (executor external) in between; a failure leaves it ready.
+      return newClaim(mid);
+    },
+
+    async submit(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      const actor = actorOf(req.actor, ctx);
+      const found = await heldRun(task.id, actor);
+      if ('reason' in found) {
+        // A retry of a submit that went through: the run ended, so the answer is the same; an apply that stopped half-way is finished first.
+        const last = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external').pop();
+        if (found.reason === 'no-claim' && last && last.status === 'ended' && mayAct(actor, last)) {
+          // Only the same command (same id) is a retry: its end receipt answers "ended"; a different submit finds no receipt and stays refused.
+          const prior = await sessions.endExternal({ commandId: `submit:${last.id}:${req.commandId}`, runId: last.id, outcome: req.outcome, result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null });
+          if (prior.ended) {
+            await applyRun(last);
+            const again = (await ledger.get({ id: task.id })) as TaskView;
+            return { ok: await wasApplied(task.id, last.id), reason: 'already-ended', state: again.state, rev: again.rev };
+          }
+        }
+        return { ok: false, reason: found.reason, state: task.state, rev: task.rev };
+      }
+      const run = found.run;
+      const reviewing = task.nextStep?.kind === 'review';
+      if (req.outcome === 'result') {
+        if (reviewing && req.verdict === null) return { ok: false, reason: 'verdict-required', state: task.state, rev: task.rev };
+        if (!reviewing && req.verdict !== null) return { ok: false, reason: 'verdict-not-allowed', state: task.state, rev: task.rev };
+      } else if (req.verdict !== null) return { ok: false, reason: 'verdict-not-allowed', state: task.state, rev: task.rev };
+      if (reviewing && req.outcome === 'result') {
+        if (await isOwnReview(task, run.claimedBy ?? actor, run.workerKind === 'person' ? run.workerId : null)) return { ok: false, reason: 'self-review', state: task.state, rev: task.rev };
+        // The review artifact is registered here, with the verdict, before the result is applied; the apply registers the same command id and gets this one back.
+        const reviewed = (task.nextStep as { resultArtifact: string }).resultArtifact;
+        const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'review', path: `run:${run.id}`, meta: { verdict: req.verdict, of: reviewed, notes: req.text, summary: req.summary || req.text.slice(0, 200) } });
+        if (!art.ok) return { ok: false, reason: art.reason, state: task.state, rev: task.rev };
+      }
+      const text = req.text.trim();
+      const summary = req.summary.trim() || text.split('\n')[0]!.slice(0, 200) || (req.outcome === 'result' ? 'done' : req.outcome);
+      const result =
+        req.outcome === 'result'
+          ? { summary, text: text || summary, artifact: null, ack: req.ack, kind: req.resultKind }
+          : req.outcome === 'next'
+            ? { summary, text: text || summary, artifact: null, ack: 'auto' as const }
+            : { reason: 'other' as const, retryable: false, detail: text || 'failed' };
+      const ended = await sessions.endExternal({ commandId: `submit:${run.id}:${req.commandId}`, runId: run.id, outcome: req.outcome, result: result as never, usage: req.usage });
+      if (!ended.run) return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
+      if (!ended.ended && ended.run.status !== 'ended') return { ok: false, reason: ended.run.status === 'lost' ? 'claim-lapsed' : ended.run.status === 'cancelled' ? 'claim-cancelled' : `status-${ended.run.status}`, state: task.state, rev: task.rev };
+      const didApply = await applyRun(ended.run);
+      const after = (await ledger.get({ id: task.id })) as TaskView;
+      const applied = didApply || (await wasApplied(task.id, run.id));
+      return { ok: applied, reason: applied ? null : after.runId === run.id ? 'apply-pending' : `task-moved:${after.state}`, state: after.state, rev: after.rev };
+    },
+
+    async handback(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      const actor = actorOf(req.actor, ctx);
+      const who = callerClass(actor);
+      const owner = who === 'user' || who === 'coordinator';
+      if (req.waitFor && (req.to === 'kim' || req.force)) return { ok: false, reason: 'wait-excludes-to-and-force', state: task.state, rev: task.rev };
+      if (req.to === 'kim' && !owner) return { ok: false, reason: 'not-owner', state: task.state, rev: task.rev };
+      const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
+      let live = externals.find((r) => r.status === 'running');
+      // A retry after the run was ended but before the executor step: the same call resumes there.
+      const resumed = !live;
+      if (!live) {
+        const last = externals[externals.length - 1];
+        const left = last && (last.status === 'ended' || last.status === 'cancelled');
+        // The end of the run was done by a handback (its end receipt exists; a cancelled run only for the owner): the retry finishes the apply and the executor step.
+        const byHandback = left && (await sessions.endExternal({ commandId: `handback:${last.id}:end`, runId: last.id, outcome: 'next', result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null })).ended;
+        if (last && left && (owner || mayAct(actor, last)) && (byHandback || (owner && last.status === 'cancelled'))) live = last;
+        else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
+      }
+      const waitFor = req.waitFor && req.waitFor.kind === 'task' && !req.waitFor.until ? { ...req.waitFor, until: iso(new Date(clock.now().getTime() + 86_400_000)) } : req.waitFor;
+      if (waitFor && !resumed) {
+        // Checked before the run ends: a wait the ledger would refuse must not cost the claim.
+        const w = waitFor;
+        if (w.until !== undefined && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(w.until)) return { ok: false, reason: 'wait-on-invalid', state: task.state, rev: task.rev };
+        if (w.kind === 'time') {
+          const atText = String(w.on.at);
+          const at = Date.parse(atText);
+          if (Object.keys(w.on).join() !== 'at' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(atText) || !Number.isFinite(at)) return { ok: false, reason: 'wait-on-invalid', state: task.state, rev: task.rev };
+          if (at <= clock.now().getTime()) return { ok: false, reason: 'wait-time-not-in-future', state: task.state, rev: task.rev };
+        } else {
+          if (Object.keys(w.on).join() !== 'mode' || (w.on.mode !== 'all' && w.on.mode !== 'any')) return { ok: false, reason: 'wait-on-invalid', state: task.state, rev: task.rev };
+          const open = (await Promise.all(task.blockedBy.map((id) => ledger.get({ id })))).filter((t) => t && t.state !== 'done');
+          if (open.length === 0) return { ok: false, reason: 'nothing-to-wait-for', state: task.state, rev: task.rev };
+        }
+      }
+      const note = req.note.trim() || stepText('released-by', { subject: actor });
+      const holds = live.claimedBy === actor || (who === 'user' && live.workerKind !== 'session');
+      if (resumed) {
+        // the run is already ended or cancelled: finish the apply, then the executor step below
+        await applyRun((await sessions.get({ runId: live.id })) ?? live);
+      } else if (!holds) {
+        if (!(req.force && owner)) return { ok: false, reason: 'not-claimer', state: task.state, rev: task.rev };
+        // X8: the owner takes a run away from someone else: the run is cancelled and V10 puts the task back to `ready`.
+        const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
+        if (cancelled.run) await applyRun(cancelled.run);
+      } else {
+        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: waitFor } : {}) } as never, usage: req.usage });
+        if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
+      }
+      let after = (await ledger.get({ id: task.id })) as TaskView;
+      if (after.runId === live.id) return { ok: false, reason: 'apply-pending', state: after.state, rev: after.rev };
+      if (req.to === 'kim') {
+        // The executor is set whatever state the task landed in (it only decides who may start the task next); the note says why.
+        const ex = await ledger.setExecutor({ commandId: `handback:${live.id}:exec`, taskId: task.id, actor, executor: 'kim', reason: stepText('handed-back-to-kim', { note: req.note.trim() }) });
+        if (!ex.ok) return { ok: false, reason: `executor-not-set:${ex.reason}`, state: after.state, rev: after.rev };
+        after = (await ledger.get({ id: task.id })) as TaskView;
+      }
+      if (req.waitFor && after.state !== 'waiting') return { ok: false, reason: `wait-refused:${after.state}`, state: after.state, rev: after.rev };
+      return { ok: true, reason: null, state: after.state, rev: after.rev };
+    },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;
     },
@@ -843,5 +1655,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     },
   };
 
-  return { handlers, tick, drain, flushRoundWindow };
+  return { handlers, tick, drain, flushRoundWindow, judgmentIdle: async () => void (await batch?.idle()) };
 }
+
+export { buildTaskContext, contextCap, CONTEXT_DEFAULT_CAP, CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES } from './run-context.js';
+export type { TaskContextMeta, TaskContextInput } from './run-context.js';

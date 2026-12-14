@@ -370,6 +370,10 @@ export function testPack(o: PackOps, id: string, opts: { public?: boolean; struc
     const layer = loadPackLayer(o.paths, { ...(o.hostId ? { hostId: o.hostId } : {}) });
     const failed = layer.failures.find((f) => f.packId === id);
     results.push(failed ? { name: 'rendering', status: 'fail', detail: failed.problems.map((p) => p.reason).join('; ') } : { name: 'rendering', status: 'pass', detail: `${layer.schedules.filter((s) => s.packId === id).length} schedule(s), ${layer.profiles.filter((p) => p.packId === id).length} profile(s)` });
+    // The same role check the server makes at load (core-extensions 4.17.4): a refused role fails the test.
+    const refused = layer.invalid.filter((x) => x.packId === id);
+    const roles = layer.roles.filter((r) => r.packId === id).length;
+    if (refused.length || roles) results.push(refused.length ? { name: 'roles', status: 'fail', detail: refused.map((x) => `${x.what}: ${x.reason}`).join('; ') } : { name: 'roles', status: 'pass', detail: `${roles} role(s)` });
   }
   const secrets: ConfigProblem[] = [];
   for (const f of jsonFiles(pack.dir)) {

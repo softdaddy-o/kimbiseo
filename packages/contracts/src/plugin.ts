@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ContractDef, Handlers, Transport } from './contract.js';
+import type { CredentialLookup, Hello } from './principal.js';
 import type { Clock, Logger } from './util.js';
 import type { Storage } from './storage.js';
 import type { PluginContext, ProviderPlugin, StoragePlugin, TransportManifestSchema } from './provider.js';
@@ -8,9 +9,10 @@ import type { PolicyPluginModule } from './policy.js';
 import type { WorkspacePlugin } from './workspace.js';
 import type { UsagePlugin } from './usage.js';
 import type { JudgmentPlugin } from './judgment.js';
+import type { MachineLinkPlugin } from './machine-link.js';
 
 /** The slots the registry can load today. Slot names belong to core features; kinds inside a slot are open. */
-export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace', 'resource', 'usage', 'judgment']);
+export const PluginSlot = z.enum(['provider', 'storage', 'transport', 'tracker', 'policy', 'workspace', 'resource', 'usage', 'judgment', 'channel', 'secrets', 'machine-link']);
 export type PluginSlot = z.infer<typeof PluginSlot>;
 
 /** The `kimbiseo` field every plugin folder's package.json carries; read before the plugin is loaded. */
@@ -24,6 +26,8 @@ export type PluginPackageMeta = z.infer<typeof PluginPackageMetaSchema>;
 
 export interface MountableTransport extends Transport {
   mount<C extends ContractDef>(contract: C, handlers: Handlers<C>): void;
+  /** The contracts mounted so far (an http entrance reads the major of each from here). */
+  mounted(): readonly ContractDef[];
 }
 
 export interface RemoteTransport extends Transport {
@@ -47,6 +51,31 @@ export interface ListenOptions {
   /** A Windows named pipe (the path starts with two backslashes, a dot and "pipe") or a Unix socket file path. */
   endpoint: string;
   token: string;
+  /** Listener: resolves a credential token that a client presents to its principal (caller-identity.md). Without it a client that presents a credential is refused. */
+  credentials?: CredentialLookup;
+  /** Dialer: the credential and the declared session this client presents. */
+  hello?: Hello;
+  /**
+   * The major version of a module's contract, or undefined for a module that is not served. The http transport puts it in the path
+   * (`/api/<module>/v<major>/<op>`) and answers 404 when the path names another major; other transports ignore it.
+   */
+  contractMajor?(module: string): number | undefined;
+  /**
+   * Host names (DNS) that also name the bound address in the Host header, for an address reached through a name (a private network's
+   * machine name). The request must still arrive on the bound address. Other transports ignore it.
+   */
+  hostNames?: string[];
+  /**
+   * Fixed pages that the http transport serves with GET, keyed by path (for example `/`). A page needs no token, so it must hold no data of
+   * the host: it asks for the token itself and calls the API with it. Other transports ignore it.
+   */
+  pages?: Record<string, HttpPage>;
+}
+
+/** One page of the http entrance. `body` is called for each request with a fresh nonce for the inline script and style (the page puts it in the nonce attribute). */
+export interface HttpPage {
+  contentType: string;
+  body(ctx: { nonce: string; contractMajor(module: string): number | undefined }): string;
 }
 
 export interface ListeningServer {
@@ -66,6 +95,8 @@ export interface TransportKit {
   listen?(o: ListenOptions, local: Transport): Promise<ListeningServer>;
   /** Connects to a resident entrance. */
   dial?(o: ListenOptions, opts?: { timeoutMs?: number }): Promise<RemoteTransport>;
+  /** A fresh endpoint and token for the conformance suite, which listens on it and dials it. Required when the kit has `listen` and `dial`. */
+  conformanceEndpoint?(): ListenOptions;
 }
 
 export interface TransportPlugin {
@@ -73,7 +104,7 @@ export interface TransportPlugin {
   create(ctx: PluginContext): Promise<TransportKit> | TransportKit;
 }
 
-export type AnyPlugin = ProviderPlugin | StoragePlugin | TransportPlugin | TrackerPluginModule | PolicyPluginModule | WorkspacePlugin | UsagePlugin | JudgmentPlugin;
+export type AnyPlugin = ProviderPlugin | StoragePlugin | TransportPlugin | TrackerPluginModule | PolicyPluginModule | WorkspacePlugin | UsagePlugin | JudgmentPlugin | MachineLinkPlugin;
 
 /** What a module package exports (`module`) so the host can load it by name. */
 export interface ModulePlugin<C extends ContractDef = ContractDef> {

@@ -1,0 +1,29 @@
+{
+  "name": "@kimbiseo/usage-fake",
+  "version": "0.0.0",
+  "description": "A scripted usage reader for tests and as a plugin example",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "kimbiseo": {
+    "slot": "usage",
+    "apiVersion": "1.0.0",
+    "entry": "./dist/index.js"
+  },
+  "dependencies": {
+    "@kimbiseo/contracts": "*"
+  },
+  "devDependencies": {
+    "@kimbiseo/sdk": "*"
+  }
+}

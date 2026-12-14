@@ -4,7 +4,7 @@ The design that machine and editor grants follow, written before any code (roadm
 
 It is the input of RG1b (resources module), RG1c (plugins), RG1d (session entrance) and RG1e (import).
 
-Contents: 1 method, 2 invariants, 3 properties, 4 rules with case tables, 5 decisions that need the owner's knowledge of the field, 6 table changes, 7 problem map, 8 import notes.
+Contents: 1 method, 2 invariants, 3 properties, 4 rules with case tables, 5 decisions that need the owner's knowledge of the field, 6 table changes, 7 problem map, 8 import notes, 9 machine and editor-application observation (unit RG1c).
 
 ## 1. Method
 
@@ -81,7 +81,9 @@ G4 is checked in three ways: the decision functions take no free string (their t
 | 9 | `capacity-memory` | the declared memory need does not fit |
 | 10 | `queue` | held only because a reserving request ahead wants the same resources; reported only when nothing else holds |
 
-- Prevents: a request that cannot run blocking runnable ones without a time limit; a priority that cannot be read becoming the highest.
+- Paths and modes: "the resources the head wants" are its paths and every path that overlaps them (R3 dot ancestry), so a request for an ancestor path is not held back for ever by a stream of requests for its descendants (G9). A read and a write do not contend (G3, R3-b: readers must not be stopped by writers' limits): a head wanting `write` does not hold back a `read` follower, and a head wanting `read` does not hold back a `write` follower; an `exclusive` head, and an `exclusive` follower, contend with every mode. A requester that needs a consistent snapshot asks for `exclusive`.
+- Atomic acquisition (decided by the coordination session, review of RG1b-2): a request with several resources is granted as a unit: every lease of it in one transaction, or none. While one of them cannot be granted, none is; every lease of the request shows the hold reason of the one that stops it (the first of the priority list), and each of its paths is reserved as a head (above), so a free resource of the request is not taken by a follower and two requests that want the same resources in opposite order cannot each take one and wait for the other. A request with one need that cannot be leased at entry (unknown resource, inactive, no authority) is refused as a whole; a waiting request whose resource is removed is denied as a whole.
+- Prevents: a request that cannot run blocking runnable ones without a time limit; a priority that cannot be read becoming the highest; a partial grant that deadlocks.
 
 | Case | Input | Expected |
 |---|---|---|
@@ -186,14 +188,15 @@ G4 is checked in three ways: the decision functions take no free string (their t
 
 ### R9. Request changes and replies
 
-- Decision: `amend` changes `reference`, `resources`, `etaMin`, `need`, `priority`, `note` of a `requested` lease in place, keeping id and position. `supersede`: a new request id from the same work item and session closes the older `requested` one with `endReason=superseded`. A request id that is open, or closed, cannot be reused for different content: a repeat with the same `kind` and `resources` is a no-op, a repeat with a different `kind` or `resources` is refused `request-conflict`, and a closed id is refused `request-closed`. Every `request` and `amend` reply carries `waitReason` (the hold reason or `none`), `rank` (1 is next) and `nextEvaluationAt`, plus the expanded `resources` and the `conflicts` it waits for.
+- Decision: `amend` changes `reference`, `resources`, `etaMin`, `need`, `priority`, `note` of a `requested` lease in place, keeping id and position. `supersede`: a new request id of the same family from the same work item and session closes the older `requested` one with `endReason=superseded`. The family is the id without its last segment of digits only (`requestFamily`: `k7-stone-1-bin` and `k7-stone-2-bin` are one family, `k7-pp-2-bin` another); an id with no such segment, and a JSON-list id of an imported request, is its own family. The default key of `kim grant request` (no `--key`) is `<session>:<resources>:<mode>-<digits>` (the time in ms and random digits), so keyless requests of one session, resource set and mode are one family and the newer closes the older. Requests of other families wait side by side, because subagents of one session share its id and must not close each other's requests. A request id that is open, or closed, cannot be reused for different content: a repeat with the same `kind` and `resources` is a no-op, a repeat with a different `kind` or `resources` is refused `request-conflict`, and a closed id is refused `request-closed`. Every `request` and `amend` reply carries `waitReason` (the hold reason or `none`), `rank` (1 is next) and `nextEvaluationAt`, plus the expanded `resources` and the `conflicts` it waits for.
 - Prevents: a change that needs cancel and resend; a repeated request that is answered "already held" for a different mode; a cancelled id being reused.
 
 | Case | Input | Expected |
 |---|---|---|
 | R9-a | A `requested` lease at rank 3; `amend` with a larger `etaMin` | Same id, rank 3, one `amend` event |
 | R9-b | `amend` on a `granted` lease | Refused `not-requested` |
-| R9-c | Same work item and session send a new id while the old one is `requested` | Old one released `superseded` |
+| R9-c | Same work item and session send a new id of the same family while the old one is `requested` | Old one released `superseded` |
+| R9-g | Same work item and session send a new id of another family (another subagent) | Both stay `requested` |
 | R9-d | Repeat of an open id with another mode | Refused `request-conflict` |
 | R9-e | Repeat of a closed id | Refused `request-closed` |
 | R9-f | `request` while the head is held | Reply has `waitReason`, `rank`, `nextEvaluationAt` |
@@ -261,7 +264,7 @@ G4 is checked in three ways: the decision functions take no free string (their t
 
 ### R15. Review values
 
-- Decision: a grant review note keeps the grant kind, `state` (`pre-review` or `retrospective`), `decision` (`agree`, `disagree`, `replaced`) and the identity. Source values `delayMs` (request to grant), `usedMs` (first to last evidence, null when unknown) and `used` (boolean from `usedMs`) are stored with it. A missing decision is null with data quality `unknown`.
+- Decision: a grant review note keeps the grant kind, `state` (`pre-review` or `retrospective`), `decision` (`agree`, `disagree`, `replaced`) and the identity. Source values `delayMs` (request to grant), `usedMs` (first to last evidence, null when unknown) and `used` (boolean from `usedMs`) are stored with it. A missing decision is null with data quality `unknown`. The values are computed by the pure function `grantReviewNote` (`packages/contracts/src/grant-review.ts`): `usedMs` is `heartbeatAt` minus `startedAt` (the first and the newest heartbeat), one of them alone is 0 ms, and a value that cannot be read, or that came from times code substituted at the grant import, is null with quality `unknown`. The reader `writeGrantReviewNote` (`packages/core/resources/src/review-note.ts`) reads only the lease and always passes the source, which the lease row stores (`evidenceSource`): `substituted` for an imported held lease whose old record had no start or no heartbeat, `recorded` for a lease the resource manager granted; an unknown source (a lease from before data version 3) is read as `substituted`.
 
 | Case | Input | Expected |
 |---|---|---|
@@ -370,8 +373,92 @@ This section is for the import of the existing system's data and sessions only. 
 | `POLICY` | not mapped (one `notice` at import) |
 | ledger `deny`, `cancel` | `deny`, `withdraw` |
 
+**What the public side takes (RG1e).** The adapter reads the old text and the old state; the repository never sees the old format. It hands over (1) the held grants and the queue as a `PortableGrantsV1` file for `kim import grants <file> [--dry-run]` (contract call `importGrants`): one entry per lease, entries of one request id are held or waiting together, the file order is the old queue order, a held grant counts as already started and as alive at the time of the import, a request id that exists here is left as it is, so a second run changes nothing; a waiting request keeps its place among requests of the same priority, and, when the rules (priority first, then request time) would order the waiting requests of a resource differently, every waiting id of that resource is listed as `orderDiffers`; (2) each later `REQ` as the typed call `kim grant request` (RG1d). The old `GRANT` line is the adapter's answer, written from `requestStatus` (event `granted`); the manager never answers by message. The eight-digit holder alias is resolved by the adapter to the full session id before the call, because the manager knows no session list.
+
 **Key mapping.** The existing lease key is `[work item, request id, lock name]` for tuple leases and `name@holder` otherwise, and its holder is the last eight hex digits of the session id. The new lease keeps the full session id as owner; the eight-digit form is accepted as an alias on input only, and only when it identifies one session.
 
 **Code mapping.** Existing hold codes map to the closed set of section 3: lock and job codes to `resource-lock`, blackout and shared-window codes to `window-closed`, memory and disk codes to `capacity-memory` and `capacity-disk`, revision codes to `workspace-behind`, prepare codes to `prepare-pending`, candidate-class (judgment) codes to `needs-approval`, unreadable-identity codes to a refusal at import; any code not listed is imported as `resource-lock` with the original code kept in the event text.
 
 **Where the existing code and its instructions disagree** (for the import to avoid stale behavior): ended-owner reclaim is off in code but described as active; the resume inquiry is disabled in code; a reserving head blocks followers for at most 30 minutes in code; no code forbids a second editor on a workstation; the memory abort value does not gate grants; the "recent command input" close guard has no code; a `user` lease is not restricted to some machines in code; the request kinds in code are more than documented and `rev` is optional; the precheck header says unknown passes while the allocator holds; the automatic grant notice is plain text; some switches have no consumer.
+
+## 9. Machine and editor-application observation (unit RG1c)
+
+What the two resource plugins report. The grant module decides (R3 to R7, R11); a plugin only reads. A plugin stores no state that a decision reads (G1); the observation is a derived value that the module copies to `resource_defs` (`present`, `available`, `busyReason`).
+
+### 9.1 What "available" means for a machine
+
+- Decision: a machine is **available** when it is reachable and the user is not working on it. Nothing else.
+  - Reachable: the plugin's reach check succeeds now. An unreachable machine is `present: false`, `available: false`, `busyReason: unreachable`.
+  - Not worked on: only when the resource file asks for it with `presence.idleMin`. The user is working when the time since the last keyboard or mouse input is below `idleMin` minutes: `available: false`, `busyReason: user-active`. Without `presence` the plugin makes no claim about the user.
+  - Free memory and free disk are reported as `free` and are **not** part of availability. Their thresholds are the registered `minimum` of the resource and decide admission (R4, D3); a threshold in the plugin would be a second owner (G1).
+  - A user-held window, a `user-lease`, an `approval` and the allowed `window` ranges are typed records that the module reads (R7). The plugin does not read them.
+- Unknown input (R5): the idle time of a machine whose `presence` is set cannot be read: the plugin throws, so the module holds the gated requests with `presence-unknown`; it never answers `available: true` for a read that failed. A free-memory or free-disk read that fails is reported as `null`; admission treats `null` as unknown only where R5 says the request depends on it.
+- Prevents: a machine that sleeps or is off being granted; a grant on a PC the user is typing on; a threshold that differs between the plugin and the admission check; an unreadable presence read as "free".
+
+Schema of `match` for plugin `machine` (strict; an unknown field is refused):
+
+| Field | Type and range | Default | Source of truth |
+|---|---|---|---|
+| `reach` | `{kind: "local"}` or `{kind: "tcp", host: non-empty string, port: integer 1 to 65535, timeoutMs: integer 100 to 10000}` | `{kind: "local"}`; `timeoutMs` 2000 | the resource file |
+| `disk` | path of a folder on the volume to measure | absent: `free.diskGiB` is `null` | the resource file |
+| `presence` | `{idleMin: number, 0 or more}` | absent: no claim | the resource file |
+
+The idle time is read by a small assembly. It is compiled once into the folder `%LOCALAPPDATA%/kimbiseo/cache` (a folder of the user, not the shared temp folder), named by the hash of its source (`idle-<hash>.dll`), and loaded only when its own hash equals the hash in the file next to it; a missing or different file is rebuilt and moved over the old one. Each first call compiles to its own `idle-<hash>.<pid>.dll` and moves it into place; a call that loses the race uses the winner's file. The query costs the start of PowerShell, not a compile. The hash detects damage and accidental replacement; a process of the same user that can write both files can run code anyway.
+
+Rules: `presence` and `disk` need `reach: local` (the plugin reads the host it runs on; a remote machine reports `free` as `null` and no presence). A file that breaks a rule or the schema makes `observe` throw with the reason.
+
+Observation (a pure function of the readings):
+
+| Reach | Idle time | `present` | `available` | `busyReason` | `free` |
+|---|---|---|---|---|---|
+| up | no `presence` | true | true | none | memory and disk of the host (`null` if unread) |
+| up | at least `idleMin` | true | true | none | as above |
+| up | below `idleMin` | true | false | `user-active` | as above |
+| up | unreadable, `presence` set | `observe` throws | | | |
+| unreachable | not read | false | false | `unreachable` | `{null, null}` |
+
+Transition table (the state is derived at every observation; the plugin stores none):
+
+| From | To | When | By |
+|---|---|---|---|
+| any | up | the reach check succeeds | the observation |
+| any | unreachable | the reach check fails or times out | the observation |
+| available | not available (`user-active`) | idle time falls below `idleMin` | the user's input, seen at the next observation |
+| not available (`user-active`) | available | idle time reaches `idleMin` | time, seen at the next observation |
+
+Case rows (tests of the plugin; the grant rows stay the module's, R4 to R7):
+
+| Case | Input | Expected |
+|---|---|---|
+| MA-a | local, no `presence` | present, available, `free` read |
+| MA-b | tcp reach fails | `present: false`, `available: false`, `unreachable`, `free` null |
+| MA-c | `presence.idleMin` 5, idle 2 min | not available, `user-active` |
+| MA-d | `presence.idleMin` 5, idle 5 min | available |
+| MA-e | `presence` set, idle unreadable | `observe` throws |
+| MA-f | disk read fails | `free.diskGiB` null, the rest answered |
+| MA-g | `presence` with a tcp reach, or an unknown field | `observe` throws |
+| MA-h | the plugin has `bind` or `stop` | never: it starts and stops nothing |
+
+### 9.2 Editor application
+
+- Decision: plugin `app-editor` says whether an application is running and how recently each of its processes was busy. It starts, stops and signals nothing (no `bind`, no `stop`), also for a resource that is not `userProtected`. Its `match` is the process match of plugin `process` (`name`, `commandLine`; at least one). It sets no `available`: an application has no "in use" state of its own; a machine gate (`gatedBy`) carries that (R5, R7), and instance counting is capacity (R3).
+- Reported: `present` and `pids` as the process plugin does, and `activity` for every matching process: `{pid, bornAt, lastAt}`.
+  - `bornAt`: the process start time (ISO, UTC) from the operating system.
+  - `lastAt`: the last time the plugin saw the CPU time of that process rise. The first time a process is seen, `lastAt` is the time of that observation (the safe side: it delays a reclaim and never causes one). A process whose CPU time cannot be read reports `lastAt: null` (R5: no reclaim). The plugin keeps the last CPU reading per `pid@bornAt` in memory only; a restart of the server starts the series again.
+- Program name: on macOS and Linux the name is the program path (argv[0]): on macOS the `comm` column when the command line starts with it (the full path, spaces allowed), else the first word of the command line (Linux cuts `comm` at 15 characters; a Linux program path with spaces is not supported). Only the file name of that path is compared with the wanted name, so `vim .../UnrealEditor` and `gdb .../UnrealEditor` do not match.
+- Process identity (review finding M-3 of RG1b-2): a lease's process record is `{pid, bornAt}`. An observed entry is the lease's process only when its pid **and** its `bornAt` equal the record's (within `START_TOLERANCE_MS` of contracts `proc.ts`). A recycled pid has a later `bornAt` and is not the lease's process. The plugin supplies `bornAt`; the comparison is a module step (9.3).
+- Prevents: a lease kept alive by a new process that reuses a pid; a reclaim that kills an editor; a first observation after a restart that looks like silence.
+
+| Case | Input | Expected |
+|---|---|---|
+| ME-a | one matching process | `present`, `pids`, one `activity` entry with `bornAt` and `lastAt` |
+| ME-b | none matching | `present: false`, no activity |
+| ME-c | CPU time rises between two observations | `lastAt` moves to the second observation time |
+| ME-d | CPU time unchanged | `lastAt` stays |
+| ME-e | CPU time unreadable | `lastAt` null |
+| ME-f | same pid, later `bornAt` (recycled) | a new series: `lastAt` is the new observation time, not the old process's |
+| ME-g | the plugin has `bind` or `stop` | never |
+
+### 9.3 The module step (M-3)
+
+`tryReclaim` counts an `activity` entry as evidence of a lease only when its pid is in the lease's process record and its `bornAt` is within `START_TOLERANCE_MS` of the recorded `bornAt`. An entry with no `bornAt` (a plugin that cannot say) is taken as the same process: that only delays a reclaim and never causes one. The contract field `bornAt` on an activity entry is optional.

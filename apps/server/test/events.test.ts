@@ -130,3 +130,23 @@ describe('server.load.window', () => {
     expect(inp.headlessRuns).toBe(0);
   });
 });
+
+describe('server.loop.blocked', () => {
+  it('a blocked event loop is written at once with its lag and whether a round was running, and matches its schema', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const s = await boot(home, { loadSampleMs: 20, loadWindowMs: 60_000, loopBlockedMs: 150 });
+    // Block the loop well past the threshold: the next sample comes that late.
+    const until = Date.now() + 400;
+    while (Date.now() < until) {
+      /* busy wait */
+    }
+    const b = await waitFor('a loop-blocked event', async () => (await events(s, 'server.loop.blocked'))[0] ?? null);
+    expect(b).toEqual(expect.objectContaining({ component: 'server', kind: 'failure', outcome: 'recorded' }));
+    expect(parseTraceInputs('server.loop.blocked', b.inputs)).toEqual({ ok: true });
+    const inp = b.inputs as { lagMs: number; blockedLoopMs: number; inRound: boolean; roundMs: number | null };
+    expect(inp.lagMs).toBeGreaterThanOrEqual(150);
+    expect(inp.blockedLoopMs).toBe(150);
+    expect(inp.inRound ? typeof inp.roundMs === 'number' : inp.roundMs === null).toBe(true);
+  });
+});

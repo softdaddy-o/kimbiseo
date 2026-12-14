@@ -1,0 +1,362 @@
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { afterEach, describe, expect, it } from 'vitest';
+import { chatPageHtml } from '../src/chat-page.js';
+
+// The page run in a DOM with a fake server: routing, the stale-answer guard, question drafts kept across a refresh, answering and sending.
+
+interface Fake {
+  asks: any[];
+  tasks: Record<string, any>;
+  calls: Array<{ op: string; req: any }>;
+  delay: Record<string, Promise<void>>; // by task id: a detail that waits for this before it answers
+  failOps: Set<string>;
+  handIn?: any[];
+  runs?: any[];
+}
+
+const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
+const ask = (id: string, taskId: string, kind = 'result_review') => ({ id, taskId, kind, decision: kind === 'result_review' ? 'accept-result' : null, question: 'Which way?', options: kind === 'result_review' ? ['approve', 'changes'] : ['A', 'B'], status: 'open', subject: 'result-review:r1', createdAt: '' });
+
+const opened: JSDOM[] = [];
+const pageErrors: string[] = [];
+afterEach(() => {
+  for (const d of opened.splice(0)) d.window.close();
+  const errs = pageErrors.splice(0);
+  expect(errs).toEqual([]);
+});
+
+function boot(fake: Fake, hash = '') {
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on('jsdomError', (e) => pageErrors.push(String(e.message)));
+  const dom = new JSDOM(chatPageHtml('N', 2, 1), {
+    virtualConsole,
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+    url: `http://page.invalid/${hash}`,
+    beforeParse(win) {
+      // jsdom has no layout: scrolling is a no-op here, not a page error
+      win.scrollTo = () => {};
+      win.Element.prototype.scrollIntoView = () => {};
+      (win as any).fetch = async (path: string, init: { body: string }) => {
+        const op = path.split('/').pop() as string;
+        const req = JSON.parse(init.body);
+        fake.calls.push({ op, req });
+        if (fake.failOps.has(op)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom' } }) };
+        let res: unknown = [];
+        if (op === 'asks') res = req.taskId ? fake.asks.filter((a) => a.taskId === req.taskId) : fake.asks;
+        else if (op === 'find') res = req.states.includes('done') ? [] : Object.values(fake.tasks);
+        else if (op === 'get') {
+          if (fake.delay[req.id]) await fake.delay[req.id];
+          res = fake.tasks[req.id] ?? null;
+        } else if (op === 'submitRequests') res = fake.handIn ?? [];
+        else if (op === 'active') res = fake.runs ?? [];
+        else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
+        else if (op === 'addInbox') res = { ok: true, id: 'i1' };
+        return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
+      };
+    },
+  });
+  opened.push(dom);
+  return dom;
+}
+const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+async function signIn(dom: JSDOM) {
+  const d = dom.window.document;
+  (d.getElementById('token') as HTMLInputElement).value = 'tok';
+  d.getElementById('login-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+  await tick();
+}
+const fresh = (): Fake => ({ asks: [ask('a1', 't1')], tasks: { t1: task('t1', 'First task'), t2: task('t2', 'Second task') }, calls: [], delay: {}, failOps: new Set() });
+
+describe('the chat page in a DOM', () => {
+  it('signs in, shows the question card and the badge, and opens the board', async () => {
+    const dom = boot(fresh());
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.getElementById('app')!.hidden).toBe(false);
+    expect(d.getElementById('nav-badge')!.textContent).toBe('1');
+    expect(d.getElementById('questions')!.textContent).toContain('First task');
+    expect(d.getElementById('board')!.textContent).toContain('Second task');
+  });
+
+  it('a running task shows who works it: a session, a person, or KimBiseo', async () => {
+    const fake = fresh();
+    fake.tasks.t3 = task('t3', 'Third task');
+    fake.runs = [
+      { id: 'r1', taskId: 't1', kind: 'external', claimedBy: 'declared:0f8fad5b-d9cb-469f-a165-70867728950e', workerKind: 'session', workerId: null },
+      { id: 'r2', taskId: 't2', kind: 'external', claimedBy: 'coordinator:x', workerKind: 'person', workerId: 'person:Mina' },
+      { id: 'r3', taskId: 't3', kind: 'local', claimedBy: null, workerKind: null, workerId: null },
+    ];
+    const dom = boot(fake);
+    await signIn(dom);
+    const text = dom.window.document.getElementById('board')!.textContent ?? '';
+    expect(text).toContain('by session 0f8fad5b');
+    expect(text).toContain('by person:Mina');
+    expect(text).toContain('by KimBiseo');
+  });
+
+  it('lists only what the ledger gives as ready to hand in, and none when the query is missing', async () => {
+    const fake = fresh();
+    fake.handIn = [{ ref: '123', taskId: 't1', description: 'a change', checks: { reviewedBy: 'rev' } }];
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.getElementById('handin-head')!.hidden).toBe(false);
+    expect(d.getElementById('handin')!.textContent).toContain('Change list 123');
+    expect(d.getElementById('handin')!.textContent).toContain('rev');
+    fake.failOps.add('submitRequests');
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.getElementById('handin-head')!.hidden).toBe(true);
+    expect(d.getElementById('status')!.textContent).toBe('Connected');
+  });
+
+  it('keeps what is typed in a change request across a refresh', async () => {
+    const dom = boot(fresh());
+    await signIn(dom);
+    const d = dom.window.document;
+    const change = [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Request changes') as HTMLButtonElement;
+    change.click();
+    const box = d.querySelector('#questions textarea') as HTMLTextAreaElement;
+    expect(box.hidden).toBe(false);
+    box.value = 'please redo';
+    box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    box.focus();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect((d.querySelector('#questions textarea') as HTMLTextAreaElement).value).toBe('please redo');
+    // even when the cards are redrawn (focus elsewhere), the text and the opened box come back
+    box.blur();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    const again = d.querySelector('#questions textarea') as HTMLTextAreaElement;
+    expect(again).not.toBe(box);
+    expect(again.value).toBe('please redo');
+    expect(again.hidden).toBe(false);
+  });
+
+  it('accepting sends one approve answer for the task revision it read', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    const accept = [...d.querySelectorAll('#questions button')].find((b) => b.textContent === 'Accept') as HTMLButtonElement;
+    accept.click();
+    accept.click();
+    expect(accept.disabled).toBe(true);
+    await tick();
+    const t = fake.calls.filter((c) => c.op === 'transition');
+    expect(t).toHaveLength(1);
+    expect(t[0]!.req).toMatchObject({ taskId: 't1', event: 'answer', rev: 3, evidence: { askId: 'a1', answer: { choice: 'approve' } } });
+  });
+
+  it('drops a slow answer for an item the user already left', async () => {
+    const fake = fresh();
+    let release!: () => void;
+    fake.delay['t1'] = new Promise<void>((r) => (release = r));
+    fake.asks = [];
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t1';
+    await tick();
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('Second task');
+    release();
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('Second task');
+    expect(d.getElementById('item')!.textContent).not.toContain('First task');
+  });
+
+  it('shows the priority of the opened task, read only', async () => {
+    const fake = fresh();
+    fake.tasks['t2'] = { ...fake.tasks['t2'], priority: 730 };
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('priority 730');
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).not.toContain('priority');
+  });
+
+  it('renames the opened task with the same command as kim task title, keeps the typed text across a refresh, and shows a refusal', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    const rename = [...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement;
+    rename.click();
+    const input = d.getElementById('item-title-input') as HTMLInputElement;
+    expect(input.value).toBe('Second task');
+    input.value = 'Better name';
+    input.dispatchEvent(new dom.window.Event('input'));
+    input.blur();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect((d.getElementById('item-title-input') as HTMLInputElement).value).toBe('Better name'); // a redraw keeps what was typed
+    // a refusal (not the owner) is shown and the form stays
+    (dom.window as any).fetch = ((orig) => async (path: string, init: { body: string }) => {
+      if (path.endsWith('/setTitle')) { fake.calls.push({ op: 'setTitle', req: JSON.parse(init.body) }); return { ok: true, status: 200, json: async () => ({ ok: true, res: { ok: false, reason: 'not-owner', state: null, rev: null } }) }; }
+      return orig(path, init);
+    })((dom.window as any).fetch);
+    d.getElementById('item-title-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(60);
+    expect(d.getElementById('item-title-form')!.textContent).toContain('Refused: not-owner');
+    expect(fake.calls.filter((c) => c.op === 'setTitle').map((c) => [c.req.taskId, c.req.title])).toEqual([['t2', 'Better name']]);
+    expect(fake.calls.find((c) => c.op === 'setTitle')!.req.commandId).toMatch(/^web:/);
+    // Escape closes the form without a call
+    d.getElementById('item-title-input')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape' }));
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBeNull();
+    expect(d.querySelector('#item-head h2')!.textContent).toContain('Second task');
+  });
+
+  it('a refresh while the rename form is open (focus on Save) keeps the form, the typed text and the refusal', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    (dom.window as any).fetch = ((orig) => async (path: string, init: { body: string }) => {
+      if (path.endsWith('/setTitle')) return { ok: true, status: 200, json: async () => ({ ok: true, res: { ok: false, reason: 'not-owner', state: null, rev: null } }) };
+      return orig(path, init);
+    })((dom.window as any).fetch);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    const input = d.getElementById('item-title-input') as HTMLInputElement;
+    input.value = 'Typed';
+    input.dispatchEvent(new dom.window.Event('input'));
+    const save = d.querySelector('#item-title-form button[type="submit"]') as HTMLButtonElement;
+    save.focus();
+    d.getElementById('item-title-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(60);
+    const form = d.getElementById('item-title-form');
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBe(form); // not redrawn
+    expect((d.getElementById('item-title-input') as HTMLInputElement).value).toBe('Typed');
+    expect(d.getElementById('item-title-form')!.textContent).toContain('Refused: not-owner');
+  });
+
+  it('a rename form left open ends when another task is shown, so coming back shows the task again', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    expect(d.getElementById('item-title-form')).not.toBeNull();
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('Second task');
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBeNull();
+    expect(d.querySelector('#item-head h2')!.textContent).toContain('First task');
+    expect(d.getElementById('item')!.textContent).toContain('State: ');
+  });
+
+  it('while the rename form is open the rest of the task page still updates', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    const form = d.getElementById('item-title-form');
+    expect(d.getElementById('item')!.textContent).not.toContain('priority 640');
+    fake.tasks['t1'] = { ...fake.tasks['t1'], priority: 640 };
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect(d.getElementById('item-title-form')).toBe(form);
+    expect(d.getElementById('item')!.textContent).toContain('priority 640');
+    expect(d.querySelectorAll('#item-head').length).toBe(1);
+  });
+
+  it('a rename that the ledger accepts closes the form and shows the new title', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    (dom.window as any).fetch = ((orig) => async (path: string, init: { body: string }) => {
+      if (path.endsWith('/setTitle')) { const req = JSON.parse(init.body); fake.tasks[req.taskId] = { ...fake.tasks[req.taskId], title: req.title }; return { ok: true, status: 200, json: async () => ({ ok: true, res: { ok: true, taskId: req.taskId, state: 'running', rev: 3, transitionSeq: 9, title: { from: 'First task', to: req.title } } }) }; }
+      return orig(path, init);
+    })((dom.window as any).fetch);
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    ([...d.querySelectorAll('#item-head button')].find((b) => b.textContent === 'Rename') as HTMLButtonElement).click();
+    (d.getElementById('item-title-input') as HTMLInputElement).value = '  Clear name  ';
+    d.getElementById('item-title-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(80);
+    expect(d.getElementById('item-title-form')).toBeNull();
+    expect(d.querySelector('#item-head h2')!.textContent).toContain('Clear name');
+  });
+
+  it('shows the wake of a task as kim wake does, on the board card and in the opened task, read only', async () => {
+    const fake = fresh();
+    const at = new Date(2030, 1, 1, 9, 0, 0).toISOString();
+    fake.tasks['t2'] = { ...fake.tasks['t2'], wakeAt: at, wakeEverySec: 86400, wakeNote: 'check the build' };
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.getElementById('board')!.textContent).toContain('wake 2030-02-01 09:00 every 1d');
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).toContain('Wake: 2030-02-01 09:00 every 1d - check the build');
+    dom.window.location.hash = '#/item/t1';
+    await tick(60);
+    expect(d.getElementById('item')!.textContent).not.toContain('Wake:');
+  });
+
+  it('falls back to the board on a malformed hash and keeps the page alive', async () => {
+    const dom = boot(fresh());
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick();
+    expect(d.getElementById('view-item')!.hidden).toBe(false);
+    dom.window.location.hash = '#/item/%E0%A4%A';
+    await tick();
+    expect(d.getElementById('view-board')!.hidden).toBe(false);
+    expect(d.getElementById('view-item')!.hidden).toBe(true);
+  });
+
+  it('a failing server shows the error and does not crash the page', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    fake.failOps.add('find');
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    const d = dom.window.document;
+    expect(d.getElementById('status')!.textContent).toBe('boom');
+    fake.failOps.clear();
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick();
+    expect(d.getElementById('status')!.textContent).toBe('Connected');
+  });
+
+  it('sends a chat entry to the inbox and shows the note', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/chat';
+    await tick();
+    (d.getElementById('text') as HTMLTextAreaElement).value = 'hello';
+    d.getElementById('send-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick();
+    const sent = fake.calls.filter((c) => c.op === 'addInbox');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.req).toMatchObject({ text: 'hello', channel: 'cli', by: 'user' });
+    expect(d.getElementById('note')!.textContent).toBe('Sent');
+  });
+});

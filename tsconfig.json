@@ -17,6 +17,9 @@
       "path": "./packages/plugins/transport/socket"
     },
     {
+      "path": "./packages/plugins/transport/http"
+    },
+    {
       "path": "./packages/plugins/transport/inproc"
     },
     {
@@ -38,19 +41,58 @@
       "path": "./packages/plugins/provider/gemini"
     },
     {
+      "path": "./packages/plugins/provider/anthropic-api"
+    },
+    {
+      "path": "./packages/plugins/machine-link/local"
+    },
+    {
+      "path": "./packages/plugins/machine-link/fake"
+    },
+    {
+      "path": "./packages/plugins/machine-link/ssh"
+    },
+    {
       "path": "./packages/plugins/workspace/none"
     },
     {
       "path": "./packages/plugins/workspace/git-worktree"
     },
     {
+      "path": "./packages/plugins/workspace/git-clone"
+    },
+    {
+      "path": "./packages/plugins/workspace/p4"
+    },
+    {
       "path": "./packages/plugins/usage/claude"
+    },
+    {
+      "path": "./packages/plugins/resource/fake"
+    },
+    {
+      "path": "./packages/plugins/usage/fake"
+    },
+    {
+      "path": "./packages/plugins/provider/fake"
     },
     {
       "path": "./packages/plugins/judgment/fake"
     },
     {
       "path": "./packages/plugins/judgment/llm"
+    },
+    {
+      "path": "./packages/plugins/secrets/env"
+    },
+    {
+      "path": "./packages/plugins/channel/webhook"
+    },
+    {
+      "path": "./packages/plugins/channel/fake"
+    },
+    {
+      "path": "./packages/core/notify"
     },
     {
       "path": "./packages/core/ledger"
@@ -72,6 +114,9 @@
     },
     {
       "path": "./packages/core/health"
+    },
+    {
+      "path": "./packages/core/reports"
     },
     {
       "path": "./packages/core/host"
@@ -102,6 +147,12 @@
     },
     {
       "path": "./packages/plugins/resource/process"
+    },
+    {
+      "path": "./packages/plugins/resource/machine"
+    },
+    {
+      "path": "./packages/plugins/resource/editor"
     },
     {
       "path": "./apps/runner"

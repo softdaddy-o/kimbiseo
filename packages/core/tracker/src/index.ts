@@ -1,5 +1,5 @@
-import type { Clock, ContractClient, Handlers, LinkState, Logger, PolicyGate, Rec, Ref, RemoteView, Storage, TaskView, TraceInput, TrackerLookup, TrackerPlugin } from '@kimbiseo/contracts';
-import { ADOPT_UNVERSIONED, RemoteViewSchema, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, nullLogger, redact, systemClock, trackerContract } from '@kimbiseo/contracts';
+import type { Clock, ContractClient, DbMigration, Handlers, LinkState, Logger, PolicyGate, Rec, Ref, RemoteView, Storage, TaskView, TraceInput, TrackerLookup, TrackerPlugin } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, RemoteViewSchema, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, nullLogger, redact, systemClock, trackerContract } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
 import { ACTIVE_LINK_STATES, DEFAULT_TIMINGS, backoffMs, hashValue, nextLinkState, overwriteGate, parseAnswerCommand, pulls, pushes, trackerSchema } from './model.js';
 import type { LinkEvent, TrackerTimings } from './model.js';
@@ -7,6 +7,17 @@ import type { LinkEvent, TrackerTimings } from './model.js';
 export * from './model.js';
 
 export const TRACKER_SCHEMA_VERSION = SCHEMA_VERSIONS.tracker!;
+/** 1 -> 2: task ids are integers (docs/architecture/task-ids.md); only `kim migrate task-ids` converts an existing database. */
+const TRACKER_MIGRATIONS: ReadonlyArray<DbMigration> = [
+  ADOPT_UNVERSIONED,
+  {
+    from: 1,
+    to: 2,
+    name: 'task ids are integers',
+    check: requireTaskIdColumns(TASK_ID_COLUMNS.tracker!),
+    run: async () => {},
+  },
+];
 
 /** Where an assignment can be stopped by a test, to look like a process that died right after that step. */
 export type AssignStep = 'intent' | 'mark' | 'create';
@@ -94,7 +105,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
   const logger = opts.logger ?? nullLogger;
   const T: TrackerTimings = { ...DEFAULT_TIMINGS, ...opts.timings };
   await storage.define(trackerSchema);
-  await ensureSchema({ storage, namespace: 'tracker', migrations: [ADOPT_UNVERSIONED], current: TRACKER_SCHEMA_VERSION, appVersion: trackerContract.version, now: () => clock.now() });
+  await ensureSchema({ storage, namespace: 'tracker', migrations: TRACKER_MIGRATIONS, current: TRACKER_SCHEMA_VERSION, appVersion: trackerContract.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
   const trace = (t: Omit<TraceInput, 'component'>) => outbox.recordAlone({ component: 'tracker', ...t });
   const nowIso = (): string => iso(clock.now());
@@ -322,12 +333,32 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     // Content (external authority): the local copy follows. Only the fields that differ are written.
     const wanted = { title: view.title, body: { prompt: view.body, source: { tracker: link.tracker, externalId: link.externalId } }, priority: view.priority };
     const fields: Record<string, unknown> = {};
-    if (pulls('title') && task.title !== wanted.title) fields.title = wanted.title;
     if (pulls('body') && hashValue(task.body) !== hashValue(wanted.body)) fields.body = wanted.body;
-    if (pulls('priority') && task.priority !== wanted.priority) fields.priority = wanted.priority;
+    // Priority (V24) and title (V36) are three-way: the owner may set them locally, so the external value is written only when it moved since the last pull.
+    // With no stored value (a link made before the three-way rule) the local copy follows as before, unless the owner already set the field (a row of its
+    // rule), which then wins. The stored value of each field is its hash after the pull.
+    let rows: Array<{ rule: string }> | null = null;
+    const ownerRule = async (rule: string): Promise<boolean> => (rows ??= await ledger.transitions({ taskId: task.id })).some((t) => t.rule === rule);
+    const hashes: Record<string, string> = {};
+    for (const [field, rule] of [['title', 'V36'], ['priority', 'V24']] as const) {
+      if (!pulls(field)) continue;
+      const hash = hashValue(wanted[field]);
+      hashes[field] = hash;
+      const hasBaseline = typeof link.fieldHashes[field] === 'string';
+      const ownerSet = !hasBaseline && task[field] !== wanted[field] && (await ownerRule(rule));
+      const moved = hasBaseline ? link.fieldHashes[field] !== hash : !ownerSet;
+      if (moved && task[field] !== wanted[field]) fields[field] = wanted[field];
+    }
+    let synced = true;
     if (Object.keys(fields).length > 0) {
       const r = await ledger.syncUpdate({ commandId: `sync:${link.id}:${view.version}:${link.lastPullAt ?? ''}`, taskId: task.id, actor, fields, version: view.version });
       if (r.ok) report.applied += 1;
+      else synced = false;
+    }
+    const stale = Object.keys(hashes).filter((f) => link.fieldHashes[f] !== hashes[f]);
+    if (synced && stale.length > 0) {
+      link.fieldHashes = { ...link.fieldHashes, ...Object.fromEntries(stale.map((f) => [f, hashes[f]])) };
+      await patchLink(link.id, { fieldHashes: link.fieldHashes });
     }
 
     // Comments (the side that wrote them): external ones are copied; an explicit `/answer` answers the open question.
@@ -483,7 +514,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
     for (;;) {
       const rows = await ledger.events({ afterSeq: after, limit: 500 });
       if (rows.length === 0) break;
-      for (const e of rows) if (e.actor !== actorOf(tracker)) dirtyTasks.add(e.taskId);
+      // An import (`import:<source>`) writes history, not work on the task: it does not make a link dirty (no outward sync).
+      for (const e of rows) if (e.actor !== actorOf(tracker) && !e.actor.startsWith('import:')) dirtyTasks.add(e.taskId);
       after = rows[rows.length - 1]!.seq;
       if (rows.length < 500) break;
     }
@@ -705,7 +737,8 @@ export async function createTracker(opts: TrackerOptions): Promise<{
           externalUrl: view.url,
           linkedAt: nowIso(),
           remoteVersion: view.version,
-          fieldHashes: {},
+          // The task was just made with the external priority, so that value is the baseline of the three-way priority pull.
+          fieldHashes: { title: hashValue(view.title), priority: hashValue(view.priority) },
           syncState: 'ok',
           lastPullAt: null,
           lastPushAt: null,

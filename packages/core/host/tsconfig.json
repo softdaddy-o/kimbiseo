@@ -16,7 +16,13 @@
       "path": "../registry"
     },
     {
+      "path": "../resources"
+    },
+    {
       "path": "../ledger"
+    },
+    {
+      "path": "../notify"
     },
     {
       "path": "../trace"

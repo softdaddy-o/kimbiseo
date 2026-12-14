@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, parseTraceInputs, pidExists, sessionsContract, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Storage } from '@kimbiseo/contracts';
-import { client, createFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestStorage, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createSessions } from '@kimbiseo/sessions';
 
 // The events of a run that the observation needs (core 4.4): start and end carry their times, a run with no output for a while is
@@ -22,11 +22,12 @@ async function setup(o: { idleAfterMs?: number; executable?: string } = {}) {
   open.push(storage);
   const dir = mkdtempSync(join(tmpdir(), 'kb-sev-'));
   dirs.push(dir);
-  const provider = createFakeProvider({ id: 'p1', executable: o.executable ?? process.execPath });
+  const provider = await loadFakeProvider({ id: 'p1', executable: o.executable ?? process.execPath });
   const mod = await createSessions({
     storage: storage.namespace('sessions'),
     providers: { get: (id) => (id === 'p1' ? provider : undefined), list: () => [{ id: 'p1', capabilities: provider.capabilities }] },
     runRoot: join(dir, 'runs'),
+    link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
     receiptTimeoutMs: 20_000,
     ...(o.idleAfterMs !== undefined ? { idleAfterMs: o.idleAfterMs } : {}),
@@ -41,7 +42,7 @@ async function setup(o: { idleAfterMs?: number; executable?: string } = {}) {
       await sessions.reserveRun({
         commandId: `c${n}`,
         runKey: `task${n}:1:0`,
-        taskId: `task${n}`,
+        taskId: String(n),
         taskRev: 1,
         provider: 'p1',
         model: 'test-model',
@@ -88,10 +89,21 @@ describe('sessions.run.idle', () => {
     const h = await setup({ idleAfterMs: 150 });
     const run = await h.reserve('[sleep=5000]');
     await h.sessions.start({ commandId: 's1', runId: run.id });
+    // The idle watch looks only at a run whose start receipt has arrived (status running). Under load the process start alone can take longer
+    // than any fixed idle wait, so wait for that readiness first, and give the idle event its own wait from there.
+    const readyBy = Date.now() + 60_000;
+    for (;;) {
+      const { run: now } = await h.sessions.refresh({ runId: run.id });
+      if (now?.status === 'running') break;
+      // Any other status than reserved or launching means the run is over before it was seen running: say so, instead of waiting for a timeout.
+      if (!now || (now.status !== 'reserved' && now.status !== 'launching')) throw new Error(`the run ended before it was seen running: status ${now?.status ?? 'missing'}`);
+      if (Date.now() > readyBy) throw new Error(`the run did not start within 60 s: status ${now.status}`);
+      await sleep(50);
+    }
     const end = Date.now() + 10_000;
     while ((await h.events('sessions.run.idle')).length === 0) {
-      await h.sessions.refresh({ runId: run.id });
-      if (Date.now() > end) throw new Error('no idle event');
+      const { run: now } = await h.sessions.refresh({ runId: run.id });
+      if (Date.now() > end) throw new Error(`no idle event within 10 s of the run being seen running: status ${now?.status}`);
       await sleep(50);
     }
     for (let i = 0; i < 5; i++) {
@@ -107,7 +119,7 @@ describe('sessions.run.idle', () => {
     const [ended] = await h.events('sessions.run.ended');
     expect((ended!.inputs as { idleMs: number }).idleMs).toBeGreaterThan(0);
     expect(await h.events('sessions.run.idle')).toHaveLength(1);
-  });
+  }, 90_000);
 
   it('a run that keeps producing output is never idle', async () => {
     const h = await setup({ idleAfterMs: 60_000 });

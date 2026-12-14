@@ -1,7 +1,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { createHost } from '@kimbiseo/host';
 import { kim, makeHome, runToEnd } from './helpers.js';
@@ -22,6 +22,40 @@ const tmp = (what: string) => {
 afterEach(async () => {
   for (const h of homes.splice(0)) await h.cleanup();
   for (const d of scratch.splice(0)) await removeDirPatiently(d);
+});
+
+/**
+ * One home with a finished task and one backup of it, built once for the whole file. The tests that only read a backup or
+ * restore it somewhere else copy it, so each of them no longer runs a task and a backup of its own.
+ */
+interface SharedBackup {
+  home: TestHome;
+  backupDir: string;
+  scratch: string;
+}
+let sharedBackup: Promise<SharedBackup> | undefined;
+/** The tests that depend on it all fail with the same first cause, named once: the shared backup could not be made. */
+const shared = (): Promise<SharedBackup> =>
+  (sharedBackup ??= (async () => {
+    const home = makeHome();
+    const scratch = mkdtempSync(join(tmpdir(), 'kb-shared-backup-'));
+    try {
+      const ran = await runToEnd(home, 'say hello in one word');
+      if (ran.code !== 0) throw new Error(`the task did not finish (exit ${ran.code}): ${ran.stderr}`);
+      const made = await kim(home, ['backup', '--to', scratch]);
+      if (made.code !== 0) throw new Error(`kim backup failed (exit ${made.code}): ${made.stderr}`);
+      return { home, backupDir: join(scratch, readdirSync(scratch)[0] as string), scratch };
+    } catch (e) {
+      await home.cleanup();
+      await removeDirPatiently(scratch);
+      throw new Error(`the shared backup of this file could not be made: ${(e as Error).message}`);
+    }
+  })());
+afterAll(async () => {
+  const s = await sharedBackup?.catch(() => undefined);
+  if (!s) return;
+  await s.home.cleanup();
+  await removeDirPatiently(s.scratch);
 });
 
 const readTree = (dir: string, base = dir): Record<string, string> => {
@@ -80,7 +114,7 @@ describe('kim backup and kim restore', () => {
       storagePlugin: 'main-db',
       app: { version: expect.any(String) },
       engine: { name: 'pglite', format: expect.stringMatching(/^postgres-[0-9]+$/) },
-      schemas: { ledger: 1, sessions: 1, tokens: 2, trace: 1 },
+      schemas: { ledger: 11, sessions: 4, tokens: 3, trace: 1 },
     });
 
     const empty = tmp('restored');
@@ -98,12 +132,9 @@ describe('kim backup and kim restore', () => {
 
   describe('backup head versions', () => {
     async function backupCopy(): Promise<{ home: TestHome; copy: string; manifest: Record<string, unknown> }> {
-      const home = fresh();
-      expect((await runToEnd(home, 'say hello in one word')).code).toBe(0);
-      const target = tmp('backups');
-      expect((await kim(home, ['backup', '--to', target])).code).toBe(0);
+      const { home, backupDir } = await shared();
       const copy = tmp('copy');
-      cpSync(join(target, readdirSync(target)[0] as string), copy, { recursive: true });
+      cpSync(backupDir, copy, { recursive: true });
       return { home, copy, manifest: JSON.parse(readFileSync(join(copy, 'manifest.json'), 'utf8')) as Record<string, unknown> };
     }
     const restoreInto = async (home: TestHome, from: string) => {
@@ -141,10 +172,10 @@ describe('kim backup and kim restore', () => {
 
     it('data of a newer module version is refused; a different engine format is refused and rolled back', async () => {
       const { home, copy, manifest } = await backupCopy();
-      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, schemas: { ledger: 7 } }));
+      writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, schemas: { ledger: 12 } }));
       const a = await restoreInto(home, copy);
       expect(a.r.code).toBe(1);
-      expect(a.r.stderr).toMatch(/ledger data of version 7/);
+      expect(a.r.stderr).toMatch(/ledger data of version 12/);
       expect(existsSync(join(a.empty, 'config'))).toBe(false);
 
       writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, engine: { name: 'pglite', format: 'postgres-1' } }));
@@ -156,11 +187,7 @@ describe('kim backup and kim restore', () => {
   });
 
   it('refuses to restore over existing configuration or data, and changes nothing', async () => {
-    const home = fresh();
-    expect((await runToEnd(home, 'say hello in one word')).code).toBe(0);
-    const target = tmp('backups');
-    expect((await kim(home, ['backup', '--to', target])).code).toBe(0);
-    const backupDir = join(target, readdirSync(target)[0] as string);
+    const { home, backupDir } = await shared();
 
     const again = await kim(home, ['restore', '--from', backupDir]);
     expect(again.code).toBe(1);
@@ -176,10 +203,7 @@ describe('kim backup and kim restore', () => {
   });
 
   it('refuses a damaged backup', async () => {
-    const home = fresh();
-    const target = tmp('backups');
-    expect((await kim(home, ['backup', '--to', target])).code).toBe(0);
-    const backupDir = join(target, readdirSync(target)[0] as string);
+    const { home, backupDir } = await shared();
     const copy = tmp('copy');
     cpSync(backupDir, copy, { recursive: true });
     writeFileSync(join(copy, 'db.tar.gz'), 'not a dump');

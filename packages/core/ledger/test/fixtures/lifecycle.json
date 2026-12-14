@@ -16,7 +16,7 @@
       },
       "res": {
         "ok": true,
-        "id": "task-0001",
+        "id": "1",
         "state": "ready",
         "rev": 1
       }
@@ -35,7 +35,7 @@
       },
       "res": {
         "ok": true,
-        "id": "task-0001",
+        "id": "1",
         "state": "ready",
         "rev": 1
       }
@@ -58,39 +58,54 @@
     {
       "op": "get",
       "req": {
-        "id": "task-0001"
+        "id": "1"
       },
       "res": {
-        "id": "task-0001",
-        "state": "ready",
-        "rev": 1,
-        "lane": "fast",
-        "priority": 500,
-        "title": "say hello",
+        "ack": "auto",
+        "blockedBy": [],
         "body": {
           "prompt": "say hello"
         },
-        "ack": "auto",
-        "tier": "small",
-        "nextStep": null,
-        "nextRunAt": null,
-        "blockedBy": [],
-        "needs": [],
-        "project": null,
-        "origin": "local",
-        "heldFrom": null,
-        "heldAt": null,
-        "holdUntil": null,
-        "runId": null,
         "createdAt": "2030-01-01T00:00:00.000Z",
-        "updatedAt": "2030-01-01T00:00:00.000Z"
+        "executor": null,
+        "heldAt": null,
+        "heldFrom": null,
+        "holdUntil": null,
+        "id": "1",
+        "importOutcome": null,
+        "kind": "default",
+        "lane": "fast",
+        "milestone": null,
+        "needs": [],
+        "nextRunAt": null,
+        "nextStep": null,
+        "origin": "local",
+        "pin": {
+          "defaultsRev": 0,
+          "templateRev": 1
+        },
+        "priority": 500,
+        "project": null,
+        "props": {},
+        "rev": 1,
+        "runId": null,
+        "spec": null,
+        "specRev": 0,
+        "specState": "draft",
+        "state": "ready",
+        "tier": "small",
+        "title": "say hello",
+        "updatedAt": "2030-01-01T00:00:00.000Z",
+        "wakeAt": null,
+        "wakeEverySec": null,
+        "wakeNote": null
       }
     },
     {
       "op": "transition",
       "req": {
         "commandId": "t1",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-start",
         "rev": 1,
         "actor": "dispatcher",
@@ -100,7 +115,7 @@
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "running",
         "rev": 2,
         "transitionSeq": 2
@@ -110,7 +125,7 @@
       "op": "transition",
       "req": {
         "commandId": "t2",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-start",
         "rev": 1,
         "actor": "dispatcher",
@@ -129,7 +144,7 @@
       "op": "transition",
       "req": {
         "commandId": "t3",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-end:fail",
         "rev": 2,
         "actor": "dispatcher",
@@ -141,7 +156,7 @@
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "ready",
         "rev": 3,
         "transitionSeq": 3
@@ -150,39 +165,54 @@
     {
       "op": "get",
       "req": {
-        "id": "task-0001"
+        "id": "1"
       },
       "res": {
-        "id": "task-0001",
-        "state": "ready",
-        "rev": 3,
-        "lane": "fast",
-        "priority": 500,
-        "title": "say hello",
+        "ack": "auto",
+        "blockedBy": [],
         "body": {
           "prompt": "say hello"
         },
-        "ack": "auto",
-        "tier": "small",
-        "nextStep": null,
-        "nextRunAt": "2030-01-01T00:05:00.000Z",
-        "blockedBy": [],
-        "needs": [],
-        "project": null,
-        "origin": "local",
-        "heldFrom": null,
-        "heldAt": null,
-        "holdUntil": null,
-        "runId": null,
         "createdAt": "2030-01-01T00:00:00.000Z",
-        "updatedAt": "2030-01-01T00:00:00.000Z"
+        "executor": null,
+        "heldAt": null,
+        "heldFrom": null,
+        "holdUntil": null,
+        "id": "1",
+        "importOutcome": null,
+        "kind": "default",
+        "lane": "fast",
+        "milestone": null,
+        "needs": [],
+        "nextRunAt": "2030-01-01T00:05:00.000Z",
+        "nextStep": null,
+        "origin": "local",
+        "pin": {
+          "defaultsRev": 0,
+          "templateRev": 1
+        },
+        "priority": 500,
+        "project": null,
+        "props": {},
+        "rev": 3,
+        "runId": null,
+        "spec": null,
+        "specRev": 0,
+        "specState": "draft",
+        "state": "ready",
+        "tier": "small",
+        "title": "say hello",
+        "updatedAt": "2030-01-01T00:00:00.000Z",
+        "wakeAt": null,
+        "wakeEverySec": null,
+        "wakeNote": null
       }
     },
     {
       "op": "transition",
       "req": {
         "commandId": "t4",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-start",
         "rev": 3,
         "actor": "dispatcher",
@@ -192,7 +222,7 @@
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "running",
         "rev": 4,
         "transitionSeq": 4
@@ -202,32 +232,32 @@
       "op": "registerArtifact",
       "req": {
         "commandId": "a1",
-        "taskId": "task-0001",
+        "taskId": "1",
         "kind": "result",
         "path": "out/result.md"
       },
       "res": {
         "ok": true,
-        "id": "task-0002"
+        "id": "task-0001"
       }
     },
     {
       "op": "transition",
       "req": {
         "commandId": "t5",
-        "taskId": "task-0001",
+        "taskId": "1",
         "event": "run-end:result",
         "rev": 4,
         "actor": "dispatcher",
         "evidence": {
           "runId": "run-3",
-          "artifactId": "task-0002",
+          "artifactId": "task-0001",
           "summary": "hello"
         }
       },
       "res": {
         "ok": true,
-        "taskId": "task-0001",
+        "taskId": "1",
         "state": "done",
         "rev": 5,
         "transitionSeq": 5
@@ -236,12 +266,12 @@
     {
       "op": "transitions",
       "req": {
-        "taskId": "task-0001"
+        "taskId": "1"
       },
       "res": [
         {
           "seq": 1,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": null,
           "to": "ready",
           "rule": "V1",
@@ -254,7 +284,7 @@
         },
         {
           "seq": 2,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "ready",
           "to": "running",
           "rule": "V4",
@@ -269,7 +299,7 @@
         },
         {
           "seq": 3,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "running",
           "to": "ready",
           "rule": "V10",
@@ -286,7 +316,7 @@
         },
         {
           "seq": 4,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "ready",
           "to": "running",
           "rule": "V4",
@@ -301,7 +331,7 @@
         },
         {
           "seq": 5,
-          "taskId": "task-0001",
+          "taskId": "1",
           "from": "running",
           "to": "done",
           "rule": "V6",
@@ -310,8 +340,8 @@
           "rev": 5,
           "evidence": {
             "runId": "run-3",
-            "summary": "hello",
-            "artifactId": "task-0002"
+            "artifactId": "task-0001",
+            "summary": "hello"
           },
           "commandId": "t5",
           "at": "2030-01-01T00:00:00.000Z"
@@ -327,29 +357,44 @@
       },
       "res": [
         {
-          "id": "task-0001",
-          "state": "done",
-          "rev": 5,
-          "lane": "fast",
-          "priority": 500,
-          "title": "say hello",
+          "ack": "auto",
+          "blockedBy": [],
           "body": {
             "prompt": "say hello"
           },
-          "ack": "auto",
-          "tier": "small",
-          "nextStep": null,
-          "nextRunAt": null,
-          "blockedBy": [],
-          "needs": [],
-          "project": null,
-          "origin": "local",
-          "heldFrom": null,
-          "heldAt": null,
-          "holdUntil": null,
-          "runId": null,
           "createdAt": "2030-01-01T00:00:00.000Z",
-          "updatedAt": "2030-01-01T00:00:00.000Z"
+          "executor": null,
+          "heldAt": null,
+          "heldFrom": null,
+          "holdUntil": null,
+          "id": "1",
+          "importOutcome": null,
+          "kind": "default",
+          "lane": "fast",
+          "milestone": null,
+          "needs": [],
+          "nextRunAt": null,
+          "nextStep": null,
+          "origin": "local",
+          "pin": {
+            "defaultsRev": 0,
+            "templateRev": 1
+          },
+          "priority": 500,
+          "project": null,
+          "props": {},
+          "rev": 5,
+          "runId": null,
+          "spec": null,
+          "specRev": 0,
+          "specState": "draft",
+          "state": "done",
+          "tier": "small",
+          "title": "say hello",
+          "updatedAt": "2030-01-01T00:00:00.000Z",
+          "wakeAt": null,
+          "wakeEverySec": null,
+          "wakeNote": null
         }
       ]
     }

@@ -10,7 +10,7 @@ const level = (inputs: HealthInputs, id: string, rules = {}) => signalsOf(evalua
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -39,6 +39,12 @@ describe('signals (a row per threshold)', () => {
   it('dispatcher.queue_age: an empty queue is green, and a queue that was not read is unknown', () => {
     expect(level(base({ readyTasks: [] }), 'dispatcher.queue_age').level).toBe('green');
     expect(level(base(), 'dispatcher.queue_age').level).toBe('unknown');
+  });
+
+  it.each([[5, 'green'], [16, 'yellow'], [59, 'yellow'], [61, 'red']])('ledger.inbox_age: the oldest new entry %i minutes old is %s; an empty inbox is green and an unread one is unknown', (min, want) => {
+    expect(level(base({ inbox: [{ entryId: 'new', since: ago(60) }, { entryId: 'old', since: ago(min * 60) }] }), 'ledger.inbox_age').level).toBe(want);
+    expect(level(base({ inbox: [] }), 'ledger.inbox_age').level).toBe('green');
+    expect(level(base(), 'ledger.inbox_age').level).toBe('unknown');
   });
 
   it.each([[0, 'green'], [1, 'yellow'], [4, 'yellow'], [5, 'red']])('ledger.stalled_waits: %i late waits is %s', (n, want) => {
@@ -134,6 +140,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
   it('a build without the data, a switched-off backup, too few runs and the context family stay unknown for good, and the score stays green', () => {
     const inputs = base({
       readyTasks: [],
+      inbox: [],
       openWaits: [],
       rounds: [{ atMs: NOW.getTime(), ms: 100 }],
       traceOutbox: [],

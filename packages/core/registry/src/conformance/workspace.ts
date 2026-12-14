@@ -7,6 +7,8 @@ import type { ConformanceCase } from './types.js';
 
 export interface WorkspaceMake {
   isolated: boolean;
+  /** The plugin's manifest declares `capabilities.conflicts` (vcs-conflicts.md 3.1): it must then implement the four conflict methods. */
+  declaresConflicts?: boolean;
   open(): Promise<WorkspaceInstance>;
 }
 
@@ -35,7 +37,7 @@ export const workspaceCases: ConformanceCase<WorkspaceMake>[] = [
     name: 'finalize: reports whether it kept the workspace and never deletes the folder',
     async run(m) {
       const ws = await m.open();
-      for (const outcome of ['done', 'next', 'wait', 'fail'] as const) {
+      for (const outcome of ['done', 'next', 'wait', 'fail', 'conflict'] as const) {
         const p = await ws.prepare(task, { id: `conf-run-${outcome}` });
         const f = await ws.finalize(p.ref, outcome);
         assert.equal(typeof f.kept, 'boolean');
@@ -53,6 +55,15 @@ export const workspaceCases: ConformanceCase<WorkspaceMake>[] = [
       assert.ok(states.every((s) => ['active', 'idle', 'orphan'].includes(s.state)));
       if (m.isolated) assert.ok(states.some((s) => s.state === 'active'), 'the folder of a run that has not ended is active');
       await ws.finalize(p.ref, 'done');
+    },
+  },
+  {
+    name: 'conflicts: a plugin that declares the capability implements inspect, recheck, describeUnit and createUnit, and recheck of nothing is nothing',
+    async run(m) {
+      if (!m.declaresConflicts) return;
+      const ws = await m.open();
+      for (const method of ['inspect', 'recheck', 'describeUnit', 'createUnit'] as const) assert.equal(typeof ws[method], 'function', `a plugin that declares conflicts must implement ${method}`);
+      assert.deepEqual(await ws.recheck!([]), []);
     },
   },
 ];

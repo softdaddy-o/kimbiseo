@@ -46,15 +46,24 @@ export async function listPlugins(o: PluginCommandOptions & { all?: boolean } = 
   return o.all ? rows : rows.filter((r) => r.status !== 'available');
 }
 
-/** Runs the slot's conformance suite against one plugin. */
-export async function testPlugin(id: string, o: PluginCommandOptions = {}): Promise<ConformanceResult[]> {
+/**
+ * Runs the slot's conformance suite against one plugin. `resource` names a resource file of this home (`config/resources.d`) that a
+ * resource plugin is tested against, instead of the generic probe: a plugin with its own `match` shape (machine) refuses the generic one.
+ */
+export async function testPlugin(id: string, o: PluginCommandOptions & { resource?: string } = {}): Promise<ConformanceResult[]> {
   const loaded = loadConfig({ ...(o.home ? { home: o.home } : {}), ...(o.env ? { env: o.env } : {}) });
   const registry = await open(loaded, o.logger ?? nullLogger, { repositoryRoot: o.repositoryRoot });
   const row = registry.list().find((r) => r.id === id);
   if (!row) throw new PluginCommandError(`no plugin with id ${id}`);
   if (row.status === 'disabled') throw new PluginCommandError(`plugin ${id} is disabled (enabled: false)`);
   if (row.status === 'failed') throw new PluginCommandError(`plugin ${id} did not load: ${row.message}`);
-  return runConformance(registry, id);
+  if (o.resource === undefined) return runConformance(registry, id);
+  const plugin = registry.resources.get(id);
+  if (!plugin) throw new PluginCommandError(`--resource needs a resource plugin; ${id} is not one`);
+  const def = loaded.resources.find((r) => r.id === o.resource);
+  if (!def) throw new PluginCommandError(`no resource ${o.resource} in ${join(loaded.configDir, 'resources.d')}`);
+  if (def.plugin !== plugin.kind) throw new PluginCommandError(`resource ${o.resource} is for plugin ${def.plugin}, not ${plugin.kind}`);
+  return runConformance(registry, id, { resourceDef: def });
 }
 
 // ---- plugins.json editing ------------------------------------------------------------------------------

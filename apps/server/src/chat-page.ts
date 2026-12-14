@@ -1,0 +1,683 @@
+import type { HttpPage } from '@kimbiseo/contracts';
+import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
+import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
+import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
+import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
+import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
+import { PAGE_STYLE } from './web/style.js';
+import { WIDGETS_SCRIPT } from './web/widgets.js';
+
+// CH3: the minimal chat page of the http entrance. One page with its style and script inline (no external script, font, image or request); it asks for the
+// token, keeps it in this browser only, and talks to the same ledger calls as `kim chat` (`addInbox`, `addThread`, `asks`, `transition`, `recentExchanges`,
+// `find`): there is no web-only function. Everything the user or the ledger wrote is put on the page with `textContent`, never as HTML.
+
+/** The script. `KimChat.makeCore` holds all the calls (no DOM), so a test can run it against a real server; the rest wires the page. */
+export const CHAT_SCRIPT = `
+(function (root) {
+  'use strict';
+  var STR = root.KIM_STRINGS || {};
+  /** The text of the page in the reader's language: the English text is the key; a file in the config folder maps it (the repository holds no other language). {x} marks a value. */
+  function T(en, vals) {
+    var t = Object.prototype.hasOwnProperty.call(STR, en) ? String(STR[en]) : en;
+    if (vals) Object.keys(vals).forEach(function (k) { t = t.split('{' + k + '}').join(String(vals[k])); });
+    return t;
+  }
+  // A task is shown as #123 (docs/architecture/task-ids.md); a value that is not a task number is shown as it is.
+  function ref(id) { return /^[1-9][0-9]{0,17}$/.test(String(id)) ? '#' + id : String(id); }
+  var AUTHOR = 'user';
+  // The ledger stores the caller's principal as the author (the same rule as isHumanActor of the contracts): the owner, a session or an unknown caller is a person here.
+  function isHuman(by) { return by === 'user' || by === 'unknown' || /^(coordinator|session|declared|worker):./.test(by); }
+  var CHANNEL = 'cli'; // the same conversation as the command line: one user, one thread of entries, whatever the entrance
+  var MAX_ENTRY_CHARS = 4000;
+  var STATES = ['running', 'waiting', 'ready', 'backlog', 'held', 'done'];
+
+  function makeCore(env) {
+    // The last answer of each query with its tag: the server answers 304 when nothing changed, so an unchanged page costs no body.
+    var held = {};
+    var changed = false; // an answer since the last takeChanged() differed from the one before
+    async function callMod(mod, major, op, req) {
+      var path = '/api/' + mod + '/v' + major + '/' + op;
+      var body = JSON.stringify(req || {});
+      var key = path + ' ' + body;
+      var had = held[key];
+      var headers = { authorization: 'Bearer ' + env.token, 'content-type': 'application/json' };
+      if (had) headers['if-none-match'] = had.etag;
+      var res = await env.fetch(path, { method: 'POST', headers: headers, body: body });
+      // the held text is parsed again for each use, so a caller that changes its answer never changes the next one
+      if (res.status === 304 && had) return JSON.parse(had.text).res;
+      var msg = null; var text = '';
+      try { if (res.text) { text = await res.text(); msg = JSON.parse(text); } else { msg = await res.json(); text = JSON.stringify(msg); } } catch (e) { msg = null; }
+      if (res.ok && msg && msg.ok) {
+        var etag = res.headers && res.headers.get ? res.headers.get('etag') : null;
+        if (etag) held[key] = { etag: etag, text: text };
+        changed = true;
+        return msg.res;
+      }
+      throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
+    }
+    function call(op, req) { return callMod('ledger', env.major, op, req); }
+    /** One query of any module the page reads (the module pages): the contract major of the module is given by the server. */
+    function mod(name, op, req) {
+      var major = name === 'ledger' ? env.major : name === 'sessions' ? env.sessionsMajor : (env.majors || {})[name];
+      if (!major) return Promise.reject(new Error('this server does not offer the ' + name + ' module'));
+      return callMod(name, major, op, req);
+    }
+    /** The live runs, for the worker of each running task. */
+    async function activeRuns() {
+      if (!env.sessionsMajor) return [];
+      return mod('sessions', 'active', {});
+    }
+    /** Who works a run: a person or the owner by name, a session by the start of its id, the dispatcher as KimBiseo. */
+    function workerLabel(r) {
+      if (r.kind !== 'external') return 'KimBiseo';
+      if (r.workerKind === 'person' || r.workerKind === 'owner') return r.workerId || r.workerKind;
+      { var g = String(r.claimedBy || '').replace(/^[a-z]+:/, ''); return 'session ' + g.slice(0, 8); }
+    }
+    /** The runs of a task (the result summary lives there). The page works without it when the sessions major is not given. */
+    async function runsOf(taskId) {
+      if (!env.sessionsMajor) return [];
+      try { return await callMod('sessions', env.sessionsMajor, 'byTask', { taskId: taskId }); } catch (e) { return []; }
+    }
+    var pending = null; // the last entry whose send did not finish
+    function newCommandId() { return 'web:' + env.now().toString(36) + ':' + env.random().toString(36).slice(2, 8); }
+
+    /** One entry: an inbox row, or a comment on a task when one is chosen. The command id makes a repeat write nothing. */
+    async function send(text, taskId, commandId) {
+      if (text.trim() === '') return { ok: false, reason: 'nothing to send' };
+      if (text.length > MAX_ENTRY_CHARS) return { ok: false, reason: 'the text is ' + text.length + ' characters; at most ' + MAX_ENTRY_CHARS + ' are sent as one entry' };
+      // After a failed attempt (a network error: the entry may or may not have been written) the same text to the same target is sent again with the same
+      // command id, so the ledger writes it once. A new text, another target or a success starts a new id.
+      var id = commandId || (pending && pending.text === text && pending.taskId === (taskId || null) ? pending.id : newCommandId());
+      pending = commandId ? null : { text: text, taskId: taskId || null, id: id };
+      if (taskId) {
+        var t = await call('addThread', { commandId: id, taskId: taskId, by: AUTHOR, kind: 'comment', text: text, runId: null, ref: null });
+        pending = null;
+        return t.ok ? { ok: true, entry: 'thread', taskId: taskId, seq: t.seq } : { ok: false, reason: t.reason };
+      }
+      var r = await call('addInbox', { commandId: id, by: AUTHOR, text: text, channel: CHANNEL });
+      pending = null;
+      return { ok: true, entry: 'inbox', id: r.id };
+    }
+
+    /** The answer a pressed option or typed words stand for (as in the command line). */
+    function answerFor(ask, typed, reason) {
+      var text = String(typed).trim();
+      if (text === '') return { ok: false, reason: 'an answer is empty' };
+      if (ask.options.length === 0) return { ok: true, answer: { text: text } };
+      var n = /^\\d+$/.test(text) ? Number(text) : 0;
+      var choice = n >= 1 && n <= ask.options.length ? ask.options[n - 1] : ask.options.filter(function (o) { return o.toLowerCase() === text.toLowerCase(); })[0];
+      if (choice === undefined) return { ok: false, reason: 'pick one of the options' };
+      var why = reason === undefined ? '' : String(reason).trim();
+      return { ok: true, answer: why !== '' ? { choice: choice, text: why } : { choice: choice } };
+    }
+
+    /** One V14 answer. The command id is the question (the same as the command line), so a second press or the same answer from the terminal writes nothing. */
+    async function answer(ask, typed, reason) {
+      var a = answerFor(ask, typed, reason);
+      if (!a.ok) return a.reason;
+      if (ask.taskId === null) return 'this question belongs to a milestone and cannot be answered here';
+      var task = await call('get', { id: ask.taskId });
+      if (!task) return 'no such task ' + ref(ask.taskId);
+      var r = await call('transition', { commandId: 'chat-answer:' + ask.id, taskId: ask.taskId, event: 'answer', rev: task.rev, actor: AUTHOR, evidence: { askId: ask.id, answer: a.answer, answeredBy: AUTHOR } });
+      if (!r.ok) return 'the answer was refused: ' + r.reason;
+      var stored = (await call('asks', { taskId: ask.taskId, limit: 200 })).filter(function (x) { return x.id === ask.id; })[0];
+      if (stored && stored.status === 'answered' && JSON.stringify(stored.answer) !== JSON.stringify(a.answer)) return 'already answered: ' + JSON.stringify(stored.answer) + ' stands; this answer was not recorded';
+      return 'answered: task ' + ref(r.taskId) + ' is now ' + r.state;
+    }
+
+    /** A result that is only a tool call written out is no summary (older runs kept such text): the page shows none rather than markup. */
+    function cleanSummary(text) {
+      if (text === null || text === undefined) return null;
+      return /^\\s*<\\/?(?:invoke|parameter|function_calls|antml:[a-z_]+)\\b/i.test(String(text)) ? null : String(text);
+    }
+    var GROUPS = ['review', 'asked', 'running', 'waiting', 'ready', 'backlog', 'held', 'done'];
+    var RESULT_PREFIX = 'result-review:';
+
+    /** What an open question is about: its task, and for a result question the run that ended and the files it left. */
+    async function enrich(ask) {
+      var task = await call('get', { id: ask.taskId });
+      var att = await call('attention', { taskId: ask.taskId }).catch(function () { return { items: [] }; });
+      var item = (att.items || []).filter(function (i) { return i.askId === ask.id; })[0] || null;
+      var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
+      if (ask.decision === 'accept-result') {
+        var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
+        var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
+        var run = all[0].filter(function (r) { return r.id === runId; })[0] || all[0].filter(function (r) { return r.result && r.result.summary; }).pop();
+        out.summary = cleanSummary(run && run.result && run.result.summary ? run.result.summary : null);
+        out.artifacts = all[1].filter(function (a) { return !runId || a.runId === runId || a.runId === null; }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; });
+      }
+      return out;
+    }
+
+    /** One task opened up: its state, open questions, the last runs with their result, the last thread lines and its files. */
+    async function detail(taskId) {
+      var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 200 })]);
+      var runs = all[2].slice(-3).reverse().map(function (r) {
+        var res = r.result || {};
+        return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
+      });
+      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), artifacts: all[4].slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
+    }
+
+    /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
+    async function load() {
+      var results = await Promise.all([
+        call('asks', { status: 'open', limit: 200 }),
+        call('inbox', { statuses: ['new', 'clarifying'], limit: 50 }),
+        call('recentExchanges', { by: AUTHOR, channel: CHANNEL, limit: 20 }),
+        call('find', { states: ['running', 'waiting', 'ready', 'backlog', 'held'], summary: true, limit: 1000 }),
+        call('find', { states: ['done'], summary: true, order: 'updated_desc', limit: 20 }),
+        call('submitRequests', { limit: 50 }).catch(function () { return []; }), // a server without the query shows none
+        activeRuns().catch(function () { return []; }), // who works each running task (the page works without it)
+        call('stateLabels', {}).catch(function () { return []; }), // what each waiting or held task waits for (a server without the query shows none)
+      ]);
+      var labels = {};
+      (Array.isArray(results[7]) ? results[7] : []).forEach(function (l) { if (l && l.taskId) labels[l.taskId] = { key: l.key, vals: l.vals || {} }; });
+      var workers = {};
+      (Array.isArray(results[6]) ? results[6] : []).forEach(function (r) { if (r.taskId) workers[r.taskId] = workerLabel(r); });
+      var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
+      var open = results[0].filter(function (a) { return a.taskId !== null; });
+      var review = {}; var asked = {};
+      open.forEach(function (a) { if (a.decision === 'accept-result') review[a.taskId] = true; else asked[a.taskId] = true; });
+      var groups = {};
+      GROUPS.forEach(function (g) { groups[g] = []; });
+      var list = [];
+      results[3].concat(results[4]).forEach(function (t) {
+        var g = review[t.id] ? 'review' : asked[t.id] ? 'asked' : t.state;
+        var row = { id: t.id, title: t.title, project: t.project, state: t.state, group: g, priority: t.priority, updatedAt: t.updatedAt, createdAt: t.createdAt, wakeAt: t.wakeAt, wakeEverySec: t.wakeEverySec, wakeNote: t.wakeNote, worker: t.state === 'running' ? workers[t.id] || null : null, status: labels[t.id] || null };
+        (groups[g] || (groups[g] = [])).push(row);
+        list.push(row);
+      });
+      var questions = await Promise.all(open.map(enrich));
+      return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5] };
+    }
+
+    function takeChanged() { var c = changed; changed = false; return c; }
+    /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
+    function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
+    return { takeChanged: takeChanged, call: call, mod: mod, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+  }
+
+  root.KimChat = { makeCore: makeCore, T: T };
+  if (typeof document === 'undefined') return;
+
+  // ---- the page ----
+  var $ = function (id) { return document.getElementById(id); };
+  /** The fixed text of the page, translated once: text nodes and the placeholder, aria-label and title attributes. */
+  (function translateStatic() {
+    document.title = T(document.title);
+    if (STR['lang']) document.documentElement.lang = STR['lang'];
+    var all = document.body.querySelectorAll('*');
+    Array.prototype.forEach.call(all, function (n) {
+      ['placeholder', 'aria-label', 'title'].forEach(function (a) { if (n.hasAttribute(a)) n.setAttribute(a, T(n.getAttribute(a))); });
+      Array.prototype.forEach.call(n.childNodes, function (c) {
+        if (c.nodeType !== 3) return;
+        var raw = c.nodeValue; var trimmed = raw.trim();
+        if (trimmed !== '' && Object.prototype.hasOwnProperty.call(STR, trimmed)) c.nodeValue = raw.replace(trimmed, function () { return T(trimmed); });
+      });
+    });
+  })();
+  var store = {
+    get: function (k) { try { return root.localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { root.localStorage.setItem(k, v); } catch (e) { /* the page works without it */ } },
+    del: function (k) { try { root.localStorage.removeItem(k); } catch (e) { /* nothing to remove */ } },
+  };
+  var core = null;
+  var timer = null;
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function note(text, bad) { var n = $('flash'); n.textContent = text; n.className = bad ? 'note bad' : 'note'; }
+
+  var KIND_LABEL = { result_review: T('Result check'), direction: T('Direction'), decision: T('Decision'), user_action: T('Your action'), spec_gap: T('Specification gap') };
+  var STATE_LABEL = { review: T('Result waiting for review'), asked: T('Waiting for your answer'), running: T('Running'), waiting: T('Waiting'), ready: T('Next'), backlog: T('Backlog'), held: T('Held'), done: T('Done') };
+  var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
+  function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }
+
+  function renderQuestions(list, box) {
+    box.textContent = '';
+    list.forEach(function (ask) {
+      var card = el('li', 'card');
+      var review = ask.decision === 'accept-result';
+      card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
+      card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
+      if (review) {
+        card.appendChild(el('p', '', ask.summary ? lines(ask.summary, 6) : T('There is no result summary. Open the task for details.')));
+        if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
+      } else {
+        // The headline is rendered from the question's properties (its decision); the producer's own words follow when they say more (a wait's label, a conflict's paths).
+        card.appendChild(el('p', '', ask.headline ? (ask.decision === 'run-question' ? ask.headline : T(ask.headline)) : ask.question));
+        if (ask.conclusion) card.appendChild(el('p', 'meta', T(ask.conclusion)));
+        if (ask.headline && ask.decision !== 'run-question') card.appendChild(el('p', 'meta', ask.question));
+      }
+      var actions = el('div', 'actions');
+      var lock = function () { Array.prototype.forEach.call(card.querySelectorAll('button'), function (b) { b.disabled = true; }); };
+      var press = function (typed, reason) {
+        lock();
+        core.answer(ask, typed, reason).then(function (m) { note(m, /refused|already|pick|empty|no such|cannot/.test(m)); refresh(); }, function (e) { note(e.message, true); refresh(); });
+      };
+      if (review) {
+        var ok = el('button', 'primary', T('Accept')); ok.type = 'button';
+        ok.addEventListener('click', function () { press('approve'); });
+        var dr = drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' });
+        var why = el('textarea'); why.hidden = !dr.open; why.value = dr.text; why.addEventListener('input', function () { dr.text = why.value; }); why.placeholder = T('Say what must change'); why.setAttribute('aria-label', T('Reason for the change request'));
+        var ch = el('button', '', dr.open ? T('Send change request') : T('Request changes')); ch.type = 'button';
+        ch.addEventListener('click', function () {
+          if (why.hidden) { why.hidden = false; dr.open = true; why.focus(); ch.textContent = T('Send change request'); return; }
+          press('changes', why.value);
+        });
+        actions.appendChild(ok); actions.appendChild(ch);
+        card.appendChild(actions);
+        card.appendChild(why);
+        card.appendChild(el('p', 'meta', T('Accept closes the task as done. Request changes sends the task back to work with your text.')));
+      } else if (ask.options.length > 0) {
+        ask.options.forEach(function (o) {
+          var b = el('button', ask.recommend === o ? 'primary' : '', o);
+          b.type = 'button';
+          b.addEventListener('click', function () { press(o); });
+          actions.appendChild(b);
+        });
+        card.appendChild(actions);
+      } else {
+        var input = el('input'); input.type = 'text'; input.placeholder = T('Answer'); input.value = (drafts[ask.id] || (drafts[ask.id] = { open: false, text: '' })).text; input.addEventListener('input', function () { drafts[ask.id].text = input.value; }); input.setAttribute('aria-label', 'answer to ' + ask.question);
+        var go = el('button', 'primary', T('Reply')); go.type = 'button';
+        go.addEventListener('click', function () { if (input.value.trim() !== '') press(input.value); });
+        actions.appendChild(input); actions.appendChild(go);
+        card.appendChild(actions);
+      }
+      box.appendChild(card);
+    });
+  }
+
+  /** The change lists that are ready to hand in: only those the ledger lists as ready (a deliverable, checked and reviewed). */
+  function renderHandIn(list) {
+    $('handin-head').hidden = list.length === 0;
+    var box = $('handin');
+    box.textContent = '';
+    list.forEach(function (r) {
+      var card = el('li', 'card');
+      card.appendChild(el('p', 'q', T('Change list {ref}', { ref: r.ref })));
+      if (r.description) card.appendChild(el('p', '', lines(r.description, 3)));
+      card.appendChild(el('p', 'meta', T('Checked and reviewed by {who}', { who: (r.checks && r.checks.reviewedBy) || '' })));
+      var go = el('a', 'meta', T('Open the task')); go.href = '#/item/' + encodeURIComponent(r.taskId);
+      card.appendChild(go);
+      box.appendChild(card);
+    });
+  }
+
+  function renderConversation(state) {
+    var box = $('log');
+    box.textContent = '';
+    state.conversation.forEach(function (x) {
+      var item = el('li', 'turn');
+      item.appendChild(el('p', 'me', x.text));
+      if (x.assistant) item.appendChild(el('p', 'bot', x.assistant));
+      var o = x.outcome;
+      if (o.taskId) item.appendChild(el('p', 'meta', (o.status === 'created' ? T('Task created') : o.status === 'routed' ? T('Added to task') : T('Dropped')) + ': ' + ref(o.taskId)));
+      else if (o.reason) item.appendChild(el('p', 'meta', T('Dropped: ') + o.reason));
+      box.appendChild(item);
+    });
+    state.waiting.forEach(function (w) {
+      var item = el('li', 'turn');
+      item.appendChild(el('p', 'me', w.text));
+      item.appendChild(el('p', w.reply ? 'bot' : 'meta', w.reply ? w.reply : T('Being read by the assistant')));
+      box.appendChild(item);
+    });
+    if (box.lastChild) box.lastChild.scrollIntoView({ block: 'nearest' });
+  }
+
+  // The wake of a task, in the words of kim wake / kim ls: local time YYYY-MM-DD HH:MM, then  every 1d and the note. Empty when the task has no wake.
+  /** The one wording of a waiting or held task (the ledger's stateLabels): the English key through the locale; a time value is shown as local HH:MM, or MM-DD HH:MM past the next 24 hours. */
+  function statusText(st) {
+    if (!st || !st.key) return '';
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    var vals = {};
+    Object.keys(st.vals || {}).forEach(function (k) {
+      var v = st.vals[k];
+      if (v && typeof v === 'object' && v.at) {
+        var d = new Date(v.at); var ms = d.getTime(); var now = Date.now();
+        var hm = p(d.getHours()) + ':' + p(d.getMinutes());
+        vals[k] = !isFinite(ms) ? String(v.at) : ms >= now && ms - now < 86400000 ? hm : p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + hm;
+      } else vals[k] = v === null || v === undefined ? '' : String(v);
+    });
+    return T(st.key, vals);
+  }
+
+  function wakeText(t, withNote) {
+    if (!t || !t.wakeAt) return '';
+    var d = new Date(t.wakeAt);
+    if (!isFinite(d.getTime())) return '';
+    var p = function (n) { return (n < 10 ? '0' : '') + n; };
+    var s = d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    var e = t.wakeEverySec;
+    if (e) { var u = [['w', 604800], ['d', 86400], ['h', 3600], ['m', 60]].filter(function (x) { return e % x[1] === 0; })[0]; s += ' ' + T('every') + ' ' + (u ? e / u[1] + u[0] : e + 's'); }
+    if (withNote && t.wakeNote) s += ' - ' + t.wakeNote;
+    return s;
+  }
+
+  function when(iso) {
+    var t = Date.parse(iso);
+    if (!isFinite(t)) return '';
+    var m = Math.round((Date.now() - t) / 60000);
+    if (m < 1) return T('just now');
+    if (m < 60) return T('{n} min ago', { n: m });
+    if (m < 1440) return T('{n} h ago', { n: Math.round(m / 60) });
+    return T('{n} d ago', { n: Math.round(m / 1440) });
+  }
+
+${BOARD_VIEW_SCRIPT}
+${PAGES_VIEW_SCRIPT}
+  /** The task being renamed (its id), so a refresh keeps the form open; null when no title is being edited. */
+  var titleEdit = null;
+  /** What was typed in the rename form, kept across a redraw. */
+  var titleDraft = null;
+  /** The rename form of the task page: the same command as kim task title. */
+  function titleForm(t) {
+    var form = el('form', 'item-titleform'); form.id = 'item-title-form';
+    var input = el('input', 'kw-select'); input.id = 'item-title-input'; input.type = 'text'; input.value = titleDraft !== null ? titleDraft : t.title; input.maxLength = 200; input.setAttribute('aria-label', T('Task title')); input.setAttribute('autocomplete', 'off');
+    var save = UI.button({ variant: 'primary', label: T('Save') }); save.type = 'submit';
+    var cancel = UI.button({ variant: 'ghost', label: T('Cancel'), onClick: function () { titleEdit = null; titleDraft = null; refresh(); } });
+    var note = el('span', 'note', ''); note.setAttribute('role', 'status');
+    input.addEventListener('input', function () { titleDraft = input.value; });
+    form.appendChild(input); form.appendChild(save); form.appendChild(cancel); form.appendChild(note);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var title = input.value.trim();
+      if (title === '' || title.length > 200) { note.textContent = T('The title must be 1 to 200 characters.'); note.className = 'note bad'; return; }
+      save.disabled = true;
+      core.rename(t.id, title).then(function (r) {
+        if (r.ok) { input.blur(); titleEdit = null; titleDraft = null; return refresh(); }
+        note.textContent = T('Refused: {r}', { r: r.reason }); note.className = 'note bad'; save.disabled = false;
+      }, function (err) { note.textContent = err.message; note.className = 'note bad'; save.disabled = false; });
+    });
+    input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { input.blur(); titleEdit = null; titleDraft = null; refresh(); } });
+    return form;
+  }
+  function renderItem(box, d, asks) {
+    // an open rename form stays in place (its focus, typed text, pending call and refusal); everything around it is drawn again
+    var kept = d.task && titleEdit === d.task.id ? $('item-head') : null;
+    if (kept && kept.parentNode === box && kept.querySelector('#item-title-form')) {
+      while (kept.previousSibling) box.removeChild(kept.previousSibling);
+      while (kept.nextSibling) box.removeChild(kept.nextSibling);
+    } else { kept = null; box.textContent = ''; }
+    if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
+    var t = d.task;
+    var review = asks.some(function (a) { return a.decision === 'accept-result'; });
+    if (!kept) {
+      var head = el('div', 'item-head'); head.id = 'item-head';
+      if (titleEdit === t.id) head.appendChild(titleForm(t));
+      else {
+        head.appendChild(el('h2', 'item-title', ref(t.id) + ' ' + t.title));
+        head.appendChild(UI.button({ variant: 'ghost', label: T('Rename'), onClick: function () { titleEdit = t.id; titleDraft = null; renderItem(box, d, asks); var i = $('item-title-input'); if (i) { i.focus(); i.select(); } } }));
+      }
+      box.appendChild(head);
+    }
+    var wakeLine = wakeText(t, true);
+    if (wakeLine) box.appendChild(el('p', 'meta', T('Wake: ') + wakeLine));
+    box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
+    box.appendChild(UI.cliLine(T('Same in the CLI:'), titleEdit === t.id ? ['kim task title ' + t.id + ' <title>'] : ['kim show ' + t.id]));
+    var abox = el('ul', 'asklist'); abox.id = 'item-asks';
+    box.appendChild(abox);
+    box.appendChild(el('h3', '', T('Recent runs')));
+    if (d.runs.length === 0) box.appendChild(el('p', 'meta', T('No run yet.')));
+    d.runs.forEach(function (r) {
+      var txt = r.failure ? T('Failed: ') + r.failure : r.summary ? r.summary : (r.outcome || r.status);
+      var c = el('div', 'card');
+      c.appendChild(el('p', 'meta', T('Run ') + r.id.slice(-6) + ' · ' + r.status + (r.outcome ? ' / ' + r.outcome : '')));
+      c.appendChild(el('p', '', txt));
+      box.appendChild(c);
+    });
+    if (d.artifacts.length > 0) {
+      box.appendChild(el('h3', '', T('Files')));
+      d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', a.kind + ' · ' + a.path)); });
+    }
+    box.appendChild(el('h3', '', T('Thread (latest {n})', { n: d.thread.length })));
+    if (d.thread.length === 0) box.appendChild(el('p', 'meta', T('No comments.')));
+    d.thread.forEach(function (e) {
+      var c = el('div', 'card');
+      c.appendChild(el('p', 'meta', e.by + ' · ' + when(e.at)));
+      c.appendChild(el('p', '', e.text));
+      box.appendChild(c);
+    });
+    renderQuestions(asks, abox);
+  }
+
+  function route() {
+    var h = location.hash || '#/board';
+    var m = /^#\\/item\\/(.+)$/.exec(h);
+    if (m) { try { return { name: 'item', id: decodeURIComponent(m[1]) }; } catch (e) { return { name: 'board' }; } }
+    var rm = /^#\\/roadmap(?:\\/(.*))?$/.exec(h);
+    if (rm) { try { return { name: 'page', key: 'roadmap', arg: rm[1] ? decodeURIComponent(rm[1]) : '' }; } catch (e) { return { name: 'board' }; } }
+    var rp = /^#\\/report(?:\\/(away))?$/.exec(h);
+    if (rp) return { name: 'page', key: 'report', arg: rp[1] || '' };
+    var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);
+    if (pg) return { name: 'page', key: pg[1], arg: '' };
+    return { name: h === '#/chat' ? 'chat' : 'board' };
+  }
+
+  var NAVS = ['board', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
+  function showView(r) {
+    ['board', 'item', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
+    var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board';
+    NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
+  }
+
+  function typingIn(id) {
+    var a = document.activeElement;
+    return !!(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && $(id) && $(id).contains(a));
+  }
+
+  var seq = 0; // the newest refresh: an older answer that arrives late is dropped
+  var shownItem = null;
+  function refresh() {
+    if (!core) return Promise.resolve();
+    var r = route();
+    var ticket = ++seq;
+    showView(r);
+    if (r.name === 'item' && shownItem !== r.id) {
+      shownItem = r.id;
+      titleEdit = null; titleDraft = null; // another task is shown: a rename form left open on the last one ends
+      $('item').textContent = '';
+      $('comment-text').value = '';
+      $('comment-note').textContent = '';
+    }
+    var pending = core.load();
+    var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod, r.arg).then(function (d) { return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { pageError: e.message }; }) : null;
+    var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
+    return Promise.all([pending, itemP, pageP]).then(function (res) {
+      if (ticket !== seq) return;
+      var state = res[0];
+      var mine = state.questions.length;
+      $('nav-badge').textContent = mine > 0 ? String(mine) : '';
+      $('nav-badge').hidden = mine === 0;
+      if (r.name === 'board') {
+        $('questions-head').hidden = mine === 0;
+        renderHandIn(state.handIn || []);
+        if (!typingIn('questions')) renderQuestions(state.questions, $('questions'));
+        renderBoard(state.taskList);
+      } else if (r.name === 'page') {
+        renderPage(r.key, res[2], r.arg);
+      } else if (r.name === 'item') {
+        // renderItem keeps an open rename form in place and redraws the rest; Save, Cancel, Escape or showing another task end the form
+        if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
+      } else {
+        renderConversation(state);
+      }
+      $('status').textContent = T('Connected');
+      $('status').className = 'ok';
+    }, function (e) {
+      if (ticket !== seq) return;
+      $('status').textContent = e.message;
+      $('status').className = 'bad';
+      if (/Unauthorized|bearer token/.test(e.message)) signOut(T('The token was not accepted.'));
+    }).catch(function (e) {
+      // a page that failed to draw: say so instead of keeping "Connected"
+      if (ticket !== seq) return;
+      $('status').textContent = e.message;
+      $('status').className = 'bad';
+    });
+  }
+
+  function loop() {
+    clearTimeout(timer);
+    if (!core) return;
+    // Every 3 seconds while answers change; slower while nothing does (every query answered 304), back to 3 seconds at the first touch or key.
+    var wait = idleRounds < 5 ? 3000 : idleRounds < 15 ? 6000 : 12000;
+    timer = setTimeout(function () {
+      var hidden = document.hidden;
+      (hidden ? Promise.resolve() : refresh()).then(function () {
+        // a hidden round, a failed round or a changed answer does not count as idle
+        var failed = $('status').className === 'bad';
+        idleRounds = !hidden && core && !core.takeChanged() && !failed ? idleRounds + 1 : hidden ? idleRounds : 0;
+        loop();
+      }, loop);
+    }, wait);
+  }
+  var idleRounds = 0;
+  /** A touch, a key, a page change or a return to the tab: back to the 3 second rhythm, and the wait that is running is not kept at its slow length. */
+  function wake(refreshNow) {
+    var was = idleRounds; idleRounds = 0;
+    if (!core) return;
+    if (refreshNow) { clearTimeout(timer); refresh().then(loop, loop); } else if (was >= 5) loop();
+  }
+  ['pointerdown', 'keydown', 'hashchange'].forEach(function (n) { window.addEventListener(n, function () { wake(false); }); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) wake(true); });
+
+  function signIn(token) {
+    core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, majors: root.KIM_MAJORS, now: Date.now, random: Math.random });
+    $('login').hidden = true;
+    $('app').hidden = false;
+    refresh().then(loop, loop);
+  }
+  function signOut(message) {
+    core = null;
+    resetBoardOwner();
+    root.KimPages.resetRoadmapCache(); // the report and roadmap answers of the last account go too
+    shownItem = null;
+    clearTimeout(timer);
+    store.del('kim.token');
+    $('app').hidden = true;
+    $('login').hidden = false;
+    $('login-note').textContent = message || '';
+  }
+
+  window.addEventListener('hashchange', function () { if (core) { window.scrollTo(0, 0); refresh(); } });
+  $('login-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var token = $('token').value.trim();
+    if (token === '') return;
+    $('token').value = '';
+    if ($('remember').checked) store.set('kim.token', token);
+    signIn(token);
+  });
+  $('forget').addEventListener('click', function () { signOut(T('Signed out; the token is forgotten on this device.')); });
+
+  /** One sentence: a new request (chat) or a comment on the task that is open (item). */
+  function wireSend(formId, textId, sendId, noteId, taskOf) {
+    $(formId).addEventListener('submit', function (e) {
+      e.preventDefault();
+      var box = $(textId);
+      var text = box.value;
+      var n = $(noteId);
+      if (!core || text.trim() === '') return;
+      $(sendId).disabled = true;
+      core.send(text, taskOf()).then(function (r) {
+        if (r.ok) { box.value = ''; n.textContent = r.entry === 'inbox' ? T('Sent') : T('Comment added'); n.className = 'note'; } else { n.textContent = r.reason; n.className = 'note bad'; }
+      }, function (err) { n.textContent = err.message; n.className = 'note bad'; }).then(function () { $(sendId).disabled = false; return refresh(); });
+    });
+    $(textId).addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) $(formId).requestSubmit(); });
+  }
+  wireSend('send-form', 'text', 'send', 'note', function () { return null; });
+  wireSend('comment-form', 'comment-text', 'comment-send', 'comment-note', function () { var r = route(); return r.name === 'item' ? r.id : null; });
+
+  var saved = store.get('kim.token');
+  if (saved) signIn(saved);
+})(typeof window !== 'undefined' ? window : globalThis);
+`;
+
+const BODY = `
+<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-report" class="navlink" href="#/report">Report</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<main>
+  <section id="login">
+    <h2>Sign in</h2>
+    <p class="meta">Enter the access token of this server. It stays in this browser only and is sent only to this server.</p>
+    <form id="login-form" autocomplete="off">
+      <input id="token" type="password" placeholder="Access token" aria-label="Access token" autocomplete="off">
+      <label class="row"><input id="remember" type="checkbox"> <span>Remember on this device</span></label>
+      <button class="primary" type="submit">Connect</button>
+    </form>
+    <p id="login-note" class="note bad" role="alert"></p>
+  </section>
+  <div id="app" hidden>
+    <p id="flash" class="note" role="status"></p>
+    <section id="view-board">
+      <h2>Task board</h2>
+      <div id="board-head" class="kw-board-head"></div>
+      <h2 id="handin-head" hidden>Ready to hand in</h2>
+      <ul id="handin"></ul>
+      <h2 id="questions-head" hidden>Questions for you</h2>
+      <ul id="questions"></ul>
+      <div id="board-controls"></div>
+      <div id="board" class="kw-board"></div>
+    </section>
+    <section id="view-item" hidden>
+      <a class="back" href="#/board">Back to the board</a>
+      <div id="item"></div>
+      <form id="comment-form">
+        <h3>Comment on this task</h3>
+        <textarea id="comment-text" aria-label="Comment" placeholder="Say something about this task" maxlength="4000"></textarea>
+        <div class="row"><button id="comment-send" class="primary" type="submit">Add comment</button></div>
+        <p id="comment-note" class="note" role="status"></p>
+      </form>
+    </section>
+    <section id="view-page" hidden><div id="page"></div></section>
+    <section id="view-chat" hidden>
+      <h2>Chat</h2>
+      <ul id="log"></ul>
+      <form id="send-form">
+        <textarea id="text" aria-label="New request" placeholder="What do you want done?" maxlength="4000"></textarea>
+        <div class="row"><button id="send" class="primary" type="submit">Send</button></div>
+        <p id="note" class="note" role="status"></p>
+      </form>
+    </section>
+    <div class="row"><button id="forget" type="button">Sign out</button></div>
+  </div>
+</main>`;
+
+/** The page, with the contract major of the ledger put in and the nonce of this response on its inline style and script. */
+export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor = 0, strings: Record<string, string> = {}, majors: Record<string, number> = {}): string {
+  // The strings go in as JSON inside a script: no angle bracket and no line separator may end it early.
+  const json = JSON.stringify(strings).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>KimBiseo</title>
+<style nonce="${nonce}">${PAGE_STYLE}</style></head><body>${BODY}
+<script nonce="${nonce}">window.KIM_LEDGER_MAJOR = ${Number(ledgerMajor)};window.KIM_SESSIONS_MAJOR = ${Number(sessionsMajor)};window.KIM_MAJORS = ${JSON.stringify(Object.fromEntries(Object.entries(majors).filter((e) => Number.isInteger(e[1]))))};window.KIM_STRINGS = ${json};</script>
+<script nonce="${nonce}">${WIDGETS_SCRIPT}</script>
+<script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${REPORT_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
+}
+
+/** The contract majors of the modules the module pages read. */
+function pageMajors(major: (m: string) => number | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const m of ['dispatcher', 'tokens', 'resources', 'server', 'health']) {
+    const v = major(m);
+    if (v !== undefined) out[m] = v;
+  }
+  return out;
+}
+
+/** What the server gives the http transport: the page at `/`. `strings` is read for each request (the translation file of the config folder), so an edit shows at the next load. */
+export function chatPagesFor(strings: () => Record<string, string>): Record<string, HttpPage> {
+  return { '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0, strings(), pageMajors(ctx.contractMajor)) } };
+}
+
+export const chatPages: Record<string, HttpPage> = {
+  '/': { contentType: 'text/html; charset=utf-8', body: (ctx) => chatPageHtml(ctx.nonce, ctx.contractMajor('ledger') ?? 1, ctx.contractMajor('sessions') ?? 0) },
+};

@@ -1,16 +1,22 @@
-import type { Clock, Handlers, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
+import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, ProjectSettings, SCHEMA_VERSIONS, createOutbox, ensureSchema, iso, ledgerContract, majorOf, newId, rowReadable, systemClock } from '@kimbiseo/contracts';
-import type { TaskView } from '@kimbiseo/contracts';
+import { ContractError, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
+import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
+import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
+import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
-import { InvariantError, assertTask, externalFieldViolations } from './invariants.js';
-import { DEFAULT_CONFIG, JUDGMENT_OPS, JudgmentOps, actorClass, ledgerSchema } from './model.js';
+import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
+import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
+import { DEFAULT_CONFIG, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
 export type { Env, Plan, Reject } from './decide.js';
-export { checkTask, violations, assertTask, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
+export { checkTask, checkMilestone, violations, assertTask, assertMilestone, artifactViolations, assertArtifact, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
+export { evaluateTaskGate, pinFor, tierOfTask, withTemplateCheck } from './specs.js';
 export {
   DEFAULT_CONFIG,
   DEFAULT_ON_EXPIRE,
@@ -19,21 +25,120 @@ export {
   EVENT_ACTORS,
   EVIDENCE,
   JUDGMENT_OPS,
+  PROJECT_TRANSITIONS,
   TRANSITION_TABLE,
   WAIT_ON,
   actorClass,
+  isOwnerActor,
   ledgerSchema,
+  projectMayChange,
 } from './model.js';
 export type { ActorClass, EventName, Exhaustion, LedgerConfig, RetryPolicy, TransitionRowDef, WaitPolicy } from './model.js';
 export type { TaskView } from '@kimbiseo/contracts';
 
 /** Version of the ledger collections. 0 -> 1 adopts data written before versions (the `v` column is added by `define`). */
 export const LEDGER_SCHEMA_VERSION = SCHEMA_VERSIONS.ledger!;
-const MIGRATIONS = [{ from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} }];
+const MIGRATIONS = [
+  { from: 0, to: 1, name: 'adopt unversioned data', run: async () => {} },
+  {
+    // MG2c: an import record written before the profile existed is `full` (every import then was a V1 file). The new `thread.kind`
+    // values need the storage layer to bring the column's enum CHECK up to the current list when the collection is defined.
+    from: 1,
+    to: 2,
+    name: 'import records get profile full',
+    run: async (tx: Tx) => {
+      for (const r of await tx.find('imports', {})) if (r.profile === undefined || r.profile === null) await tx.update('imports', r.id as string, { profile: 'full' });
+    },
+  },
+  {
+    // SP1: the specification columns of tasks and milestones, and `asks.taskId` that may be null, are added by `define`. A row written before
+    // reads as a micro task with no milestone (`view()` gives the defaults), and `spec_gap` needs the enum CHECK of `asks.kind` to be replaced
+    // (the storage layer does that when the collection is defined). No row needs rewriting.
+    from: 2,
+    to: 3,
+    name: 'specification fields',
+    run: async () => {},
+  },
+  {
+    // SP1b: `asks.items` (the paths of a `spec_gap` question) is added by `define`; a question written before has no items and reads as null.
+    from: 3,
+    to: 4,
+    name: 'spec_gap question items',
+    run: async () => {},
+  },
+  {
+    // Task ids are database-assigned integers (docs/architecture/task-ids.md). Only `kim migrate task-ids` converts an existing database.
+    from: 4,
+    to: 5,
+    name: 'task ids are integers',
+    check: requireTaskIdColumns(TASK_ID_COLUMNS.ledger!),
+    run: async () => {},
+  },
+  {
+    // Roadmap import: `artifacts.projectId` (a report of a project) is added, `artifacts.taskId` may be null and `projects.status` takes `done`;
+    // `define` adds the column and the index, drops the NOT NULL and brings the enum CHECK up to the list. A row written before has a task
+    // and no project, which is a valid row of I12, so no row needs rewriting.
+    from: 5,
+    to: 6,
+    name: 'reports of projects, project status done',
+    run: async () => {},
+  },
+  {
+    // V25: `tasks.executor` (nullable) is added by `define`; a row written before reads as null (inherit the project's value, else `kim`).
+    from: 6,
+    to: 7,
+    name: 'task executor',
+    run: async () => {},
+  },
+  {
+    // V26 and V27: `tasks.wakeAt`, `wakeEverySec` and `wakeNote` (nullable) and the index on `wakeAt` are added by `define`; a row written before reads as null (no wake).
+    from: 7,
+    to: 8,
+    name: 'task wake',
+    run: async () => {},
+  },
+  {
+    // Workers (dual-execution.md section 13): the executor value `session` is now `external`. The column still lists `session` for this release (the alias period), so the rows can be rewritten.
+    from: 8,
+    to: 9,
+    name: 'executor session is external',
+    run: async (tx: Tx) => {
+      for (const t of await tx.find('tasks', { where: { executor: 'session' } })) await tx.update('tasks', t.id as string, { executor: 'external' });
+      for (const p of await tx.find('projects', {})) {
+        const settings = (p.settings ?? {}) as Rec;
+        if (settings.executor === 'session') await tx.update('projects', p.id as string, { settings: { ...settings, executor: 'external' } });
+      }
+    },
+  },
+  {
+    // Owner questions are properties (workflow-config.md 5): `asks.decision` and `asks.conclusion` (nullable) are added by `define`. A question
+    // written before gets its decision from what it was: a result review, an escalation after a wait, a conflict, a spec gap, else a run's question.
+    from: 9,
+    to: 10,
+    name: 'asks carry their decision',
+    run: async (tx: Tx) => {
+      for (const a of await tx.find('asks', {})) {
+        if (a.decision !== undefined && a.decision !== null) continue;
+        const subject = String(a.subject ?? '');
+        const decision = a.kind === 'result_review' ? 'accept-result' : a.kind === 'spec_gap' ? 'spec-gap' : subject.startsWith('vcs-conflict:') ? 'vcs-conflict' : subject.startsWith('wait-expired:') && a.fromWait ? 'escalation' : 'run-question';
+        await tx.update('asks', a.id as string, { decision, ...(a.kind === 'result_review' ? { conclusion: { resultKind: 'done' } } : {}) });
+      }
+    },
+  },
+  {
+    // Installation properties (workflow-config.md 1.2): `tasks.props` (nullable) is added by `define`; a row written before reads as `{}`. No row needs rewriting.
+    from: 10,
+    to: 11,
+    name: 'task properties',
+    run: async () => {},
+  },
+];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
 
 export interface LedgerOptions {
+  /** Where the replaced caller names are logged (`identity.claim.overridden`). */
+  logger?: Pick<Logger, 'info'>;
   /** A storage handle already scoped to this module (`storage.namespace('ledger')`). */
   storage: Storage;
   clock?: Clock;
@@ -41,6 +146,12 @@ export interface LedgerOptions {
   retry?: Partial<RetryPolicy>;
   waits?: Partial<WaitPolicy>;
   exhaustion?: Exhaustion;
+  /** Phrases (case-insensitive) that keep a change list out of the hand-in requests when its description has one; the host reads them from its settings. */
+  submitExclude?: string[] | 'unreadable';
+  /** The specification templates (`spec-templates.json`, core-schema 5.3b); the shipped ones when absent. */
+  templates?: SpecTemplates;
+  /** The workflow definition the engine consults (workflow-config.md); the built-in default when absent. A definition that fails `checkWorkflow` refuses to start. */
+  workflow?: WorkflowDefinition;
   /**
    * Test seam. Runs inside the write transaction after a transition is applied and before the invariants are checked,
    * so a test can corrupt the state and watch the write roll back. Never set in production.
@@ -53,7 +164,7 @@ export interface Ledger {
 }
 
 type Rejected = { ok: false; reason: string; state: TaskView['state'] | null; rev: number | null };
-type Applied = { ok: true; taskId: string; state: TaskView['state']; rev: number; transitionSeq: number; waitId?: string; askId?: string; answer?: Rec };
+type Applied = { ok: true; taskId: string; state: TaskView['state']; rev: number; transitionSeq: number; waitId?: string; askId?: string; answer?: Rec; priority?: { from: number; to: number }; title?: { from: string; to: string } };
 type Result = Applied | Rejected;
 
 class RevConflict extends Error {
@@ -64,11 +175,86 @@ class RevConflict extends Error {
 const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 /** `v` is a storage detail of the row; the contract's row shape does not carry it. */
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
-const view = (r: Rec): TaskView => r as unknown as TaskView;
+/** Rows written before MG2c have no `importOutcome`: it reads as null. */
+const view = (r: Rec): TaskView =>
+  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor === 'session' ? 'external' : (r.executor ?? null), wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, props: r.props ?? {}, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
+/** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
+const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null });
+/** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
+const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
+const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null, importedBy: r.importedBy ?? null });
+/**
+ * The kind inside an import entry key. A V2 file may refine a legacy `comment` into `decision`, `question`, `answer` or `result`; those four
+ * count as `comment` here, so importing the same task again from a V2 file adds nothing the V1 import already stored. `note` and `system`
+ * keep their own value (an adapter does not move an entry between them and the others across versions).
+ */
+const keyKind = (k: string): string => (k === 'decision' || k === 'question' || k === 'answer' || k === 'result' ? 'comment' : k);
+const normTime = (t: string): string => new Date(t).toISOString();
+/** An entry is identified by its content; identical entries are told apart by their count within the list. */
+function entryKeysOf(entries: ReadonlyArray<{ at: string; by: string; kind: string; text: string }>): string[] {
+  const seen = new Map<string, number>();
+  return entries.map((e) => {
+    const h = createHash('sha256').update(JSON.stringify([normTime(e.at), e.by, keyKind(e.kind), e.text])).digest('hex').slice(0, 24);
+    const n = (seen.get(h) ?? 0) + 1;
+    seen.set(h, n);
+    return `${h}#${n}`;
+  });
+}
 const stripPrefix = (v: string, p: string): string => (v.startsWith(p) ? v.slice(p.length) : v);
+
+const P4_STATES = ['opened', 'shelved', 'submit_ready', 'submitted', 'withdrawn', 'released'];
+/** Who may call a prototype change list a deliverable or reopen a closed one: the user or a coordinating session (caller-identity.md). */
+const isIntentJudge = (by: string): boolean => isOwnerActor(by) || by === 'coordinator';
+
+function isExcluded(description: string, phrases: string[]): boolean {
+  const d = description.toLowerCase();
+  return phrases.some((p) => p !== '' && d.includes(p.toLowerCase()));
+}
+
+/**
+ * The rules of a p4 change list (a `change` artifact; the latest registration per `ref` is its state). `intent` is `deliverable` or `prototype` and is kept from the
+ * earlier registration when not given (a first registration without it is a prototype). A prototype becomes a deliverable (after it was registered as one) only by the user or the coordinator with a
+ * `basis` (the record that decided it). `submit_ready` needs a deliverable, all checks, a reviewer other than the one who registered the change list, an earlier shelved
+ * registration, and a description the host does not exclude. `by` is the caller's principal (bound at the handler boundary, caller-identity.md); `reviewedBy` is still a name the caller writes.
+ */
+/** The p4 registrations of one change list (or of all, without `ref`), oldest first by their own counter. */
+function changesOf(rows: unknown, ref?: string): Rec[] {
+  return (rows as Rec[]).filter((r) => (r.meta as Rec).vcs === 'p4' && (ref === undefined || (r.meta as Rec).ref === ref)).sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0));
+}
+
+async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[], unreadable: boolean): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
+  if (!P4_STATES.includes(meta.state as string)) return { ok: false, reason: 'change-state-invalid' };
+  if (meta.intent !== undefined && meta.intent !== 'deliverable' && meta.intent !== 'prototype') return { ok: false, reason: 'change-intent-invalid' };
+  if (typeof meta.ref !== 'string' || !/^[1-9][0-9]*$/.test(meta.ref)) return { ok: false, reason: 'change-ref-invalid' };
+  // The order of the registrations of one change list is its own counter `rev`, not the clock (two registrations can share a millisecond and a clock can step back).
+  const before = changesOf(await tx.find('artifacts', { where: { kind: 'change' } }), meta.ref);
+  const prev = before.length > 0 ? (before[before.length - 1]!.meta as Rec) : undefined;
+  const authors = new Set(before.filter((r) => ['opened', 'shelved'].includes((r.meta as Rec).state as string)).map((r) => String((r.meta as Rec).by ?? 'unknown')));
+  const intent = (meta.intent as string | undefined) ?? (prev?.intent as string | undefined) ?? 'prototype';
+  if (intent === 'deliverable' && prev?.intent !== 'deliverable') {
+    // A run may register a deliverable from the first time with the task record that says so; a prototype already registered is changed only by the user or the coordinator.
+    if (typeof meta.basis !== 'string' || meta.basis.trim() === '') return { ok: false, reason: 'change-basis-missing' };
+    if (prev !== undefined && !isIntentJudge(by)) return { ok: false, reason: 'change-intent-needs-user' };
+  }
+  // A change list handed in or withdrawn is reopened only by the user or the coordinator.
+  if ((prev?.state === 'submitted' || prev?.state === 'withdrawn' || prev?.state === 'released') && meta.state !== prev.state && !isIntentJudge(by)) return { ok: false, reason: 'change-closed' };
+  if (meta.state === 'submit_ready') {
+    if (intent !== 'deliverable') return { ok: false, reason: 'change-prototype-not-ready' };
+    const checks = meta.checks as Rec | undefined;
+    if (!checks || checks.shelved !== true || checks.built !== true || checks.tested !== true || typeof checks.reviewedBy !== 'string' || checks.reviewedBy.trim() === '') return { ok: false, reason: 'change-checks-incomplete' };
+    if (prev === undefined || (prev.state !== 'shelved' && prev.state !== 'submit_ready')) return { ok: false, reason: 'change-not-shelved' };
+    if (authors.has(checks.reviewedBy) || authors.has(by) || authors.has('unknown')) return { ok: false, reason: 'change-self-review' };
+    // A list of excluded phrases that exists but cannot be read stops hand-in requests altogether (a request to a person is the guarded action).
+    if (unreadable) return { ok: false, reason: 'change-exclude-unreadable' };
+    if (isExcluded(String(meta.description ?? prev.description ?? ''), excluded)) return { ok: false, reason: 'change-description-excluded' };
+  }
+  return { ok: true, meta: { ...meta, intent, by, rev: before.length + 1, description: meta.description ?? prev?.description ?? '' } };
+}
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
+  const unreadable = opts.submitExclude === 'unreadable';
+  const excluded = Array.isArray(opts.submitExclude) ? opts.submitExclude : [];
   const clock = opts.clock ?? systemClock;
   const ids = opts.ids ?? newId;
   const cfg: LedgerConfig = {
@@ -76,18 +262,25 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     waits: { ...DEFAULT_CONFIG.waits, ...opts.waits },
     exhaustion: opts.exhaustion ?? DEFAULT_CONFIG.exhaustion,
   };
+  const workflow = opts.workflow ?? defaultWorkflow();
+  const flaws = checkWorkflow(workflow, engineFacts());
+  if (flaws.length > 0) throw new Error(`the workflow definition ${workflow.id} is not valid: ${flaws.slice(0, 5).map((f) => `${f.code} at ${f.where}`).join('; ')}${flaws.length > 5 ? `; and ${flaws.length - 5} more` : ''}`);
   await storage.define(ledgerSchema);
   await ensureSchema({ storage, namespace: 'ledger', migrations: MIGRATIONS, current: LEDGER_SCHEMA_VERSION, appVersion: ledgerContract.version, now: () => clock.now() });
   const outbox = createOutbox(storage, clock);
+  // A template file that is not valid is refused here, not at the first task that reads it (review of SP1, P3).
+  const templates = opts.templates ? SpecTemplatesSchema.parse(opts.templates) : SHIPPED_SPEC_TEMPLATES;
 
-  const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids });
+  const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates });
   const stamp = (env: Env): string => iso(new Date(env.now));
 
   async function replayed(tx: Tx, commandId: string): Promise<unknown | undefined> {
     const prev = await tx.get('commands', commandId);
     return prev ? prev.result : undefined;
   }
-  const remember = (tx: Tx, commandId: string, result: unknown, at: string): Promise<void> => tx.insert('commands', { id: commandId, result, at });
+  const remember = async (tx: Tx, commandId: string, result: unknown, at: string): Promise<void> => {
+    await tx.insert('commands', { id: commandId, result, at });
+  };
 
   async function logTransition(
     tx: Tx,
@@ -150,12 +343,24 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     needs: unknown[];
     state?: 'backlog' | 'ready';
     via?: string;
+    kind?: string;
+    milestone?: string | null;
+    spec?: Spec | null;
   }
 
   /** Creates a task inside the caller's transaction (V1). Returns the reason when the row is refused. */
+  /**
+   * The earlier `clarifying` entries of the same author and channel that `post` answers. An entry the judgment already handled (dropped, routed, created) between the question and `post`
+   * breaks the pair: the user wrote something else in between (such as "ok thanks"), so `post` is not read as the answer and the question is neither closed nor mixed into the new task.
+   */
+  async function pairedQuestions(tx: Tx, post: Record<string, unknown>): Promise<Array<Record<string, unknown>>> {
+    const mine = await tx.find('inbox', { where: { by: post.by, channel: post.channel }, orderBy: [{ field: 'at' }] });
+    return mine.filter((q) => q.status === 'clarifying' && q.id !== post.id && (q.at as string) <= (post.at as string) && !mine.some((o) => o.id !== q.id && o.id !== post.id && o.status !== 'new' && o.status !== 'clarifying' && (o.at as string) > (q.at as string) && (o.at as string) < (post.at as string)));
+  }
+
   async function createTask(tx: Tx, env: Env, req: CreateInput): Promise<{ ok: true; id: string; state: TaskView['state']; rev: number } | { ok: false; reason: string }> {
     if (!req.title.trim()) return { ok: false, reason: 'title-required' };
-    if (req.lane === 'fast' && req.actor !== 'user') return { ok: false, reason: 'fast-lane-requires-user' };
+    if (req.lane === 'fast' && actorClass(req.actor) !== 'user') return { ok: false, reason: 'fast-lane-requires-user' };
     const cls = actorClass(req.actor);
     if (!cls) return { ok: false, reason: 'actor-not-allowed' };
     // An external task is created only by its own tracker (I8). A local task is not created by a tracker.
@@ -165,10 +370,36 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     for (const b of blockedBy) if (!(await tx.get('tasks', b))) return { ok: false, reason: 'blockedBy-unknown' };
     const at = stamp(env);
     const state: TaskView['state'] = req.lane === 'fast' ? 'ready' : (req.state ?? 'backlog');
-    const id = env.ids();
-    await tx.insert('tasks', {
-      id,
+    // Specification (core-schema 5.3b): the milestone must exist in the task's project, a light task without a check gets the template check,
+    // and a task that starts `ready` passes the gate of its tier (SV9, V1 with `ready`).
+    const kind = req.kind ?? 'default';
+    const milestone = req.milestone ?? null;
+    // A model's `basis.source='user'` is not a person's (only a user's create keeps it).
+    let spec: Spec | null = req.spec ? claimBasis(req.spec, null, cls === 'user') : null;
+    if (milestone !== null) {
+      const m = await tx.get('milestones', milestone);
+      if (!m) return { ok: false, reason: 'milestone-unknown' };
+      if (req.project !== null && m.projectId !== req.project) return { ok: false, reason: 'milestone-project-mismatch' };
+    }
+    const pin = await pinFor(tx, templates, req.project);
+    const specEvents: Array<{ type: string; payload: Rec }> = [];
+    const subject = { id: null, project: req.project, kind, milestone, spec, specState: 'draft' as const, pin };
+    if ((await tierOfTask(tx, subject)) === 'light' && spec?.goal && !spec.check) {
+      const w = withTemplateCheck(templates, kind, pin, spec);
+      spec = w.spec;
+      specEvents.push(w.event);
+    }
+    if (state === 'ready') {
+      const g = await evaluateTaskGate(tx, templates, { ...subject, spec });
+      if (g.refuse) return { ok: false, reason: g.refuse };
+      specEvents.push(...g.events);
+    }
+    const id = (await tx.insert('tasks', {
       state,
+      executor: null,
+      wakeAt: null,
+      wakeEverySec: null,
+      wakeNote: null,
       rev: 1,
       lane: req.lane,
       priority: req.priority,
@@ -184,11 +415,18 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       origin: req.origin,
       heldFrom: null,
       heldAt: null,
+      importOutcome: null,
       holdUntil: null,
       runId: null,
+      kind,
+      milestone,
+      spec,
+      specRev: 0,
+      specState: 'draft',
+      pin,
       createdAt: at,
       updatedAt: at,
-    });
+    })) as string;
     await logTransition(tx, {
       taskId: id,
       from: null,
@@ -202,6 +440,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       commandId: req.commandId,
       at,
     });
+    for (const e of specEvents) await tx.append('events', { v: ROW_V, type: e.type, taskId: id, actor: req.actor, payload: e.payload, at });
     await assertTask(tx, id);
     return { ok: true, id, state, rev: 1 };
   }
@@ -220,6 +459,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     if (p.newWait) await tx.insert('waits', p.newWait);
     for (const u of p.askUpdates) await tx.update('asks', u.id, u.patch);
     if (p.newAsk) await tx.insert('asks', p.newAsk);
+    for (const a of p.newArtifacts ?? []) {
+      const m = a.meta as Rec;
+      // I13, checked again where the row is written: a unit another task owns is never taken over by a registration.
+      if (OWNED_UNIT_STATES.includes(String(m.state)) && typeof m.unitKey === 'string') {
+        const owner = unitOwner(await tx.find('artifacts', { where: { kind: 'change' } }), m.unitKey);
+        if (owner !== null && owner !== task.id) throw new InvariantError(task.id, ['I13']);
+      }
+      await tx.insert('artifacts', a);
+      await assertArtifact(tx, a.id as string);
+    }
     for (const t of p.thread) await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: t.by, kind: t.kind, text: t.text, runId: t.runId ?? null, ref: null });
     const seq = await logTransition(tx, {
       taskId: task.id,
@@ -235,13 +484,91 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       at,
       events: p.events,
     });
+    // A task that is done has no open `spec_gap` question (I10): it is cancelled in the same transaction.
+    if (p.to === 'done') for (const a of await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 20 })) if (a.kind === 'spec_gap') await tx.update('asks', a.id as string, { status: 'cancelled' });
     if (opts.unsafeTestAfterApply) await opts.unsafeTestAfterApply(tx, task.id);
     await assertTask(tx, task.id);
     const out: Applied = { ok: true, taskId: task.id, state: p.to, rev, transitionSeq: seq };
     if (p.extra.waitId) out.waitId = p.extra.waitId;
     if (p.extra.askId) out.askId = p.extra.askId;
     if (p.extra.answer) out.answer = p.extra.answer;
+    if (p.extra.priority) out.priority = p.extra.priority;
+    if (p.extra.title) out.title = p.extra.title;
     return out;
+  }
+
+  const elicit = createElicitation({ rowV: ROW_V, ids });
+
+  /**
+   * A `manual:` route of the active definition (workflow-config.md 6.2 point 3): the owner-defined step inside one category. The route's class, guards and
+   * `requires` are checked here; the effects are the closed ones that need no decider (`set-property`, `note`). Nothing else changes: not the category,
+   * not an ask or a wait, so no invariant can be touched (`checkWorkflow` refuses the routes that would).
+   */
+  async function fireCore(req: { commandId: string; taskId: string; route: string; rev: number; actor: string; values: Record<string, string | number> }): Promise<Result> {
+    type Out = { kind: 'done'; result: Result } | { kind: 'rejected'; reason: string; state: TaskView['state'] | null; rev: number | null };
+    const event = `manual:${req.route}`;
+    let out: Out;
+    try {
+      out = await storage.transaction(async (tx): Promise<Out> => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return { kind: 'done', result: prev as Result };
+        const row = await tx.get('tasks', req.taskId);
+        if (!row) return { kind: 'rejected', reason: 'no-such-task', state: null, rev: null };
+        const task = view(row);
+        const env = mkEnv(tx);
+        const route = workflow.routes.find((r) => r.id === req.route && r.event.startsWith('manual:'));
+        if (!route) return { kind: 'rejected', reason: 'workflow-route-missing', state: task.state, rev: task.rev };
+        if (task.rev !== req.rev) return { kind: 'rejected', reason: 'rev-mismatch', state: task.state, rev: task.rev };
+        if (!(route.from === 'any' || route.from.includes(task.state))) return { kind: 'rejected', reason: 'workflow-route-missing', state: task.state, rev: task.rev };
+        if (!route.actors.some((c) => callerClassesOf(req.actor).includes(c))) return { kind: 'rejected', reason: 'workflow-actor-not-allowed', state: task.state, rev: task.rev };
+        const facts = await guardFactsOf(tx, env, task);
+        if (!route.guards.every((g) => guardHolds(g, facts))) return { kind: 'rejected', reason: 'workflow-guard-failed', state: task.state, rev: task.rev };
+        const specs = new Map(workflow.properties.map((p) => [p.name, p] as const));
+        const given: Record<string, string | number> = {};
+        for (const name of route.requires) {
+          const spec = specs.get(name);
+          const raw = req.values[name];
+          const v = spec?.type === 'number' && typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+          if (v === undefined || !spec) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
+          const okType = spec.type === 'number' ? typeof v === 'number' : spec.type === 'enum' ? typeof v === 'string' && (spec.values ?? []).includes(v) : typeof v === 'string' && (spec.type !== 'timestamp' || !Number.isNaN(Date.parse(v)));
+          if (!okType) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
+          given[name] = v;
+        }
+        const props: Record<string, string | number> = { ...(task.props ?? {}) };
+        const thread: Plan['thread'] = [];
+        for (const e of route.effects) {
+          if (e.name === 'set-property') {
+            const name = String(e.args['name'] ?? '');
+            const v = e.args['value'] !== undefined ? (e.args['value'] as string | number) : given[name];
+            if (!specs.has(name) || v === undefined) return { kind: 'rejected', reason: `requires:${name}`, state: task.state, rev: task.rev };
+            props[name] = v;
+          } else if (e.name === 'note') thread.push({ by: req.actor, kind: 'note', text: String(e.args['key'] ?? route.id) });
+        }
+        const p: Plan = { ok: true, rule: route.id, branch: route.branch, to: task.state, patch: { props }, bump: true, waitUpdates: [], askUpdates: [], thread, events: [], extra: {}, logEvidence: { values: given } };
+        const result = await applyPlan(tx, env, task, p, { event: event as EventName, actor: req.actor, evidence: {}, commandId: req.commandId });
+        await remember(tx, req.commandId, result, stamp(env));
+        return { kind: 'done', result };
+      });
+    } catch (e) {
+      if (e instanceof InvariantError) out = { kind: 'rejected', reason: `invariant:${e.ids.join(',')}`, state: null, rev: null };
+      else if (e instanceof RevConflict) out = { kind: 'rejected', reason: 'rev-mismatch', state: null, rev: null };
+      else throw e;
+    }
+    if (out.kind === 'done') return out.result;
+    return reject(req.actor, req.taskId, req.commandId, out.reason, out.state, out.rev, event);
+  }
+
+  /** What route guards read, from the task row and its open ask and wait in this transaction. A guard over anything else holds (GuardFacts). */
+  async function guardFactsOf(tx: Tx, env: Env, task: TaskView): Promise<GuardFacts> {
+    const openAsk = (await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 5 })).find((x) => x.kind !== 'spec_gap');
+    const openWait = (await tx.find('waits', { where: { taskId: task.id, resolvedAt: { isNull: true } }, limit: 1 }))[0];
+    return {
+      props: { ack: task.ack, project: task.project ?? null, priority: (task as unknown as { priority?: number }).priority ?? null, ...Object.fromEntries(workflow.properties.map((p) => [p.name, null] as const)), ...(task.props ?? {}) },
+      hasOpenAsk: !!openAsk,
+      openAskDecision: (openAsk?.decision as string | null | undefined) ?? null,
+      hasOpenWait: !!openWait,
+      now: iso(new Date(env.now)),
+    };
   }
 
   /** One transition in its own transaction. `quiet` leaves the rejection trace to the caller. */
@@ -258,6 +585,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const env = mkEnv(tx);
         const d = await decide(env, task, req);
         if (!d.ok) return { kind: 'rejected', reason: d.reason, state: task.state, rev: task.rev };
+        // The decider decided what the event does; the definition says whether that route is open to this caller (workflow-config.md decision 2).
+        const facts = await guardFactsOf(tx, env, task);
+        const open = permitsTransition(workflow, { event: req.event, from: task.state, toCategory: d.to, callerClasses: callerClassesOf(req.actor), ...(ENGINE_SENT.includes(req.event) ? {} : { facts }) });
+        if (!open.ok) return { kind: 'rejected', reason: ENGINE_SENT.includes(req.event) ? 'workflow-gap' : open.reason, state: task.state, rev: task.rev };
         const result = await applyPlan(tx, env, task, d, req);
         await remember(tx, req.commandId, result, stamp(env));
         return { kind: 'done', result };
@@ -285,7 +616,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   const normalizeTitle = (t: string): string => t.trim().replace(/\s+/g, ' ').toLowerCase();
 
-  type JResult = { index: number; op: string; ok: boolean; reason?: string; taskId?: string };
+  type JResult = { index: number; op: string; ok: boolean; reason?: string; taskId?: string; outcome?: string };
 
   async function postOf(tx: Tx, via: string): Promise<{ by: string; at: string } | null> {
     if (via.startsWith('thread:')) {
@@ -343,8 +674,24 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       case 'promote':
       case 'demote':
         return viaTransition(op, a.rev as number, 'judgment', { reason: a.reason }, a.taskId as string);
+      case 'draft': {
+        const out = await storage.transaction(async (tx) => {
+          const prev = await replayed(tx, subId);
+          if (prev) return prev as { ok: true; outcome: string } | { ok: false; reason: string };
+          const env = mkEnv(tx);
+          const r = await elicit.draft(tx, env, { ownerId: a.ownerId as string, expectSpecRev: a.expectSpecRev as number, spec: a.spec, recommend: (a.recommend ?? {}) as Rec });
+          return r.ok ? { ok: true as const, outcome: r.outcome } : r;
+        });
+        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, null);
+        return remember1(subId, { index, op, ok: true, outcome: out.outcome });
+      }
+      case 'propose-split': {
+        const out = await storage.transaction((tx) => elicit.proposeSplit(tx, mkEnv(tx), { ownerId: a.ownerId as string, reason: a.reason as string, parts: a.parts as unknown[] }));
+        if (!out.ok) return rejectJudgment(subId, index, op, out.reason, null);
+        return remember1(subId, { index, op, ok: true });
+      }
       case 'hold':
-        return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, until: a.until }, a.taskId as string);
+        return viaTransition('hold', a.rev as number, 'judgment', { reason: a.reason, ...(a.until !== undefined && a.until !== null ? { until: a.until } : {}) }, a.taskId as string);
       case 'close':
         return viaTransition('close', a.rev as number, 'judgment', { reason: a.evidence }, a.taskId as string);
       case 'resolve-judgment': {
@@ -360,7 +707,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const ask = await tx.get('asks', a.askId as string);
           if (!ask || ask.taskId !== a.taskId) return 'no-such-ask';
           const post = await postOf(tx, a.via as string);
-          if (!post || post.by !== 'user') return 'via-not-a-user-post';
+          if (!post || !isOwnerActor(post.by)) return 'via-not-a-user-post';
           if (Date.parse(post.at) <= Date.parse(ask.createdAt as string)) return 'via-before-question';
           return null;
         });
@@ -382,13 +729,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const env = mkEnv(tx);
           const row = await tx.get('inbox', stripPrefix(a.inboxId as string, 'inbox:'));
           if (!row) return { reason: 'no-such-post' };
-          if (row.status !== 'new') return { reason: 'post-not-new' };
+          // `drop` also closes a `clarifying` entry (a paired entry, or one that expired); `route` needs a `new` one.
+          if (row.status !== 'new' && !(op === 'drop' && row.status === 'clarifying')) return { reason: 'post-not-new' };
           const said = sentenceOf(a.reply);
           if (said === undefined) return { reason: 'reply-invalid' };
           const at = stamp(env);
+          // An earlier entry of the same author and channel that waits for more words ends with this answer (as with `create`). Only an answer that is routed closes it: a `drop` is no answer (it may be "ok thanks"), so J1 names the question in its own `drop` when it should close.
           if (op === 'route') {
+            const earlier = await pairedQuestions(tx, row);
             if (!(await tx.get('tasks', a.taskId as string))) return { reason: 'no-such-task' };
             await tx.update('inbox', row.id as string, { status: 'routed', taskId: a.taskId, runId, reply: said });
+            for (const r of earlier) await tx.update('inbox', r.id as string, { status: 'routed', taskId: a.taskId, runId });
             await tx.append('events', { v: ROW_V, type: 'inbox.routed', taskId: a.taskId, actor: 'judgment', payload: { inboxId: row.id }, at });
             return { taskId: a.taskId as string };
           }
@@ -409,28 +760,47 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (post.status !== 'new') return { reason: 'post-not-new' };
           const said = sentenceOf(a.reply);
           if (said === undefined) return { reason: 'reply-invalid' };
-          // The task must be complete: the code refuses a missing field, an unknown project and a repeat of an open task (4.3).
+          // The task must be complete for its specification tier: the code refuses a missing field, an unknown project and a repeat of an open task (4.3, core-schema 5.3b).
+          // A micro task needs only the title and the project (the request text is its brief); a light task needs a goal.
           const title = (a.title as string).trim();
           const project = (a.project as string).trim();
           const given = a.body as Rec;
           const field = (k: string): string => (typeof given[k] === 'string' ? (given[k] as string).trim() : '');
-          const missing = [['title', title], ['project', project], ['purpose', field('purpose')], ['successDefinition', field('successDefinition')], ['detail', field('detail')]].filter(([, v]) => !v).map(([k]) => k);
+          let spec: Spec | null = null;
+          if (a.spec !== null) {
+            const parsedSpec = Spec.safeParse(a.spec);
+            if (!parsedSpec.success) return { reason: 'create-spec-invalid' };
+            spec = claimBasis(parsedSpec.data, null, false);
+          }
+          const milestone = a.milestone as string | null;
+          const tier = await tierOfTask(tx, { id: null, milestone, spec });
+          const missing = [['title', title], ['project', project], ...(tier === 'micro' ? [] : [['spec.goal', spec?.goal?.trim() ?? '']])].filter(([, v]) => !v).map(([k]) => k);
           if (missing.length > 0) return { reason: `create-incomplete:${missing.join(',')}` };
-          if (!(await tx.get('projects', project))) return { reason: 'create-project-unknown' };
+          const projectRow = await tx.get('projects', project);
+          if (!projectRow) return { reason: 'create-project-unknown' };
+          // A project with a privileged profile (e.g. code changes) is assigned by code or a person, never by an LLM classification.
+          if (((projectRow.settings as Rec | undefined)?.judgmentAssignable) === false) return { reason: 'create-project-not-assignable' };
           const same = normalizeTitle(title);
           const open = await tx.find('tasks', { where: { project } });
           const repeat = open.find((t) => t.state !== 'done' && normalizeTitle(t.title as string) === same);
           if (repeat) return { reason: `create-duplicate:${repeat.id as string}` };
           // An earlier entry of the same author on the same channel that waits for more words is part of this request: its words come first, and it ends with the task.
-          const earlier = (await tx.find('inbox', { where: { status: 'clarifying' }, orderBy: [{ field: 'at' }] })).filter((r) => r.by === post.by && r.channel === post.channel && (r.at as string) <= (post.at as string));
+          const earlier = await pairedQuestions(tx, post);
           const userWords = [...earlier.map((r) => r.text as string), post.text as string].join('\n');
           const purpose = field('purpose');
           const successDefinition = field('successDefinition');
           const detail = field('detail');
+          const goalLines = spec?.goal ? `\n\nGoal: ${spec.goal}${spec.detail ? `\nDetail: ${spec.detail}` : ''}` : '';
+          const prompt =
+            typeof given.prompt === 'string' && given.prompt
+              ? given.prompt
+              : purpose && successDefinition && detail
+                ? `${title}\n\nPurpose: ${purpose}\nSuccess definition: ${successDefinition}\nDetail: ${detail}`
+                : `${title}${goalLines}\n\nRequest: ${userWords}`;
           const made = await createTask(tx, env, {
             commandId: subId,
             title,
-            body: { ...given, purpose, successDefinition, detail, userWords, prompt: typeof given.prompt === 'string' && given.prompt ? given.prompt : `${title}\n\nPurpose: ${purpose}\nSuccess definition: ${successDefinition}\nDetail: ${detail}` },
+            body: { ...given, userWords, prompt },
             lane: 'normal',
             actor: 'judgment',
             ack: 'user',
@@ -441,6 +811,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             blockedBy: a.blockedBy as string[],
             needs: [],
             via: `inbox:${post.id as string}`,
+            kind: a.kind as string,
+            milestone,
+            spec,
           });
           if (!made.ok) return { reason: made.reason };
           await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId, reply: said });
@@ -500,10 +873,224 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     transition: (req) => transitionCore({ ...req, event: req.event as EventName }) as never,
+    fire: (req) => fireCore(req) as never,
 
     setBlockedBy: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev: req.rev, actor: req.actor, evidence: { blockedBy: req.blockedBy } }) as never,
 
     syncUpdate: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'sync-update', rev: 0, actor: req.actor, evidence: { fields: req.fields, version: req.version } }) as never,
+
+    setPriority: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-priority', rev: 0, actor: req.actor, evidence: { priority: req.priority, reason: req.reason } }) as never,
+
+    async setWait(req) {
+      const rev = req.rev ?? ((await storage.transaction((tx) => tx.get('tasks', req.taskId)))?.rev as number | undefined) ?? 0;
+      return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wait', rev, actor: req.actor, evidence: { kind: req.kind, on: req.on, reason: req.reason, ...(req.blockedBy ? { blockedBy: req.blockedBy } : {}) } }) as never;
+    },
+    async clearWait(req) {
+      const rev = req.rev ?? ((await storage.transaction((tx) => tx.get('tasks', req.taskId)))?.rev as number | undefined) ?? 0;
+      return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'clear-wait', rev, actor: req.actor, evidence: { reason: req.reason, ...(req.clearBlockedBy ? { clearBlockedBy: true } : {}) } }) as never;
+    },
+    async waitFor(req) {
+      // One transition per call: V34 (wait plus the new predecessors), V21 on a task that already waits on tasks, V35u or V21 for --clear.
+      const read = await storage.transaction(async (tx) => {
+        const t = await tx.get('tasks', req.taskId);
+        const w = t ? (await tx.find('waits', { where: { taskId: req.taskId, resolvedAt: { isNull: true } }, limit: 5 }))[0] : undefined;
+        return { t, w };
+      });
+      const t = read.t;
+      if (!t) return { ok: false, reason: 'no-such-task' } as never;
+      // V34 and V35 are the owner's: the V21 routes below must not let other callers in
+      if (!isOwnerActor(req.actor)) return { ok: false, reason: 'not-owner' } as never;
+      const w = read.w as { kind: string; on: { mode?: string; parts?: Array<{ kind: string }> } } | undefined;
+      const onTasks = !!w && (w.kind === 'task' || (w.kind === 'composite' && (w.on.parts ?? []).some((x) => x.kind === 'task')));
+      const rev = t.rev as number;
+      const blocked = (t.blockedBy as string[] | undefined) ?? [];
+      if (req.clear) {
+        if (onTasks) return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'clear-wait', rev, actor: req.actor, evidence: { reason: req.reason, clearBlockedBy: true } }) as never;
+        return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev, actor: req.actor, evidence: { blockedBy: [] } }) as never;
+      }
+      if (req.after.length === 0) return { ok: false, reason: 'nothing-to-wait-for' } as never;
+      if (t.state === 'running') return { ok: false, reason: 'running-task' } as never;
+      if (t.state === 'waiting') {
+        if (!onTasks) return { ok: false, reason: 'already-waiting' } as never;
+        if (w!.kind === 'task' && (w!.on.mode ?? 'all') !== req.mode) return { ok: false, reason: 'wait-mode-differs' } as never;
+        return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-blocked-by', rev, actor: req.actor, evidence: { blockedBy: [...new Set([...blocked, ...req.after])] } }) as never;
+      }
+      return transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wait', rev, actor: req.actor, evidence: { kind: 'task', on: { mode: req.mode }, reason: req.reason, blockedBy: req.after } }) as never;
+    },
+    setWake: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-wake', rev: 0, actor: req.actor, evidence: { ...(req.at !== undefined ? { at: req.at } : {}), ...(req.everySec !== undefined ? { everySec: req.everySec } : {}), ...(req.note !== undefined ? { note: req.note } : {}), ...(req.clear !== undefined ? { clear: req.clear } : {}) } }) as never,
+
+    setProject: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-project', rev: 0, actor: req.actor, evidence: { project: req.project, reason: req.reason } }) as never,
+
+    releaseImportHold: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'release-import-hold', rev: 0, actor: req.actor, evidence: { reason: req.reason } }) as never,
+
+    async stateLabels({ taskIds }) {
+      // One transaction: the waiting and held tasks, their open waits, and for each held task only the rows that entered `held` (the board polls this).
+      const { tasks, waits, holdRows } = await storage.transaction(async (tx) => {
+        const tasks = taskIds === undefined ? [...(await tx.find('tasks', { where: { state: 'waiting' }, limit: 100000 })), ...(await tx.find('tasks', { where: { state: 'held' }, limit: 100000 }))] : ((await Promise.all(taskIds.map((id) => tx.get('tasks', id)))).filter(Boolean) as Rec[]);
+        const ids = new Set(tasks.map((t) => t.id as string));
+        const waits = (await tx.find('waits', { where: { resolvedAt: { isNull: true } }, orderBy: [{ field: 'createdAt' }], limit: 100000 })).filter((w) => ids.has(w.taskId as string));
+        const holdRows = new Map<string, { decider: string; reason: string }>();
+        for (const t of tasks) {
+          if (t.state !== 'held') continue;
+          const rows = (await tx.find('transitions', { where: { taskId: t.id as string, to: 'held' }, orderBy: [{ field: 'seq' }] })).filter(readable) as unknown as Parameters<typeof holdOrigin>[0];
+          const o = holdOrigin(rows);
+          holdRows.set(t.id as string, { decider: o.decider, reason: o.reason });
+        }
+        return { tasks, waits, holdRows };
+      });
+      const openWait = new Map<string, Rec>();
+      for (const w of waits) if (!openWait.has(w.taskId as string)) openWait.set(w.taskId as string, w);
+      const time = localTime(clock.now().getTime());
+      return tasks.map((t) => {
+        const l = stateLabel({ task: { state: t.state as string, blockedBy: (t.blockedBy as string[] | undefined) ?? [] }, openWait: (openWait.get(t.id as string) as never) ?? null, hold: holdRows.get(t.id as string) ?? null, time, reasonMax: 80 });
+        return { taskId: t.id as string, state: l.state, key: l.key, vals: l.vals, text: l.text };
+      }) as never;
+    },
+
+    async holds({ limit, taskId }) {
+      const tasks = await storage.transaction(async (tx) => {
+        if (taskId === undefined) return tx.find('tasks', { where: { state: 'held' }, orderBy: [{ field: 'id' }], limit });
+        const one = await tx.get('tasks', taskId);
+        return one && one.state === 'held' ? [one] : [];
+      });
+      const out = [] as Array<Rec>;
+      for (const t of tasks) {
+        const rows = (await storage.transaction((tx) => tx.find('transitions', { where: { taskId: t.id as string }, orderBy: [{ field: 'seq' }] }))).filter(readable) as unknown as Array<{ from: string | null; to: string; rule: string; actor: string; evidence: unknown; at: string }>;
+        const o = holdOrigin(rows);
+        out.push({ taskId: t.id as string, title: t.title as string, project: (t.project as string | null | undefined) ?? null, priority: t.priority as number, heldBy: o.heldBy, by: o.by, reason: o.reason, decider: o.decider, heldAt: o.at, untouched: o.untouched });
+      }
+      return { total: tasks.length, rows: out } as never;
+    },
+
+    setTitle: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-title', rev: 0, actor: req.actor, evidence: { title: req.title, ...(req.reason !== undefined ? { reason: req.reason } : {}) } }) as never,
+
+    setTier: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-tier', rev: 0, actor: req.actor, evidence: { tier: req.tier, reason: req.reason } }) as never,
+
+    setExecutor: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-executor', rev: 0, actor: req.actor, evidence: { executor: req.executor, reason: req.reason } }) as never,
+
+    async setSpec(req) {
+      // SV1. Only a user or a judgment run writes a specification (a model drafts, code gates); the run that holds a task never rewrites its own brief.
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const bad = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
+        const cls = actorClass(req.actor);
+        if (cls !== 'user' && cls !== 'judgment') return bad('actor-not-allowed');
+        if (req.approve && cls !== 'user') return bad('approve-needs-user');
+        const parsed = Spec.safeParse(req.spec);
+        if (!parsed.success) return bad('spec-invalid');
+        const coll = req.ownerKind === 'task' ? 'tasks' : 'milestones';
+        const row = await tx.get(coll, req.ownerId);
+        if (!row) return bad(req.ownerKind === 'task' ? 'no-such-task' : 'no-such-milestone');
+        // A milestone that is done or dropped is no longer written (review of SP1, P3-2).
+        if (req.ownerKind === 'milestone' && (row.status === 'done' || row.status === 'dropped')) return bad('milestone-closed');
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        let task: TaskView | null = null;
+        if (req.ownerKind === 'task') {
+          task = view(row);
+          if (req.runId !== null && task.runId === req.runId) return bad('spec-set-by-runner', task.state, task.rev);
+          if (task.state === 'running') return bad('task-running', task.state, task.rev);
+        }
+        const cur = milestoneView(row) as { spec: Spec | null; specRev: number; specState: 'draft' | 'proposed' | 'approved' };
+        // Only a user writes `basis.source='user'` (a model's mark becomes `inferred`).
+        const next = claimBasis(parsed.data, (req.ownerKind === 'task' ? (task as TaskView).spec : cur.spec), cls === 'user');
+        const have = req.ownerKind === 'task' ? { spec: (task as TaskView).spec, specRev: (task as TaskView).specRev, specState: (task as TaskView).specState } : cur;
+        if (have.specRev !== req.expectSpecRev) return bad('spec-rev-mismatch');
+        const changed = !sameSpec(have.spec, next);
+        let spec: Spec = next;
+        let specState = have.specState;
+        const events: Array<{ type: string; payload: Rec }> = [];
+        if (changed) specState = have.spec !== null && keepsApproval(have.spec, next) ? have.specState : 'draft';
+        if (task) {
+          const subject = { id: task.id, project: task.project, kind: task.kind, milestone: task.milestone, spec, specState, pin: task.pin };
+          if ((await tierOfTask(tx, subject)) === 'light' && spec.goal && !spec.check) {
+            const w = withTemplateCheck(templates, task.kind, task.pin, spec);
+            spec = w.spec;
+            events.push(w.event);
+          }
+        }
+        if (task) specState = 'draft';
+        if (changed && specState === 'approved' && !task) {
+          // An approval survives only a change that adds no risk and leaves the gate passing (SV1, SV10, decision 8 of 5.3b).
+          if (!specGate(spec, 'milestone').pass) specState = 'draft';
+        }
+        if (req.approve) {
+          // SV7: the only way into `approved`: a milestone whose gate passes. A task needs no approval (SP1e).
+          if (task) return bad('approve-not-needed');
+          const gate = specGate(spec, 'milestone');
+          if (!gate.pass) return bad(`spec-missing:${(gate.missing[0] as { path: string }).path}`);
+          specState = 'approved';
+        }
+        const specRev = changed ? have.specRev + 1 : have.specRev;
+        if (!changed && specState === have.specState) {
+          const result = { ok: true as const, ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed: false };
+          await remember(tx, req.commandId, result, at);
+          return result;
+        }
+        // A specification written for a milestone ends the import's hold on it (`importedBy`, J4).
+        await tx.update(coll, req.ownerId, { spec, specRev, specState, ...(task ? { updatedAt: at } : { importedBy: null }) });
+        const subjectId = req.ownerKind === 'task' ? req.ownerId : `milestone:${req.ownerId}`;
+        await tx.append('events', { v: ROW_V, type: 'spec.set', taskId: subjectId, actor: req.actor, payload: { ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed, approve: req.approve }, at });
+        for (const e of events) await tx.append('events', { v: ROW_V, type: e.type, taskId: subjectId, actor: req.actor, payload: e.payload, at });
+        const result = { ok: true as const, ownerKind: req.ownerKind, ownerId: req.ownerId, specRev, specState, changed };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+      return out as never;
+    },
+
+    async answerSpecGap(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const env = mkEnv(tx);
+        const r = await elicit.answer(tx, env, { askId: req.askId, answer: req.answer, actor: req.actor, via: req.via });
+        if (!r.ok) return r;
+        await remember(tx, req.commandId, r, stamp(env));
+        return r;
+      });
+      return out as never;
+    },
+
+    async setMilestone(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const bad = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
+        const cls = actorClass(req.actor);
+        if (cls !== 'user' && cls !== 'judgment') return bad('actor-not-allowed');
+        const row = await tx.get('tasks', req.taskId);
+        if (!row) return bad('no-such-task');
+        const task = view(row);
+        if (task.rev !== req.rev) return bad('rev-mismatch', task.state, task.rev);
+        if (task.state === 'running') return bad('task-running', task.state, task.rev);
+        if (req.milestone !== null) {
+          const m = await tx.get('milestones', req.milestone);
+          if (!m) return bad('milestone-unknown', task.state, task.rev);
+          if (task.project !== null && m.projectId !== task.project) return bad('milestone-project-mismatch', task.state, task.rev);
+        }
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        let spec = task.spec;
+        const events: Array<{ type: string; payload: Rec }> = [{ type: 'task.milestone_set', payload: { milestone: req.milestone, from: task.milestone } }];
+        const tier = await tierOfTask(tx, { id: task.id, milestone: req.milestone, spec });
+        if (tier === 'light' && spec?.goal && !spec.check) {
+          const w = withTemplateCheck(templates, task.kind, task.pin, spec);
+          spec = w.spec;
+          events.push(w.event);
+        }
+        const rev = task.rev + 1;
+        const ok = await tx.update('tasks', task.id, { milestone: req.milestone, spec, rev, updatedAt: at }, { rev: task.rev });
+        if (!ok) return bad('rev-mismatch', task.state, task.rev);
+        for (const e of events) await tx.append('events', { v: ROW_V, type: e.type, taskId: task.id, actor: req.actor, payload: e.payload, at });
+        await assertTask(tx, task.id);
+        const result = { ok: true as const, taskId: task.id, rev, specTier: tier };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+      return out as never;
+    },
 
     async applyJudgment(req) {
       const results: JResult[] = [];
@@ -545,17 +1132,50 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const out = await storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev;
-        if (!(await tx.get('tasks', req.taskId))) return { ok: false as const, reason: 'no-such-task', state: null, rev: null };
+        const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+        // I12 is checked on the request first, so a refusal names the cause; the stored row is checked again after the insert.
+        const owner = artifactViolations({ taskId: req.taskId, projectId: req.projectId, kind: req.kind });
+        if (owner.length > 0) return bad(req.taskId !== undefined && req.projectId !== undefined ? 'artifact-owner-both' : req.taskId === undefined && req.projectId === undefined ? 'artifact-owner-missing' : 'artifact-project-needs-report');
+        if (req.taskId !== undefined && !(await tx.get('tasks', req.taskId))) return bad('no-such-task');
+        if (req.projectId !== undefined && !(await tx.get('projects', req.projectId))) return bad('no-such-project');
+        if (req.origin !== undefined && req.kind !== 'report') return bad('origin-needs-report');
         const meta = req.meta as Rec;
         if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
         if (req.kind === 'change' && !(typeof meta.vcs === 'string' && typeof meta.ref === 'string' && typeof meta.state === 'string')) {
           return { ok: false as const, reason: 'change-meta-invalid', state: null, rev: null };
         }
+        // A change registration of a ref that already has a unit keeps that unit's key, so a registration that leaves `unitKey` out cannot hide the unit from I13.
+        let stored: Rec = meta;
+        if (req.kind === 'change') {
+          const rows = await tx.find('artifacts', { where: { kind: 'change' } });
+          const same = rows.filter((r) => (r.meta as Rec).vcs === meta.vcs && (r.meta as Rec).ref === meta.ref);
+          // A p4 change number is carried to a keyless registration only when every registration of it agrees on one key (two servers can share a number). The same branch name in two
+          // repositories is two units, so git never carries: a keyless git row has no unit (the design reads it as `unknown`).
+          if (typeof meta.unitKey !== 'string' && meta.vcs === 'p4') {
+            const known = [...new Set(same.map((r) => (r.meta as Rec).unitKey).filter((k): k is string => typeof k === 'string'))];
+            if (known.length === 1) stored = { ...meta, unitKey: known[0] };
+            else if (known.length > 1 && OWNED_UNIT_STATES.includes(String(meta.state))) return { ok: false as const, reason: 'unit-key-required', state: null, rev: null };
+          }
+          // I13: a registration over a unit (`unitKey`) is refused when another task owns it.
+          // Any state, not only an owned one: another task's closing row over an owned unit would free it for a claim by anyone.
+          if (typeof stored.unitKey === 'string') {
+            const owner = unitOwner(rows, stored.unitKey);
+            if (owner !== null && owner !== (req.taskId ?? null)) return { ok: false as const, reason: 'unit-owned', state: null, rev: null };
+          }
+          if (meta.vcs !== 'p4') stored = { ...stored, rev: same.length + 1 };
+        }
+        if (req.kind === 'change' && meta.vcs === 'p4') {
+          const judged = await p4ChangeRules(tx, stored, req.by ?? 'unknown', excluded, unreadable);
+          if (!judged.ok) return { ok: false as const, reason: judged.reason, state: null, rev: null };
+          stored = judged.meta;
+        }
         const env = mkEnv(tx);
         const at = stamp(env);
         const id = env.ids();
-        await tx.insert('artifacts', { id, taskId: req.taskId, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: req.meta, registeredAt: at });
-        await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId, actor: 'ledger', payload: { artifactId: id, kind: req.kind }, at });
+        await tx.insert('artifacts', { id, taskId: req.taskId ?? null, projectId: req.projectId ?? null, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: stored, registeredAt: at });
+        await assertArtifact(tx, id);
+        // The events log is keyed by a subject text, as for a milestone (`milestone:<id>`): a project report has no task.
+        await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId ?? `project:${req.projectId}`, actor: req.origin ?? 'ledger', payload: { artifactId: id, kind: req.kind }, at });
         const result = { ok: true as const, id };
         await remember(tx, req.commandId, result, at);
         return result;
@@ -573,20 +1193,18 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const times = [req.createdAt, req.updatedAt, ...(req.heldAt ? [req.heldAt] : []), ...req.thread.map((e) => e.at), ...req.artifacts.map((a) => a.at)];
         if (times.some((t) => !Number.isFinite(Date.parse(t)))) return { kind: 'rejected', reason: 'bad-time' };
         if (Date.parse(req.updatedAt) < Date.parse(req.createdAt)) return { kind: 'rejected', reason: 'time-order' };
+        if (req.importOutcome !== null && req.state !== 'done') return { kind: 'rejected', reason: 'import-outcome-needs-done' };
         if (req.project !== null && !(await tx.get('projects', req.project))) return { kind: 'rejected', reason: 'no-such-project' };
         const keyId = JSON.stringify([req.source, req.sourceId]);
         const known = await tx.get('imports', keyId);
         const env = mkEnv(tx);
         const at = stamp(env);
         const norm = (t: string): string => new Date(t).toISOString();
-        // An entry is identified by its content; identical entries are told apart by their count within the source.
-        const seen = new Map<string, number>();
-        const entryKeys = req.thread.map((e) => {
-          const h = createHash('sha256').update(JSON.stringify([norm(e.at), e.by, e.kind, e.text])).digest('hex').slice(0, 24);
-          const n = (seen.get(h) ?? 0) + 1;
-          seen.set(h, n);
-          return `${h}#${n}`;
-        });
+        // The profile is derived once, at the first import, and read from the import record afterwards (MG2c); a record written before MG2c is `full`.
+        const profile: ImportProfile = known ? ((known.profile as ImportProfile | null | undefined) ?? 'full') : importProfileOf(req.portableVersion, req.state);
+        // `history` keeps the entries of the key-entry table only; the rest is never stored and never counted as seen.
+        const thread = profile === 'history' ? selectKeyEntries(req.thread) : req.thread;
+        const entryKeys = entryKeysOf(thread);
         const artKey = (a: { kind: string; path: string; hash: string }): string => JSON.stringify([a.kind, a.path, a.hash]);
         const knownEntries = new Set<string>((known?.entries as string[] | undefined) ?? []);
         const knownArts = new Set<string>((known?.artifacts as string[] | undefined) ?? []);
@@ -598,13 +1216,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         let state: TaskView['state'];
         let importedRev: number;
         if (!known) {
-          id = env.ids();
           created = true;
           state = req.state;
           rev = 1;
           importedRev = 1;
-          await tx.insert('tasks', {
-            id,
+          // SV8 (SP1c): a task that is still open gets a draft specification from its old fields; a finished one (profile `history`) gets none. It is
+          // written at the first import only, so a repeated import adds no second draft, and it never asks and never refuses.
+          const drafted = state !== 'done' && profile !== 'history' ? draftFromLegacy({ title: req.title, body: req.body }) : null;
+          const draftSpec = drafted && Spec.safeParse(drafted).success ? drafted : null;
+          id = (await tx.insert('tasks', {
             state,
             rev,
             lane: 'normal',
@@ -621,11 +1241,19 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             origin: 'local',
             heldFrom: state === 'held' ? req.heldFrom : null,
             heldAt: state === 'held' ? norm(req.heldAt ?? req.updatedAt) : null,
+            importOutcome: req.importOutcome,
             holdUntil: null,
             runId: null,
+            kind: 'default',
+            milestone: null,
+            spec: draftSpec,
+            specRev: 0,
+            specState: 'draft',
+            pin: await pinFor(tx, templates, req.project),
             createdAt: norm(req.createdAt),
             updatedAt: norm(req.updatedAt),
-          });
+          })) as string;
+          if (draftSpec) await tx.append('events', { v: ROW_V, type: 'spec.draft_imported', taskId: id, actor: `import:${req.source}`, payload: { paths: Object.keys(draftSpec.basis ?? {}) }, at });
           await logTransition(tx, { taskId: id, from: null, to: state, rule: 'import', branch: 'import', event: 'import', actor: `import:${req.source}`, rev, evidence: { source: req.source, sourceId: req.sourceId }, commandId: req.commandId, at });
           await assertTask(tx, id);
         } else {
@@ -646,6 +1274,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
               updatedAt: norm(req.updatedAt),
               heldFrom: to === 'held' ? req.heldFrom : null,
               heldAt: to === 'held' ? norm(req.heldAt ?? req.updatedAt) : null,
+              importOutcome: req.importOutcome,
               holdUntil: null,
             });
             await logTransition(tx, { taskId: id, from: state, to, rule: 'import', branch: 'import', event: 'import-sync', actor: `import:${req.source}`, rev, evidence: { source: req.source, sourceId: req.sourceId }, commandId: req.commandId, at });
@@ -657,31 +1286,72 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
 
         // New thread entries go in the order of their original time.
-        const freshEntries = req.thread
+        const freshEntries = thread
           .map((e, i) => ({ e, key: entryKeys[i] as string }))
           .filter((x) => !knownEntries.has(x.key))
           .sort((a, b) => Date.parse(a.e.at) - Date.parse(b.e.at));
         for (const { e } of freshEntries) await tx.append('thread', { v: ROW_V, taskId: id, at: norm(e.at), by: e.by, kind: e.kind, text: e.text, runId: null, ref: e.ref });
         let artifactsAdded = 0;
-        for (const a of req.artifacts) {
+        // `history` keeps the result and report files only; evidence files are not stored.
+        for (const a of profile === 'history' ? req.artifacts.filter((x) => x.kind === 'result' || x.kind === 'report') : req.artifacts) {
           const k = artKey(a);
           if (knownArts.has(k)) continue;
           knownArts.add(k);
-          await tx.insert('artifacts', { id: env.ids(), taskId: id, runId: null, kind: a.kind, path: a.path, hash: a.hash, meta: a.meta, registeredAt: norm(a.at) });
+          await tx.insert('artifacts', { id: env.ids(), taskId: id, projectId: null, runId: null, kind: a.kind, path: a.path, hash: a.hash, meta: a.meta, registeredAt: norm(a.at) });
           artifactsAdded += 1;
         }
-        const record = { taskId: id, importedRev, entries: [...knownEntries, ...freshEntries.map((x) => x.key)], artifacts: [...knownArts], at };
+        const record = { taskId: id, importedRev, profile, entries: [...knownEntries, ...freshEntries.map((x) => x.key)], artifacts: [...knownArts], at };
         if (known) await tx.update('imports', keyId, record);
         else await tx.insert('imports', { id: keyId, ...record });
         if (created || freshEntries.length > 0 || artifactsAdded > 0 || stateApplied) {
           await tx.append('events', { v: ROW_V, type: 'task.imported', taskId: id, actor: `import:${req.source}`, payload: { source: req.source, sourceId: req.sourceId, created, threadAdded: freshEntries.length, artifactsAdded, stateApplied }, at });
         }
-        const result = { ok: true as const, id, created, state, stateApplied, threadAdded: freshEntries.length, artifactsAdded };
+        const result = { ok: true as const, id, created, state, stateApplied, threadAdded: freshEntries.length, artifactsAdded, profile };
         await remember(tx, req.commandId, result, at);
         return { kind: 'done', result };
       });
       if (out.kind === 'rejected') return reject(`import:${req.source}`, null, req.commandId, out.reason, null, null, 'import');
       return out.result as never;
+    },
+
+    async verifyImport(req) {
+      return storage.transaction(async (tx) => {
+        const rec = await tx.get('imports', JSON.stringify([req.source, req.sourceId]));
+        const none = { entriesExpected: 0, entriesStored: 0, artifactsExpected: 0, artifactsStored: 0 };
+        if (!rec) return { found: false, taskId: null, profile: null, moved: false, counts: none, differences: [{ code: 'not-imported' as const, ref: null }] };
+        const task = await tx.get('tasks', rec.taskId as string);
+        if (!task) return { found: false, taskId: rec.taskId as string, profile: null, moved: false, counts: none, differences: [{ code: 'not-imported' as const, ref: 'task-missing' }] };
+        const profile: ImportProfile = (rec.profile as ImportProfile | null | undefined) ?? 'full';
+        const differences: Array<{ code: 'title' | 'state' | 'outcome' | 'entry-not-imported' | 'entry-missing-row' | 'entry-not-in-file' | 'artifact-missing'; ref: string | null }> = [];
+        const moved = (task.rev as number) !== (rec.importedRev as number);
+        if (task.title !== req.title) differences.push({ code: 'title', ref: null });
+        if (!moved && task.state !== req.state) differences.push({ code: 'state', ref: `file=${req.state} stored=${String(task.state)}` });
+        if (req.state === 'done' && (task.importOutcome ?? null) !== req.importOutcome) differences.push({ code: 'outcome', ref: `file=${String(req.importOutcome)} stored=${String(task.importOutcome ?? null)}` });
+
+        const expected = profile === 'history' ? selectKeyEntries(req.thread) : req.thread;
+        const expectedKeys = entryKeysOf(expected);
+        const recorded = new Set<string>((rec.entries as string[] | undefined) ?? []);
+        const rows = (await tx.find('thread', { where: { taskId: task.id }, orderBy: [{ field: 'seq' }] })).filter(readable);
+        const rowKeys = new Set(entryKeysOf(rows as unknown as Array<{ at: string; by: string; kind: string; text: string }>));
+        expectedKeys.forEach((k, i) => {
+          const at = normTime(expected[i]!.at);
+          if (!recorded.has(k)) differences.push({ code: 'entry-not-imported', ref: at });
+          else if (!rowKeys.has(k)) differences.push({ code: 'entry-missing-row', ref: at });
+        });
+        const expectedSet = new Set(expectedKeys);
+        for (const k of recorded) if (!expectedSet.has(k)) differences.push({ code: 'entry-not-in-file', ref: k });
+
+        const expectedArts = (profile === 'history' ? req.artifacts.filter((a) => a.kind === 'result' || a.kind === 'report') : req.artifacts).map((a) => `${a.kind}|${a.hash !== '' ? a.hash : a.path}`);
+        const stored = (await tx.find('artifacts', { where: { taskId: task.id } })).map((a) => `${a.kind as string}|${(a.hash as string) !== '' ? (a.hash as string) : (a.path as string)}`);
+        const pool = new Map<string, number>();
+        for (const k of stored) pool.set(k, (pool.get(k) ?? 0) + 1);
+        for (const k of expectedArts) {
+          const n = pool.get(k) ?? 0;
+          if (n === 0) differences.push({ code: 'artifact-missing', ref: k });
+          else pool.set(k, n - 1);
+        }
+        return { found: true, taskId: task.id as string, profile, moved, counts: { entriesExpected: expectedKeys.length, entriesStored: rows.length, artifactsExpected: expectedArts.length, artifactsStored: stored.length }, differences };
+      }) as never;
     },
 
     async putProject(req) {
@@ -693,7 +1363,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;
         const row = { title: req.title, status: req.status, goal: req.goal, settings };
-        if (await tx.get('projects', req.id)) await tx.update('projects', req.id, row);
+        const stored = await tx.get('projects', req.id);
+        // The revisions of `specDefaults` only grow at the end (SV12): an owner is pinned to a revision number, so a stored revision never changes or goes away.
+        const old = ((stored?.settings as Rec | undefined)?.specDefaults as unknown[] | undefined) ?? [];
+        const now = (settings.specDefaults as unknown[] | undefined) ?? [];
+        if (old.length > 0 && !old.every((r, i) => sameSpec(r, now[i]))) return { ok: false as const, reason: 'spec-defaults-not-append-only', state: null, rev: null } as never;
+        // `retired` and `done` end a project (core-schema 5.1): a change of status is checked against the table, a change of title or goal is not.
+        if (stored && !projectMayChange(String(stored.status), req.status)) return { ok: false as const, reason: 'project-status-terminal', state: null, rev: null } as never;
+        if (stored) await tx.update('projects', req.id, row);
         else await tx.insert('projects', { id: req.id, ...row });
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
@@ -724,9 +1401,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const m = await tx.get('milestones', id);
           if (m) stack.push(...((m.dependsOn as string[]) ?? []));
         }
-        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps };
+        // Only an import keeps the mark; every other write clears it (an edit or a status change ends the import's hold on J4).
+        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: req.origin ?? null };
         if (await tx.get('milestones', req.id)) await tx.update('milestones', req.id, row);
-        else await tx.insert('milestones', { id: req.id, ...row });
+        else await tx.insert('milestones', { id: req.id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
+        // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
+        if (req.status === 'done' || req.status === 'dropped') for (const a of await tx.find('asks', { where: { ownerId: req.id, status: 'open' }, limit: 20 })) if (a.ownerKind === 'milestone') await tx.update('asks', a.id as string, { status: 'cancelled' });
+        await assertMilestone(tx, req.id);
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
         return result;
@@ -734,21 +1415,78 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out as never;
     },
 
+    async releaseImported(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev as never;
+        let released = 0;
+        const unknown: string[] = [];
+        const at = stamp(mkEnv(tx));
+        for (const projectId of new Set(req.projectIds)) {
+          if (!(await tx.get('projects', projectId))) {
+            unknown.push(projectId);
+            continue;
+          }
+          let n = 0;
+          for (const m of await tx.find('milestones', { where: { projectId }, limit: 5000 })) {
+            if (m.importedBy === null || m.importedBy === undefined) continue;
+            await tx.update('milestones', m.id as string, { importedBy: null });
+            n++;
+          }
+          released += n;
+          await tx.append('events', { v: ROW_V, type: 'milestones.released', taskId: `project:${projectId}`, actor: req.actor, payload: { projectId, released: n }, at });
+        }
+        const result = { ok: true as const, released, unknown };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result as never;
+      });
+    },
+
+    async healthSignals() {
+      const pending = (await storage.pendingChecks?.()) ?? [];
+      // SV20: the open specification questions that nobody has answered for longer than the project allows (reported, never closed).
+      const stale = await storage.transaction((tx) => elicit.staleGaps(tx, clock.now().getTime()));
+      return [
+        {
+          name: 'ledger.enum_check_pending',
+          level: pending.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: pending.reduce((n, x) => n + x.rows, 0),
+          reason: pending.length === 0 ? 'every enum check is validated' : pending.map((x) => `${x.collection}.${x.field}: ${x.rows} row(s) hold a value outside the list`).join('; '),
+        },
+        {
+          name: 'ledger.spec_gap_stale',
+          level: stale.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: stale.length,
+          reason: stale.length === 0 ? 'no specification question is stale' : stale.map((s) => `${s.ownerId}: ${s.ageDays} day(s)`).join('; '),
+        },
+      ];
+    },
+
     async get({ id }) {
       const row = await storage.transaction((tx) => tx.get('tasks', id));
       return row ? view(row) : null;
     },
 
-    async find({ states, dueBy, limit }) {
-      const rows = await storage.transaction((tx) =>
-        tx.find('tasks', {
-          where: states ? { state: { in: states } } : undefined,
-          orderBy: [{ field: 'createdAt', dir: 'asc' }],
-          limit: dueBy ? 1000 : limit,
-        }),
-      );
-      const tasks = rows.map(view).filter((t) => !dueBy || t.nextRunAt === null || t.nextRunAt <= dueBy);
-      return tasks.slice(0, limit);
+    async find({ states, dueBy, limit, order, project, wakeDue, summary }) {
+      const base = { ...(states ? { state: { in: states } } : {}), ...(project !== undefined ? { project } : {}), ...(wakeDue !== undefined ? { wakeAt: { lte: wakeDue } } : {}) };
+      // One rule for the order, used by the query and by the merge below.
+      const sortField = wakeDue !== undefined ? 'wakeAt' : order === 'updated_desc' ? 'updatedAt' : 'createdAt';
+      const desc = wakeDue === undefined && order === 'updated_desc';
+      const orderBy = [{ field: sortField, dir: desc ? ('desc' as const) : ('asc' as const) }];
+      // `dueBy` is part of the query (a task with no retry time, or one that is due), so the limit counts due tasks only: no task is hidden behind ones that are not due yet.
+      // The storage has no OR: the two halves are read with the same limit and merged in the same order.
+      const rows = await storage.transaction(async (tx) => {
+        if (!dueBy) return tx.find('tasks', { where: Object.keys(base).length > 0 ? base : undefined, orderBy, limit });
+        const [noTime, due] = await Promise.all([tx.find('tasks', { where: { ...base, nextRunAt: { isNull: true } }, orderBy, limit }), tx.find('tasks', { where: { ...base, nextRunAt: { lte: dueBy } }, orderBy, limit })]);
+        const cmp = (a: Record<string, unknown>, b: Record<string, unknown>): number => {
+          const x = String(a[sortField]);
+          const y = String(b[sortField]);
+          return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1);
+        };
+        const merged = [...noTime, ...due].sort(cmp);
+        return merged.slice(0, limit);
+      });
+      return rows.map(view).map((t) => (summary ? { ...t, body: {}, spec: null, pin: null } : t)).filter((t) => wakeDue === undefined || t.wakeAt !== null);
     },
 
     async transitions({ taskId }) {
@@ -771,6 +1509,30 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out as never;
     },
 
+    async attention({ taskId, milestoneId }) {
+      if (milestoneId) {
+        // A question owned by a milestone (a specification gap) belongs to no task workflow; it has the same shape of owner message.
+        const rows = await storage.transaction((tx) => tx.find('asks', { where: { ownerKind: 'milestone', ownerId: milestoneId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 1 }));
+        const a = rows[0] ? askView(rows[0]) : null;
+        if (!a) return { items: [] };
+        const t = milestoneAttention({ options: a.options as string[], recommend: (a.recommend as string | null) ?? null, items: (a.items as Array<{ path: string; reason: string }> | null) ?? null, since: String(a.createdAt) });
+        return { items: [{ askId: a.id as string, audience: 'owner', need: 'decide' as const, decision: 'spec-gap', headline: t.headline, conclusion: null, options: t.options, lines: t.lines }] };
+      }
+      if (!taskId) return { items: [] };
+      const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 5 })).find((x) => x.kind !== 'spec_gap') }));
+      if (!task) return { items: [] };
+      const a = ask ? askView(ask) : null;
+      const found = attentionOf(workflow, {
+        id: taskId,
+        status: task.state as string,
+        assignees: [],
+        ...(a && a.decision ? { openAsk: { decision: a.decision as string, question: a.question as string, options: a.options as string[], ...(a.recommend ? { recommended: { option: a.recommend as string } } : {}) } } : {}),
+        ...(a?.conclusion ? { resultKind: (a.conclusion as { resultKind: 'done' | 'progress' | 'blocked' }).resultKind } : {}),
+        since: String((a ?? task).createdAt ?? task.updatedAt ?? ''),
+      });
+      return { items: found.map((i) => { const t = attentionText(i); return { askId: a ? (a.id as string) : null, audience: i.audience, need: i.need, decision: i.decision?.id ?? null, headline: t.headline, conclusion: t.conclusion, options: t.options, lines: t.lines }; }) };
+    },
+
     async waits({ taskId, open, dueBy, limit }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
@@ -783,7 +1545,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
       if (status) where.status = status;
-      return (await storage.transaction((tx) => tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit }))) as never;
+      return (await storage.transaction((tx) => tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit }))).map(askView) as never;
     },
 
     async inbox({ status, statuses, limit }) {
@@ -793,26 +1555,60 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async recentExchanges({ by, channel, limit }) {
       // The newest `limit` answered entries of the author on the channel, read newest first and turned oldest first.
-      const rows = await storage.transaction((tx) => tx.find('inbox', { where: { by, channel, status: { in: ['created', 'routed', 'dropped'] } }, orderBy: [{ field: 'at', dir: 'desc' }], limit }));
+      // The author is stored as the principal of the caller, so a person's name (`user`) stands for every author of the human class.
+      const status = { in: ['created', 'routed', 'dropped'] };
+      const rows = actorClass(by) === 'user'
+        ? (await storage.transaction((tx) => tx.find('inbox', { where: { channel, status }, orderBy: [{ field: 'at', dir: 'desc' }], limit: 1000 }))).filter((r) => actorClass(String(r.by)) === 'user').slice(0, limit)
+        : await storage.transaction((tx) => tx.find('inbox', { where: { by, channel, status }, orderBy: [{ field: 'at', dir: 'desc' }], limit }));
       return rows
         .reverse()
         .map((r) => ({ at: r.at as string, entryId: r.id as string, text: r.text as string, outcome: { status: r.status as 'created' | 'routed' | 'dropped', taskId: (r.taskId as string | null) ?? null, reason: (r.reason as string | null) ?? null }, assistant: (r.reply as string | null) ?? null })) as never;
     },
 
-    async thread({ taskId, limit }) {
-      return (await storage.transaction((tx) => tx.find('thread', { where: { taskId }, orderBy: [{ field: 'seq' }], limit }))).filter(readable).map(external) as never;
+    async thread({ taskId, afterSeq, limit, order }) {
+      return (await storage.transaction((tx) => tx.find('thread', { where: afterSeq === undefined ? { taskId } : { taskId, seq: { gt: afterSeq } }, orderBy: [{ field: 'seq', dir: order === 'desc' ? 'desc' : 'asc' }], limit }))).filter(readable).map(external) as never;
     },
 
-    async artifactsList({ taskId, kind, since, limit }) {
+    async threadSince({ since, afterSeq, limit }) {
+      const where: Record<string, unknown> = { at: { gte: since } };
+      if (afterSeq !== undefined) where.seq = { gt: afterSeq };
+      return (await storage.transaction((tx) => tx.find('thread', { where, orderBy: [{ field: 'seq' }], limit }))) as never;
+    },
+
+    async unitOwners() {
+      const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } }));
+      return { owners: [...ownedUnitMap(rows).entries()].map(([unitKey, taskId]) => ({ unitKey, taskId })) };
+    },
+
+    async artifactsList({ taskId, projectId, kind, since, limit }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
+      if (projectId) where.projectId = projectId;
       if (kind) where.kind = kind;
       if (since) where.registeredAt = { gte: since };
-      return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))) as never;
+      return (await storage.transaction((tx) => tx.find('artifacts', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'registeredAt' }], limit }))).map(artifactView) as never;
+    },
+
+    async submitRequests({ limit }) {
+      if (unreadable) return [];
+      const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } }));
+      const latest = new Map<string, Rec>();
+      for (const r of changesOf(rows)) {
+        const m = r.meta as Rec;
+        if (typeof m.ref === 'string') latest.set(m.ref, r);
+      }
+      const out: Array<Record<string, unknown>> = [];
+      for (const r of latest.values()) {
+        const m = r.meta as Rec;
+        if (m.state !== 'submit_ready' || m.intent !== 'deliverable' || isExcluded(String(m.description ?? ''), excluded)) continue;
+        out.push({ ref: m.ref, taskId: r.taskId, artifactId: r.id, description: String(m.description ?? ''), checks: m.checks ?? {}, by: String(m.by ?? ''), registeredAt: r.registeredAt });
+      }
+      return out.slice(0, limit) as never;
     },
 
     async artifactsGet({ id }) {
-      return ((await storage.transaction((tx) => tx.get('artifacts', id))) ?? null) as never;
+      const row = await storage.transaction((tx) => tx.get('artifacts', id));
+      return (row ? artifactView(row) : null) as never;
     },
 
     async projects({ id }) {
@@ -823,8 +1619,41 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('projects', { orderBy: [{ field: 'id' }] }))) as never;
     },
 
-    async milestones({ projectId }) {
-      return (await storage.transaction((tx) => tx.find('milestones', { where: { projectId }, orderBy: [{ field: 'order' }] }))) as never;
+    async milestones({ projectId, summary }) {
+      return (await storage.transaction((tx) => tx.find('milestones', { ...(projectId !== undefined ? { where: { projectId } } : {}), orderBy: [{ field: 'projectId' }, { field: 'order' }], limit: 100000 }))).map(milestoneView).map((m) => (summary ? { ...m, spec: null, pin: null, goal: { title: ((m.goal ?? {}) as { title?: unknown }).title ?? null } } : m)) as never;
+    },
+
+    async counts({ states }) {
+      const tasks = await storage.transaction((tx) => tx.find('tasks', { ...(states ? { where: { state: { in: states } } } : {}), limit: 1000000 }));
+      const seen = new Map<string, { project: string | null; state: string; n: number }>();
+      for (const t of tasks) {
+        const project = (t.project as string | null | undefined) ?? null;
+        const key = `${project ?? ''}\u0000${t.state as string}`;
+        const row = seen.get(key);
+        if (row) row.n += 1;
+        else seen.set(key, { project, state: t.state as string, n: 1 });
+      }
+      return { rows: [...seen.values()].sort((a, b) => (a.project ?? '') < (b.project ?? '') ? -1 : (a.project ?? '') > (b.project ?? '') ? 1 : a.state < b.state ? -1 : a.state > b.state ? 1 : 0) } as never;
+    },
+
+    async markStaleSpecGaps() {
+      return (await storage.transaction((tx) => elicit.markStale(tx, mkEnv(tx)))) as never;
+    },
+
+    async specDrafts({ limit }) {
+      return (await storage.transaction((tx) => elicit.drafts(tx, limit))) as never;
+    },
+
+    async spec({ taskId }) {
+      return storage.transaction(async (tx) => {
+        const row = await tx.get('tasks', taskId);
+        if (!row) return null as never;
+        const task = view(row);
+        const tier = await tierOfTask(tx, task);
+        const effective = await effectiveOf(tx, templates, task, tier, typeof task.body.userWords === 'string' ? task.body.userWords : task.title);
+        const gate = specGate(tier === 'light' ? task.spec : effective, tier);
+        return { tier, effective, gate: { pass: gate.pass, missing: gate.missing } } as never;
+      });
     },
 
     async traceOutbox({ afterSeq, limit }) {
@@ -836,7 +1665,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
   };
 
-  return { handlers };
+  return { handlers: bindCaller(handlers, opts.logger) };
 }
 
 /**
@@ -846,7 +1675,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 export const module: ModulePlugin<typeof ledgerContract> = {
   contract: ledgerContract,
   async create(ctx) {
-    const o = ctx.options as { deterministic?: { start?: string; stepMs?: number; idPrefix?: string }; exhaustion?: Exhaustion; waits?: Partial<WaitPolicy>; retry?: Partial<RetryPolicy> };
+    const o = ctx.options as { deterministic?: { start?: string; stepMs?: number; idPrefix?: string }; exhaustion?: Exhaustion; waits?: Partial<WaitPolicy>; retry?: Partial<RetryPolicy>; templates?: unknown };
     let clock: Clock = ctx.clock;
     let ids: IdFactory = newId;
     if (o.deterministic) {
@@ -854,9 +1683,54 @@ export const module: ModulePlugin<typeof ledgerContract> = {
       const step = o.deterministic.stepMs ?? 0;
       clock = { now: () => { const d = new Date(t); t += step; return d; } };
       let n = 0;
+      // A task takes the storage counter (1, 2, ...); every other collection keeps this prefixed counter (docs/architecture/task-ids.md 1.3).
       const prefix = o.deterministic.idPrefix ?? 'task';
       ids = () => `${prefix}-${String(++n).padStart(4, '0')}`;
     }
-    return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion });
+    return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion, templates: o.templates as never, logger: ctx.logger });
   },
 };
+
+/** Request fields that name the caller. A caller that is not the host itself cannot set them: they become its principal. */
+const CALLER_FIELDS = ['actor', 'by', 'answeredBy'] as const;
+/** The ops whose `origin` names an import (on `create` and `importTask` the same word is the origin of the task, which is another thing). */
+const ORIGIN_OPS: ReadonlySet<string> = new Set(['registerArtifact', 'putMilestone']);
+const COMMAND_OPS: ReadonlySet<string> = new Set(Object.keys(ledgerContract.commands));
+
+/**
+ * Binds the caller (caller-identity.md, ID1b): for a call that a connection made, every caller field of the request is the
+ * principal of that connection, and a registered artifact's `by` is set even when the request leaves it out. A different
+ * name in the request is not refused (recording fails open): it is replaced and logged as `identity.claim.overridden`.
+ * Calls of the host itself (`system`: the dispatcher, judgment runs, the notifier) keep the names they give.
+ */
+export function bindCaller<H extends Record<string, (req: never, ctx: CallContext) => Promise<unknown>>>(handlers: H, logger?: Pick<Logger, 'info'>): H {
+  const out: Record<string, (req: never, ctx: CallContext) => Promise<unknown>> = {};
+  for (const [op, fn] of Object.entries(handlers)) {
+    out[op] = (req, ctx) => {
+      // Only commands write a caller name. A query's `by` is a filter, not a claim: it is neither rewritten nor logged.
+      if (!COMMAND_OPS.has(op) || !ctx || ctx.principal.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
+      const me = principalString(ctx.principal);
+      const r = { ...(req as Rec) };
+      // `origin` names an import as the cause of a write (it hides the write's event from the tracker and `export --since`, and keeps an imported mark on a milestone): only the host, a person or a coordinator may say it.
+      if (ORIGIN_OPS.has(op) && r.origin !== undefined && r.origin !== null && ctx.principal.kind !== 'user' && ctx.principal.kind !== 'coordinator') {
+        logger?.info('origin refused for the principal', { event: 'identity.origin.refused', op: 'ledger.' + op, principal: me });
+        return Promise.resolve({ ok: false, reason: 'origin-not-allowed', state: null, rev: null });
+      }
+      const replace = (target: Rec, field: string, label: string): void => {
+        if (!(field in target) || target[field] === null || target[field] === undefined) return;
+        if (target[field] !== me) logger?.info('caller name replaced by the principal', { event: 'identity.claim.overridden', op: 'ledger.' + op, field: label, claimed: String(target[field]), principal: me });
+        target[field] = me;
+      };
+      for (const field of CALLER_FIELDS) replace(r, field, field);
+      // The answer of a question names who answered in its evidence (stored as `asks.answeredBy`).
+      if (r.evidence !== null && typeof r.evidence === 'object' && !Array.isArray(r.evidence)) {
+        const evidence = { ...(r.evidence as Rec) };
+        replace(evidence, 'answeredBy', 'evidence.answeredBy');
+        r.evidence = evidence;
+      }
+      if (op === 'registerArtifact') r.by = me;
+      return fn(r as never, ctx);
+    };
+  }
+  return out as H;
+}

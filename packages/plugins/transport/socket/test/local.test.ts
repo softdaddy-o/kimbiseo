@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ContractError, client, defineContract } from '@kimbiseo/contracts';
+import { ContractError, client, defineContract, principalString } from '@kimbiseo/contracts';
 import type { Transport } from '@kimbiseo/contracts';
 import { dialLocal, listenLocal } from '@kimbiseo/transport-socket';
 
@@ -41,6 +41,31 @@ describe('local socket (named pipe or Unix socket)', () => {
       expect((await client(echo, a).get({})).total).toBe(5);
       await a.close();
       await b.close();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('names the caller of each connection: a live credential, a declared session, nobody; a wrong credential is refused', async () => {
+    const ep = endpoint();
+    const seen: string[] = [];
+    const who: Transport = {
+      async call(_module, _op, _req, ctx) {
+        seen.push(ctx ? principalString(ctx.principal) : 'none');
+        return { total: 0 };
+      },
+    };
+    const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const credentials = async (t: string) => (t === 'good' ? { kind: 'session' as const, id: guid, credentialId: 'c1' } : null);
+    const server = await listenLocal({ endpoint: ep, token: 'tok', credentials }, who);
+    try {
+      for (const hello of [{ credential: 'good' }, { session: guid.toUpperCase() }, {}, { session: 'not-a-guid' }, { credential: 'good', session: '11111111-1111-4111-8111-111111111111' }]) {
+        const c = await dialLocal({ endpoint: ep, token: 'tok', hello });
+        await client(echo, c).get({});
+        await c.close();
+      }
+      expect(seen).toEqual([`session:${guid}`, `declared:${guid}`, 'unknown', 'unknown', `session:${guid}`]);
+      await expect(dialLocal({ endpoint: ep, token: 'tok', hello: { credential: 'bad' } })).rejects.toBeInstanceOf(ContractError);
     } finally {
       await server.close();
     }

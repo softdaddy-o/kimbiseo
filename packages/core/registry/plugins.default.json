@@ -4,16 +4,25 @@
     { "id": "claude", "package": "@kimbiseo/provider-claude" },
     { "id": "usage-claude", "package": "@kimbiseo/usage-claude" },
     { "id": "judgment-llm", "package": "@kimbiseo/judgment-llm" },
+    { "id": "secrets-env", "package": "@kimbiseo/secrets-env" },
+    { "id": "channel-webhook", "package": "@kimbiseo/channel-webhook" },
     { "id": "codex", "package": "@kimbiseo/provider-codex" },
     { "id": "gemini", "package": "@kimbiseo/provider-gemini" },
+    { "id": "link-local", "package": "@kimbiseo/link-local" },
+    { "id": "link-ssh", "package": "@kimbiseo/link-ssh" },
     { "id": "workspace-none", "package": "@kimbiseo/workspace-none" },
     { "id": "workspace-git-worktree", "package": "@kimbiseo/workspace-git-worktree" },
+    { "id": "workspace-git-clone", "package": "@kimbiseo/workspace-git-clone" },
+    { "id": "workspace-p4", "package": "@kimbiseo/workspace-p4" },
     { "id": "main-db", "package": "@kimbiseo/storage-pglite" },
     { "id": "memory-db", "package": "@kimbiseo/storage-memory" },
     { "id": "remote-db", "package": "@kimbiseo/storage-remote" },
     { "id": "inproc", "package": "@kimbiseo/transport-inproc" },
     { "id": "stdio", "package": "@kimbiseo/transport-stdio" },
     { "id": "socket", "package": "@kimbiseo/transport-socket" },
-    { "id": "resource-process", "package": "@kimbiseo/resource-process" }
+    { "id": "http", "package": "@kimbiseo/transport-http" },
+    { "id": "resource-process", "package": "@kimbiseo/resource-process" },
+    { "id": "resource-machine", "package": "@kimbiseo/resource-machine" },
+    { "id": "resource-editor", "package": "@kimbiseo/resource-editor" }
   ]
 }

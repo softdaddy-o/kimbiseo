@@ -159,7 +159,14 @@ describe('dispatcher.round.slow', () => {
     expect(slow).toHaveLength(1);
     expect(parseTraceInputs('dispatcher.round.slow', slow[0]!.inputs)).toEqual({ ok: true });
     expect(slow[0]!.inputs).toEqual(expect.objectContaining({ durationMs: 6010, slowRoundMs: 5000, started: 0, candidates: 0, stages: { settle: 0, tracker: 0, reconcile: 0, schedules: 6000, start: 0, afterTick: 10 } }));
+    // The schedules step is split into its parts: here the cron part is the slow one.
+    expect(slow[0]!.inputs).toEqual(expect.objectContaining({ scheduleParts: { cron: 6000, batch: 0, specGaps: 0 } }));
     expect(slow[0]!.durationMs).toBe(6010);
+  });
+
+  it('a slow-round row written before the schedule parts existed still parses', () => {
+    const old = { durationMs: 6010, slowRoundMs: 5000, stages: { settle: 0, tracker: 0, reconcile: 0, schedules: 6000, start: 0, afterTick: 10 }, started: 0, candidates: 0 };
+    expect(parseTraceInputs('dispatcher.round.slow', old)).toEqual({ ok: true });
   });
 });
 
@@ -224,6 +231,6 @@ describe('the input schemas', () => {
   it('refuse a window that lacks a step, and accept names that have no schema', () => {
     expect(parseTraceInputs('dispatcher.rounds.window', { windowStart: 'x' }).ok).toBe(false);
     expect(parseTraceInputs('dispatcher.run.applied', { anything: 1 })).toEqual({ ok: true });
-    expect(Object.keys(TRACE_INPUT_SCHEMAS).sort()).toEqual(['dispatcher.round.discarded', 'dispatcher.round.slow', 'dispatcher.rounds.window', 'server.load.window', 'server.started', 'server.watchdog.cap_reached', 'server.watchdog.killed', 'sessions.run.idle']);
+    expect(Object.keys(TRACE_INPUT_SCHEMAS).sort()).toEqual(['dispatcher.round.discarded', 'dispatcher.round.slow', 'dispatcher.rounds.window', 'server.load.window', 'server.loop.blocked', 'server.started', 'server.watchdog.cap_reached', 'server.watchdog.killed', 'sessions.run.idle']);
   });
 });

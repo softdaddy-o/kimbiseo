@@ -142,7 +142,11 @@ export function createRunner(opts: RunnerOptions): Runner {
       for (const a of room > 0 ? answer.assignments.slice(0, room) : []) {
         report.claimed++;
         try {
-          const { run } = await sessions.reserveRun({ ...a, commandId: `runner-reserve:${a.runKey}` });
+          const { run, refused } = await sessions.reserveRun({ ...a, commandId: `runner-reserve:${a.runKey}` });
+          if (refused) {
+            logger.warn('assignment refused', { runKey: a.runKey, reason: refused });
+            continue;
+          }
           const started = await sessions.start({ commandId: `runner-start:${run.id}`, runId: run.id });
           tracked.set(run.id, { receipt: false });
           if (started.ok) report.started++;
@@ -183,7 +187,7 @@ export function createRunner(opts: RunnerOptions): Runner {
         continue;
       }
       try {
-        if (!seen.receipt && view.status !== 'reserved' && view.status !== 'launching') {
+        if (!seen.receipt && view.status !== 'reserved' && view.status !== 'launching' && view.status !== 'unknown') {
           await link.receipt({ commandId: `receipt:${runId}`, runnerId, run: view });
           seen.receipt = true;
           report.receipts++;

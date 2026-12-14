@@ -1,0 +1,457 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { CallContext, Storage } from '@kimbiseo/contracts';
+import { dispatcherContract, ledgerContract, nullLogger, sessionsContract, systemClock } from '@kimbiseo/contracts';
+import { client, createInprocTransport, createTestStorage, fixedClock, removeDirPatiently, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createLedger } from '@kimbiseo/ledger';
+import { createSessions } from '@kimbiseo/sessions';
+import { createDispatcher } from '@kimbiseo/dispatcher';
+
+// The claim, submit and handback sagas of dual-execution.md section 13 against the real ledger and the real sessions module.
+
+const T0 = '2030-01-01T00:00:00.000Z';
+const G1 = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const G2 = '1f8fad5b-d9cb-469f-a165-70867728950e';
+const as = (kind: string, id: string | null = null): CallContext => ({ principal: { kind, id, credentialId: null } }) as never;
+const S1 = as('declared', G1);
+const S2 = as('declared', G2);
+const USER = as('user');
+const COORD = as('coordinator', G2);
+const SN1 = `declared:${G1}`;
+
+let storage: Storage;
+let dir: string;
+beforeEach(async () => {
+  storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+  dir = mkdtempSync(join(tmpdir(), 'kb-dx-'));
+});
+afterEach(async () => {
+  await storage.close();
+  await removeDirPatiently(dir);
+});
+
+async function boot() {
+  const clock = fixedClock(T0, 0);
+  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
+  const sess = await createSessions({ storage: storage.namespace('sessions'), providers: { get: () => undefined, list: () => [] }, runRoot: join(dir, 'runs'), clock, ids: sequentialIds('run') });
+  const lt = createInprocTransport({ validateResponses: true });
+  lt.mount(ledgerContract, ledger.handlers);
+  const st = createInprocTransport({ validateResponses: true });
+  st.mount(sessionsContract, sess.handlers);
+  const l = client(ledgerContract, lt);
+  const s = client(sessionsContract, st);
+  const d = await createDispatcher({
+    storage: storage.namespace('dispatcher'),
+    ledger: l,
+    sessions: s,
+    tokens: new Proxy({}, { get: (_t, op) => async () => (op === 'reserve' ? { allow: false, reservationId: null, account: null, reasonCode: 'test' } : op === 'record' ? { ok: true, recorded: true } : {}) }) as never,
+    providers: () => [],
+    profiles: {},
+    workDir: dir,
+    clock,
+    waits: false,
+  } as never);
+  const dt = createInprocTransport({ validateResponses: true });
+  dt.mount(dispatcherContract, d.handlers);
+  const call = (ctx: CallContext) => client(dispatcherContract, { call: (m, op, req) => dt.call(m, op, req, ctx) });
+  let n = 0;
+  const cid = () => `c${++n}`;
+  await l.putProject({ commandId: cid(), id: 'core', title: 'core', status: 'active', goal: {}, settings: { executor: 'external' } } as never);
+  await l.putProject({ commandId: cid(), id: 'plain', title: 'plain', status: 'active', goal: {}, settings: {} } as never);
+  const mk = async (project: string | null = 'core', ack: 'auto' | 'user' = 'auto') => {
+    const r = await l.create({ commandId: cid(), title: 't', lane: 'normal', actor: 'user', ack, state: 'ready', project, blockedBy: [], origin: 'local' });
+    if (!r.ok) throw new Error(r.reason);
+    return r.id;
+  };
+  const claim = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).claim({ commandId: cid(), taskId, actor: 'user', ...over } as never);
+  const submit = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).submit({ commandId: cid(), taskId, actor: 'user', outcome: 'result', text: 'done it', ...over } as never);
+  const handover = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handover({ commandId: cid(), taskId, actor: 'user', ...over } as never);
+  const handback = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handback({ commandId: cid(), taskId, actor: 'user', ...over } as never);
+  return { l, s, d, clock, mk, claim, submit, handback, handover, cid };
+}
+
+describe('claim', () => {
+  it('a session claims a ready external task: the task runs, the run is external, and the V4 evidence names the claimer', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const r = await h.claim(S1, id);
+    expect(r).toMatchObject({ ok: true, state: 'running', run: { kind: 'external', status: 'running', claimedBy: SN1, workerKind: 'session' } });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running', runId: r.run!.id });
+    const v4 = (await h.l.transitions({ taskId: id })).filter((t) => t.event === 'run-start').at(-1)!;
+    expect(v4.evidence).toMatchObject({ runId: r.run!.id, claimedBy: SN1 });
+    // a repeat by the claimer returns the same run
+    expect(await h.claim(S1, id)).toMatchObject({ ok: true, run: { id: r.run!.id } });
+  });
+
+  it('refuses a second claimer, a kim task, an unknown caller, the user as a session, and a non-ready task', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.claim(S2, id)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    const kim = await h.mk('plain');
+    expect(await h.claim(S1, kim)).toMatchObject({ ok: false, reason: 'not-external-task' });
+    const id2 = await h.mk();
+    expect(await h.claim(as('unknown'), id2)).toMatchObject({ ok: false, reason: 'identity-required' });
+    expect(await h.claim(USER, id2)).toMatchObject({ ok: false, reason: 'claimer-must-be-a-session' });
+    expect(await h.claim(COORD, id2)).toMatchObject({ ok: false, reason: 'claimer-must-be-a-session' });
+    await h.l.transition({ commandId: 'h', taskId: id2, event: 'hold', rev: (await h.l.get({ id: id2 }))!.rev, actor: 'user', evidence: { reason: 'later' } });
+    expect(await h.claim(S1, id2)).toMatchObject({ ok: false, reason: 'not-ready:held' });
+  });
+
+  it('a person is delegated by a coordinator or the user, the owner only by the user; neither has a lease', async () => {
+    const h = await boot();
+    const a = await h.mk();
+    expect(await h.claim(S1, a, { workerKind: 'person', workerId: 'person:Mina' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.claim(COORD, a, { workerKind: 'person', workerId: 'Mina' })).toMatchObject({ ok: false, reason: 'person-id-invalid' });
+    const r = await h.claim(COORD, a, { workerKind: 'person', workerId: 'person:Mina' });
+    expect(r).toMatchObject({ ok: true, run: { workerKind: 'person', workerId: 'person:Mina', leaseTtlSec: null, claimedBy: `coordinator:${G2}` } });
+    expect(r.run!.due).toBe('2030-01-08T00:00:00.000Z');
+    const b = await h.mk();
+    expect(await h.claim(COORD, b, { workerKind: 'owner' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.claim(USER, b, { workerKind: 'owner' })).toMatchObject({ ok: true, run: { workerKind: 'owner', workerId: 'owner' } });
+    h.clock.advance(60 * 86_400_000);
+    await h.d.handlers.tick({});
+    expect(await h.l.get({ id: a })).toMatchObject({ state: 'running' });
+  });
+});
+
+describe('a judgment wait that nothing else ends (#1993)', () => {
+  it('after a policy stop: wake refused, hold and resume return to waiting, claim refused; the owner clears the wait and the task is claimed again', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const r = await h.claim(S1, id);
+    expect(r).toMatchObject({ ok: true, state: 'running' });
+    const rev = async () => (await h.l.get({ id }))!.rev;
+    // the run ends with a policy or guard violation; the dispatcher's next round applies it: V11 puts the task in a judgment wait
+    expect(await h.s.endExternal({ commandId: h.cid(), runId: r.run!.id, outcome: 'policy', result: null })).toMatchObject({ ended: true });
+    await h.d.handlers.tick({});
+    expect(await h.l.get({ id })).toMatchObject({ state: 'waiting' });
+    expect((await h.l.transitions({ taskId: id })).at(-1)).toMatchObject({ rule: 'V11', event: 'run-end:policy', actor: 'dispatcher' });
+    expect((await h.l.waits({ taskId: id, open: true }))[0]).toMatchObject({ kind: 'judgment' });
+    // the ways out tried on the live tasks
+    expect(await h.l.setWake({ commandId: h.cid(), taskId: id, actor: 'user', at: '2030-01-02T00:00:00.000Z' })).toMatchObject({ ok: false, reason: 'already-waiting' });
+    expect(await h.l.transition({ commandId: h.cid(), taskId: id, event: 'hold', rev: await rev(), actor: 'user', evidence: { reason: 'look at it' } })).toMatchObject({ ok: true, state: 'held' });
+    expect(await h.l.transition({ commandId: h.cid(), taskId: id, event: 'resume', rev: await rev(), actor: 'user', evidence: {} })).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'not-ready:waiting' });
+    // V35: a session may not end it; the owner (or a coordinator) does, in one transition waiting -> ready
+    expect(await h.l.clearWait({ commandId: h.cid(), taskId: id, actor: SN1, reason: 'mine' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    const before = (await h.l.transitions({ taskId: id })).length;
+    expect(await h.l.clearWait({ commandId: h.cid(), taskId: id, actor: `coordinator:${G2}`, reason: 'the guard was a false alarm' })).toMatchObject({ ok: true, state: 'ready' });
+    const all = await h.l.transitions({ taskId: id });
+    expect(all).toHaveLength(before + 1);
+    expect(all.at(-1)).toMatchObject({ rule: 'V35', event: 'clear-wait', from: 'waiting', to: 'ready', actor: `coordinator:${G2}`, evidence: { reason: 'the guard was a false alarm' } });
+    expect(await h.l.waits({ taskId: id, open: true })).toHaveLength(0);
+    const trace = (await h.l.traceOutbox({ afterSeq: 0, limit: 1000 })).filter((e) => e.taskId === id && e.name === 'ledger.transition.applied');
+    expect(trace.at(-1)).toMatchObject({ actor: `coordinator:${G2}`, inputs: { event: 'clear-wait', evidence: { reason: 'the guard was a false alarm' } } });
+    // the next claim (or dispatcher round) picks it up
+    expect(await h.claim(S1, id)).toMatchObject({ ok: true, state: 'running' });
+  });
+});
+
+describe('submit', () => {
+  it('a result ends the run and finishes the task; another caller cannot submit; the user submits for a person', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.submit(S2, id)).toMatchObject({ ok: false, reason: 'not-claimer' });
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, state: 'done' });
+    expect((await h.s.byTask({ taskId: id }))[0]).toMatchObject({ status: 'ended', outcome: 'result' });
+    expect((await h.l.artifactsList({ taskId: id } as never)).length).toBe(1);
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, reason: 'already-ended' });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'no-claim' });
+    const p = await h.mk();
+    await h.claim(COORD, p, { workerKind: 'person', workerId: 'person:Mina' });
+    expect(await h.submit(S1, p)).toMatchObject({ ok: false, reason: 'not-claimer' });
+    expect(await h.submit(USER, p)).toMatchObject({ ok: true, state: 'done' });
+  });
+
+  it('the kind a worker gives its result reaches the owner question as its conclusion; the default is done', async () => {
+    const h = await boot();
+    const a = await h.mk('core', 'user');
+    await h.claim(S1, a);
+    expect(await h.submit(S1, a, { ack: 'user', resultKind: 'progress' })).toMatchObject({ ok: true });
+    expect((await h.l.asks({ taskId: a, status: 'open' }))[0]).toMatchObject({ decision: 'accept-result', conclusion: { resultKind: 'progress' }, recommend: null });
+    const b = await h.mk('core', 'user');
+    await h.claim(S1, b);
+    await h.submit(S1, b, { ack: 'user' });
+    expect((await h.l.asks({ taskId: b, status: 'open' }))[0]).toMatchObject({ conclusion: { resultKind: 'done' }, recommend: 'approve' });
+  });
+
+  it('a result that wants the owner is waiting for the owner, a next step puts the task back to ready, a failure is not retried (a judgment wait)', async () => {
+    const h = await boot();
+    const a = await h.mk();
+    await h.claim(S1, a);
+    expect(await h.submit(S1, a, { ack: 'user' })).toMatchObject({ ok: true });
+    expect((await h.l.get({ id: a }))!.state).not.toBe('running');
+    const b = await h.mk();
+    await h.claim(S1, b);
+    expect(await h.submit(S1, b, { outcome: 'next', text: 'continue with the tests' })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id: b }))!.nextStep).toMatchObject({ text: 'continue with the tests' });
+    const c = await h.mk();
+    await h.claim(S1, c);
+    expect(await h.submit(S1, c, { outcome: 'fail', text: 'the editor crashed' })).toMatchObject({ ok: true });
+    expect((await h.l.get({ id: c }))!.state).toBe('waiting');
+  });
+
+  it('a lease that ran out returns the task to ready in the next round; the late submit is told the claim lapsed', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    h.clock.advance(3700 * 1000);
+    await h.d.handlers.tick({});
+    expect(await h.l.get({ id })).toMatchObject({ state: 'ready', runId: null });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: false, reason: 'claim-lapsed' });
+    // the task can be claimed again
+    expect(await h.claim(S1, id)).toMatchObject({ ok: true, state: 'running' });
+  });
+});
+
+describe('review of an external result', () => {
+  it('a review step needs a verdict, is refused for the author, and ends the task when another worker approves', async () => {
+    const h = await boot();
+    await h.l.putProject({ commandId: h.cid(), id: 'rev', title: 'rev', status: 'active', goal: {}, settings: { executor: 'external', requireReview: true } } as never);
+    const id = await h.mk('rev');
+    await h.claim(S1, id);
+    expect(await h.submit(S1, id, { verdict: 'approve' })).toMatchObject({ ok: false, reason: 'verdict-not-allowed' });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.nextStep).toMatchObject({ kind: 'review' });
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'self-review' });
+    await h.claim(S2, id);
+    expect(await h.submit(S2, id)).toMatchObject({ ok: false, reason: 'verdict-required' });
+    expect(await h.submit(S2, id, { verdict: 'approve', text: 'looks right' })).toMatchObject({ ok: true, state: 'done' });
+  });
+});
+
+describe('handback', () => {
+  it('the claimer gives the task back with a note; with to kim the owner also sets the executor, which a session may not', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(S2, id)).toMatchObject({ ok: false, reason: 'not-claimer' });
+    expect(await h.handback(S1, id, { to: 'kim' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.handback(S1, id, { note: 'blocked on the editor' })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.nextStep).toMatchObject({ text: 'blocked on the editor' });
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id, { to: 'kim', force: true })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.l.get({ id })).toMatchObject({ executor: 'kim' });
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'not-external-task' });
+  });
+
+  it('only the owner or a coordinator takes a run from its claimer, and the run is cancelled', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id)).toMatchObject({ ok: false, reason: 'not-claimer' });
+    expect(await h.handback(COORD, id, { force: true })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.s.byTask({ taskId: id }))[0]).toMatchObject({ status: 'cancelled' });
+  });
+});
+
+describe('review fixes', () => {
+  it('a worker or runner principal cannot claim as a session', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    expect(await h.claim(as('worker', 'run1'), id)).toMatchObject({ ok: false, reason: 'claimer-must-be-a-session' });
+  });
+
+  it('a repeated submit is told the run ended and the apply is finished; a submit after the task moved is not reported as applied', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, state: 'done' });
+    expect(await h.submit(S1, id, { commandId: 'same' })).toMatchObject({ ok: true, reason: 'already-ended', state: 'done' });
+    const id2 = await h.mk();
+    await h.claim(S1, id2);
+    await h.l.transition({ commandId: 'hold2', taskId: id2, event: 'hold', rev: (await h.l.get({ id: id2 }))!.rev, actor: 'user', evidence: { reason: 'later' } });
+    const r = await h.submit(S1, id2);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toMatch(/^task-moved:|^claim-/);
+  });
+
+  it('the author cannot even claim the review', async () => {
+    const h = await boot();
+    await h.l.putProject({ commandId: h.cid(), id: 'rev', title: 'rev', status: 'active', goal: {}, settings: { executor: 'external', requireReview: true } } as never);
+    const id = await h.mk('rev');
+    await h.claim(S1, id);
+    await h.submit(S1, id);
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'self-review' });
+    expect(await h.claim(S2, id)).toMatchObject({ ok: true });
+  });
+
+  it('handback --to kim keeps the note on the executor change and a retry is answered ok', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id, { to: 'kim', force: true, note: 'kim can do this' })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.executor).toBe('kim');
+    expect(await h.handback(COORD, id, { to: 'kim', force: true, note: 'kim can do this' })).toMatchObject({ ok: true });
+  });
+
+  it('a different submit after the run ended is refused, not reported as applied; a plain handback retry is answered ok', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.submit(S1, id, { outcome: 'next', text: 'x' })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.submit(S1, id, { outcome: 'result', text: 'final' })).toMatchObject({ ok: false, reason: 'no-claim' });
+    const id2 = await h.mk();
+    await h.claim(S1, id2);
+    const first = await h.handback(S1, id2, { note: 'n' });
+    expect(first).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.handback(S1, id2, { note: 'n' })).toMatchObject({ ok: true, state: 'ready' });
+  });
+
+  it('a person run on a running task survives the rounds', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(COORD, id, { workerKind: 'person', workerId: 'person:Mina' });
+    h.clock.advance(3 * 86_400_000);
+    await h.d.handlers.tick({});
+    await h.d.handlers.tick({});
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+  });
+
+  it('after the owner took a claim away, the claimer is not told the handback went through', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id, { force: true })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.handback(S1, id)).toMatchObject({ ok: false, reason: 'no-claim' });
+  });
+
+  it('handback with a wait parks the task: waiting with a time wait; a past time or a task wait with nothing blocking is refused and keeps the claim', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    const past = '2029-12-31T00:00:00.000Z';
+    expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: past } } })).toMatchObject({ ok: false, reason: 'wait-time-not-in-future' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' } } })).toMatchObject({ ok: false, reason: 'nothing-to-wait-for' });
+    expect(await h.handback(COORD, id, { force: true, waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' } } })).toMatchObject({ ok: false, reason: 'wait-excludes-to-and-force' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    const r = await h.handback(S1, id, { note: 'back tomorrow', waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z' } } });
+    expect(r).toMatchObject({ ok: true, state: 'waiting' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'waiting', runId: null });
+  });
+
+  it('a task wait with an open blocker parks the task; a wait with a bad shape is refused before the run ends', async () => {
+    const h = await boot();
+    const blocker = await h.mk('plain');
+    const r = await h.l.create({ commandId: 'mkb', title: 'blocked', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: 'core', blockedBy: [blocker], origin: 'local' } as never);
+    if (!r.ok) throw new Error(r.reason);
+    const id = r.id;
+    const claimed = await h.claim(S1, id);
+    expect(claimed.ok).toBe(true);
+    expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00+09:00' } } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'time', on: { at: '2030-01-02T00:00:00.000Z', note: 'x' } } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' }, until: 'x' } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' } } })).toMatchObject({ ok: true, state: 'waiting' });
+  });
+});
+
+describe('handover (X12)', () => {
+  it('the claimer hands its task to a person; the new run is a person run, the old one ended; a repeat does not undo it', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    const r = await h.handover(S1, id, { commandId: 'ho1', to: 'person:Mina', note: 'needs the editor' });
+    expect(r).toMatchObject({ ok: true, state: 'running', run: { workerKind: 'person', workerId: 'person:Mina', claimedBy: SN1 } });
+    const runs = await h.s.byTask({ taskId: id });
+    expect(runs.map((x) => [x.status, x.workerKind])).toEqual([['ended', 'session'], ['running', 'person']]);
+    expect(await h.handover(S1, id, { commandId: 'ho1', to: 'person:Mina' })).toMatchObject({ ok: true, run: { id: r.run!.id } });
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')).toHaveLength(1);
+  });
+
+  it('a session cannot hand over somebody else\'s task or a task it does not hold; the owner can take a run from anyone', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handover(S2, id, { to: 'person:Mina' })).toMatchObject({ ok: false });
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')[0]).toMatchObject({ workerKind: 'session' });
+    const idle = await h.mk();
+    expect(await h.handover(S2, idle, { to: 'person:Mina' })).toMatchObject({ ok: false, reason: 'no-claim' });
+    expect(await h.handover(S1, id, { to: 'Mina' })).toMatchObject({ ok: false, reason: 'person-id-invalid' });
+    expect(await h.handover(USER, id, { to: 'person:Mina' })).toMatchObject({ ok: true, run: { workerKind: 'person', claimedBy: 'user' } });
+    expect(await h.handover(USER, id, { to: 'owner' })).toMatchObject({ ok: true, run: { workerKind: 'owner' } });
+  });
+
+  it('a stale repeat of an old handover does not end the newer run, and a session that handed its claim back cannot delegate the task', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    await h.handover(S1, id, { commandId: 'ho1', to: 'person:Bob' });
+    const carol = await h.handover(USER, id, { commandId: 'ho2', to: 'person:Carol' });
+    expect(carol).toMatchObject({ ok: true, run: { workerId: 'person:Carol' } });
+    await h.handover(S1, id, { commandId: 'ho1', to: 'person:Bob' });
+    const live = (await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running');
+    expect(live).toHaveLength(1);
+    expect(live[0]).toMatchObject({ workerId: 'person:Carol' });
+    const id2 = await h.mk();
+    await h.claim(S1, id2);
+    await h.handback(S1, id2, { note: 'no' });
+    expect(await h.handover(S1, id2, { commandId: 'ho9', to: 'person:Bob' })).toMatchObject({ ok: false, reason: 'no-claim' });
+  });
+
+  it('the usage of a handover belongs to the run\'s own worker: the owner ending a session run records none', async () => {
+    const h = await boot();
+    const usage = { input: 10, cachedInput: 20, output: 5 };
+    const a = await h.mk();
+    await h.claim(S1, a);
+    await h.handover(USER, a, { to: 'person:Mina', usage });
+    expect((await h.s.byTask({ taskId: a }))[0]!.usage ?? null).toBeNull();
+    const b = await h.mk();
+    await h.claim(S1, b);
+    await h.handover(S1, b, { to: 'person:Mina', usage });
+    expect((await h.s.byTask({ taskId: b }))[0]!.usage).toMatchObject(usage);
+  });
+
+  it('the handover keeps the earlier next step in the new worker note', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    await h.handback(S1, id, { note: 'do the parser first' });
+    await h.claim(S1, id);
+    await h.handover(S1, id, { to: 'person:Mina', note: 'needs the editor' });
+    expect((await h.l.get({ id }))!.nextStep).toMatchObject({ text: expect.stringContaining('do the parser first') });
+  });
+
+  it('a retry after step 1 only finishes the handover; a command id of another task changes nothing', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const r1 = await h.claim(S1, id);
+    // step 1 done by an earlier call that then crashed
+    await h.s.endExternal({ commandId: `handover:${SN1}:ho5:end`, runId: r1.run!.id, outcome: 'next', result: { summary: 'x', text: 'handed over to person:Bob', artifact: null, ack: 'auto' } as never, usage: null });
+    await h.l.transition({ commandId: 'sync', taskId: id, event: 'run-end:next', rev: (await h.l.get({ id }))!.rev, actor: 'dispatcher', evidence: { runId: r1.run!.id, attempt: 1, next: { text: 'handed over to person:Bob' } } });
+    expect(await h.handover(S1, id, { commandId: 'ho5', to: 'person:Bob' })).toMatchObject({ ok: true, run: { workerId: 'person:Bob' } });
+    // the same command id for another task starts nothing and cancels nothing
+    const other = await h.mk();
+    await h.claim(S1, other);
+    const reused = await h.handover(S1, other, { commandId: 'ho5', to: 'person:Bob' });
+    expect(reused.ok).toBe(false);
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')).toHaveLength(1);
+    expect((await h.s.byTask({ taskId: other })).filter((x) => x.status === 'running')).toHaveLength(1);
+  });
+
+  it('a handover that step 2 would refuse is refused before the claimer loses its run', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    await h.l.putProject({ commandId: 'pj', id: 'core', title: 'core', status: 'active', goal: {}, settings: { executor: 'kim' } } as never);
+    const r = await h.handover(S1, id, { to: 'person:Bob' });
+    expect(r).toMatchObject({ ok: false, reason: 'not-external-task' });
+    expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')).toHaveLength(1);
+  });
+});
+
+describe('unit-1 leftovers', () => {
+  it('status().ready counts only the tasks this dispatcher would start', async () => {
+    const h = await boot();
+    await h.mk('core');
+    await h.mk('core');
+    await h.mk('plain');
+    const st = await h.d.handlers.status({});
+    expect(st.ready).toBe(1);
+  });
+});
+

@@ -63,6 +63,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   const { host } = d;
   const now = (d.now ?? (() => new Date()))();
   const ready = await safe(() => host.ledger.find({ states: ['ready'], limit: 500 }));
+  const inbox = await safe(() => host.ledger.inbox({ status: 'new', limit: 500 }));
   const waits = await safe(() => host.ledger.waits({ open: true, limit: 500 }));
   const status = await safe(() => host.dispatcher.status({}));
   const outboxes = await Promise.all(
@@ -85,6 +86,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     now,
     rounds: rounds.length ? rounds : null,
     readyTasks: ready ? ready.map((t) => ({ taskId: t.id, since: t.updatedAt })) : null,
+    inbox: inbox ? inbox.map((e) => ({ entryId: e.id, since: e.at })) : null,
     openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
     inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec, assignmentId: c.assignmentId })) : null,
     backup: { lastBackupAt: last ? last.toISOString() : null, lastRestoreTest: test ? { at: test.at, ok: test.ok, backup: test.backup } : null, disabled: d.backupDisabled() },

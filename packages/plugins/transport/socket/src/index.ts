@@ -2,8 +2,10 @@ import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { connect, createServer } from 'node:net';
 import type { Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import type { ChildTarget, PluginContext, RemoteTransport, StreamIo, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
+import type { CallContext, ChildTarget, PluginContext, RemoteTransport, StreamIo, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
 import { ContractError } from '@kimbiseo/contracts';
 import { dialLocal, listenLocal } from './local.js';
 
@@ -119,12 +121,12 @@ export async function connectSocket(target: ChildTarget): Promise<RemoteTranspor
   }
 
   return {
-    call(module, op, req) {
+    call(module, op, req, ctx) {
       if (ended) return Promise.reject(ended);
       return new Promise((resolve, reject) => {
         const id = nextId++;
         pending.set(id, { resolve, reject });
-        (socket as Socket).write(JSON.stringify({ id, module, op, req }) + '\n');
+        (socket as Socket).write(JSON.stringify({ id, module, op, req, ...(ctx ? { ctx } : {}) }) + '\n');
       });
     },
     async close() {
@@ -162,7 +164,7 @@ export async function serveSocket(io: StreamIo, local: Transport): Promise<void>
     }, AUTH_TIMEOUT_MS);
     sock.once('close', () => clearTimeout(authTimer));
     createInterface({ input: sock }).on('line', (line) => {
-      let msg: { auth?: string; id: number; module: string; op: string; req: unknown };
+      let msg: { auth?: string; id: number; module: string; op: string; req: unknown; ctx?: CallContext };
       try {
         msg = JSON.parse(line);
       } catch {
@@ -177,7 +179,7 @@ export async function serveSocket(io: StreamIo, local: Transport): Promise<void>
       }
       const job = (async () => {
         try {
-          send({ id: msg.id, ok: true, res: (await local.call(msg.module, msg.op, msg.req)) ?? null });
+          send({ id: msg.id, ok: true, res: (await local.call(msg.module, msg.op, msg.req, msg.ctx)) ?? null });
         } catch (e) {
           send({ id: msg.id, ok: false, error: { name: (e as Error).name, message: (e as Error).message } });
         }
@@ -204,6 +206,13 @@ export async function serveSocket(io: StreamIo, local: Transport): Promise<void>
   await new Promise<void>((r) => server.close(() => r()));
 }
 
+/** A fresh pipe name or socket file path for the conformance suite (the listener removes the socket file when it closes). */
+function conformanceEndpoint(): { endpoint: string; token: string } {
+  const id = `${process.pid}-${randomBytes(4).toString('hex')}`;
+  const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\kb-conformance-${id}` : join(tmpdir(), `kb-conf-${id}.sock`);
+  return { endpoint, token: randomBytes(16).toString('hex') };
+}
+
 export function create(_ctx: PluginContext): TransportKit {
-  return { connect: connectSocket, serve: serveSocket, listen: listenLocal, dial: dialLocal };
+  return { connect: connectSocket, serve: serveSocket, listen: listenLocal, dial: dialLocal, conformanceEndpoint };
 }

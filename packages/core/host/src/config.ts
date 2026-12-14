@@ -1,11 +1,12 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { estimateTokens } from '@kimbiseo/dispatcher';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { z } from 'zod';
-import { AccountsFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
-import type { AccountConfig, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
+import { AccountsFileSchema, ChannelFileSchema, ConfigError, FORMAT_VERSIONS, MachinesFileSchema, PersonaFileSchema, ResourceDefSchema, ProfileBodySchema, upgradeConfigDoc, upgradeMachinesDoc, isSecretKey, parseJsonFile, zodProblems } from '@kimbiseo/contracts';
+import type { AccountConfig, ChannelFile, ConfigProblem, MachinesFile, ProfileBody, ResourceDef } from '@kimbiseo/contracts';
 import { loadPackLayer } from '@kimbiseo/packs';
-import type { PackLayer } from '@kimbiseo/packs';
+import type { LayerRole, PackLayer } from '@kimbiseo/packs';
 import { loadPluginsFile } from '@kimbiseo/registry';
 import type { PluginsFile } from '@kimbiseo/registry';
 import { PriceTableSchema } from '@kimbiseo/tokens';
@@ -49,6 +50,34 @@ export const ConfigSchema = z
       .object({ baseSec: z.number().min(0).default(300), capSec: z.number().min(0).default(3600), maxAttempts: z.number().int().min(1).default(3) })
       .strict()
       .default({ baseSec: 300, capSec: 3600, maxAttempts: 3 }),
+    /** The judgment batch (roadmap CH2b-2): how often and how many judgment runs the user sites may start. */
+    judgment: z
+      .object({
+        /** Seconds between the start of one judgment run and the next. Default 10. */
+        minGapSec: z.number().min(0).optional(),
+        /** Judgment runs in 24 hours; at the cap the entries stay `new`. Default 200. */
+        dailyMax: z.number().int().min(1).optional(),
+        /** Judgment runs that may be started for one entry before it is given up. Default 3. */
+        maxAttempts: z.number().int().min(1).optional(),
+        /** Judgment runs that started and then failed that one entry may cause before it is given up. Default 6. */
+        maxRunFailures: z.number().int().min(1).optional(),
+        /** Seconds to wait after the first attempt on an entry (doubles each time). Default 60. */
+        backoffBaseSec: z.number().min(0).optional(),
+        /** The longest wait between two attempts on one entry, in seconds. Default 1800. */
+        backoffMaxSec: z.number().min(0).optional(),
+        /** Plugin id of the judgment engine; default: the first loaded one. */
+        engine: z.string().min(1).optional(),
+        /** How many recent exchanges of the author J1 reads (0 to 50). Default 12. */
+        recentCount: z.number().int().min(0).max(50).optional(),
+        /** Hours after which a `clarifying` entry with no follow-up is closed. Default 72. */
+        clarifyExpireHours: z.number().min(1).optional(),
+        /** Minutes between two runs of the wait site J3 (`judgmentMinGapMin`). Default 10. */
+        waitMinGapMin: z.number().min(0).optional(),
+        /** Runs of the wait site J3 in 24 hours (`judgmentDailyMax`), apart from the user sites' cap. Default 48. */
+        waitDailyMax: z.number().int().min(1).optional(),
+      })
+      .strict()
+      .optional(),
     receiptTimeoutSec: z.number().min(1).default(30),
     pollIntervalMs: z.number().int().min(10).default(500),
     strictIndexes: z.boolean().default(false),
@@ -79,6 +108,8 @@ export interface LoadedConfig {
   plugins: PluginsFile;
   /** Accounts from `accounts/*.json` (core 4.15.16). */
   accounts: AccountConfig[];
+  /** Notification and chat channels from `channels/*.json` (core-extensions 4.15.7): the file name without `.json` is the channel id. */
+  channels: Array<{ id: string; file: string; doc: ChannelFile }>;
   /** Prices from `prices.json`, overlaid on the shipped table; absent when the file is. */
   prices: PriceTable | undefined;
   /** Path of the topology file when one exists (loaded by `loadTopologyFile`). */
@@ -87,9 +118,59 @@ export interface LoadedConfig {
   packLayer: PackLayer;
   /** Display wording: the packs' message lists, then the user's `messages/*.json` on top. */
   messages: Record<string, string>;
+  /** The built-in persona's layers 1 and 3 resolved (core-extensions 4.17.3), and the pack roles that loaded (4.17.4). */
+  persona: PersonaLayers;
   /** Pack settings that a user file of the same name hides (the user file wins). */
   /** Overlapping keys (core 4.7): `by` is the layer that won, `over` the layer that lost. */
-  shadowed: Array<{ kind: 'profile' | 'message'; name: string; by: 'user' | 'pack'; over: 'core' | 'pack'; pack: string }>;
+  shadowed: Array<{ kind: 'profile' | 'message' | 'persona' | 'judgmentPrompt'; name: string; by: 'user' | 'pack'; over: 'core' | 'pack'; pack: string }>;
+}
+
+/** The persona values after layers 1 (`persona.json`) and 3 (packs) are applied over the built-in persona. */
+export interface PersonaLayers {
+  /** Absent when no layer sets it: the built-in value applies. */
+  name?: string;
+  tone?: string;
+  /** Pack instructions in pack order, then the `persona.json` files. */
+  appended: string[];
+  /** Site prompts that replace the built-in ones (the last pack that sets a site wins). */
+  sitePrompts: Partial<Record<'inbox' | 'thread' | 'wait', string>>;
+  roles: LayerRole[];
+  /** From `persona.json` when it sets one. */
+  recentCount?: number;
+}
+
+/**
+ * Applies the persona layers (core-extensions 4.17.3, decided by code): name and tone built-in < packs (later wins) < `persona.json`;
+ * site prompts built-in < packs (later wins), never changed by settings; appended instructions packs first, then settings. Every
+ * value that loses is listed in `shadowed`.
+ */
+export function resolvePersonaLayers(layer: Pick<PackLayer, 'persona' | 'judgmentPrompts' | 'roles'>, file: { name?: string; tone?: string } | undefined, fileInstructions: string[], shadowed: LoadedConfig['shadowed']): PersonaLayers {
+  const out: PersonaLayers = { appended: [], sitePrompts: {}, roles: [...layer.roles] };
+  const owner: Record<string, string> = {};
+  for (const p of layer.persona) {
+    for (const key of ['name', 'tone'] as const) {
+      const v = p[key];
+      if (v === undefined) continue;
+      shadowed.push({ kind: 'persona', name: key, by: 'pack', over: owner[key] ? 'pack' : 'core', pack: owner[key] ?? p.packId });
+      out[key] = v;
+      owner[key] = p.packId;
+    }
+    out.appended.push(...p.instructions);
+  }
+  for (const key of ['name', 'tone'] as const) {
+    const v = file?.[key];
+    if (v === undefined) continue;
+    shadowed.push({ kind: 'persona', name: key, by: 'user', over: owner[key] ? 'pack' : 'core', pack: owner[key] ?? '' });
+    out[key] = v;
+  }
+  out.appended.push(...fileInstructions);
+  const siteOwner: Record<string, string> = {};
+  for (const jp of layer.judgmentPrompts) {
+    shadowed.push({ kind: 'judgmentPrompt', name: jp.site, by: 'pack', over: siteOwner[jp.site] ? 'pack' : 'core', pack: siteOwner[jp.site] ?? jp.packId });
+    out.sitePrompts[jp.site] = jp.text;
+    siteOwner[jp.site] = jp.packId;
+  }
+  return out;
 }
 
 export function defaultHome(env: NodeJS.ProcessEnv = process.env): string {
@@ -125,11 +206,11 @@ function readJson(file: string, problems: ConfigProblem[]): unknown {
   }
 }
 
-function parseWith<T>(file: string, raw: unknown, schema: z.ZodType<T>, problems: ConfigProblem[]): T | undefined {
+function parseWith<T>(file: string, raw: unknown, schema: z.ZodType<T>, problems: ConfigProblem[], upgrade: typeof upgradeConfigDoc = upgradeConfigDoc): T | undefined {
   if (raw === undefined) return undefined;
   let doc: unknown;
   try {
-    doc = upgradeConfigDoc(file, raw).doc;
+    doc = upgrade(file, raw).doc;
   } catch (e) {
     if (e instanceof ConfigError) problems.push(...e.problems);
     else throw e;
@@ -211,6 +292,14 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     resources.push(r);
   }
 
+  const channels: LoadedConfig['channels'] = [];
+  for (const file of jsonFilesIn(join(configDir, 'channels'))) {
+    const doc = parseWith(file, readJson(file, problems), ChannelFileSchema, problems);
+    const id = basename(file, '.json');
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) problems.push({ file, field: 'id', reason: 'a channel file name uses lowercase letters, digits and dashes' });
+    else if (doc) channels.push({ id, file, doc });
+  }
+
   const warnings: ConfigProblem[] = [];
   for (const r of resources) {
     for (const g of r.gatedBy) {
@@ -219,7 +308,7 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
   }
 
   const machinesFile = join(configDir, 'machines.json');
-  const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.config, machines: {} };
+  const machines = (existsSync(machinesFile) ? parseWith(machinesFile, readJson(machinesFile, problems), MachinesFileSchema, problems, upgradeMachinesDoc) : undefined) ?? { schemaVersion: FORMAT_VERSIONS.machines, machines: {} };
 
   const accounts: AccountConfig[] = [];
   const accountFiles = new Map<string, string>();
@@ -262,8 +351,30 @@ export function loadConfig(opts: LoadConfigOptions = {}): LoadedConfig {
     }
   }
 
+  const personaFile = join(configDir, 'persona.json');
+  const personaDoc = existsSync(personaFile) ? parseWith(personaFile, readJson(personaFile, problems), PersonaFileSchema, problems) : undefined;
+  const personaInstructions: string[] = [];
+  for (const rel of personaDoc?.instructions ?? []) {
+    const p = resolve(configDir, rel);
+    try {
+      personaInstructions.push(readFileSync(p, 'utf8').trim());
+    } catch (e) {
+      problems.push({ file: personaFile, field: 'instructions', reason: `cannot read ${rel}: ${(e as Error).message}` });
+    }
+  }
+  const persona = resolvePersonaLayers(packLayer, personaDoc, personaInstructions, shadowed);
+  if (personaDoc?.recentCount !== undefined) {
+    if (config?.judgment?.recentCount !== undefined && config.judgment.recentCount !== personaDoc.recentCount) shadowed.push({ kind: 'persona', name: 'recentCount', by: 'user', over: 'core', pack: '' });
+    persona.recentCount = personaDoc.recentCount;
+  }
+  // Size budget (core-extensions 4.17.3): pack and settings additions together at most about 4K tokens. Over it the run still
+  // starts (fail-open); the size is reported here so it can be seen before it costs.
+  const additions = [...persona.appended, ...Object.values(persona.sitePrompts)].join('\n');
+  const addTokens = estimateTokens(additions);
+  if (addTokens > 4_000) warnings.push({ file: personaFile, field: 'persona', reason: `the persona additions of packs and settings are about ${addTokens} tokens, over the 4K budget; judgment runs still start, but each one carries them` });
+
   if (problems.length > 0 || !config) throw new ConfigError(problems);
-  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, shadowed };
+  return { home, configDir, config, profiles, resources, warnings, machines, plugins, accounts, channels, prices, topologyFile: existsSync(topologyFile) ? topologyFile : null, packLayer, messages, persona, shadowed };
 }
 
 let cachedDefaults: Record<string, ProfileConfig> | undefined;

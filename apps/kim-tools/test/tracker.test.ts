@@ -1,138 +1,11 @@
 // The tracker engine against the real ledger and the fake tracker plugin (loaded through the registry).
 // Only the clock is scripted. Every behaviour of core 4.10 that the milestone promises has a test here.
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ContractClient, PolicyPlugin, Storage, TrackerLookup } from '@kimbiseo/contracts';
-import { ledgerContract, nullLogger, trackerContract } from '@kimbiseo/contracts';
-import { createLedger } from '@kimbiseo/ledger';
-import { createPolicyEngine } from '@kimbiseo/policy';
-import { createTracker } from '@kimbiseo/tracker';
-import type { TrackerOptions } from '@kimbiseo/tracker';
-import { client, createInprocTransport, createMemoryStorage, createTestRegistry, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 
-const T0 = '2030-01-01T00:00:00.000Z';
-const MIN = 60_000;
+import { MIN, T0, boot, closeOpen, links, run, task, taken, asking } from './tracker-helpers.js';
+import type { H, World } from './tracker-helpers.js';
 
-/** The parts of the fake plugin's world the tests use (the plugin is reached only through the registry). */
-interface World {
-  issues: Map<string, { id: string; state: string | null; linkMark: string | null; liveSession: boolean; status: string; comments: Array<{ id: string; text: string; by: string; localRef: string | null }> }>;
-  down: boolean;
-  failNext: number;
-  writes: Array<{ op: string; id: string; detail: unknown }>;
-  addIssue(over?: Record<string, unknown>): { id: string };
-  edit(id: string, patch: Record<string, unknown>): void;
-  setState(id: string, state: string): void;
-  comment(id: string, text: string, by?: string): string;
-  close(id: string, kind?: 'done' | 'cancelled'): void;
-  reopen(id: string): void;
-  removeMark(id: string): void;
-}
-
-interface H {
-  storage: Storage;
-  ledger: ContractClient<typeof ledgerContract>;
-  tracker: ContractClient<typeof trackerContract>;
-  world: World;
-  clock: ReturnType<typeof fixedClock>;
-  sync(): Promise<ReturnType<ContractClient<typeof trackerContract>['sync']> extends Promise<infer R> ? R : never>;
-  /** What the coordinator's S5 row does: sends `assign` again for every unfinished intent row, with the row's own command id. */
-  recover(): Promise<void>;
-  statusWrites(): number;
-  cid(): string;
-  trace(): Promise<string[]>;
-  /** The events the policy engine recorded (its `record` hook). */
-  policyEvents: Array<{ name: string; reason?: string | null; outcome?: string | null }>;
-  /** The world of the second fake tracker plugin (`fake2`), when booted with `second`. */
-  world2: World | null;
-  /** Assigns through the second tracker plugin. */
-  tracker2Assign(externalId: string): Promise<{ ok: boolean; reason?: string }>;
-}
-
-const open: Storage[] = [];
-afterEach(async () => {
-  for (const s of open.splice(0)) await s.close();
-});
-
-async function boot(o: { database?: boolean; lookup?: (base: TrackerLookup) => TrackerLookup; tracker?: Partial<TrackerOptions>; policies?: PolicyPlugin[]; second?: boolean } = {}): Promise<H> {
-  const storage = o.database ? await createTestStorage({ options: { strictIndexes: false } }) : await createMemoryStorage();
-  open.push(storage);
-  const clock = fixedClock(T0, 0);
-  const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('task') });
-  const registry = await createTestRegistry({ plugins: [{ id: 'fake', package: '@kimbiseo/tracker-fake' }, ...(o.second ? [{ id: 'fake2', package: '@kimbiseo/tracker-fake' }] : [])] });
-  const policyEvents: H['policyEvents'] = [];
-  const base = registry.trackers;
-  const tracker = await createTracker({
-    storage: storage.namespace('tracker'),
-    ledger: client(ledgerContract, (() => {
-      const t = createInprocTransport({ validateResponses: true });
-      t.mount(ledgerContract, ledger.handlers);
-      return t;
-    })()),
-    plugins: o.lookup ? o.lookup(base) : base,
-    clock,
-    logger: nullLogger,
-    ...(o.policies ? { policy: createPolicyEngine({ plugins: () => o.policies as PolicyPlugin[], clock, record: (t) => void policyEvents.push({ name: String(t.name), reason: t.reason ?? null, outcome: t.outcome ?? null }) }) } : {}),
-    ...o.tracker,
-  });
-  const t = createInprocTransport({ validateResponses: true });
-  t.mount(ledgerContract, ledger.handlers);
-  t.mount(trackerContract, tracker.handlers);
-  const world = (base.get('fake') as unknown as { world: World }).world;
-  let n = 0;
-  const tc = client(trackerContract, t);
-  return {
-    storage,
-    ledger: client(ledgerContract, t),
-    tracker: tc,
-    world,
-    clock,
-    sync: () => tc.sync({}),
-    recover: async () => {
-      for (const a of await tc.assignments({ state: 'assigning' })) await tc.assign({ commandId: a.commandId, tracker: a.tracker, externalId: a.externalId, via: a.via });
-    },
-    statusWrites: () => world.writes.filter((w) => w.op === 'status').length,
-    cid: () => `cmd-${++n}`,
-    trace: async () => (await tc.traceOutbox({ afterSeq: 0, limit: 1000 })).map((r) => `${r.name}:${r.reason ?? ''}`),
-    policyEvents,
-    world2: o.second ? (base.get('fake2') as unknown as { world: World }).world : null,
-    tracker2Assign: async (externalId) => {
-      const r = await tc.assign({ commandId: `cmd2-${++n}`, tracker: 'fake2', externalId, via: 'entry-2' });
-      return r.ok ? { ok: true } : { ok: false, reason: r.reason };
-    },
-  };
-}
-
-async function taken(h: H, over: Record<string, unknown> = {}): Promise<{ ext: string; taskId: string; cmd: string }> {
-  const issue = h.world.addIssue(over);
-  const cmd = h.cid();
-  const r = await h.tracker.assign({ commandId: cmd, tracker: 'fake', externalId: issue.id, via: 'user-entry-1' });
-  if (!r.ok) throw new Error(`assign failed: ${r.reason}`);
-  return { ext: issue.id, taskId: r.taskId, cmd };
-}
-
-async function task(h: H, id: string) {
-  const t = await h.ledger.get({ id });
-  if (!t) throw new Error(`no task ${id}`);
-  return t;
-}
-
-let runs = 0;
-async function run(h: H, id: string): Promise<string> {
-  const t = await task(h, id);
-  const runId = `run-${++runs}`;
-  const r = await h.ledger.transition({ commandId: h.cid(), taskId: id, event: 'run-start', rev: t.rev, actor: 'dispatcher', evidence: { runId } });
-  if (!r.ok) throw new Error(r.reason);
-  return runId;
-}
-
-async function asking(h: H, id: string, options = ['a', 'b']): Promise<string> {
-  const runId = await run(h, id);
-  const t = await task(h, id);
-  const r = await h.ledger.transition({ commandId: h.cid(), taskId: id, event: 'run-end:ask', rev: t.rev, actor: 'dispatcher', evidence: { runId, ask: { kind: 'direction', subject: 'which', question: 'Which way?', options } } });
-  if (!r.ok) throw new Error(r.reason);
-  return (r as { askId: string }).askId;
-}
-
-const links = async (h: H) => h.tracker.links({});
+afterEach(closeOpen);
 
 describe('chat assignment (S5)', () => {
   it('links the issue, writes the mark first, and creates a task the tracker owns', async () => {
@@ -438,6 +311,125 @@ describe('pull: the external side is the authority for content and closure', () 
     expect(t.body).toMatchObject({ prompt: 'New body' });
     const tr = await h.ledger.transitions({ taskId });
     expect(tr.at(-1)).toMatchObject({ rule: 'V22', actor: 'tracker:fake' });
+  });
+
+  describe('priority is three-way: the owner may set it (V24), the tracker wins only when it changes', () => {
+    const setByOwner = (h: H, taskId: string, priority: number) => h.ledger.setPriority({ commandId: h.cid(), taskId, actor: 'user', priority, reason: 'owner decision' });
+
+    it('keeps the owner priority when the tracker sends a new version with the same external priority', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.sync();
+      expect(await setByOwner(h, taskId, 900)).toMatchObject({ ok: true });
+      h.world.edit(ext, { title: 'Renamed on the tracker' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect(await task(h, taskId)).toMatchObject({ title: 'Renamed on the tracker', priority: 900 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(900);
+    });
+
+    it('follows the tracker when the external priority changes, even after an owner change', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.sync();
+      await setByOwner(h, taskId, 900);
+      h.world.edit(ext, { priority: 77 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(77);
+      expect((await h.ledger.transitions({ taskId })).at(-1)).toMatchObject({ rule: 'V22', actor: 'tracker:fake' });
+      // and an owner change after that stays again
+      await setByOwner(h, taskId, 640);
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(640);
+    });
+
+    it('with no stored value the task follows the external priority as before, and the baseline is recorded', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.storage.namespace('tracker').transaction(async (tx) => {
+        const [l] = await tx.find('links', { limit: 5 });
+        await tx.update('links', l!.id as string, { fieldHashes: {} });
+      });
+      h.world.edit(ext, { priority: 77 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(77);
+      expect((await links(h))[0]!.fieldHashes.priority).toEqual(expect.any(String));
+    });
+
+    it('with no stored value an owner set (V24) wins, the baseline is recorded and the next external change is followed', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.storage.namespace('tracker').transaction(async (tx) => {
+        const [l] = await tx.find('links', { limit: 5 });
+        await tx.update('links', l!.id as string, { fieldHashes: {} });
+      });
+      expect((await links(h))[0]!.fieldHashes.priority).toBeUndefined();
+      await setByOwner(h, taskId, 900);
+      h.world.edit(ext, { priority: 77 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(900);
+      expect((await links(h))[0]!.fieldHashes.priority).toEqual(expect.any(String));
+      // from the baseline on, the next external change is followed
+      h.world.edit(ext, { priority: 55 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).priority).toBe(55);
+    });
+  });
+
+  describe('the title is three-way like the priority: the owner may rename (V36), the tracker wins only when its title changes', () => {
+    const rename = (h: H, taskId: string, title: string) => h.ledger.setTitle({ commandId: h.cid(), taskId, actor: 'user', title });
+
+    it('keeps the owner title when the tracker sends a new version with the same external title, and follows a new external title', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      await h.sync();
+      expect(await rename(h, taskId, 'Owner title')).toMatchObject({ ok: true });
+      h.world.edit(ext, { priority: 400 });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect(await task(h, taskId)).toMatchObject({ title: 'Owner title', priority: 400 });
+      h.world.edit(ext, { title: 'Renamed on the tracker' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('Renamed on the tracker');
+      await rename(h, taskId, 'Owner again');
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('Owner again');
+    });
+
+    it('with no stored title a link follows the tracker as before, unless the owner renamed it (V36), which then wins; the baseline is recorded', async () => {
+      const h = await boot();
+      const { ext, taskId } = await taken(h, { priority: 321 });
+      const clear = () => h.storage.namespace('tracker').transaction(async (tx) => {
+        const [l] = await tx.find('links', { limit: 5 });
+        await tx.update('links', l!.id as string, { fieldHashes: {} });
+      });
+      await clear();
+      h.world.edit(ext, { title: 'External one' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('External one');
+      expect((await links(h))[0]!.fieldHashes.title).toEqual(expect.any(String));
+      await clear();
+      await rename(h, taskId, 'Owner title');
+      h.world.edit(ext, { title: 'External two' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('Owner title');
+      expect((await links(h))[0]!.fieldHashes.title).toEqual(expect.any(String));
+      h.world.edit(ext, { title: 'External three' });
+      h.clock.advance(3 * MIN);
+      await h.sync();
+      expect((await task(h, taskId)).title).toBe('External three');
+    });
   });
 
   it('an external closure closes the task (V17) and is not pushed back', async () => {
@@ -914,7 +906,7 @@ describe('stored data and trace', () => {
   it('the tracker namespace records its schema version', async () => {
     const h = await boot();
     const row = await h.storage.namespace('tracker').transaction((tx) => tx.get('_schema', 'tracker'));
-    expect(row).toMatchObject({ version: 1 });
+    expect(row).toMatchObject({ version: 2 });
   });
 
   it('assignment, push and pull leave trace events that the trace module can pull', async () => {
@@ -923,17 +915,5 @@ describe('stored data and trace', () => {
     await h.sync();
     const names = (await h.trace()).map((s) => s.split(':')[0]);
     expect(names).toEqual(expect.arrayContaining(['tracker.assign.started', 'tracker.assign.done', 'tracker.sync.pulled', 'tracker.sync.pushed']));
-  });
-
-  it('the same flow works on the database storage: assign, push, pull, conflict count', async () => {
-    const h = await boot({ database: true });
-    const { ext, taskId } = await taken(h);
-    await h.sync();
-    h.world.edit(ext, { title: 'on the database' });
-    h.clock.advance(3 * MIN);
-    await h.sync();
-    expect((await task(h, taskId)).title).toBe('on the database');
-    expect(h.world.issues.get(ext)?.state).toBe('ready');
-    expect((await links(h))[0]).toMatchObject({ syncState: 'ok', conflictCount: 0 });
   });
 });

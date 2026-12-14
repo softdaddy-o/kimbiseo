@@ -1,4 +1,4 @@
-import { StorageLockedError, client, sleep, dispatcherContract, ledgerContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
+import { StorageLockedError, client, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
 import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
 import { createHost, flushOutbox, loadConfig, probeServer, readStarting } from '@kimbiseo/host';
 import type { FlushResult } from '@kimbiseo/host';
@@ -14,6 +14,7 @@ export interface Backend {
   ledger: ContractClient<typeof ledgerContract>;
   sessions: ContractClient<typeof sessionsContract>;
   tokens: ContractClient<typeof tokensContract>;
+  resources: ContractClient<typeof resourcesContract>;
   trace: ContractClient<typeof traceContract>;
   tracker: ContractClient<typeof trackerContract>;
   dispatcher: ContractClient<typeof dispatcherContract>;
@@ -38,6 +39,8 @@ export interface OpenOptions {
   home?: string;
   env?: NodeJS.ProcessEnv;
   onProgress?: (line: string) => void;
+  /** A host started in this process only reads: no folders, no log file, no resource list. */
+  readOnly?: boolean;
   /** Never start a host in this process (commands that only make sense with a server). */
   serverOnly?: boolean;
   /** How long to keep looking for a server that holds the database but has not announced itself yet (it is starting). Default 10 s, or KIM_STARTUP_GRACE_MS. */
@@ -52,6 +55,7 @@ function fromTransport(mode: 'server' | 'local', home: string, t: RemoteTranspor
     ledger,
     sessions: client(sessionsContract, t),
     tokens: client(tokensContract, t),
+    resources: client(resourcesContract, t),
     trace: client(traceContract, t),
     tracker: client(trackerContract, t),
     dispatcher: client(dispatcherContract, t),
@@ -117,7 +121,7 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
   if (waiting && waiting.pid !== process.pid) return { ok: false, kind: 'down', reason: `server down: a server (pid ${waiting.pid}) is starting and waits for the database`, starting: true };
   // No server answered. If the database lock is free we are the host; if not, someone else holds it.
   try {
-    const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}) });
+    const host = await createHost({ home, env, ...(o.onProgress ? { onProgress: o.onProgress } : {}), ...(o.readOnly ? { readOnly: true } : {}) });
     return {
       ok: true,
       backend: fromTransport('local', home, host.transport, {

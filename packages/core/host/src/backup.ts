@@ -87,6 +87,12 @@ export function resolveStorage(loaded: LoadedConfig): { id: string; dataDir: str
   return storageSettings({ home: loaded.home, storagePlugin: loaded.config.storagePlugin, dataDir: loaded.config.dataDir, pluginEntries: loaded.plugins.plugins });
 }
 
+/** Opens the storage of a home the way a host would (and takes its exclusive lock). The caller closes it. For offline tools such as backup and `kim migrate task-ids`. */
+export async function openHomeStorage(loaded: LoadedConfig, logger: Logger = nullLogger): Promise<{ id: string; storage: Storage }> {
+  const r = await openStorage(loaded, logger);
+  return { id: r.id, storage: r.storage };
+}
+
 async function openStorage(loaded: LoadedConfig, logger: Logger, extra: Record<string, unknown> = {}) {
   const { id, dataDir } = resolveStorage(loaded);
   const registry = await loadRegistry({

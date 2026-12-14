@@ -16,17 +16,24 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "tsc -b",
+    "build": "tsc -b && node tools/build-bundles.mjs",
     "clean": "node tools/clean.mjs",
     "check:boundaries": "node tools/check-boundaries.mjs",
     "check:gate": "node tools/public-gate.mjs --tree",
     "check": "npm run check:boundaries && npm run check:gate",
-    "test": "npm run build && vitest run",
+    "test": "npm run test:unit && npm run test:integration",
+    "test:unit": "npm run build && vitest run -c vitest.unit.config.ts",
+    "test:changed": "node tools/changed-tests.mjs",
+    "test:integration": "npm run build && vitest run -c vitest.integration.config.ts",
+    "receipt": "node tools/receipt.mjs",
+    "land": "node tools/land.mjs",
     "ci": "npm run check && npm test",
     "golden": "npm run build && node tools/gen-golden.mjs"
   },
   "devDependencies": {
     "@types/node": "26.6.11",
+    "jsdom": "25.0.1",
+    "rolldown": "1.3.4",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

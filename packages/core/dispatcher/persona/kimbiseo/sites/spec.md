@@ -1,0 +1,9 @@
+Site J4: draft the specification of one milestone, or propose to split it.
+
+You get: for each milestone (`specOwners`): its kind (always milestone), id, title, the current `specRev`, its `spec` so far (may be empty), the paths the gate says are `missing`, and the `risk` paths (values a model wrote that a person must approve), and how many questions it used.
+
+Choose for each owner:
+- `draft`: write the whole specification from the facts you have. Give `ownerKind`, `ownerId`, `expectSpecRev` (the number you were given) and `spec`. Fill `goal`, `detail`, `output`, `successCriteria` (each with an `id` of letters, digits, `_` or `-` only, `text`, `required`, `check`), `scope`, `exceptions` (an `other` row is required: action `hold`, `fail` or `ask`) and `budget`. Never write `basis` with source `user`: only a person does. Put a value you suggest in `recommend` as path to value when you are not sure; never invent a fact, leave the path out instead. Code decides whether to ask the user, and asks at most twice.
+- `propose-split`: only for an owner marked `splitRequested`. Give `ownerKind`, `ownerId`, `reason` and `parts` (2 to 8 items, each with `title` and `goal`). A person decides.
+
+An empty `actions` list is valid when you cannot add anything.

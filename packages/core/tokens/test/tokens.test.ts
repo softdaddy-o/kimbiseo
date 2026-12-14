@@ -83,9 +83,9 @@ describe('tokens: reservations and the post-run model check', () => {
 
   it('records a trace event for a permit, a refusal and an unmeasured permit', async () => {
     const { c } = await boot();
-    await c.reserve({ commandId: 'r1', runKey: 'k1', taskId: 't', provider: 'p', tier: 'small', estimate: 10 });
+    await c.reserve({ commandId: 'r1', runKey: 'k1', taskId: '1', provider: 'p', tier: 'small', estimate: 10 });
     await c.observe({ account: 'main', kind: '5h', usedPct: 100, source: 'manual' });
-    await c.reserve({ commandId: 'r2', runKey: 'k2', taskId: 't', provider: 'p', tier: 'small', estimate: 10 });
+    await c.reserve({ commandId: 'r2', runKey: 'k2', taskId: '1', provider: 'p', tier: 'small', estimate: 10 });
     await c.observe({ account: 'main', kind: '5h', usedPct: 100, source: 'manual' });
     const names = (await c.traceOutbox({ afterSeq: 0, limit: 100 })).map((e) => e.name);
     expect(names).toEqual(['tokens.reserve.unmeasured', 'tokens.window.observed', 'tokens.reserve.denied', 'tokens.window.ignored']);

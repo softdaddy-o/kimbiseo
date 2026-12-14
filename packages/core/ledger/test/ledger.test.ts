@@ -206,8 +206,25 @@ describe('collections', () => {
     expect(await h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'p', order: 1, dependsOn: ['m2'] })).toMatchObject({ ok: false, reason: 'dependsOn-cycle' });
     expect(await h.c.putMilestone({ commandId: h.cid(), id: 'm3', projectId: 'none', order: 1 })).toMatchObject({ ok: false, reason: 'no-such-project' });
     expect((await h.c.milestones({ projectId: 'p' })).map((m) => m.id)).toEqual(['m1', 'm2']);
+    // without a project: the milestones of every project in one call, by project then order
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'a', title: 'A', status: 'active' }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'a1', projectId: 'a', order: 1 }));
+    expect((await h.c.milestones({})).map((m) => m.id)).toEqual(['a1', 'm1', 'm2']);
 
+    const sum = await h.c.milestones({ summary: true });
+    expect(sum.map((m) => m.id)).toEqual(['a1', 'm1', 'm2']);
+    expect(sum.every((m) => m.spec === null && m.pin === null)).toBe(true);
     const t = await mk(h);
+    const lite = (await h.c.find({ summary: true, limit: 10 }))[0]!;
+    expect([lite.body, lite.spec, lite.pin]).toEqual([{}, null, null]);
+    expect(lite.id).toBe(t.id);
+    expect(lite.title).toBe((await h.c.find({ limit: 10 }))[0]!.title);
+    // counts: a row per project and state, made inside the module
+    expect((await h.c.counts({})).rows.reduce((n, r) => n + r.n, 0)).toBeGreaterThanOrEqual(1);
+    const all = (await h.c.counts({})).rows;
+    expect(all.filter((r) => r.project === (t.project ?? null)).length).toBeGreaterThanOrEqual(1);
+    expect(all.reduce((n, r) => n + r.n, 0)).toBe((await h.c.find({ limit: 1000 })).length);
+    expect((await h.c.counts({ states: ['done'] })).rows.every((r) => r.state === 'done')).toBe(true);
     const change = await artifact(h, t.id, 'change', { vcs: 'git', ref: 'abc123', state: 'committed' });
     const review = await artifact(h, t.id, 'review', { verdict: 'approve' });
     expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: t.id, kind: 'change', path: 'x', meta: { vcs: 'git' } })).toMatchObject({ ok: false, reason: 'change-meta-invalid' });
@@ -255,4 +272,19 @@ describe('collections', () => {
     expect(await h.c.find({ states: ['ready'], dueBy: h.iso() })).toHaveLength(0);
     expect(await h.c.find({ states: ['ready'], dueBy: h.iso(HOUR) })).toHaveLength(1);
   });
+
+  it('the limit of a due-time query counts due tasks only: later tasks are not hidden behind tasks that wait for a retry time', async () => {
+    const h = await boot();
+    const waiting: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const t = await mk(h);
+      const runId = await start(h, t.id);
+      await ok(tr(h, t.id, 'run-end:fail', 'dispatcher', { runId, attempt: 1, retryable: true }));
+      waiting.push(t.id);
+    }
+    const fresh = await mk(h);
+    const due = await h.c.find({ states: ['ready'], dueBy: h.iso(), limit: 1 });
+    expect(due.map((t) => t.id)).toEqual([fresh.id]);
+  });
 });
+

@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { killTree, nullLogger, sleep, systemClock } from '@kimbiseo/contracts';
 import type { ContractClient, Provider, ProviderLookup, RunView, Storage, TraceEvent } from '@kimbiseo/contracts';
 import { sessionsContract } from '@kimbiseo/contracts';
-import { client, createFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
-import { createSessions, policyViolation } from '@kimbiseo/sessions';
+import { client, createLocalLink, loadFakeProvider, createInprocTransport, createTestRegistry, createTestStorage, fakeDialectCliPath, sequentialIds } from '@kimbiseo/sdk/testing';
+import { createSessions, isToolCallMarkup, policyViolation } from '@kimbiseo/sessions';
 import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 
 // Sessions behaviour added in M2: policy outcome, the one schema re-request, adopt step (3), workspaces and the start-context event.
@@ -31,9 +31,13 @@ async function setup(extra: Record<string, Provider> = {}) {
       { id: 'gm', package: '@kimbiseo/provider-gemini', options: { executable: process.execPath, prefixArgs: [fakeDialectCliPath, 'gemini'] } },
       { id: 'ws-none', package: '@kimbiseo/workspace-none' },
       { id: 'ws-git', package: '@kimbiseo/workspace-git-worktree' },
+      { id: 'ws-clone', package: '@kimbiseo/workspace-git-clone' },
     ],
   });
-  const fake = createFakeProvider({ id: 'p1' });
+  // A provider that cannot enforce a profile: the strict fake with the guards and context taken off the spec before it builds the command.
+  // These tests check what the core does when a run used something its profile forbids, so the run must start.
+  const strict = await loadFakeProvider({ id: 'p1' });
+  const fake: Provider = { ...strict, command: (spec) => strict.command({ ...spec, guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, context: undefined, instructions: undefined }) };
   const all = new Map<string, Provider>([['p1', fake], ...Object.entries(extra)]);
   for (const id of ['cx', 'gm']) all.set(id, registry.providers.get(id) as Provider);
   const providers: ProviderLookup = { get: (id) => all.get(id), list: () => [...all.values()].map((p) => ({ id: p.id, capabilities: p.capabilities })) };
@@ -41,6 +45,7 @@ async function setup(extra: Record<string, Provider> = {}) {
     storage: storage.namespace('sessions'),
     providers,
     runRoot: join(dir, 'runs'),
+    link: await createLocalLink(join(dir, 'runs')),
     ids: sequentialIds('run'),
     receiptTimeoutMs: 20_000,
     workspaces: registry.workspaces,
@@ -57,7 +62,7 @@ async function reserve(prompt: string, o: { provider?: string; model?: string; s
   const { run } = await sessions.reserveRun({
     commandId: `m2c${n}`,
     runKey: `m2task${n}:1:0`,
-    taskId: `m2task${n}`,
+    taskId: String(n),
     taskRev: 1,
     provider: o.provider ?? 'p1',
     model,
@@ -212,6 +217,18 @@ describe('structured results: one re-request for a validated provider', () => {
     expect(existsSync(join(ended.runDir, 'stdout.2.jsonl'))).toBe(false);
   });
 
+  it('a text that is only a tool call (a worker without the tool it tried) is no result: the run fails as a tool failure and is not retried', async () => {
+    const run = await reserve('[answer=<invoke name="Read">] read the file', { provider: 'cx', model: 'default' });
+    await sessions.start({ commandId: 's', runId: run.id });
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('fail');
+    expect(ended.result).toMatchObject({ reason: 'tool', retryable: false, detail: expect.stringContaining('tool call instead of an answer') });
+    expect(isToolCallMarkup('\n<invoke name="Read">\n<parameter name="file_path">x</parameter>')).toBe(true);
+    expect(isToolCallMarkup('<parameter name="Read">')).toBe(true);
+    expect(isToolCallMarkup('Use the <invoke> tag like this')).toBe(false);
+    expect(isToolCallMarkup('KimBiseo is a task ledger.')).toBe(false);
+  });
+
   it('does not re-ask when the first answer is valid, and a provider that is not validated is never re-asked', async () => {
     const ok = await reserve('[answer={"ok":true}] go', { provider: 'gm', model: 'default', spec: { schema } });
     await sessions.start({ commandId: 's1', runId: ok.id });
@@ -261,7 +278,7 @@ describe('start refusal', () => {
   it('marks the run lost, starts nothing, and says why when the provider refuses to build the command', async () => {
     await storage.close();
     const refusing: Provider = {
-      ...createFakeProvider({ id: 'refuser' }),
+      ...(await loadFakeProvider({ id: 'refuser' })),
       command() {
         throw new Error('refused: --bare reads no hooks');
       },
@@ -278,6 +295,14 @@ describe('start refusal', () => {
 });
 
 describe('start context event', () => {
+  it('records the sizes of the task history the dispatcher added, and not its text', async () => {
+    const run = await reserve('hi', { spec: { taskContext: { entries: 3, artifacts: 1, bytes: 420, cap: 1000, truncated: false } } });
+    await sessions.start({ commandId: 's', runId: run.id });
+    await until(run.id, finished);
+    const ev = (await named('sessions.run.context'))[0];
+    expect((ev?.inputs as { taskContext: unknown }).taskContext).toEqual({ entries: 3, artifacts: 1, bytes: 420, cap: 1000, truncated: false });
+  });
+
   it('records name, size and hash of each instruction source, and never the text', async () => {
     const work = join(dir, 'work');
     mkdirSync(work, { recursive: true });
@@ -337,6 +362,74 @@ describe('workspaces', () => {
     // The run is over: the worktree is still there, reported as left over, and nothing deleted it.
     expect(existsSync(spec.cwd)).toBe(true);
     expect((await ws?.classify())?.map((c) => c.state)).toEqual(['orphan']);
+  });
+});
+
+describe('a workspace with its own repository', () => {
+  it('passes the workspace environment and the names to unset to the wrapper, and traces the landing when the run ends', async () => {
+    const repo = join(dir, 'repo-clone');
+    mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+    git('init', '-q');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const options = { repo, root: join(dir, 'clones'), isolateHome: true };
+    const run = await reserve('hi', { workspace: { plugin: 'ws-clone', options } });
+    const started = await sessions.start({ commandId: 'sc', runId: run.id });
+    const spec = JSON.parse(readFileSync(join(started.run.runDir, 'spec.json'), 'utf8')) as { cwd: string; env: Record<string, string>; unsetEnv: string[] };
+    expect(spec.cwd).toBe(join(dir, 'clones', run.id));
+    expect(spec.env.GIT_CONFIG_NOSYSTEM).toBe('1');
+    expect(spec.env.HOME).toBe(join(dir, 'clones', '.homes', run.id));
+    expect(spec.unsetEnv).toEqual(expect.arrayContaining(['GIT_*', 'GH_TOKEN']));
+    await until(run.id, finished);
+    const fin = await named('sessions.workspace.finalized');
+    expect(fin).toHaveLength(1);
+    expect((fin[0]!.inputs as { landing: { state: string } }).landing.state).toBe('empty');
+  });
+
+  it('a write outside the clone (the residual an OS boundary would close) ends the run as a policy outcome with an event, and nothing lands', async () => {
+    const repo = join(dir, 'repo-clone-bad');
+    mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+    git('init', '-q');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const options = { repo, root: join(dir, 'clones-bad') };
+    const run = await reserve('[sleep=2000] hi', { workspace: { plugin: 'ws-clone', options } });
+    await sessions.start({ commandId: 'scb', runId: run.id });
+    // While the run is going, something with the user's rights writes the source's hooks by path.
+    writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n');
+    const ended = await until(run.id, finished);
+    expect(ended.outcome).toBe('policy');
+    const policy = await named('sessions.run.policy');
+    expect(policy).toHaveLength(1);
+    expect(JSON.stringify(policy[0]!.inputs)).toContain('source .git/hooks changed');
+    const fin = await named('sessions.workspace.finalized');
+    expect((fin.at(-1)!.inputs as { landing: { state: string } }).landing.state).toBe('none');
+  });
+});
+
+describe('workspace integrity', () => {
+  it('ends a run as a policy outcome when it edited the repository hooks, and not when it did not', async () => {
+    const repo = join(dir, 'repo-int');
+    mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, stdio: 'ignore', windowsHide: true });
+    git('init', '-q');
+    writeFileSync(join(repo, 'README.md'), 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'init');
+    const options = { repo, root: join(dir, 'worktrees-int') };
+    const clean = await reserve('hi', { workspace: { plugin: 'ws-git', options } });
+    await sessions.start({ commandId: 'si1', runId: clean.id });
+    expect((await until(clean.id, finished)).outcome).toBe('result');
+    const bad = await reserve('[sleep=2000] hi', { workspace: { plugin: 'ws-git', options } });
+    await sessions.start({ commandId: 'si2', runId: bad.id });
+    writeFileSync(join(repo, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\n');
+    const ended = await until(bad.id, finished);
+    expect(ended.outcome).toBe('policy');
+    expect(JSON.stringify(ended.result)).toContain('hooks changed');
   });
 });
 

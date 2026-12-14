@@ -5,9 +5,13 @@ import { TrackerManifestSchema } from './tracker.js';
 import { PolicyManifestSchema } from './policy.js';
 import { CONTEXT_ITEMS } from './profile.js';
 import { WorkspaceManifestSchema } from './workspace.js';
+import { RunConflictResultSchema } from './vcs-conflicts.js';
 import type { ContextItem, Instructions, ProfileContext } from './profile.js';
 import { ResourceManifestSchema } from './resource.js';
 import { JudgmentManifestSchema } from './judgment.js';
+import { ChannelManifestSchema, SecretsManifestSchema } from './channel.js';
+import { MachineLinkManifestSchema } from './machine-link.js';
+import type { MachineLink } from './machine-link.js';
 
 // ---- Provider plugin interface -------------------------------------------------------------
 
@@ -29,6 +33,31 @@ export interface ProviderCapabilities {
   windows: string[];
   /** Start-context items this provider can convert from a profile (core 4.2). An item not listed cannot be changed. */
   context: ContextItem[];
+  /**
+   * The command needs no server path and no server secret, so the run can be placed on a linked machine (machine-transport.md, 3).
+   * Absent means false.
+   */
+  remote?: boolean;
+}
+
+/**
+ * Where a run executes when that is another machine (machine-transport.md, 3). `home`, `tmp` and `nodePath` come from the probe of a process
+ * started the way the run will be; `runDir` is the run folder there. Absent for a local run, whose provider uses this process's own values.
+ */
+export interface RunTarget {
+  os: string;
+  home: string;
+  tmp: string;
+  nodePath: string;
+  runDir: string;
+}
+
+/** A file the command line names that the server holds: staged into `<runDir>/bundle/<name>` on the target, and the command uses that path. */
+export interface RunFile {
+  /** Path on the server. */
+  source: string;
+  /** One file name (no folder) inside the run's `bundle` folder. */
+  name: string;
 }
 
 export interface Guards {
@@ -58,6 +87,10 @@ export interface RunSpec {
   schema?: Record<string, unknown>;
   /** Start-context budget in tokens (the profile's `startBudget`). Reported, never enforced. */
   startBudget?: number;
+  /** Set only for a run on a linked machine. A provider with `capabilities.remote` builds its command from it instead of from this process's paths. */
+  target?: RunTarget;
+  /** Sizes of the task history the dispatcher put into `prompt` (MG3). The provider ignores it; `sessions.run.context` records it. */
+  taskContext?: { entries: number; artifacts: number; bytes: number; cap: number; truncated: boolean };
 }
 
 export interface CommandSpec {
@@ -66,6 +99,8 @@ export interface CommandSpec {
   args: string[];
   env: Record<string, string>;
   stdin?: string;
+  /** Files of the server that the command line names; set only when the spec had a `target`. Every path in `args` that points at one is already the bundle path. */
+  runFiles?: RunFile[];
 }
 
 export interface Usage {
@@ -124,6 +159,7 @@ export const ProviderManifestSchema = z.object({
     enforces: enforcesSchema,
     windows: z.array(z.string()),
     context: z.array(z.enum(CONTEXT_ITEMS)),
+    remote: z.boolean().optional(),
   }),
 });
 
@@ -150,7 +186,7 @@ export const UsageManifestSchema = z.object({
   }),
 });
 
-export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema]);
+export const ManifestSchema = z.discriminatedUnion('slot', [ProviderManifestSchema, StorageManifestSchema, TransportManifestSchema, TrackerManifestSchema, PolicyManifestSchema, WorkspaceManifestSchema, ResourceManifestSchema, UsageManifestSchema, JudgmentManifestSchema, ChannelManifestSchema, SecretsManifestSchema, MachineLinkManifestSchema]);
 export type Manifest = z.infer<typeof ManifestSchema>;
 
 export interface PluginContext {
@@ -158,6 +194,8 @@ export interface PluginContext {
   options: Record<string, unknown>;
   clock: Clock;
   logger: Logger;
+  /** Set only when a workspace plugin is opened for a linked machine: the plugin then works on that machine through it (machine-transport.md, 2). */
+  link?: MachineLink;
 }
 
 export interface ProviderPlugin {
@@ -183,11 +221,16 @@ export interface ProviderLookup {
 
 // ---- Run outcome (what a finished run reports) ---------------------------------------------------
 
-export const RunStatus = z.enum(['reserved', 'launching', 'running', 'ended', 'lost', 'cancelled']);
+/** `unknown`: a run on a linked machine that cannot be reached. Nothing is asserted about it and it still counts as live (machine-transport.md, section 5). */
+export const RunStatus = z.enum(['reserved', 'launching', 'running', 'unknown', 'ended', 'lost', 'cancelled']);
 export type RunStatus = z.infer<typeof RunStatus>;
-export const ACTIVE_RUN_STATUSES: RunStatus[] = ['reserved', 'launching', 'running'];
+/** The statuses of a run that has not finished. Every list of live statuses is derived from this one. */
+export const ACTIVE_RUN_STATUSES: RunStatus[] = ['reserved', 'launching', 'running', 'unknown'];
+/** Where a run on a linked machine is in its steps; empty for a run on the local machine. `unknown` keeps the step it came from. */
+export const RunStep = z.enum(['staging', 'spawning', 'awaiting-receipt', 'collecting', 'finalizing']);
+export type RunStep = z.infer<typeof RunStep>;
 
-export const RunOutcomeKind = z.enum(['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy']);
+export const RunOutcomeKind = z.enum(['result', 'next', 'wait', 'ask', 'fail', 'invalid', 'policy', 'conflict']);
 export type RunOutcomeKind = z.infer<typeof RunOutcomeKind>;
 
 export const RunResultSchema = z.object({
@@ -195,7 +238,13 @@ export const RunResultSchema = z.object({
   text: z.string(),
   artifact: z.string().nullable().default(null),
   ack: z.enum(['user', 'auto']).default('auto'),
+  /** What the run concludes, as a normalized kind (workflow-config.md 5.4); the owner's message is rendered from it. */
+  kind: z.enum(['done', 'progress', 'blocked']).default('done'),
+  /** A worker outside the dispatcher that parks its task: the wait the run ends with (outcome `wait`, V8). */
+  wait: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).optional(),
 });
+
+export { RunConflictResultSchema };
 
 export const RunFailSchema = z.object({
   reason: z.enum(['quota', 'rate', 'auth', 'api', 'tool', 'crash', 'timeout', 'policy', 'other']),

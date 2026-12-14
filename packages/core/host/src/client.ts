@@ -1,7 +1,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { monotonicClock, nullLogger } from '@kimbiseo/contracts';
-import type { RemoteTransport } from '@kimbiseo/contracts';
+import type { Hello, RemoteTransport } from '@kimbiseo/contracts';
 import { loadRegistry } from '@kimbiseo/registry';
 import { loadConfig } from './config.js';
 import { readServerInfo } from './server-file.js';
@@ -21,6 +21,8 @@ export interface ProbeOptions {
   home?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  /** The session this caller declares; default `KIM_SESSION_ID`. A credential (`KIM_TOKEN`) wins over it (caller-identity.md). */
+  session?: string;
 }
 
 /**
@@ -46,9 +48,17 @@ export async function probeServer(opts: ProbeOptions = {}): Promise<ServerProbe>
   const kit = (await registry.openTransport('socket')).kit;
   if (!kit.dial) return { state: 'unreachable', reason: 'the socket transport cannot dial', info: found.info };
   try {
-    const remote = await kit.dial({ endpoint: found.info.endpoint, token: found.info.token }, { timeoutMs: opts.timeoutMs ?? 3000 });
+    const hello = helloFrom(env, opts.session);
+    const remote = await kit.dial({ endpoint: found.info.endpoint, token: found.info.token, hello }, { timeoutMs: opts.timeoutMs ?? 3000 });
     return { state: 'up', remote, info: found.info };
   } catch (e) {
     return { state: 'unreachable', reason: (e as Error).message, info: found.info };
   }
+}
+
+/** What this process presents as its caller: the credential in `KIM_TOKEN`, and the declared session (an option or `KIM_SESSION_ID`). */
+export function helloFrom(env: NodeJS.ProcessEnv, session?: string): Hello {
+  const credential = env.KIM_TOKEN ?? '';
+  const declared = session ?? env.KIM_SESSION_ID ?? '';
+  return { ...(credential !== '' ? { credential } : {}), ...(declared !== '' ? { session: declared } : {}) };
 }

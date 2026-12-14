@@ -179,7 +179,7 @@ export interface ImportOutcome {
 }
 
 /** Copies the reports (atomically per file) and imports one prepared file. */
-export async function importPrepared(b: Backend, p: PreparedFile, newCommandId: (prefix: string) => string): Promise<ImportOutcome> {
+export async function importPrepared(b: Pick<Backend, 'home' | 'ledger'>, p: PreparedFile, newCommandId: (prefix: string) => string): Promise<ImportOutcome> {
   const copied: string[] = [];
   const storedOf = new Map<string, string>();
   try {

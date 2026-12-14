@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { defineContract } from '../contract.js';
+import { CredentialKind, PrincipalKind } from '../principal.js';
 
 /** What the resident server reports about itself (`kim status`, health checks, the upgrade check). */
 export const ServerInfo = z.object({
@@ -20,10 +21,17 @@ export const ServerInfo = z.object({
 });
 export type ServerInfo = z.infer<typeof ServerInfo>;
 
+/** The time the report is built for (an ISO time); without it the time of the request. It lets a caller ask for the same report twice. */
+const ReportAt = z.string().min(1).max(40).optional();
+
+/** A report document. Its fields are fixed by docs/architecture/reports.md and built by the code of `kim report`; the contract names only what every document has. */
+export const ReportDocument = z.object({ schema: z.string(), at: z.string(), partial: z.boolean(), warnings: z.array(z.object({ source: z.string(), message: z.string() })) }).catchall(z.unknown());
+export type ReportDocument = z.infer<typeof ReportDocument>;
+
 /** The module the resident server itself implements: control and metrics, never task data. */
 export const serverContract = defineContract({
   module: 'server',
-  version: '1.0.0',
+  version: '1.2.0',
   commands: {
     /** Asks for a round soon (a client just wrote something). Harmless to repeat. */
     wake: { req: z.object({}).default({}), res: z.object({ ok: z.literal(true) }), naturallyIdempotent: true },
@@ -31,8 +39,35 @@ export const serverContract = defineContract({
     drain: { req: z.object({ commandId: z.string() }), res: z.object({ ok: z.literal(true) }) },
     /** Stops the server after the current round. Running runs are not killed. */
     stop: { req: z.object({ commandId: z.string() }), res: z.object({ ok: z.literal(true) }) },
+    /**
+     * Issues a credential (caller-identity.md): `user` and `coordinator` only by the user, `session` by the user or a coordinator,
+     * `worker` only by the server itself. The token is in this answer only; the server keeps its hash.
+     */
+    issueCredential: {
+      req: z.object({ commandId: z.string(), kind: CredentialKind, subject: z.string().optional(), ttlMin: z.number().int().min(1).nullable().default(null) }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), token: z.string(), principal: z.string(), expiresAt: z.string().nullable() }), z.object({ ok: z.literal(false), refusal: z.enum(['not-allowed', 'bad-subject']) })]),
+    },
+    /** Revokes a credential: the user any, an issuer its own. */
+    revokeCredential: {
+      req: z.object({ commandId: z.string(), id: z.string().min(1) }),
+      res: z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false), refusal: z.enum(['not-found', 'not-allowed']) })]),
+    },
   },
   queries: {
     info: { req: z.object({}).default({}), res: ServerInfo },
+    /** The principal this connection is, as the server sees it. */
+    whoami: { req: z.object({}).default({}), res: z.object({ principal: z.string(), kind: PrincipalKind, proven: z.boolean() }) },
+    /**
+     * The owner reports of `kim report` (docs/architecture/reports.md), built by the server with the same code the command runs: the answer is the document of
+     * `kim report progress --json` (schema `kim.report.progress/2`). `limit` and `projects` are the options of the command.
+     */
+    reportProgress: { req: z.object({ at: ReportAt, limit: z.number().int().min(1).max(9999).optional(), projects: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
+    /** The document of `kim report away --json` (schema `kim.report.away/1`). `since` is the text of `--since` (an ISO time with a zone, a date, or a time of day); without it the window starts at the last input of the owner. */
+    reportAway: { req: z.object({ at: ReportAt, since: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
+    /** The credentials without their hashes. Read by the user only; others see their own issued ones. */
+    credentials: {
+      req: z.object({}).default({}),
+      res: z.array(z.object({ id: z.string(), kind: CredentialKind, subject: z.string(), issuedBy: z.string(), issuedAt: z.string(), expiresAt: z.string().nullable(), revokedAt: z.string().nullable() })),
+    },
   },
 });

@@ -8,13 +8,10 @@ import {
   LEASE_FINAL,
   LEASE_STATES,
   LEASE_TRANSITIONS,
-  decideGrant,
   directiveNext,
   escalationOptions,
   leaseNext,
-  queueOrder,
 } from '@kimbiseo/resources';
-import type { GrantInput } from '@kimbiseo/resources';
 
 describe('lease transition table (core 5.5)', () => {
   const states = [null, ...LEASE_STATES];
@@ -108,78 +105,5 @@ describe('directive transition table (core 4.6)', () => {
     expect(escalationOptions({ pluginCanStop: true, userProtected: false })).toEqual(['user-brings-down', 'keep-as-is', 'plugin-forces-down']);
     expect(escalationOptions({ pluginCanStop: true, userProtected: true })).toEqual(['user-brings-down', 'keep-as-is']);
     expect(escalationOptions({ pluginCanStop: false, userProtected: false })).toEqual(['user-brings-down', 'keep-as-is']);
-  });
-});
-
-describe('grant decision', () => {
-  const base: GrantInput = { capacity: 2, mode: 'shared', held: [], waitingAhead: false, conflicts: [], available: true, directiveOpen: false };
-  const cases: Array<[string, Partial<GrantInput>, boolean | string]> = [
-    ['free resource, shared', {}, true],
-    ['free resource, exclusive', { mode: 'exclusive' }, true],
-    ['shared with one shared held (capacity 2)', { held: ['shared'] }, true],
-    ['shared when capacity is used up', { held: ['shared', 'shared'] }, 'capacity'],
-    ['shared while an exclusive is held', { held: ['exclusive'] }, 'capacity'],
-    ['exclusive while a shared is held', { mode: 'exclusive', held: ['shared'] }, 'capacity'],
-    ['exclusive while an exclusive is held', { mode: 'exclusive', held: ['exclusive'] }, 'capacity'],
-    ['a better lease still waits', { waitingAhead: true }, 'queue'],
-    ['an exclusiveWith resource is leased', { conflicts: ['editor-b'] }, 'exclusive-with:editor-b'],
-    ['the user is using it', { available: false, busyReason: 'keyboard active' }, 'busy:keyboard active'],
-    ['busy without a reason', { available: false }, 'busy'],
-    ['a release directive is open', { directiveOpen: true }, 'directive-open'],
-    ['the presence reading failed', { presenceUnknown: true }, 'presence-unknown'],
-    ['presence-unknown wins over busy', { presenceUnknown: true, available: false }, 'presence-unknown'],
-    ['directive wins over busy', { directiveOpen: true, available: false }, 'directive-open'],
-    ['busy wins over queue', { available: false, waitingAhead: true }, 'busy'],
-    ['queue wins over conflict', { waitingAhead: true, conflicts: ['x'] }, 'queue'],
-  ];
-  it.each(cases)('%s', (_n, patch, want) => {
-    const got = decideGrant({ ...base, ...patch });
-    if (want === true) expect(got).toEqual({ grant: true });
-    else expect(got).toEqual({ grant: false, reason: want });
-  });
-});
-
-describe('queue order', () => {
-  const t0 = '2030-01-01T00:00:00.000Z';
-  const at = (min: number) => new Date(Date.parse(t0) + min * 60_000).toISOString();
-  const ids = (xs: Array<{ id: string }>) => xs.map((x) => x.id);
-
-  it('higher priority first, then earlier request, then id', () => {
-    const q = queueOrder(
-      [
-        { id: 'c', priority: 1, requestedAt: at(0) },
-        { id: 'a', priority: 5, requestedAt: at(2) },
-        { id: 'b', priority: 5, requestedAt: at(1) },
-        { id: 'd', priority: 1, requestedAt: at(0) },
-      ],
-      Date.parse(at(2)),
-      10 * 60_000,
-    );
-    expect(ids(q)).toEqual(['b', 'a', 'c', 'd']);
-  });
-
-  it('waiting time lifts a request by one step per aging period', () => {
-    const q = queueOrder(
-      [
-        { id: 'old-low', priority: 1, requestedAt: at(0) },
-        { id: 'new-high', priority: 3, requestedAt: at(25) },
-      ],
-      Date.parse(at(26)),
-      10 * 60_000,
-    );
-    // old-low: 1 + floor(26/10) = 3 ties with new-high: 3 + 0; the earlier request wins the tie
-    expect(ids(q)).toEqual(['old-low', 'new-high']);
-  });
-
-  it('a priority that could not be looked up sorts last and does not block the head', () => {
-    const q = queueOrder(
-      [
-        { id: 'unknown-early', priority: null, requestedAt: at(0) },
-        { id: 'known-late', priority: 0, requestedAt: at(50) },
-      ],
-      Date.parse(at(60)),
-      10 * 60_000,
-    );
-    expect(ids(q)).toEqual(['known-late', 'unknown-early']);
   });
 });

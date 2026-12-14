@@ -78,27 +78,55 @@ describe('a task through the whole path', () => {
     }
   });
 
-  it('retries a failing run with backoff, then holds the task after the attempt limit', async () => {
+  it('retries a failing run with backoff, then puts the task in a judgment wait after the attempt limit (V11)', async () => {
     const home = fresh({ maxAttempts: 3 });
     const r = await runToEnd(home, '[fail] this will not work');
     expect(r.code).toBe(1);
     const id = r.taskId;
     const state = await inspect(home, id);
-    expect(state.task?.state).toBe('held');
-    expect(state.task?.heldFrom).toBe('running');
+    // M6 6.2: the host runs the ledger with exhaustion 'judgment', so the last failure opens a judgment wait instead of holding the task.
+    expect(state.task?.state).toBe('waiting');
     expect(state.runs.map((x) => x.attempt)).toEqual([1, 2, 3]);
-    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V10', 'V4', 'V10', 'V4', 'V15']);
+    expect(state.transitions.map((t) => t.rule)).toEqual(['V1', 'V4', 'V10', 'V4', 'V10', 'V4', 'V11']);
     // One usage-less failure row per run is fine; what matters is that every run was settled once.
-    expect(state.trace.filter((e) => e.name === 'dispatcher.task.held')).toHaveLength(1);
+    expect(state.trace.filter((e) => e.name === 'dispatcher.task.held')).toHaveLength(0);
   });
 
-  it('holds a task whose provider executable cannot be started', async () => {
+  it('puts a task whose provider executable cannot be started in a judgment wait (V11 from ready; code never holds a task)', async () => {
     const home = fresh({ executable: 'definitely-not-a-real-program-xyz', prefixArgs: [] });
     const r = await runToEnd(home, 'hi');
     expect(r.code).toBe(1);
     const state = await inspect(home, r.taskId);
-    expect(state.task?.state).toBe('held');
+    expect(state.task?.state).toBe('waiting');
+    expect(state.transitions.at(-1)).toMatchObject({ rule: 'V11', event: 'start-failed' });
     expect(state.trace.some((e) => e.name === 'dispatcher.run.start_failed')).toBe(true);
+    expect(state.trace.some((e) => e.name === 'dispatcher.task.start_failed_wait')).toBe(true);
+
+    // A judgment answers `met`: the task is ready again, the starts fail again, and a second V11 opens a new judgment wait (no silent loop).
+    const host = await createHost({ home: home.home, env: home.env });
+    let first: string;
+    try {
+      const open = await host.ledger.waits({ taskId: r.taskId, open: true });
+      expect(open).toHaveLength(1);
+      first = open[0]!.id;
+      const t = (await host.ledger.get({ id: r.taskId }))!;
+      expect(await host.ledger.transition({ commandId: 'judge-met-1', taskId: r.taskId, event: 'resolve-judgment', rev: t.rev, actor: 'judgment', evidence: { waitId: first, verdict: 'met' } })).toMatchObject({ ok: true, state: 'ready' });
+    } finally {
+      await host.close();
+    }
+    await kim(home, ['run']);
+    const again = await inspect(home, r.taskId);
+    expect(again.task?.state).toBe('waiting');
+    expect(again.transitions.filter((t) => t.event === 'start-failed').map((t) => t.rule)).toEqual(['V11', 'V11']);
+    expect(again.transitions.some((t) => t.event === 'hold')).toBe(false);
+    const host2 = await createHost({ home: home.home, env: home.env });
+    try {
+      const waits = await host2.ledger.waits({ taskId: r.taskId });
+      expect(waits.map((w) => [w.kind, w.resolution])).toEqual([['judgment', 'met'], ['judgment', null]]);
+      expect(waits[1]!.id).not.toBe(first);
+    } finally {
+      await host2.close();
+    }
   });
 });
 
@@ -120,7 +148,8 @@ describe('restart recovery', () => {
 
   it('re-attaches to a live wrapper after kim was killed, and applies the result exactly once', async () => {
     const home = fresh();
-    const { bg, id, marker, receipt, runDir } = await startSlow(home, 8000);
+    // The run must still be in flight when the restarted kim has booted (a local boot takes 4 to 5 s, more under load), or there is nothing left to re-attach to.
+    const { bg, id, marker, receipt, runDir } = await startSlow(home, 20_000);
     bg.child.kill(); // hard stop of kim only
     await bg.exited;
     expect(pidExists(receipt.wrapperPid)).toBe(true); // the detached wrapper survived
