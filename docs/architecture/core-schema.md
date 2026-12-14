@@ -144,6 +144,8 @@ A `rev` mismatch is refused. Every row is recorded in `transitions`.
 
 Ledger schema 12 (migration 11 to 12) applies V7p once to a question that was opened for a progress result before V7p existed: the open `accept-result` question whose `conclusion.resultKind` or result artifact `kind` is `progress` is `cancelled`, and its task (`running`, no run) becomes `ready` with the result summary as the `work` next step. One transition row is written (`V7p`, event `run-end:result`, actor `ledger`, evidence `migration` and `askId`); no person answers.
 
+Ledger schema 13 (migration 12 to 13) is a one-time repair: three named open `accept-result` questions (ask ids in `ONE_TIME_WITHDRAWALS`, `packages/core/ledger/src/index.ts`) are withdrawn the same way, with the coordinator's reason as the next step. A question that is not open matches nothing.
+
 - Ordinary entries (`comment`, `note`) do not change state, and neither do the imported kinds `decision`, `question`, `answer` and `result`. The only exception is V18. The rows V19a to V19c and V20 (ledger move) were removed (NOD 10). Numbers are not reused.
 - When a judgment run relays a user instruction, `actor` is `user` and the source entry id is kept in `via`. This prevents the problem where a user's instruction is lost because the author changed to the system.
 - The only transitions a judgment run can request are V1 (normal), V2, V3, V12, V13r, V13e (judgment wait), V14, V15 and V17 (the 4.3 judgment run result schema), plus the specification transitions SV1, SV2 and SV5 of 5.3b (a model drafts and relays; code gates and decides).

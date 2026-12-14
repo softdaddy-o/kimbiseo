@@ -139,31 +139,59 @@ const MIGRATIONS = [
     from: 11,
     to: 12,
     name: 'progress result questions are withdrawn',
-    run: async (tx: Tx) => {
-      for (const a of await tx.find('asks', { where: { status: 'open' }, limit: 5000 })) {
-        if (a.decision !== 'accept-result') continue;
-        const runId = String(a.subject ?? '').startsWith('result-review:') ? String(a.subject).slice('result-review:'.length) : '';
-        const art = runId === '' ? null : (await tx.find('artifacts', { where: { taskId: a.taskId as string, kind: 'result' } })).find((x) => x.runId === runId) ?? null;
-        const meta = (art?.meta ?? {}) as Rec;
+    run: (tx: Tx) =>
+      withdrawAcceptQuestions(tx, (a, art, meta) => {
         const concluded = ((a.conclusion ?? {}) as Rec).resultKind;
         // The question must come from a work run's result artifact: a review run that ends with progress has none (V7p does not apply to it) and keeps its question.
-        if (!art || (concluded !== 'progress' && meta.kind !== 'progress')) continue;
-        const task = await tx.get('tasks', a.taskId as string);
-        // Only a task that waits on this question alone: running, no run, no other open question (I2, I6).
-        if (!task || task.state !== 'running' || task.runId) continue;
-        if ((await tx.find('asks', { where: { taskId: task.id as string, status: 'open' }, limit: 20 })).some((x) => x.id !== a.id && x.kind !== 'spec_gap')) continue;
-        const at = iso(new Date());
-        const summary = typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress');
-        const rev = (task.rev as number) + 1;
-        await tx.update('asks', a.id as string, { status: 'cancelled', answeredAt: at, answeredBy: 'ledger' });
-        await tx.update('tasks', task.id as string, { state: 'ready', runId: null, nextRunAt: null, nextStep: { kind: 'work', text: summary, by: 'ledger', at }, rev, updatedAt: at });
-        await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: 'ledger', kind: 'system', text: stepText('progress-question-withdrawn'), runId: null, ref: null });
-        const seq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'running', to: 'ready', rule: 'V7p', event: 'run-end:result', actor: 'ledger', rev, evidence: { migration: 'progress-question-withdrawn', askId: a.id, runId }, commandId: `migrate-12:${String(a.id)}`, at });
-        await tx.append('events', { v: ROW_V, type: 'task.transitioned', taskId: task.id, actor: 'ledger', payload: { from: 'running', to: 'ready', rule: 'V7p', branch: 'V7p', event: 'run-end:result', transitionSeq: seq }, at });
-      }
-    },
+        if (!art || (concluded !== 'progress' && meta.kind !== 'progress')) return null;
+        return { text: typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress'), note: stepText('progress-question-withdrawn'), why: 'progress-question-withdrawn' };
+      }),
+  },
+  {
+    // One-time repair decided by the coordinator on 2026-12-14. Three questions were opened for results that the dispatcher had stamped `done` although the runs did not
+    // finish the work (the result carried no declared kind before #1998), so neither the kind nor the text tells them from a real final result. No person answers them:
+    // each question is withdrawn the way migration 12 does it, and the task goes on as `ready` with the coordinator's reason as the next step. Rows that are not
+    // open any more match nothing, so a second installation or a second run changes nothing.
+    from: 12,
+    to: 13,
+    name: 'withdraw three result questions named by the coordinator',
+    run: (tx: Tx) =>
+      withdrawAcceptQuestions(tx, (a) => {
+        const text = ONE_TIME_WITHDRAWALS[a.id as string];
+        return text ? { text, note: stepText('result-question-withdrawn', { reason: text }), why: 'coordinator-decision-2026-12-14' } : null;
+      }),
   },
 ];
+/** The coordinator's reason for each question that migration 13 withdraws (ask id -> next step of the task). */
+const ONE_TIME_WITHDRAWALS: Record<string, string> = {
+  '01M9NTXEPE40NXFA73A77YP72H': 'The work continues: make the caller change list and run the teleport test.',
+  '01M9Q1NQZYPR8Y9NP1MY2K7Q73': 'Superseded by the preload-fix brief (new change list from 73991); do not continue this task.',
+  '01M9Q4FZ1VGXBAQ981SDGRVJDY': 'Superseded by the preload-fix brief (new change list from 73991); do not continue this task.',
+};
+
+/**
+ * Cancels open `accept-result` questions that `pick` selects and puts their tasks back to `ready` with the next step `pick` gives, as one V7p row each (the same outcome
+ * as a progress result). A task counts only when it waits on that question alone: running, no run, no other open question (I2, I6).
+ */
+async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null, meta: Rec) => { text: string; note: string; why: string } | null): Promise<void> {
+  for (const a of await tx.find('asks', { where: { status: 'open' }, limit: 5000 })) {
+    if (a.decision !== 'accept-result') continue;
+    const runId = String(a.subject ?? '').startsWith('result-review:') ? String(a.subject).slice('result-review:'.length) : '';
+    const art = runId === '' ? null : (await tx.find('artifacts', { where: { taskId: a.taskId as string, kind: 'result' } })).find((x) => x.runId === runId) ?? null;
+    const picked = pick(a, art, (art?.meta ?? {}) as Rec);
+    if (!picked) continue;
+    const task = await tx.get('tasks', a.taskId as string);
+    if (!task || task.state !== 'running' || task.runId) continue;
+    if ((await tx.find('asks', { where: { taskId: task.id as string, status: 'open' }, limit: 20 })).some((x) => x.id !== a.id && x.kind !== 'spec_gap')) continue;
+    const at = iso(new Date());
+    const rev = (task.rev as number) + 1;
+    await tx.update('asks', a.id as string, { status: 'cancelled', answeredAt: at, answeredBy: 'ledger' });
+    await tx.update('tasks', task.id as string, { state: 'ready', runId: null, nextRunAt: null, nextStep: { kind: 'work', text: picked.text, by: 'ledger', at }, rev, updatedAt: at });
+    await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: 'ledger', kind: 'system', text: picked.note, runId: null, ref: null });
+    const seq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'running', to: 'ready', rule: 'V7p', event: 'run-end:result', actor: 'ledger', rev, evidence: { migration: picked.why, askId: a.id, runId }, commandId: `migrate:${picked.why}:${String(a.id)}`, at });
+    await tx.append('events', { v: ROW_V, type: 'task.transitioned', taskId: task.id, actor: 'ledger', payload: { from: 'running', to: 'ready', rule: 'V7p', branch: 'V7p', event: 'run-end:result', transitionSeq: seq }, at });
+  }
+}
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
 const ROW_V = majorOf(ledgerContract.version);
 
