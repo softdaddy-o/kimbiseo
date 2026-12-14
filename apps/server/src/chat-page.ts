@@ -224,6 +224,9 @@ export const CHAT_SCRIPT = `
   };
   var core = null;
   var timer = null;
+  // Only the first refresh after a token entered in the login form is an explicit reauthentication attempt.
+  // A later 401 can be transient, so it must not erase a token that may still be useful.
+  var forgetOnUnauthorized = false;
 
   function el(tag, cls, text) {
     var n = document.createElement(tag);
@@ -490,6 +493,8 @@ ${PAGES_VIEW_SCRIPT}
     var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
     return Promise.all([pending, itemP, pageP]).then(function (res) {
       if (ticket !== seq) return;
+      // A successful request completes any explicit reauthentication attempt. Future 401s are transient.
+      forgetOnUnauthorized = false;
       var state = res[0];
       var mine = state.questions.length;
       $('nav-badge').textContent = mine > 0 ? String(mine) : '';
@@ -513,7 +518,11 @@ ${PAGES_VIEW_SCRIPT}
       if (ticket !== seq) return;
       $('status').textContent = e.message;
       $('status').className = 'bad';
-      if (/Unauthorized|bearer token/.test(e.message)) signOut(T('The token was not accepted.'));
+      if (/Unauthorized|bearer token/.test(e.message)) {
+        var forget = forgetOnUnauthorized;
+        forgetOnUnauthorized = false;
+        signOut(T('The token was not accepted.'), forget);
+      }
     }).catch(function (e) {
       // a page that failed to draw: say so instead of keeping "Connected"
       if (ticket !== seq) return;
@@ -548,18 +557,19 @@ ${PAGES_VIEW_SCRIPT}
   document.addEventListener('visibilitychange', function () { if (!document.hidden) wake(true); });
 
   function signIn(token) {
+    forgetOnUnauthorized = arguments.length > 1 && arguments[1] === true;
     core = makeCore({ fetch: function (p, i) { return root.fetch(p, i); }, token: token, major: root.KIM_LEDGER_MAJOR, sessionsMajor: root.KIM_SESSIONS_MAJOR, majors: root.KIM_MAJORS, now: Date.now, random: Math.random });
     $('login').hidden = true;
     $('app').hidden = false;
     refresh().then(loop, loop);
   }
-  function signOut(message) {
+  function signOut(message, forgetToken) {
     core = null;
     resetBoardOwner();
     root.KimPages.resetRoadmapCache(); // the report and roadmap answers of the last account go too
     shownItem = null;
     clearTimeout(timer);
-    store.del('kim.token');
+    if (forgetToken === true) store.del('kim.token');
     $('app').hidden = true;
     $('login').hidden = false;
     $('login-note').textContent = message || '';
@@ -572,9 +582,9 @@ ${PAGES_VIEW_SCRIPT}
     if (token === '') return;
     $('token').value = '';
     if ($('remember').checked) store.set('kim.token', token);
-    signIn(token);
+    signIn(token, true);
   });
-  $('forget').addEventListener('click', function () { signOut(T('Signed out; the token is forgotten on this device.')); });
+  $('forget').addEventListener('click', function () { signOut(T('Signed out; the token is forgotten on this device.'), true); });
 
   /** One sentence: a new request (chat) or a comment on the task that is open (item). */
   function wireSend(formId, textId, sendId, noteId, taskOf) {
@@ -595,7 +605,7 @@ ${PAGES_VIEW_SCRIPT}
   wireSend('comment-form', 'comment-text', 'comment-send', 'comment-note', function () { var r = route(); return r.name === 'item' ? r.id : null; });
 
   var saved = store.get('kim.token');
-  if (saved) signIn(saved);
+  if (saved) signIn(saved, false);
 })(typeof window !== 'undefined' ? window : globalThis);
 `;
 
@@ -607,7 +617,7 @@ const BODY = `
     <p class="meta">Enter the access token of this server. It stays in this browser only and is sent only to this server.</p>
     <form id="login-form" autocomplete="off">
       <input id="token" type="password" placeholder="Access token" aria-label="Access token" autocomplete="off">
-      <label class="row"><input id="remember" type="checkbox"> <span>Remember on this device</span></label>
+      <label class="row"><input id="remember" type="checkbox" checked> <span>Remember on this device</span></label>
       <button class="primary" type="submit">Connect</button>
     </form>
     <p id="login-note" class="note bad" role="alert"></p>
