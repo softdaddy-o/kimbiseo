@@ -105,6 +105,11 @@ export interface DispatcherOptions {
    * subject to the minimum interval and the daily cap; the answer is applied by code. Without it entries stay `new`.
    */
   judgment?: JudgmentBatchOptions;
+  /**
+   * Occupancy v2 (docs/architecture/occupancy-v2.md): WL4 and WL6 follow every lease of a `ws:<runId>` start bundle, the `options.busyOn` resources included.
+   * On by default; `false` goes back to the resources that guard a workspace only.
+   */
+  occupancyBundleLeases?: boolean;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
@@ -827,12 +832,17 @@ ${history.text}` : basePrompt;
   /** `options.busyOn`: more resources whose lease or waiting request makes the dispatcher pass the workspace over (read only; a run never requests them). */
   const workspaceBusyOn = (w: { options: Record<string, unknown> } | null): string[] => (Array.isArray(w?.options?.busyOn) ? (w!.options.busyOn as unknown[]).filter((x): x is string => typeof x === 'string' && x !== '') : []);
   const workspaceResource = (w: { options: Record<string, unknown> } | null): string | null => (typeof w?.options?.resource === 'string' ? w.options.resource : null);
-  /** The resources that guard a workspace of this machine. */
+  /**
+   * The resources of the workspaces of this machine whose leases WL4 and WL6 follow: the ones that guard a workspace (`options.resource`) and, for an entry that has one,
+   * the ones it names in `options.busyOn` (occupancy-v2.md 2.3, N1: a start bundle leases them together with the workspace, so they need the same heartbeat and release).
+   */
   const workspaceResourceIds = (): Set<string> => {
     const out = new Set<string>();
     for (const e of Object.values(opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {})) {
       const id = workspaceResource({ options: e.options ?? {} });
-      if (id) out.add(id);
+      if (!id) continue;
+      out.add(id);
+      if (opts.occupancyBundleLeases !== false) for (const b of workspaceBusyOn({ options: e.options ?? {} })) out.add(b);
     }
     return out;
   };
@@ -855,22 +865,32 @@ ${history.text}` : basePrompt;
     try {
       const live = new Set((await sessions.active({})).map((r) => r.id));
       const nowMs = clock.now().getTime();
-      for (const resourceId of ids) {
-        for (const l of await openLeasesOf(resourceId)) {
-          if (l.holderKind !== 'run') continue;
+      let open = (await Promise.all([...ids].map((id) => openLeasesOf(id)))).flat().filter((l) => l.holderKind === 'run');
+      if (opts.occupancyBundleLeases !== false) {
+        // A start bundle is one request key (`ws:<runId>`): the whole key is read, so a lease on a resource that the settings no longer name, or the rest of a bundle whose release was cut short, is followed too.
+        const byId = new Map(open.map((l) => [l.id, l]));
+        for (const key of new Set(open.filter((l) => l.requestKey.startsWith('ws:')).map((l) => l.requestKey))) {
           try {
-            if (l.runId !== null && live.has(l.runId)) {
-              if (l.state === 'granted') await opts.resources.heartbeat({ leaseId: l.id });
-              continue;
-            }
-            // A request with no run yet is left for one minute: the start step may be between the request and the run.
-            if (l.runId === null && nowMs - Date.parse(l.requestedAt) < 60_000) continue;
-            await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason: 'returned' });
-            n++;
+            for (const l of await opts.resources.leases({ requestKey: key })) if (l.holderKind === 'run' && (l.state === 'granted' || l.state === 'requested')) byId.set(l.id, l);
           } catch (e) {
-            // One lease that cannot be read or changed does not stop the others.
-            opts.logger?.warn?.('workspace lease step failed', { leaseId: l.id, reason: e instanceof Error ? e.message : String(e) });
+            opts.logger?.warn?.('workspace lease bundle read failed', { requestKey: key, reason: e instanceof Error ? e.message : String(e) });
           }
+        }
+        open = [...byId.values()];
+      }
+      for (const l of open) {
+        try {
+          if (l.runId !== null && live.has(l.runId)) {
+            if (l.state === 'granted') await opts.resources.heartbeat({ leaseId: l.id });
+            continue;
+          }
+          // A request with no run yet is left for one minute: the start step may be between the request and the run.
+          if (l.runId === null && nowMs - Date.parse(l.requestedAt) < 60_000) continue;
+          await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason: 'returned' });
+          n++;
+        } catch (e) {
+          // One lease that cannot be read or changed does not stop the others.
+          opts.logger?.warn?.('workspace lease step failed', { leaseId: l.id, reason: e instanceof Error ? e.message : String(e) });
         }
       }
     } catch (e) {

@@ -561,6 +561,71 @@ describe('dispatcher placement (machines.json)', () => {
       expect(requests).toBe(2);
     });
 
+    describe('occupancy v2 stage 2: WL4/WL6 follow the whole ws:<runId> bundle (N1)', () => {
+      const bundlePlacement = () => ({ machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a', busyOn: ['pc.ubt', 'pc.editor'] } } } }) });
+      const bundle = (runId: string, extra: Partial<L> = {}) => [
+        lease({ id: `a-${runId}`, requestKey: `ws:${runId}`, resourceId: 'pc.workspace.a', holderKind: 'run', runId, holder: 'k' , ...extra}),
+        lease({ id: `u-${runId}`, requestKey: `ws:${runId}`, resourceId: 'pc.ubt', holderKind: 'run', runId, holder: 'k', ...extra }),
+        lease({ id: `e-${runId}`, requestKey: `ws:${runId}`, resourceId: 'pc.editor', holderKind: 'run', runId, holder: 'k', ...extra }),
+      ];
+      const freshWorld = () => world({ tasks: [], runs: [run({ id: 'r1', status: 'running', taskId: null, runKey: 'k1' })] });
+
+      it('heartbeats every granted lease of a live run, busyOn resources included', async () => {
+        const w = freshWorld();
+        const r = fakeResources(bundle('r1'));
+        const d = await build(w, 3, { placement: bundlePlacement(), resources: r.client });
+        await d.tick();
+        expect(r.calls.filter((c) => c.startsWith('heartbeat')).sort()).toEqual(['heartbeat a-r1', 'heartbeat e-r1', 'heartbeat u-r1']);
+      });
+
+      it('releases the whole bundle when the run is no longer live', async () => {
+        const w = freshWorld();
+        w.runs = [run({ id: 'r1', status: 'ended', taskId: null, runKey: 'k1' })];
+        const r = fakeResources(bundle('r1'));
+        const d = await build(w, 3, { placement: bundlePlacement(), resources: r.client });
+        await d.tick();
+        expect(r.calls.filter((c) => c.startsWith('release')).sort()).toEqual(['release a-r1 returned', 'release e-r1 returned', 'release u-r1 returned']);
+      });
+
+      it('after a crash in the middle of a release, the next round closes the leases that are left (found by a busyOn id)', async () => {
+        const w = freshWorld();
+        w.runs = [];
+        const all = bundle('r1');
+        all[0]!.state = 'released';
+        const r = fakeResources(all);
+        const d = await build(w, 3, { placement: bundlePlacement(), resources: r.client });
+        await d.tick();
+        expect(r.calls.filter((c) => c.startsWith('release')).sort()).toEqual(['release e-r1 returned', 'release u-r1 returned']);
+      });
+
+      it('a lease of the bundle on a resource that the settings no longer name is still closed (the bundle is read by its request key)', async () => {
+        const w = freshWorld();
+        w.runs = [];
+        const all = [lease({ id: 'a-r1', requestKey: 'ws:r1', resourceId: 'pc.workspace.a', holderKind: 'run', runId: 'r1' }), lease({ id: 'z-r1', requestKey: 'ws:r1', resourceId: 'pc.gone', holderKind: 'run', runId: 'r1' })];
+        const r = fakeResources(all);
+        const d = await build(w, 3, { placement: bundlePlacement(), resources: r.client });
+        await d.tick();
+        expect(r.calls.filter((c) => c.startsWith('release')).sort()).toEqual(['release a-r1 returned', 'release z-r1 returned']);
+      });
+
+      it('a lease of an external holder on a busyOn resource is never touched', async () => {
+        const w = freshWorld();
+        w.runs = [];
+        const r = fakeResources([lease({ id: 'x1', resourceId: 'pc.ubt', holderKind: 'external', requestKey: 'ext' })]);
+        const d = await build(w, 3, { placement: bundlePlacement(), resources: r.client });
+        await d.tick();
+        expect(r.calls).toEqual([]);
+      });
+
+      it('with occupancyBundleLeases off only the resources that guard a workspace are followed (the old way)', async () => {
+        const w = freshWorld();
+        const r = fakeResources(bundle('r1'));
+        const d = await build(w, 3, { placement: bundlePlacement(), resources: r.client, occupancyBundleLeases: false });
+        await d.tick();
+        expect(r.calls.filter((c) => c.startsWith('heartbeat'))).toEqual(['heartbeat a-r1']);
+      });
+    });
+
     it('a start that fails gives the lease back at once', async () => {
       const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
       w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };
