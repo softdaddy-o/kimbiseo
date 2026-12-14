@@ -599,6 +599,41 @@ describe('each row refuses what its conditions forbid', () => {
     expect(await tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: 'missing' })).toMatchObject({ ok: false, reason: 'artifact-missing' });
   });
 
+  it('V7p and V5 by result kind (#1998): progress goes on without a question, blocked always asks, whatever ack and requireReview say', async () => {
+    const h = await boot();
+    await h.c.putProject({ commandId: h.cid(), id: 'rv', title: 'rv', status: 'active', settings: { requireReview: true } });
+    // progress: ready with its summary (or the fallback text when there is none), no question, no review step, with ack auto or user, with or without requireReview
+    for (const [project, ack] of [[null, 'auto'], [null, 'user'], ['rv', 'auto'], ['rv', 'user']] as const) {
+      const { id, runId } = await running(h, { project, ack });
+      const art = await artifact(h, id, 'result');
+      await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'progress', summary: 'half done' }));
+      const t = await get(h, id);
+      expect(t).toMatchObject({ state: 'ready', runId: null });
+      expect(t.nextStep).toMatchObject({ kind: 'work', text: 'half done' });
+      expect(await h.c.asks({ taskId: id, status: 'open' })).toHaveLength(0);
+    }
+    const bare = await running(h);
+    await ok(tr(h, bare.id, 'run-end:result', 'dispatcher', { runId: bare.runId, artifactId: await artifact(h, bare.id, 'result'), resultKind: 'progress', summary: '  ' }));
+    expect((await get(h, bare.id)).nextStep).toMatchObject({ kind: 'work', text: 'The run reported progress; continue the work.' });
+    // blocked: the owner is asked, with no recommendation, never done (ack auto) and never sent to review
+    for (const [project, ack] of [[null, 'auto'], [null, 'user'], ['rv', 'auto']] as const) {
+      const { id, runId } = await running(h, { project, ack });
+      const art = await artifact(h, id, 'result');
+      await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art, resultKind: 'blocked', summary: 'no access' }));
+      expect(await get(h, id)).toMatchObject({ state: 'running', runId: null });
+      expect(await h.c.asks({ taskId: id, status: 'open' })).toMatchObject([{ decision: 'accept-result', conclusion: { resultKind: 'blocked' }, recommend: null }]);
+    }
+    // a review run's own result is never taken for progress or blocked work: it still needs its verdict
+    const project = await projectWithReview(h);
+    const { id, runId } = await running(h, { project });
+    const art = await artifact(h, id, 'result');
+    await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    const review = await start(h, id);
+    const rv = await artifact(h, id, 'review', { verdict: 'changes', of: art, notes: 'fix it' });
+    await ok(tr(h, id, 'run-end:result', 'dispatcher', { runId: review, artifactId: rv, resultKind: 'progress', summary: 'ignored' }));
+    expect((await get(h, id)).nextStep).toMatchObject({ kind: 'work', text: 'fix it', reviewArtifact: rv });
+  });
+
   it('V5/V6 with review: a result needs a review first, and a review of another result is refused', async () => {
     const h = await boot();
     await h.c.putProject({ commandId: h.cid(), id: 'p', title: 'p', status: 'active', settings: { requireReview: true } });
@@ -610,6 +645,8 @@ describe('each row refuses what its conditions forbid', () => {
     const r2 = await start(h, t.id);
     // a work step cannot be reported while the next step is a review
     expect(await tr(h, t.id, 'run-end:result', 'dispatcher', { runId: r2, artifactId: res, step: 'work' })).toMatchObject({ ok: false, reason: 'step-mismatch' });
+    // a progress result does not slip past that check either
+    expect(await tr(h, t.id, 'run-end:result', 'dispatcher', { runId: r2, artifactId: res, step: 'work', resultKind: 'progress', summary: 'half' })).toMatchObject({ ok: false, reason: 'step-mismatch' });
     const wrong = await artifact(h, t.id, 'review', { verdict: 'approve', of: 'someone-else' });
     expect(await tr(h, t.id, 'run-end:result', 'dispatcher', { runId: r2, artifactId: wrong })).toMatchObject({ ok: false, reason: 'review-of-mismatch' });
     const good = await artifact(h, t.id, 'review', { verdict: 'approve', of: res });

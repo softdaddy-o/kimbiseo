@@ -672,10 +672,15 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
 
   // V7p (#1998): a progress result does not answer "is it finished?". The task goes on with the summary as its next step and nobody is asked
   // to accept it (an accepted progress result would close an unfinished task). A review run's result is never progress.
-  if (ev.resultKind === 'progress' && step === 'work' && art.kind !== 'review') {
+  const workResult = step === 'work' && expected === 'work' && art.kind !== 'review';
+  if (ev.resultKind === 'progress' && workResult) {
     const text = typeof ev.summary === 'string' && ev.summary.trim() !== '' ? ev.summary.trim().slice(0, 4000) : stepText('result-progress');
     return plan('V7p', 'V7p', 'ready', { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, text, actor, now) });
   }
+
+  // V5 for a blocked result, whatever ack and requireReview say: a result that says the work could not go on is neither finished (V6) nor a deliverable to review
+  // (V7r); the owner is asked, and the question carries the kind and no recommendation.
+  if (ev.resultKind === 'blocked' && workResult) return finish(env, task, ev, {}, true);
 
   if (!requireReview) {
     if (step === 'review' || art.kind === 'review') return reject('review-not-required');
@@ -709,8 +714,8 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
 }
 
 /** V6 (ack=auto) or V5 (ack=user): the result is accepted. */
-function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec): Plan {
-  if (task.ack === 'auto') return plan('V6', 'V6', 'done', { runId: null, nextRunAt: null, nextStep: null }, { logEvidence });
+function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec, ask = false): Plan {
+  if (task.ack === 'auto' && !ask) return plan('V6', 'V6', 'done', { runId: null, nextRunAt: null, nextStep: null }, { logEvidence });
   const askId = env.ids();
   return plan('V5', 'V5', 'running', { runId: null, nextRunAt: null, nextStep: null }, {
     logEvidence,
