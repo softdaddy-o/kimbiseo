@@ -1,4 +1,5 @@
 import { runInNewContext } from 'node:vm';
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { CHAT_SCRIPT, chatPageHtml, chatPages, chatPagesFor } from '../src/chat-page.js';
 
@@ -45,8 +46,35 @@ describe('the chat page', () => {
     expect(chatPages['/']!.contentType).toMatch(/^text\/html/);
   });
 
-  it('the remember-token box is unchecked by default', () => {
-    expect(html).toMatch(/<input id="remember" type="checkbox">/);
+  it('the remember-token box is checked by default', () => {
+    expect(html).toMatch(/<input id="remember" type="checkbox" checked>/);
+  });
+
+  it('keeps a saved token after a transient unauthorized response, but forgets a token after an explicit reauthentication failure', async () => {
+    const unauthorized = () => ({ ok: false, status: 401, json: async () => ({ ok: false, error: { message: 'Unauthorized' } }) });
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 25));
+    const auto = new JSDOM(chatPageHtml('N', 2), {
+      runScripts: 'dangerously', pretendToBeVisual: true, url: 'http://page.invalid/',
+      beforeParse(win) {
+        win.localStorage.setItem('kim.token', 'saved-token');
+        (win as any).fetch = async () => unauthorized();
+      },
+    });
+    await wait();
+    expect(auto.window.localStorage.getItem('kim.token')).toBe('saved-token');
+    expect((auto.window.document.getElementById('login') as HTMLElement).hidden).toBe(false);
+    auto.window.close();
+
+    const explicit = new JSDOM(chatPageHtml('N', 2), {
+      runScripts: 'dangerously', pretendToBeVisual: true, url: 'http://page.invalid/',
+      beforeParse(win) { (win as any).fetch = async () => unauthorized(); },
+    });
+    const d = explicit.window.document;
+    (d.getElementById('token') as HTMLInputElement).value = 'bad-token';
+    d.getElementById('login-form')!.dispatchEvent(new explicit.window.Event('submit', { cancelable: true, bubbles: true }));
+    await wait();
+    expect(explicit.window.localStorage.getItem('kim.token')).toBeNull();
+    explicit.window.close();
   });
 
   it('a send that failed on the network is repeated with the same command id, and a new text or a success starts a new one', async () => {
