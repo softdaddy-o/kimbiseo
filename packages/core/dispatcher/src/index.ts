@@ -386,7 +386,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   async function repairV4(run: RunView): Promise<void> {
     const task = run.taskId ? await ledger.get({ id: run.taskId }) : null;
     if (task && task.state === 'ready' && task.rev === run.taskRev && (run.pid !== null || run.kind === 'external')) {
-      await ledger.transition({
+      const r = await ledger.transition({
         commandId: `v4:${run.runKey}`,
         taskId: task.id,
         event: 'run-start',
@@ -394,7 +394,16 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         actor: ACTOR,
         evidence: run.kind === 'external' ? { runId: run.id, claimedBy: run.claimedBy, repaired: true } : { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
       });
+      // N4 (occupancy-v2.md 3.0): the executor of the task changed to `external` after this run was reserved. The ledger refuses the start; the run is undone, as in S1 step 5.
+      if (!r.ok && r.reason === 'executor-external' && run.kind !== 'external') await undoRefusedStart(run, r.reason);
     }
+  }
+
+  /** A run whose V4 the ledger refused for the executor: cancelled, its token and workspace lease given back (the same compensation as S1 step 5). */
+  async function undoRefusedStart(run: RunView, reason: string): Promise<void> {
+    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${reason}` });
+    if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
+    await releaseWorkspaceLease(run.id, 'returned');
   }
 
   async function settle(): Promise<number> {

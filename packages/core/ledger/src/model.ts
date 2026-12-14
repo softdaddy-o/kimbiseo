@@ -40,6 +40,8 @@ export interface LedgerConfig {
   retry: RetryPolicy;
   waits: WaitPolicy;
   exhaustion: Exhaustion;
+  /** V4 of a dispatcher start re-reads the task and project and refuses a non-`kim` executor (occupancy-v2.md 3.0). On unless `false`. */
+  executorGuard?: boolean;
 }
 // `judgment` by default: a dispatcher has no other way out once the retries are used (code never holds a task, held-and-waiting.md).
 export const DEFAULT_CONFIG: LedgerConfig = { retry: DEFAULT_RETRY, waits: DEFAULT_WAIT_POLICY, exhaustion: 'judgment' };

@@ -222,6 +222,8 @@ export interface LedgerOptions {
   retry?: Partial<RetryPolicy>;
   waits?: Partial<WaitPolicy>;
   exhaustion?: Exhaustion;
+  /** Stage 3a (occupancy-v2.md 3.0): V4 of a dispatcher start refuses an effective executor other than `kim`. On unless `false` (the rollback switch). */
+  executorGuard?: boolean;
   /** Phrases (case-insensitive) that keep a change list out of the hand-in requests when its description has one; the host reads them from its settings. */
   submitExclude?: string[] | 'unreadable';
   /** The specification templates (`spec-templates.json`, core-schema 5.3b); the shipped ones when absent. */
@@ -337,6 +339,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     retry: { ...DEFAULT_CONFIG.retry, ...opts.retry },
     waits: { ...DEFAULT_CONFIG.waits, ...opts.waits },
     exhaustion: opts.exhaustion ?? DEFAULT_CONFIG.exhaustion,
+    executorGuard: opts.executorGuard,
   };
   const workflow = opts.workflow ?? defaultWorkflow();
   const flaws = checkWorkflow(workflow, engineFacts());

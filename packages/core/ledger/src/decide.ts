@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { buildConflictQuestion, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -320,6 +320,12 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
 
     case 'run-start': // V4
       if (task.state !== 'ready') return reject('not-ready');
+      // N4 (occupancy-v2.md 3.0): V25 and V28 change the executor without a rev change, so the rev check does not see them. A start by the dispatcher (evidence without `claimedBy`)
+      // re-reads the task and its project here, inside the transaction, and refuses a task that is not for `kim`. An external claim names `claimedBy` and is the way such a task starts.
+      if (env.cfg.executorGuard !== false && ev.claimedBy === undefined) {
+        const project = task.project ? await tx.get('projects', task.project as string) : null;
+        if (effectiveExecutor({ executor: (task.executor ?? null) as 'kim' | 'external' | null }, project as { settings?: { executor?: 'kim' | 'external' } } | null) !== 'kim') return reject('executor-external');
+      }
       return plan('V4', 'V4', 'running', { runId: ev.runId, nextRunAt: null });
 
     case 'run-end:result':

@@ -242,6 +242,37 @@ describe('dispatcher saga recovery', () => {
     expect(out.map((e) => e.name)).toContain('dispatcher.run.reattached');
   });
 
+  describe('occupancy v2 stage 3a: the V4 executor guard (N4)', () => {
+    it('S1: a start whose V4 is refused because the executor changed after the candidate was read undoes the run, the token and the lease', async () => {
+      const w = world({ tasks: [task()], runs: [] });
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      w.refuseEvent = { event: 'run-start', reason: 'executor-external' };
+      const d = await build(w, 3);
+      const r = await d.tick();
+      expect(r.stalled).toMatch(/executor-external/);
+      expect(w.calls).toContain('cancel cancel:new-1');
+      expect(w.calls).toContain('release release:new-1');
+      expect(w.tasks.get('t1')?.state).toBe('ready');
+    });
+
+    it('settle: a run found with a ready task whose V4 repair is refused for the executor is cancelled, not left running', async () => {
+      const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+      w.refuseEvent = { event: 'run-start', reason: 'executor-external' };
+      const d = await build(w);
+      await d.tick();
+      expect(w.calls).toContain('cancel cancel:r1');
+      expect(w.calls).toContain('release release:r1');
+    });
+
+    it('settle: a refusal for another reason (a stale rev) leaves the run alone', async () => {
+      const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+      w.refuseEvent = { event: 'run-start', reason: 'rev-mismatch' };
+      const d = await build(w);
+      await d.tick();
+      expect(w.calls.some((c) => c.startsWith('cancel'))).toBe(false);
+    });
+  });
+
   it('uses a new run key for each start attempt of the same task revision, counted from stored runs', async () => {
     const lost = (i: number) => run({ id: `old${i}`, runKey: `t1:1:${i}`, status: 'lost', pid: null, childPid: null, bornAt: null, childBornAt: null });
     const w = world({ tasks: [task()], runs: [lost(0)] });
