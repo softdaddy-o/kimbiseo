@@ -133,6 +133,22 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-rmrow__num { color: var(--muted); font-size: .85rem; white-space: nowrap; }
 .kw-toolbar--open .kw-rmmore { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2); }
 @media (max-width: 600px) { .kw-rmrow { flex-wrap: wrap; } .kw-rmrow__side { max-width: none; justify-content: flex-start; flex-basis: 100%; padding-left: 2.2em; } }
+.md { overflow-wrap: anywhere; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 var(--sp-2); white-space: normal; }
+.md .md-h { margin: var(--sp-2) 0 var(--sp-1); color: var(--fg); font-size: .95rem; }
+.md .md-list { list-style: revert; margin: 0 0 var(--sp-2); padding-left: 1.4rem; }
+.md .md-list .md-list { margin: var(--sp-1) 0 0; }
+.md .md-list li { margin: 2px 0; }
+.md .md-code { font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace; font-size: .88em; padding: 1px 5px; border-radius: 4px; background: var(--surface-2); border: 1px solid var(--line); }
+.md .md-pre { margin: 0 0 var(--sp-2); padding: var(--sp-2) var(--sp-3); border-radius: 8px; background: var(--surface-2); border: 1px solid var(--line); overflow-x: auto; white-space: pre; font-size: .85rem; line-height: 1.45; }
+.md .md-pre code { font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace; }
+.md .md-quote { margin: 0 0 var(--sp-2); padding: 0 var(--sp-3); border-left: 3px solid var(--line-strong); color: var(--muted); }
+.md .md-hr { border: 0; border-top: 1px solid var(--line); margin: var(--sp-2) 0; }
+.md .md-tablewrap { overflow-x: auto; margin: 0 0 var(--sp-2); }
+.md .md-table { border-collapse: collapse; font-size: .88rem; }
+.md .md-table th, .md .md-table td { border: 1px solid var(--line); padding: 4px 8px; vertical-align: top; text-align: left; }
+.md .md-table th { background: var(--surface-2); font-weight: 600; }
 .kw-goal { margin: 0 0 var(--sp-2); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
 .kw-panel h4 { margin: var(--sp-3) 0 var(--sp-1); font-size: .85rem; color: var(--muted); }
 .kw-tablewrap { overflow-x: auto; }

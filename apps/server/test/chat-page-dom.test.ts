@@ -12,6 +12,8 @@ interface Fake {
   failOps: Set<string>;
   handIn?: any[];
   runs?: any[];
+  thread?: Record<string, any[]>;
+  byTask?: Record<string, any[]>;
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
@@ -50,6 +52,8 @@ function boot(fake: Fake, hash = '') {
           res = fake.tasks[req.id] ?? null;
         } else if (op === 'submitRequests') res = fake.handIn ?? [];
         else if (op === 'active') res = fake.runs ?? [];
+        else if (op === 'thread') res = fake.thread?.[req.taskId] ?? [];
+        else if (op === 'byTask') res = fake.byTask?.[req.taskId] ?? [];
         else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
         return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
@@ -167,6 +171,34 @@ describe('the chat page in a DOM', () => {
     await tick(60);
     expect(d.getElementById('item')!.textContent).toContain('Second task');
     expect(d.getElementById('item')!.textContent).not.toContain('First task');
+  });
+
+  it('shows the written texts of a task with their line breaks and basic marks, and never as markup', async () => {
+    const fake = fresh();
+    fake.tasks['t2'] = { ...task('t2', 'Second task'), body: { prompt: 'Second task\n\nThe description\nsecond line', purpose: 'Why <b>it</b> matters' } };
+    fake.byTask = { t2: [{ id: 'r-abcdef', status: 'ended', outcome: 'result', result: { summary: 'Done.', text: 'Done.\n\n- fixed **three** things\n- left `one`\n\n| a | b |\n|---|---|\n| 1 | 2 |' } }] };
+    fake.thread = { t2: [{ seq: 1, at: '2026-12-14T00:00:00.000Z', by: 'user', kind: 'comment', text: 'line one\nline two\nsee [doc](https://x.test/a) <img src=x onerror=alert(1)> [bad](javascript:alert(1))' }] };
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    const item = d.getElementById('item')!;
+    // the description: the prompt without its repeated title line, with the break kept; a tag in the purpose stays text
+    expect(item.textContent).toContain('The description');
+    expect(item.innerHTML).toContain('The description<br>second line');
+    expect(item.innerHTML).toContain('Why &lt;b&gt;it&lt;/b&gt; matters');
+    // the result: the whole text, as a list and a table
+    expect(item.querySelectorAll('ul.md-list li')).toHaveLength(2);
+    expect(item.querySelector('ul.md-list strong')!.textContent).toBe('three');
+    expect(item.querySelector('table.md-table td')!.textContent).toBe('1');
+    // the comment: breaks kept, one safe link, no image, no script address
+    expect(item.innerHTML).toContain('line one<br>line two<br>see ');
+    const links = [...item.querySelectorAll('a')].map((a) => a.getAttribute('href'));
+    expect(links).toEqual(['https://x.test/a']);
+    expect(item.querySelector('img')).toBeNull();
+    expect(item.textContent).toContain('<img src=x onerror=alert(1)>');
+    expect(item.textContent).toContain('[bad](javascript:alert(1))');
   });
 
   it('shows the priority of the opened task, read only', async () => {

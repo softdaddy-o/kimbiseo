@@ -1,6 +1,7 @@
 import type { HttpPage } from '@kimbiseo/contracts';
 import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
+import { MARKDOWN_SCRIPT } from './web/markdown.js';
 import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
 import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
 import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
@@ -154,7 +155,7 @@ export const CHAT_SCRIPT = `
       var all = await Promise.all([call('get', { id: taskId }), call('asks', { taskId: taskId, status: 'open', limit: 20 }), runsOf(taskId), call('thread', { taskId: taskId, limit: 5, order: 'desc' }), call('artifactsList', { taskId: taskId, limit: 200 })]);
       var runs = all[2].slice(-3).reverse().map(function (r) {
         var res = r.result || {};
-        return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
+        return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), text: cleanSummary(res.text || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
       });
       return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), artifacts: all[4].slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
@@ -234,6 +235,8 @@ export const CHAT_SCRIPT = `
     if (text !== undefined) n.textContent = text;
     return n;
   }
+  /** Written text (a comment, a result, a description) with its line breaks and basic marks: lists, bold, code, links, tables (web/markdown.ts). Never markup. */
+  function rich(text) { return root.KimMarkdown.render(text, document); }
   function note(text, bad) { var n = $('flash'); n.textContent = text; n.className = bad ? 'note bad' : 'note'; }
 
   var KIND_LABEL = { result_review: T('Result check'), direction: T('Direction'), decision: T('Decision'), user_action: T('Your action'), spec_gap: T('Specification gap') };
@@ -249,7 +252,7 @@ export const CHAT_SCRIPT = `
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
       card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
       if (review) {
-        card.appendChild(el('p', '', ask.summary ? lines(ask.summary, 6) : T('There is no result summary. Open the task for details.')));
+        if (ask.summary) card.appendChild(rich(lines(ask.summary, 6))); else card.appendChild(el('p', '', T('There is no result summary. Open the task for details.')));
         if (ask.artifacts.length > 0) card.appendChild(el('p', 'meta', T('Files: ') + ask.artifacts.slice(0, 3).map(function (a) { return a.path; }).join(', ')));
       } else {
         // The headline is rendered from the question's properties (its decision); the producer's own words follow when they say more (a wait's label, a conflict's paths).
@@ -400,6 +403,22 @@ ${PAGES_VIEW_SCRIPT}
     input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { input.blur(); titleEdit = null; titleDraft = null; refresh(); } });
     return form;
   }
+  var BODY_PARTS = [['description', ''], ['purpose', 'Purpose'], ['successDefinition', 'Definition of success'], ['prompt', ''], ['userWords', 'Original words']];
+  /** The written parts of a task body, each once: a part that another part already holds is dropped, and a prompt's first line that repeats the title is cut. */
+  function bodyTexts(body, title) {
+    var out = [];
+    if (!body || typeof body !== 'object') return out;
+    BODY_PARTS.forEach(function (p) {
+      var v = body[p[0]];
+      if (typeof v !== 'string' || v.trim() === '') return;
+      v = v.trim();
+      if (title && v.indexOf(title + '\\n') === 0) v = v.slice(title.length).trim();
+      if (v === '' || out.some(function (x) { return x.text.indexOf(v) >= 0; })) return;
+      out = out.filter(function (x) { return v.indexOf(x.text) < 0; });
+      out.push({ label: p[1], text: v });
+    });
+    return out;
+  }
   function renderItem(box, d, asks) {
     // an open rename form stays in place (its focus, typed text, pending call and refusal); everything around it is drawn again
     var kept = d.task && titleEdit === d.task.id ? $('item-head') : null;
@@ -423,6 +442,11 @@ ${PAGES_VIEW_SCRIPT}
     if (wakeLine) box.appendChild(el('p', 'meta', T('Wake: ') + wakeLine));
     box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
     box.appendChild(UI.cliLine(T('Same in the CLI:'), titleEdit === t.id ? ['kim task title ' + t.id + ' <title>'] : ['kim show ' + t.id]));
+    var descs = bodyTexts(t.body, t.title);
+    if (descs.length > 0) {
+      box.appendChild(el('h3', '', T('Description')));
+      descs.forEach(function (x) { var c = el('div', 'card'); if (x.label) c.appendChild(el('p', 'meta', T(x.label))); c.appendChild(rich(x.text)); box.appendChild(c); });
+    }
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
     box.appendChild(el('h3', '', T('Recent runs')));
@@ -431,7 +455,7 @@ ${PAGES_VIEW_SCRIPT}
       var txt = r.failure ? T('Failed: ') + r.failure : r.summary ? r.summary : (r.outcome || r.status);
       var c = el('div', 'card');
       c.appendChild(el('p', 'meta', T('Run ') + r.id.slice(-6) + ' · ' + r.status + (r.outcome ? ' / ' + r.outcome : '')));
-      c.appendChild(el('p', '', txt));
+      if (r.text && r.text !== r.summary) { c.appendChild(rich(r.text)); } else c.appendChild(rich(txt));
       box.appendChild(c);
     });
     if (d.artifacts.length > 0) {
@@ -443,7 +467,7 @@ ${PAGES_VIEW_SCRIPT}
     d.thread.forEach(function (e) {
       var c = el('div', 'card');
       c.appendChild(el('p', 'meta', e.by + ' · ' + when(e.at)));
-      c.appendChild(el('p', '', e.text));
+      c.appendChild(rich(e.text));
       box.appendChild(c);
     });
     renderQuestions(asks, abox);
@@ -670,6 +694,7 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
 <script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${REPORT_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${MARKDOWN_SCRIPT}</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
 

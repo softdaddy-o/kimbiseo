@@ -1,0 +1,151 @@
+import { runInNewContext } from 'node:vm';
+import { JSDOM } from 'jsdom';
+import { describe, expect, it } from 'vitest';
+import { MARKDOWN_SCRIPT } from '../src/web/markdown.js';
+
+// The reading pattern of the web (1995): the tree of a text, and the elements built from it. The tree needs no DOM; the elements are checked in jsdom.
+
+const ctx: Record<string, any> = {};
+runInNewContext(MARKDOWN_SCRIPT, { window: ctx, globalThis: ctx });
+const M = ctx.KimMarkdown;
+const plain = (x: unknown) => JSON.parse(JSON.stringify(x));
+const parse = (s: string) => plain(M.parse(s));
+const text = (v: string) => ({ t: 'text', v });
+const dom = new JSDOM('<!doctype html><body></body>');
+const html = (s: string) => M.render(s, dom.window.document).innerHTML as string;
+
+describe('line breaks', () => {
+  it('keeps each line break of a paragraph and splits paragraphs at a blank line', () => {
+    expect(parse('one\ntwo\r\nthree\n\nnext')).toEqual([
+      { t: 'p', c: [text('one'), { t: 'br' }, text('two'), { t: 'br' }, text('three')] },
+      { t: 'p', c: [text('next')] },
+    ]);
+  });
+  it('gives nothing for an empty or missing text', () => {
+    expect(parse('')).toEqual([]);
+    expect(parse('  \n \n')).toEqual([]);
+    expect(plain(M.parse(null))).toEqual([]);
+    expect(plain(M.parse(undefined))).toEqual([]);
+  });
+});
+
+describe('lists', () => {
+  it('reads bullets, numbers and nesting by indent, and keeps the first number', () => {
+    const t = parse('- a\n- b\n  - b1\n  - b2\n- c\n\n3. x\n4. y');
+    expect(t[0].t).toBe('ul');
+    expect(t[0].items.map((i: any) => i.c)).toEqual([[text('a')], [text('b')], [text('c')]]);
+    expect(t[0].items[1].kids[0].items.map((i: any) => i.c)).toEqual([[text('b1')], [text('b2')]]);
+    expect(t[1]).toMatchObject({ t: 'ol', start: 3 });
+    expect(t[1].items).toHaveLength(2);
+  });
+  it('reads checkboxes and joins an indented continuation line with a break', () => {
+    const t = parse('- [x] done\n- [ ] open\n- text\n  more');
+    expect(t[0].items.map((i: any) => i.check)).toEqual(['done', 'open', null]);
+    expect(t[0].items[2].c).toEqual([text('text'), { t: 'br' }, text('more')]);
+  });
+  it('does not make a list of a date at the start of a line, and a bullet may follow a paragraph line', () => {
+    expect(parse('2026. 12. 14. started')[0].t).toBe('p');
+    expect(parse('items:\n- a\n- b').map((b: any) => b.t)).toEqual(['p', 'ul']);
+  });
+  it('a rule is not a list', () => {
+    expect(parse('* * *')).toEqual([{ t: 'hr' }]);
+  });
+});
+
+describe('inline marks', () => {
+  it('reads bold, italic and code, and leaves a lone star and snake_case as they are', () => {
+    expect(plain(M.inline('a **b** *c* `d` 2 * 3 * 4 snake_case_name'))).toEqual([
+      text('a '), { t: 'strong', c: [text('b')] }, text(' '), { t: 'em', c: [text('c')] }, text(' '), { t: 'code', v: 'd' }, text(' 2 * 3 * 4 snake_case_name'),
+    ]);
+  });
+  it('keeps a Windows path as written', () => {
+    expect(plain(M.inline('D:\\work\\tree\\_x and C:\\.state'))).toEqual([text('D:\\work\\tree\\_x and C:\\.state')]);
+  });
+  it('keeps an unclosed code mark and an unclosed bold as text', () => {
+    expect(plain(M.inline('a `b'))).toEqual([text('a `b')]);
+    expect(plain(M.inline('a **b'))).toEqual([text('a **b')]);
+  });
+  it('makes links of http and https addresses only, and drops the sentence mark after a bare address', () => {
+    expect(plain(M.inline('see [doc](https://x.test/a?b=1) and https://y.test/p.'))).toEqual([
+      text('see '), { t: 'link', href: 'https://x.test/a?b=1', c: [text('doc')] }, text(' and '), { t: 'link', href: 'https://y.test/p', c: [text('https://y.test/p')] }, text('.'),
+    ]);
+    for (const bad of ['[x](javascript:alert(1))', '[x](data:text/html,1)', '[x](//evil.test)', '[x](ftp://a.test)', '[x](vbscript:1)', '[x]( javascript:alert(1) )']) {
+      expect(JSON.stringify(M.inline(bad))).not.toContain('"link"');
+    }
+  });
+  it('stops a bare address before the non-ASCII text that follows it, and keeps a balanced bracket in it', () => {
+    expect(plain(M.inline('http://host.test:8790/x\u00e9t\u00e9 open'))[0]).toEqual({ t: 'link', href: 'http://host.test:8790/x', c: [text('http://host.test:8790/x')] });
+    expect(plain(M.inline('(https://a.test/f_(1))'))[1].href).toBe('https://a.test/f_(1)');
+    expect(plain(M.inline('(https://a.test/f)'))[1].href).toBe('https://a.test/f');
+  });
+  it('links a task number to its page', () => {
+    expect(plain(M.inline('after #1995 (#12), not C#3 or #1995x'))).toEqual([text('after '), { t: 'taskref', id: '1995' }, text(' ('), { t: 'taskref', id: '12' }, text('), not C#3 or #1995x')]);
+  });
+});
+
+describe('blocks', () => {
+  it('reads headings, a quote and a rule', () => {
+    const t = parse('# Title\n> quoted\n> more\n\n---\n### Small ##');
+    expect(t.map((b: any) => b.t)).toEqual(['h', 'quote', 'hr', 'h']);
+    expect(t[0]).toMatchObject({ level: 1, c: [text('Title')] });
+    expect(t[1].c[0].c).toEqual([text('quoted'), { t: 'br' }, text('more')]);
+    expect(t[3]).toMatchObject({ level: 3, c: [text('Small')] });
+  });
+  it('keeps the body of a code fence exactly, and an open fence runs to the end', () => {
+    expect(parse('before\n```js\nvar a = **1**;\n  - not a list\n```\nafter')).toEqual([
+      { t: 'p', c: [text('before')] }, { t: 'pre', lang: 'js', v: 'var a = **1**;\n  - not a list' }, { t: 'p', c: [text('after')] },
+    ]);
+    expect(parse('```\nopen\nstill')).toEqual([{ t: 'pre', lang: '', v: 'open\nstill' }]);
+  });
+  it('reads a table with its alignment, pads short rows and needs a separator row', () => {
+    const t = parse('| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 |\n| **x** | y | z |\n\nafter');
+    expect(t[0].t).toBe('table');
+    expect(t[0].align).toEqual(['left', 'center', 'right']);
+    expect(t[0].head.map((c: any) => c[0].v)).toEqual(['a', 'b', 'c']);
+    expect(t[0].rows[0].map((c: any) => c.length)).toEqual([1, 1, 0]);
+    expect(t[0].rows[1][0]).toEqual([{ t: 'strong', c: [text('x')] }]);
+    expect(t[1].t).toBe('p');
+    expect(parse('a | b\nc | d')[0].t).toBe('p');
+  });
+  it('cuts an over-long text', () => {
+    const t = parse('x'.repeat(100001));
+    expect(t[0].c[0].v.length).toBe(100000);
+    expect(t[1]).toEqual({ t: 'p', c: [text('...')] });
+  });
+  it('does not run away on deep quotes or many marks', () => {
+    expect(() => parse('> '.repeat(500) + 'x')).not.toThrow();
+    expect(() => parse('*'.repeat(5000) + ' ' + '_'.repeat(5000))).not.toThrow();
+    expect(() => parse('['.repeat(3000))).not.toThrow();
+  });
+});
+
+describe('elements', () => {
+  it('builds elements for a mixed text', () => {
+    const h = html('Done:\n- **one** `x`\n- two\n\n| k | v |\n|---|---|\n| a | b |');
+    expect(h).toContain('<p class="md-p">Done:</p>');
+    expect(h).toContain('<ul class="md-list"><li><strong>one</strong> <code class="md-code">x</code></li><li>two</li></ul>');
+    expect(h).toContain('<table class="md-table"><thead><tr><th>k</th><th>v</th></tr></thead><tbody><tr><td>a</td><td>b</td></tr></tbody></table>');
+  });
+  it('puts a break element at each line break', () => {
+    expect(html('a\nb')).toBe('<p class="md-p">a<br>b</p>');
+  });
+  it('never makes markup of text: tags, handlers and bad addresses stay text', () => {
+    const h = html('<img src=x onerror=alert(1)> <script>alert(1)</script>\n[x](javascript:alert(1)) <a href="https://a.test">y</a>\n```\n<b>raw</b>\n```\n| <i>h</i> |\n|---|\n| <u>c</u> |');
+    const d = new JSDOM(h).window.document;
+    expect(d.querySelector('img,script,b,i,u')).toBeNull();
+    // the written tag is text; the address inside it is the one safe link
+    expect([...d.querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual(['https://a.test']);
+    expect(h).toContain('&lt;a href="');
+    expect(h).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(h).toContain('&lt;b&gt;raw&lt;/b&gt;');
+  });
+  it('opens an outside link in a new tab without the opener, and a task link in place', () => {
+    const d = new JSDOM(html('[a](https://x.test/p) #7')).window.document;
+    const [out, task] = [...d.querySelectorAll('a')];
+    expect(out!.getAttribute('href')).toBe('https://x.test/p');
+    expect(out!.getAttribute('target')).toBe('_blank');
+    expect(out!.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(task!.getAttribute('href')).toBe('#/item/7');
+    expect(task!.getAttribute('target')).toBeNull();
+  });
+});
