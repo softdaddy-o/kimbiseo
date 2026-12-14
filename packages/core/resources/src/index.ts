@@ -346,7 +346,13 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const startWithinDefaultMin = opts.startWithinDefaultMin ?? null;
   const notStartedWarnMin = opts.notStartedWarnMin ?? 5;
   /** R8: the limit of a resource, or the default for a machine resource that has none. */
-  const startWithinOf = (resourceId: string, own: number | null | undefined): number | null => own ?? (startWithinDefaultMin !== null && resourceId.includes('.') ? startWithinDefaultMin : null);
+  const startWithinOf = (resourceId: string, own: number | null | undefined, l?: Rec): number | null => {
+    if (own !== null && own !== undefined) return own;
+    if (startWithinDefaultMin === null || !resourceId.includes('.')) return null;
+    // The default is for a holder that can show a sign of life: a run (the dispatcher beats for it) or a normal session grant. A person, the owner and a user, fasttrack or service lease cannot, so they have no default limit.
+    if (l && (l.holderKind !== 'run' && (l.leaseKind !== 'normal' || /^(person:|owner$)/.test(String(l.holder))))) return null;
+    return startWithinDefaultMin;
+  };
   /** The time before `startBy` from which an unstarted grant is warned: the lead, or half of the window when that is shorter. */
   const warnFromMs = (l: Rec): number | null => {
     if (!l.startBy || !l.grantedAt) return null;
@@ -670,7 +676,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           const rdef = defOf(defRows.get(resourceId)!);
           const step = stepLease('requested', 'grant');
           const ttl = l.ttlSec as number;
-          const by = startByMs(now.getTime(), startWithinOf(resourceId, rdef.startWithinMin));
+          const by = startByMs(now.getTime(), startWithinOf(resourceId, rdef.startWithinMin, l));
           const patch: Rec = { state: step.to, grantedAt: iso(now), startBy: by === null ? null : new Date(by).toISOString(), expiresAt: ttl > 0 ? iso(addSec(now, ttl)) : null, blockedReason: null, holdDetail: null, holdSince: null };
           // The round holds the serial slot, so the row cannot have changed; a failure here rolls the whole transaction back and no lease of the request is granted.
           if (!(await tx.update('leases', l.id as string, patch, { state: 'requested' }))) throw new TransitionError(`lease ${l.id as string} changed under the grant`);
@@ -1438,7 +1444,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         if (l.startedAt || l.heartbeatAt) return { refusal: 'already-started' as const };
         const step = stepLease('granted', 'requeue');
         // The request time is kept, so the lease is back at its original place in the queue.
-        await tx.update('leases', leaseId, { state: step.to, grantedAt: null, startBy: null, expiresAt: null, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'granted' });
+        await tx.update('leases', leaseId, { state: step.to, grantedAt: null, startBy: null, expiresAt: null, blockedReason: null, holdDetail: null, holdSince: null, notices: ((l.notices as Array<{ kind: string }> | null) ?? []).filter((n) => n.kind !== 'unstarted') }, { state: 'granted' });
         await recordLease(tx, 'resources.lease.requeued', l, { commandId, outcome: 'requested' });
         return { refusal: null };
       });

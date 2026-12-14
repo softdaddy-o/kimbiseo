@@ -168,6 +168,8 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       expect(none.code).toBe(2);
       expect(json(none.stdout).refusal).toBe('unknown-request');
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+      // a grant given at once counts as started when the request returns it to the holder (R8)
+      expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout).leases[0]).toMatchObject({ state: 'granted', startedAt: expect.any(String) });
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
       // A wait runs beside the release that ends it, so it must be its own process (the in-process kim runs one command at a time).
       const waiting = kimProcess(home, ['grant', 'wait', 'kb', '--timeout', '60', '--json', '--session', 'sess-b']);

@@ -2541,7 +2541,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             });
             return;
           }
-          const status = await b.resources.requestStatus({ requestKey: key });
+          let status = await b.resources.requestStatus({ requestKey: key });
+          // A grant that is given at once is in the holder's hands when this returns: that is its start (R8), like a first heartbeat. Not for `--for`: that holder is another worker.
+          if (o.for === undefined) {
+            const mine = status.leases.filter((l) => l.state === 'granted' && l.holder !== undefined);
+            for (const l of mine) await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } }).catch(() => undefined);
+            if (mine.length > 0) status = await b.resources.requestStatus({ requestKey: key });
+          }
           // The server names a session as itself: `--for` from anyone but the owner or a coordinator ends with another holder, and that is said.
           const named = status.leases[0]?.holder;
           if (o.for !== undefined && named !== undefined && named !== o.for && !o.json) io.err(`note: the holder is ${named}, not ${o.for}: --for is for the owner or a coordinator`);
@@ -2609,16 +2615,23 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               if (status.event !== 'granted') process.exitCode = 1;
               // The holder that waits for its grant has it the moment this returns: that counts as its start (occupancy-v2.md, R8), like a first heartbeat.
               const session = sessionOf(o);
+              const refusals: Array<{ leaseId: string; refusal: string }> = [];
+              let shown = status;
               if (status.event === 'granted' && session) {
                 for (const l of status.leases.filter((x) => x.state === 'granted')) {
                   try {
-                    await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: session } });
+                    const r = await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: session } });
+                    if (!r.ok) refusals.push({ leaseId: l.id, refusal: r.refusal ?? `not-${r.state ?? 'found'}` });
                   } catch {
-                    // a refused or failed sign of life never fails the wait: the grant is still the holder's
+                    // a failed sign of life never fails the wait: the grant is still the holder's
                   }
                 }
+                shown = await b.resources.requestStatus({ requestKey: key });
               }
-              emit(io, o.json, { requestKey: key, ...status }, () => showGrant(status));
+              emit(io, o.json, { requestKey: key, ...shown, ...(refusals.length > 0 ? { heartbeatRefusals: refusals } : {}) }, () => {
+                showGrant(shown);
+                for (const r of refusals) io.err(`note: the arrival of ${r.leaseId} did not count as a start (${r.refusal}); only the holder's own session counts`);
+              });
               return;
             }
             if (Date.now() >= until) {

@@ -405,6 +405,21 @@ describe('R8 from grant to first use', () => {
       expect(await get(b, l.id)).toMatchObject({ state: 'granted', notices: [] });
     });
 
+    it('a person, owner or user-kind grant gets no default limit; a requeue clears the warning so the next grant is warned again', async () => {
+      const b = await make({ options: opts });
+      await sync(b, def('pc.ubt', { capacity: 3 }));
+      const person = await ask(b, { key: 'p', resource: 'pc.ubt', session: 'person:kim' });
+      const user = await ask(b, { key: 'u', resource: 'pc.ubt', leaseKind: 'user' });
+      expect(person.leases[0]!.startBy).toBeNull();
+      expect(user.leases[0]!.startBy).toBeNull();
+      const one2 = await one(b, { key: 'n', resource: 'pc.ubt' });
+      b.clock.advance(min(16));
+      await b.c.sweep({});
+      expect((await get(b, one2.id)).notices.map((n) => n.kind)).toEqual(['unstarted']);
+      await b.c.requeue({ commandId: cid(), leaseId: one2.id, caller: { sessionId: one2.holder } });
+      expect((await get(b, one2.id)).notices).toEqual([]);
+    });
+
     it('a window shorter than the warning lead warns at half of it', async () => {
       const b = await make({ options: { notStartedWarnMin: 5 } });
       await sync(b, def('r', { startWithinMin: 2 }));
