@@ -461,13 +461,6 @@ describe('R8 from grant to first use', () => {
       expect(await traceNames(b)).toContain('resources.lease.reentrant');
     });
 
-    it('the session that holds the bundle (same holder key) is answered the same way', async () => {
-      const b = await make();
-      const [, ubt] = await bundle(b);
-      const r = await workerAsk(b, 'pc.ubt', { key: 'task:1:1:0', runId: null });
-      expect(r.leases.map((l) => l.id)).toEqual([ubt!.id]);
-    });
-
     it('a resource outside the bundle queues or is granted as for anyone; another run or session gets no shortcut', async () => {
       const b = await make();
       await bundle(b);

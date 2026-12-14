@@ -1183,13 +1183,10 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           return { leaseIds: existing.map((l) => l.id as string), rejected: [], errors: [], refusal: null, requestKey: req.requestKey };
         }
 
-        // Re-entrant ask (occupancy v2): a worker inside a run, named by the run id or by the holder key of the run's `ws:` bundle, that asks for resources the bundle already holds is
+        // Re-entrant ask (occupancy v2): a worker inside a run, named by the run id of its holder (the binder sets it from a worker credential and clears it for every other caller), that asks for resources the bundle already holds is
         // answered with those leases. No second lease is made (it would wait behind its own run), and the worker is not their holder, so its release cannot return them.
         if (req.holder.kind === 'external' && req.needs.every((n) => n.resource)) {
-          const mine = [
-            ...(req.holder.runId ? await tx.find('leases', { where: { runId: req.holder.runId, state: 'granted' } }) : []),
-            ...(await tx.find('leases', { where: { holder: req.holder.key, state: 'granted' } })),
-          ].filter((l) => l.holderKind === 'run' && String(l.requestKey).startsWith('ws:'));
+          const mine = (req.holder.runId ? await tx.find('leases', { where: { runId: req.holder.runId, state: 'granted' } }) : []).filter((l) => l.holderKind === 'run' && String(l.requestKey).startsWith('ws:'));
           const covering = req.needs.map((n) => mine.find((l) => l.resourceId === n.resource && (l.mode === 'exclusive' || l.mode === storedMode(n.mode))));
           if (covering.every((l) => l !== undefined)) {
             reentrant = true;
@@ -1789,8 +1786,12 @@ export function bindResourceCaller<H extends Record<string, (req: never, ctx: Ca
       if (!p || p.kind === 'system' || req === null || typeof req !== 'object') return fn(req, ctx);
       const r = { ...(req as Record<string, unknown>) };
       const caller = r.caller as { sessionId?: unknown } | undefined;
-      const holder = r.holder as { key?: unknown; kind?: unknown } | undefined;
+      let holder = r.holder as { key?: unknown; kind?: unknown } | undefined;
       if (holder && typeof holder === 'object' && holder.kind === 'run') throw new ContractError(`resources.${op}: a run holder belongs to the module; a caller names itself with an external holder`);
+      // The run an external holder says it works in is not a claim the caller can make: a worker's credential names its run (its id is the run id), nobody else works in a run.
+      // The module answers a request for what the run's bundle holds with the bundle's lease (re-entrant ask), so a forged run id would skip the queue.
+      if (holder && typeof holder === 'object' && holder.kind === 'external') r.holder = { ...holder, runId: p.kind === 'worker' && p.id !== null ? p.id : null };
+      holder = r.holder as typeof holder;
       const itself = (p.kind === 'session' || p.kind === 'declared' || p.kind === 'worker') && p.id !== null;
       const me = p.id;
       const hasPlaceholder = (caller && typeof caller === 'object' && caller.sessionId === CREDENTIAL_SESSION) || (holder && typeof holder === 'object' && holder.key === CREDENTIAL_SESSION) || r.approver === CREDENTIAL_SESSION;

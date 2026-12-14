@@ -38,6 +38,23 @@ describe('caller identity on grants', () => {
     expect(s.logged).toContainEqual(expect.objectContaining({ event: 'identity.claim.overridden', op: 'resources.release', field: 'caller.sessionId', claimed: OTHER }));
   });
 
+  it('the run an external holder names is not the caller\'s to claim: a worker gets its own run id, every other caller gets none (re-entrant ask, #2000)', async () => {
+    const s = spy();
+    const cases: Array<[Principal | null, string | null]> = [
+      [{ kind: 'session', id: GUID, credentialId: 'c' }, null],
+      [{ kind: 'declared', id: GUID, credentialId: null }, null],
+      [{ kind: 'worker', id: 'run-7', credentialId: 'c' }, 'run-7'],
+      [USER, null],
+      [UNKNOWN, null],
+    ];
+    for (const [p] of cases) await s.handlers.request({ commandId: 'q', requestKey: 'k', holder: { key: OTHER, taskId: null, kind: 'external', runId: 'run-1' } } as never, ctx(p as Principal));
+    expect(s.seen.map((r) => (r.holder as { runId: string | null }).runId)).toEqual(cases.map(([, run]) => run));
+    // the host (system) is not touched
+    s.seen.length = 0;
+    await s.handlers.request({ commandId: 'q', requestKey: 'k', holder: { key: OTHER, taskId: null, kind: 'external', runId: 'run-1' } } as never, SYSTEM_CONTEXT);
+    expect((s.seen[0]!.holder as { runId: string }).runId).toBe('run-1');
+  });
+
   it('the user, a coordinator, an unknown caller and the host keep the names they give', async () => {
     const s = spy();
     for (const c of [ctx(USER), ctx({ kind: 'coordinator', id: GUID, credentialId: 'c' }), ctx(UNKNOWN), SYSTEM_CONTEXT]) {

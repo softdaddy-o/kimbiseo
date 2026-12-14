@@ -2542,6 +2542,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             });
             return;
           }
+          // A worker inside a run whose ask the run's own bundle covers is answered with the bundle's leases (they carry the key `ws:<runId>`, not this one): it has them now.
+          const reentrant = r.leases.length > 0 && r.leases.every((l) => l.requestKey !== key);
+          if (reentrant) {
+            emit(io, o.json, { requestKey: key, reentrant: true, leases: r.leases }, () => {
+              io.out(`request ${key}: answered with the lease of your run (nothing queued, nothing to release)`);
+              for (const l of r.leases) io.out(`${l.resourceId} ${l.mode}: ${l.state} (held by run ${l.runId ?? l.holder})`);
+            });
+            return;
+          }
           let status = await b.resources.requestStatus({ requestKey: key });
           // A grant that is given at once is in the holder's hands when this returns: that is its start (R8), like a first heartbeat. Not for `--for`: that holder is another worker.
           if (o.for === undefined) {
