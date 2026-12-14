@@ -324,6 +324,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         evidence: run.kind === 'external' ? { runId: run.id, claimedBy: run.claimedBy, repaired: true } : { runId: run.id, pid: run.pid, bornAt: run.bornAt, repaired: true },
       });
       if (r.ok) task = (await ledger.get({ id: task.id })) as TaskView;
+      else if (r.reason === 'executor-external') await trace({ kind: 'failure', name: 'dispatcher.run.applied', taskId: task.id, runId: run.id, commandId: `apply:${run.id}`, reason: 'executor-external', inputs: { runStatus: run.status }, outcome: 'rejected:executor-external' });
     }
     if (task.state !== 'running' || task.runId !== run.id) {
       // Never started (no receipt) or already applied: nothing to settle.
@@ -415,9 +416,38 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
 
   /** A run whose V4 the ledger refused for the executor: cancelled, its token and workspace lease given back (the same compensation as S1 step 5). */
   async function undoRefusedStart(run: RunView, reason: string): Promise<void> {
+    // Not a failed start: it must not count toward `maxStartFailures`.
+    busyCancelled.add(run.id);
     await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${reason}` });
     if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
     await releaseWorkspaceLease(run.id, 'returned');
+  }
+
+  /**
+   * WL1: one `resources.request` for the whole start set, all `exclusive`, keyed by the run (`ws:<runId>`, so asking again after a crash is the same request).
+   * `granted`: every lease is held. `busy`: a lease waits (the caller undoes the run, WL2). `unknown`: no answer or a refusal; the caller starts without a lease (D1) and a request
+   * that may have been stored is given back first.
+   */
+  async function requestWorkspaceBundle(runId: string, holderKey: string, taskId: string | null, ids: string[], ttlSec: number): Promise<{ leased: 'granted' | 'busy' | 'unknown'; why: string }> {
+    let leased: 'granted' | 'busy' | 'unknown' = 'unknown';
+    let why = 'no-answer';
+    try {
+      const rr = await opts.resources!.request({
+        commandId: `ws:${runId}`,
+        requestKey: `ws:${runId}`,
+        holder: { key: holderKey, taskId, kind: 'run', runId },
+        needs: ids.map((resource) => ({ resource, mode: 'exclusive' as const })),
+        ttlSec,
+      });
+      if (rr.refusal || rr.errors.length > 0 || rr.rejected.length > 0) why = rr.refusal ?? rr.rejected[0]?.reason ?? 'invalid-request';
+      else if (rr.leases.length > 0 && rr.leases.every((l) => l.state === 'granted')) leased = 'granted';
+      else if (rr.leases.length > 0) leased = 'busy';
+    } catch (e) {
+      why = e instanceof Error ? e.message.slice(0, 120) : 'request-failed';
+      // The request may have been stored before the call failed: it is given back, so a lease the run does not know about never waits in the queue (a run that starts without a lease holds none).
+      await releaseWorkspaceLease(runId, 'returned');
+    }
+    return { leased, why };
   }
 
   /**
@@ -443,13 +473,29 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: run.taskId, runId: run.id, reason: 'workspace-lease-unknown', inputs: { why: e instanceof Error ? e.message.slice(0, 120) : 'status-failed' }, outcome: 'started-without-lease' });
       return true;
     }
-    if (state === null || state === 'held') return true;
+    if (state === 'held') return true;
+    if (state === null) {
+      // No request exists: the crash came between `reserveRun` and the request (WL0 will not run again). A run of a workspace that names a resource asks now, with the same request key.
+      const entry = !run.machine && opts.placement ? resolveWorkspace(opts.placement.machines, opts.placement.machineId, run.workspace?.project ?? null) : null;
+      const options = entry && entry.kind === 'mapped' ? entry.entry.options : null;
+      const ids = startResourceSet(options);
+      if (ids.length === 0) return true;
+      const timeoutSec = opts.profiles[run.profile]?.timeoutSec ?? 0;
+      const { leased, why } = await requestWorkspaceBundle(run.id, run.runKey, run.taskId, ids, timeoutSec + 600);
+      if (leased === 'granted') return true;
+      if (leased === 'unknown') {
+        await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: run.taskId, runId: run.id, reason: 'workspace-lease-unknown', inputs: { resource: ids[0] ?? '', why }, outcome: 'started-without-lease' });
+        return true;
+      }
+      state = 'open';
+    }
     // `open`: another holder has part of the bundle (WL2). `ended`: nothing of it is held. Either way the run must not start.
     if (state === 'open') {
       busyCancelled.add(run.id);
       if (run.taskId) workspaceBusyAt.set(run.taskId, clock.now().getTime());
       await releaseWorkspaceLease(run.id, 'withdrawn');
     }
+    busyCancelled.add(run.id);
     if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
     await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended' });
     return false;
@@ -692,11 +738,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         }
       }
       // N2 (occupancy-v2.md 3b): ids of the start resource set that no active resource defines.
+      let badStartIds: string[] = [];
       if (wsResource && opts.resources && startCheck() !== 'off') {
-        const bad = await unregisteredStartIds(task.id, workspace);
-        if (bad.length > 0 && startCheck() === 'block') {
+        badStartIds = await unregisteredStartIds(task.id, workspace);
+        if (badStartIds.length > 0 && startCheck() === 'block') {
           countSkip('workspace-config');
-          stalled = `workspace ${wsResource} names resources that no resource file defines: ${bad.join(', ')}`;
+          stalled = `workspace ${wsResource} names resources that no resource file defines: ${badStartIds.join(', ')}`;
           passOver(task.id, 'workspace-config', stalled);
           continue;
         }
@@ -797,24 +844,7 @@ ${history.text}` : basePrompt;
       const run = reserved.run;
       // WL1: the lease of the workspace, asked for when the run exists (the request id is the run's, so a later try is a new request).
       if (wsResource && opts.resources) {
-        let leased: 'granted' | 'busy' | 'unknown' = 'unknown';
-        let why = 'no-answer';
-        try {
-          const rr = await opts.resources.request({
-            commandId: `ws:${run.id}`,
-            requestKey: `ws:${run.id}`,
-            holder: { key: runKey, taskId: task.id, kind: 'run', runId: run.id },
-            needs: (atomicBundle() ? startResourceSet(workspace?.options) : [wsResource]).map((resource) => ({ resource, mode: 'exclusive' as const })),
-            ttlSec: profile.timeoutSec + 600,
-          });
-          if (rr.refusal || rr.errors.length > 0 || rr.rejected.length > 0) why = rr.refusal ?? rr.rejected[0]?.reason ?? 'invalid-request';
-          else if (rr.leases.length > 0 && rr.leases.every((l) => l.state === 'granted')) leased = 'granted';
-          else if (rr.leases.length > 0) leased = 'busy';
-        } catch (e) {
-          why = e instanceof Error ? e.message.slice(0, 120) : 'request-failed';
-          // The request may have been stored before the call failed: it is given back, so a lease the run does not know about never waits in the queue (a run that starts without a lease holds none).
-          await releaseWorkspaceLease(run.id, 'returned');
-        }
+        const { leased, why } = await requestWorkspaceBundle(run.id, runKey, task.id, (atomicBundle() ? startResourceSet(workspace?.options).filter((id) => !badStartIds.includes(id)) : [wsResource]), profile.timeoutSec + 600);
         if (leased === 'busy') {
           // WL2: another holder took the workspace between the check and the request. The run is undone; it is not a failed start.
           busyCancelled.add(run.id);
@@ -906,6 +936,14 @@ ${history.text}` : basePrompt;
    * The resources of the workspaces of this machine whose leases WL4 and WL6 follow: the ones that guard a workspace (`options.resource`) and, for an entry that has one,
    * the ones it names in `options.busyOn` (occupancy-v2.md 2.3, N1: a start bundle leases them together with the workspace, so they need the same heartbeat and release).
    */
+  const workspacePrimaryIds = (): Set<string> => {
+    const out = new Set<string>();
+    for (const e of Object.values(opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {})) {
+      const id = workspaceResource({ options: e.options ?? {} });
+      if (id) out.add(id);
+    }
+    return out;
+  };
   const workspaceResourceIds = (): Set<string> => {
     const out = new Set<string>();
     for (const e of Object.values(opts.placement?.machines.machines[opts.placement.machineId]?.workspaces ?? {})) {
@@ -922,7 +960,9 @@ ${history.text}` : basePrompt;
   const reportedConfig = new Set<string>();
   /** The ids of the start resource set that no active resource defines; reports them once. A resource list that cannot be read gives none (fail open). */
   async function unregisteredStartIds(taskId: string, w: { options: Record<string, unknown> } | null): Promise<string[]> {
-    const ids = startResourceSet(w?.options);
+    const all = startResourceSet(w?.options);
+    // Only the `busyOn` ids are checked: an unregistered `options.resource` keeps the WL3 fail-open (the request is rejected and the run starts without a lease).
+    const ids = all.slice(1);
     if (ids.length === 0 || !opts.resources) return [];
     let defined: Set<string>;
     try {
@@ -932,11 +972,11 @@ ${history.text}` : basePrompt;
     }
     const v = validateStartResourceSet(ids, defined);
     if (v.ok) return [];
-    const key = `${ids.join(',')}|${v.bad.join(',')}`;
+    const key = `${all.join(',')}|${v.bad.join(',')}`;
     if (!reportedConfig.has(key)) {
       reportedConfig.add(key);
-      opts.logger?.warn?.('workspace start resources are not defined', { resource: ids[0], ids: v.bad });
-      await trace({ kind: 'failure', name: 'dispatcher.workspace.config_invalid', taskId, reason: 'busyOn-unregistered', inputs: { resource: ids[0] ?? '', ids: v.bad }, outcome: startCheck() === 'block' ? 'passed-over' : 'warned' });
+      opts.logger?.warn?.('workspace start resources are not defined', { resource: all[0], ids: v.bad });
+      await trace({ kind: 'failure', name: 'dispatcher.workspace.config_invalid', taskId, reason: 'busyOn-unregistered', inputs: { resource: all[0] ?? '', ids: v.bad }, outcome: startCheck() === 'block' ? 'passed-over' : 'warned' });
     }
     return v.bad;
   }
@@ -959,7 +999,9 @@ ${history.text}` : basePrompt;
     try {
       const live = new Set((await sessions.active({})).map((r) => r.id));
       const nowMs = clock.now().getTime();
-      let open = (await Promise.all([...ids].map((id) => openLeasesOf(id)))).flat().filter((l) => l.holderKind === 'run');
+      // A resource that only `busyOn` names is followed for the bundles (`ws:` keys) alone: a run-kind lease of another client on it is not ours to release.
+      const primary = workspacePrimaryIds();
+      let open = (await Promise.all([...ids].map((id) => openLeasesOf(id)))).flat().filter((l) => l.holderKind === 'run' && (primary.has(l.resourceId) || l.requestKey.startsWith('ws:')));
       if (opts.occupancyBundleLeases !== false) {
         // A start bundle is one request key (`ws:<runId>`): the whole key is read, so a lease on a resource that the settings no longer name, or the rest of a bundle whose release was cut short, is followed too.
         const byId = new Map(open.map((l) => [l.id, l]));

@@ -639,6 +639,15 @@ describe('dispatcher placement (machines.json)', () => {
         expect(r.calls.filter((c) => c.startsWith('release')).sort()).toEqual(['release a-r1 returned', 'release z-r1 returned']);
       });
 
+      it('a run-kind lease of another client on a busyOn resource (not a ws: key) is not released', async () => {
+        const w = freshWorld();
+        w.runs = [];
+        const r = fakeResources([lease({ id: 'x2', resourceId: 'pc.ubt', holderKind: 'run', requestKey: 'someone-else', runId: null, requestedAt: '2000-01-01T00:00:00.000Z' })]);
+        const d = await build(w, 3, { placement: bundlePlacement(), resources: r.client });
+        await d.tick();
+        expect(r.calls).toEqual([]);
+      });
+
       it('a lease of an external holder on a busyOn resource is never touched', async () => {
         const w = freshWorld();
         w.runs = [];
@@ -719,6 +728,28 @@ describe('dispatcher placement (machines.json)', () => {
         await d.tick();
         expect(w.calls).toContain('start start:t1:1:0');
         expect(await noticesOf(d)).toHaveLength(0);
+      });
+
+      it('an unregistered options.resource itself is not blocked: it keeps the WL3 fail-open (the request is rejected, the run starts without a lease)', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const r = fakeResources([], { resources: async () => defs(['pc.ubt', 'pc.typo']), request: async () => ({ leases: [], rejected: [{ need: 'pc.workspace.a', reason: 'unknown-resource' }], errors: [], refusal: null, reply: null }) });
+        const d = await build(w, 3, { placement: p(), resources: r.client, startResourceCheck: 'block' });
+        await d.tick();
+        expect(w.calls).toContain('start start:t1:1:0');
+      });
+
+      it('warn: the unregistered busyOn id is left out of the request, so the rest of the bundle is still held', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const asked: string[][] = [];
+        const r = fakeResources([], {
+          resources: async () => defs(['pc.workspace.a', 'pc.ubt']),
+          request: async (req: { requestKey: string; needs: Array<{ resource: string }> }) => { asked.push(req.needs.map((n) => n.resource)); return { leases: req.needs.map((n) => lease({ id: n.resource, requestKey: req.requestKey, resourceId: n.resource, state: 'granted', holderKind: 'run', runId: 'new-1' })), rejected: [], errors: [], refusal: null, reply: null }; },
+        });
+        const d = await build(w, 3, { placement: p(), resources: r.client, startResourceCheck: 'warn' });
+        await d.tick();
+        expect(asked).toEqual([['pc.workspace.a', 'pc.ubt']]);
       });
 
       it('off: nothing is read', async () => {
@@ -817,7 +848,7 @@ describe('dispatcher placement (machines.json)', () => {
           const r = fakeResources(all, over);
           const d = await build(w, 3, { placement: p(), resources: r.client });
           await d.tick();
-          return { w, r };
+          return { w, r, d };
         };
 
         it('request held: the run starts', async () => {
@@ -840,8 +871,54 @@ describe('dispatcher placement (machines.json)', () => {
           expect(w.calls).toContain('start start:t1:1:0');
         });
         it('the status cannot be read: D1, the run starts and the trace says so', async () => {
-          const { w } = await go({ requestStatus: async () => { throw new Error('down'); } });
+          const { w, d } = await go({ requestStatus: async () => { throw new Error('down'); } });
           expect(w.calls).toContain('start start:t1:1:0');
+          expect((await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 })).find((e) => e.name === 'dispatcher.workspace.lease_unknown')).toMatchObject({ outcome: 'started-without-lease', inputs: { why: 'down' } });
+        });
+        it('the task has no executor of its own and its project is external: the run is cancelled, never started', async () => {
+          const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [reservedRun()] });
+          w.projects = [{ id: 'p1', settings: { executor: 'external' } }];
+          w.startResult = { ok: true, reason: null, run: run({ status: 'running' }) };
+          const r = fakeResources([lease({ id: 'wl1', requestKey: 'ws:r1', resourceId: 'pc.workspace.a', holderKind: 'run', runId: 'r1', state: 'requested' })], { requestStatus: status('held') });
+          const d = await build(w, 3, { placement: p(), resources: r.client });
+          await d.tick();
+          expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+          expect(w.calls).toContain('cancel cancel:r1');
+        });
+
+        describe('crash between reserveRun and the request: nothing exists in resources yet', () => {
+          const withWorkspace = () => run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null, workspace: { plugin: 'workspace-p4', project: 'p1', units: [] } } as Partial<RunView>);
+          const setup = async (request: (req: { requestKey: string }) => Promise<unknown>) => {
+            const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [withWorkspace()] });
+            w.startResult = { ok: true, reason: null, run: run({ status: 'running' }) };
+            const asked: string[][] = [];
+            const all: L[] = [];
+            const r = fakeResources(all, {
+              requestStatus: status(null, 'unknown-request'),
+              request: async (req: { requestKey: string; needs: Array<{ resource: string }> }) => { asked.push(req.needs.map((n) => n.resource)); return request(req); },
+            });
+            const d = await build(w, 3, { placement: p(), resources: r.client });
+            await d.tick();
+            return { w, asked, all, d };
+          };
+          it('the lease is asked for now, with the same key; granted: the run starts', async () => {
+            const all: L[] = [];
+            const { w, asked } = await setup(async (req) => ({ leases: [lease({ id: 'g', requestKey: req.requestKey, state: 'granted', holderKind: 'run', runId: 'r1' })], rejected: [], errors: [], refusal: null, reply: null }));
+            void all;
+            expect(asked).toEqual([['pc.workspace.a', 'pc.ubt', 'pc.editor']]);
+            expect(w.calls).toContain('start start:t1:1:0');
+          });
+          it('another holder has it: the run is never started, it is undone (token released, run cancelled)', async () => {
+            const { w } = await setup(async (req) => ({ leases: [lease({ id: 'q', requestKey: req.requestKey, state: 'requested', holderKind: 'run', runId: 'r1' })], rejected: [], errors: [], refusal: null, reply: null }));
+            expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+            expect(w.calls).toContain('cancel cancel:r1');
+            expect(w.calls).toContain('release release:r1');
+          });
+          it('resources cannot answer: D1, the run starts and the trace says so', async () => {
+            const { w, d } = await setup(async () => { throw new Error('down'); });
+            expect(w.calls).toContain('start start:t1:1:0');
+            expect((await d.handlers.traceOutbox({ afterSeq: 0, limit: 100 })).find((e) => e.name === 'dispatcher.workspace.lease_unknown')).toMatchObject({ outcome: 'started-without-lease' });
+          });
         });
         it('the task became external while the run sat reserved: the run is cancelled, never started', async () => {
           const { w } = await go({ requestStatus: status('held') }, [task({ executor: 'external' } as Partial<TaskView>)]);
