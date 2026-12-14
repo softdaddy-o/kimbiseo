@@ -657,6 +657,81 @@ describe('dispatcher placement (machines.json)', () => {
       });
     });
 
+    describe('occupancy v2 stage 3b: busyOn ids are checked against the defined resources (N2)', () => {
+      const p = () => ({ machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a', busyOn: ['pc.ubt', 'pc.typo'] } } } }) });
+      const defs = (ids: string[], active = true) => ids.map((id) => ({ id, active }));
+      const noticesOf = async (d: Awaited<ReturnType<typeof build>>) => (await d.handlers.traceOutbox({ afterSeq: 0, limit: 200 })).filter((e) => e.name === 'dispatcher.workspace.config_invalid');
+
+      it('validateStartResourceSet names the ids that no active resource defines', async () => {
+        const { validateStartResourceSet } = await import('@kimbiseo/dispatcher');
+        expect(validateStartResourceSet(['a', 'b'], new Set(['a', 'b']))).toEqual({ ok: true });
+        expect(validateStartResourceSet(['a', 'x', 'y'], new Set(['a']))).toEqual({ ok: false, bad: ['x', 'y'] });
+        expect(validateStartResourceSet([], new Set())).toEqual({ ok: true });
+      });
+
+      it('warn (the default): the run starts, one owner notice names the id, and it is not repeated every round', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const r = fakeResources([], { resources: async () => defs(['pc.workspace.a', 'pc.ubt']) });
+        const d = await build(w, 3, { placement: p(), resources: r.client });
+        await d.tick();
+        expect(w.calls).toContain('start start:t1:1:0');
+        w.tasks.set('t1', task({ project: 'p1' } as Partial<TaskView>));
+        await d.tick();
+        const n = await noticesOf(d);
+        expect(n).toHaveLength(1);
+        expect(n[0]).toMatchObject({ kind: 'failure', reason: 'busyOn-unregistered', inputs: { ids: ['pc.typo'] } });
+      });
+
+      it('block: no run is made, the task is passed over as workspace-config, and the owner notice is one', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        const r = fakeResources([], { resources: async () => defs(['pc.workspace.a', 'pc.ubt']) });
+        const d = await build(w, 3, { placement: p(), resources: r.client, startResourceCheck: 'block' });
+        const a = await d.tick();
+        await d.tick();
+        await d.tick();
+        expect(w.reserveRunKeys).toEqual([]);
+        expect(a.stalled).toMatch(/pc.typo/);
+        expect((await d.handlers.queue({ limit: 10 }, undefined as never)).rows[0]).toMatchObject({ status: 'skipped', reason: 'workspace-config' });
+        expect(await noticesOf(d)).toHaveLength(1);
+      });
+
+      it('an inactive resource counts as not defined; all ids defined gives no notice', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const r = fakeResources([], { resources: async () => [...defs(['pc.workspace.a', 'pc.typo']), { id: 'pc.ubt', active: false }] });
+        const d = await build(w, 3, { placement: p(), resources: r.client });
+        await d.tick();
+        expect((await noticesOf(d))[0]).toMatchObject({ inputs: { ids: ['pc.ubt'] } });
+        const before = (await noticesOf(d)).length;
+        const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        const r2 = fakeResources([], { resources: async () => defs(['pc.workspace.a', 'pc.ubt', 'pc.typo']) });
+        const d2 = await build(w2, 3, { placement: p(), resources: r2.client });
+        await d2.tick();
+        expect(await noticesOf(d2)).toHaveLength(before);
+      });
+
+      it('a resource list that cannot be read is not a reason to stop (fail open): the run starts with no notice', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const r = fakeResources([], { resources: async () => { throw new Error('down'); } });
+        const d = await build(w, 3, { placement: p(), resources: r.client, startResourceCheck: 'block' });
+        await d.tick();
+        expect(w.calls).toContain('start start:t1:1:0');
+        expect(await noticesOf(d)).toHaveLength(0);
+      });
+
+      it('off: nothing is read', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        let reads = 0;
+        const r = fakeResources([], { resources: async () => { reads++; return []; } });
+        const d = await build(w, 3, { placement: p(), resources: r.client, startResourceCheck: 'off' });
+        await d.tick();
+        expect(reads).toBe(0);
+      });
+    });
+
     it('a start that fails gives the lease back at once', async () => {
       const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
       w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };

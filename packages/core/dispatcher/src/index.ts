@@ -23,6 +23,8 @@ export * from './judgment-batch.js';
 export * from './persona.js';
 export * from './schedules.js';
 export * from './waits.js';
+export * from './start-resources.js';
+import { startResourceSet, validateStartResourceSet } from './start-resources.js';
 
 
 export type Profile = ProfileBody;
@@ -110,6 +112,12 @@ export interface DispatcherOptions {
    * On by default; `false` goes back to the resources that guard a workspace only.
    */
   occupancyBundleLeases?: boolean;
+  /**
+   * Stage 3b (occupancy-v2.md N2): the ids of the start resource set (`options.resource` and `options.busyOn`) are checked against the active resources before a run is made.
+   * `warn` (default): one owner notice (a trace `dispatcher.workspace.config_invalid` and a log line) per workspace and id list; the start goes on. `block`: the task is also passed over
+   * as `workspace-config`, so no run is made and cancelled every round. `off`: not checked. A resource list that cannot be read is never a reason to stop (fail open).
+   */
+  startResourceCheck?: 'off' | 'warn' | 'block';
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
@@ -640,6 +648,16 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
           await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: task.id, reason: 'workspace-lease-unknown', inputs: { resource: wsResource, why: e instanceof Error ? e.message.slice(0, 120) : 'read-failed' }, outcome: 'started-without-lease' });
         }
       }
+      // N2 (occupancy-v2.md 3b): ids of the start resource set that no active resource defines.
+      if (wsResource && opts.resources && (opts.startResourceCheck ?? 'warn') !== 'off') {
+        const bad = await unregisteredStartIds(task.id, workspace);
+        if (bad.length > 0 && (opts.startResourceCheck ?? 'warn') === 'block') {
+          countSkip('workspace-config');
+          stalled = `workspace ${wsResource} names resources that no resource file defines: ${bad.join(', ')}`;
+          passOver(task.id, 'workspace-config', stalled);
+          continue;
+        }
+      }
       let reservation: { provider: ProviderCatalogEntry; reservationId: string | null; account: string | null } | null = null;
       let lastBudgetReason = 'budget';
       let providerFull = 0;
@@ -855,6 +873,28 @@ ${history.text}` : basePrompt;
     }
     return out;
   };
+  /** The workspace entries already reported, so the owner notice comes once per entry and id list (memory only: a restart may repeat it once). */
+  const reportedConfig = new Set<string>();
+  /** The ids of the start resource set that no active resource defines; reports them once. A resource list that cannot be read gives none (fail open). */
+  async function unregisteredStartIds(taskId: string, w: { options: Record<string, unknown> } | null): Promise<string[]> {
+    const ids = startResourceSet(w?.options);
+    if (ids.length === 0 || !opts.resources) return [];
+    let defined: Set<string>;
+    try {
+      defined = new Set((await opts.resources.resources({})).filter((r) => r.active).map((r) => r.id));
+    } catch {
+      return [];
+    }
+    const v = validateStartResourceSet(ids, defined);
+    if (v.ok) return [];
+    const key = `${ids.join(',')}|${v.bad.join(',')}`;
+    if (!reportedConfig.has(key)) {
+      reportedConfig.add(key);
+      opts.logger?.warn?.('workspace start resources are not defined', { resource: ids[0], ids: v.bad });
+      await trace({ kind: 'failure', name: 'dispatcher.workspace.config_invalid', taskId, reason: 'busyOn-unregistered', inputs: { resource: ids[0] ?? '', ids: v.bad }, outcome: opts.startResourceCheck === 'block' ? 'passed-over' : 'warned' });
+    }
+    return v.bad;
+  }
   /** Gives back the lease request of a run (WL5, WL2); a failure is logged, the round goes on (WL6 finds what is left). */
   async function releaseWorkspaceLease(runId: string, reason: string): Promise<void> {
     if (!opts.resources) return;

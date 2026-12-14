@@ -279,6 +279,7 @@ export const PASS_OVER: Record<string, string> = {
   'workspace-unmapped': 'The project has no workspace on this machine (machines file).',
   'machine-full': 'The machine is at its limit of live runs.',
   'workspace-busy': 'The workspace is in use by another holder (grant).',
+  'workspace-config': 'The workspace names a resource that no resource file defines (machines file).',
   'no-profile': 'No worker profile exists for the tier of the task.',
   'no-provider-with-required-capabilities': 'No provider offers what the profile needs.',
   'provider-at-limit': 'Every fitting provider is at its limit of live runs (machines file).',
