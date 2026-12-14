@@ -1155,6 +1155,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
     },
 
     async request(req) {
+      let reentrant = false;
       const result = await once(req.commandId, async (tx) => {
         const now = clock.now();
         const defs = await tx.find('resource_defs', {});
@@ -1180,6 +1181,22 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
             return { leaseIds: [] as string[], rejected: [] as Array<{ need: string; reason: string }>, errors: [] as Array<{ field: string; code: 'required' | 'not-integer' | 'below-minimum' | 'bad-mode' | 'empty' }>, refusal: verdict.reason as 'request-conflict' | 'request-closed' | null, requestKey: req.requestKey };
           }
           return { leaseIds: existing.map((l) => l.id as string), rejected: [], errors: [], refusal: null, requestKey: req.requestKey };
+        }
+
+        // Re-entrant ask (occupancy v2): a worker inside a run, named by the run id or by the holder key of the run's `ws:` bundle, that asks for resources the bundle already holds is
+        // answered with those leases. No second lease is made (it would wait behind its own run), and the worker is not their holder, so its release cannot return them.
+        if (req.holder.kind === 'external' && req.needs.every((n) => n.resource)) {
+          const mine = [
+            ...(req.holder.runId ? await tx.find('leases', { where: { runId: req.holder.runId, state: 'granted' } }) : []),
+            ...(await tx.find('leases', { where: { holder: req.holder.key, state: 'granted' } })),
+          ].filter((l) => l.holderKind === 'run' && String(l.requestKey).startsWith('ws:'));
+          const covering = req.needs.map((n) => mine.find((l) => l.resourceId === n.resource && (l.mode === 'exclusive' || l.mode === storedMode(n.mode))));
+          if (covering.every((l) => l !== undefined)) {
+            reentrant = true;
+            const ids = [...new Set(covering.map((l) => (l as Rec).id as string))];
+            await record(tx, 'resources.lease.reentrant', { kind: 'decision', commandId: req.commandId, taskId: req.holder.taskId, runId: req.holder.runId, reason: 'held-by-run-bundle', inputs: { requestKey: req.requestKey, leases: ids }, outcome: 'answered' });
+            return { leaseIds: ids, rejected: [] as Array<{ need: string; reason: string }>, errors: [] as Array<{ field: string; code: 'required' | 'not-integer' | 'below-minimum' | 'bad-mode' | 'empty' }>, refusal: null as 'request-conflict' | 'request-closed' | null, requestKey: req.requestKey };
+          }
         }
 
         // Resolve each need to the resource it will be leased on.
@@ -1315,8 +1332,8 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         }
         return { leaseIds, rejected, errors: [], refusal: null, requestKey: req.requestKey };
       });
-      if (result.leaseIds.length > 0) await grantPass();
-      const reply = result.leaseIds.length > 0 ? await replyFor(result.requestKey) : null;
+      if (result.leaseIds.length > 0 && !reentrant) await grantPass();
+      const reply = result.leaseIds.length > 0 && !reentrant ? await replyFor(result.requestKey) : null;
       return { leases: await views(result.leaseIds), rejected: result.rejected, errors: result.errors, refusal: result.refusal, reply };
     },
 

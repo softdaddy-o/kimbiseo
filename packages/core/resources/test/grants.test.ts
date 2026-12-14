@@ -430,6 +430,63 @@ describe('R8 from grant to first use', () => {
     });
   });
 
+  describe('a worker inside a run asks for what the run bundle already holds (re-entrant, #2000)', () => {
+    /** A bundle as the dispatcher asks for it: one request `ws:<runId>`, run holder, two resources. */
+    const bundle = async (b: Booted) => {
+      await sync(b, def('pc.ws', { capacity: 1 }), def('pc.ubt', { capacity: 1 }), def('pc.other', { capacity: 1 }));
+      const r = await b.c.request({
+        commandId: cid(),
+        requestKey: 'ws:run-1',
+        holder: { key: 'task:1:1:0', taskId: 't1', kind: 'run', runId: 'run-1' },
+        needs: [{ resource: 'pc.ws', mode: 'exclusive' }, { resource: 'pc.ubt', mode: 'exclusive' }],
+        ttlSec: 600,
+      });
+      expect(r.leases.map((l) => l.state)).toEqual(['granted', 'granted']);
+      return r.leases;
+    };
+    const workerAsk = (b: Booted, resource: string, holder: { key: string; runId: string | null }) =>
+      b.c.request({ commandId: cid(), requestKey: `w-${resource}-${holder.key}`, holder: { key: holder.key, taskId: 't1', kind: 'external', runId: holder.runId }, needs: [{ resource, mode: 'write' }], etaMin: 30 });
+
+    it('the worker of the run (same runId) gets the lease of the bundle at once, no second lease is made, and releasing it does not release the bundle', async () => {
+      const b = await make();
+      const [, ubt] = await bundle(b);
+      const r = await workerAsk(b, 'pc.ubt', { key: 'worker-session', runId: 'run-1' });
+      expect(r.refusal).toBeNull();
+      expect(r.leases.map((l) => [l.id, l.state])).toEqual([[ubt!.id, 'granted']]);
+      expect(await b.c.leases({ resourceId: 'pc.ubt' })).toHaveLength(1);
+      // the worker is not the holder of the lease: its release is refused and the bundle stays
+      const rel = await b.c.release({ commandId: cid(), leaseId: ubt!.id, reason: 'returned', caller: { sessionId: 'worker-session' }, contractProtection: 'free' });
+      expect(rel.refusal).toBe('not-holder');
+      expect((await b.c.leases({ requestKey: 'ws:run-1' })).map((l) => l.state)).toEqual(['granted', 'granted']);
+      expect(await traceNames(b)).toContain('resources.lease.reentrant');
+    });
+
+    it('the session that holds the bundle (same holder key) is answered the same way', async () => {
+      const b = await make();
+      const [, ubt] = await bundle(b);
+      const r = await workerAsk(b, 'pc.ubt', { key: 'task:1:1:0', runId: null });
+      expect(r.leases.map((l) => l.id)).toEqual([ubt!.id]);
+    });
+
+    it('a resource outside the bundle queues or is granted as for anyone; another run or session gets no shortcut', async () => {
+      const b = await make();
+      await bundle(b);
+      const outside = await workerAsk(b, 'pc.other', { key: 'worker-session', runId: 'run-1' });
+      expect(outside.leases[0]).toMatchObject({ resourceId: 'pc.other', state: 'granted', holder: 'worker-session' });
+      const stranger = await workerAsk(b, 'pc.ubt', { key: 'someone-else', runId: 'run-2' });
+      expect(stranger.leases[0]).toMatchObject({ resourceId: 'pc.ubt', state: 'requested' });
+      const noRun = await workerAsk(b, 'pc.ubt', { key: 'plain', runId: null });
+      expect(noRun.leases[0]!.state).toBe('requested');
+    });
+
+    it('a request for two resources of which only one is in the bundle is not re-entrant (all or none, R2)', async () => {
+      const b = await make();
+      await bundle(b);
+      const r = await b.c.request({ commandId: cid(), requestKey: 'mix', holder: { key: 'worker-session', taskId: 't1', kind: 'external', runId: 'run-1' }, needs: [{ resource: 'pc.ubt', mode: 'write' }, { resource: 'pc.other', mode: 'write' }], etaMin: 30 });
+      expect(r.leases.map((l) => l.state)).toEqual(['requested', 'requested']);
+    });
+  });
+
   it('R8-d: requeue before start returns the lease to `requested` at its original place; a request ahead of it by priority takes the slot', async () => {
     const b = await make();
     await sync(b, def('m'));

@@ -2526,7 +2526,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.resources.request({
             commandId: grantId(),
             requestKey: key,
-            holder: { key: session, taskId, kind: 'external', runId: null },
+            // A worker started by a run carries the run id (KIM_RUN_ID): what the run's own bundle already holds is answered with that lease, not queued behind the run.
+            holder: { key: session, taskId, kind: 'external', runId: o.for === undefined ? (process.env.KIM_RUN_ID ?? null) : null },
             needs: resources.map((resource) => ({ resource, mode: o.mode as 'read' | 'write' | 'exclusive' })),
             priority: Number(o.priority),
             etaMin: Number(o.eta),
@@ -2544,7 +2545,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           let status = await b.resources.requestStatus({ requestKey: key });
           // A grant that is given at once is in the holder's hands when this returns: that is its start (R8), like a first heartbeat. Not for `--for`: that holder is another worker.
           if (o.for === undefined) {
-            const mine = status.leases.filter((l) => l.state === 'granted' && l.holder !== undefined);
+            const mine = status.leases.filter((l) => l.state === 'granted' && l.requestKey === key);
             for (const l of mine) await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } }).catch(() => undefined);
             if (mine.length > 0) status = await b.resources.requestStatus({ requestKey: key });
           }
@@ -2826,6 +2827,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           if (key === null) return;
           const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted' || l.state === 'requested');
           if (leases.length === 0) {
+            // A request of a worker inside a run, answered with the lease of the run's bundle, made no lease of its own: there is nothing to give back, and the run keeps its lease.
+            const runId = process.env.KIM_RUN_ID;
+            const status = await b.resources.requestStatus({ requestKey: key });
+            if (runId && status.refusal === 'unknown-request' && (await b.resources.leases({ requestKey: `ws:${runId}`, state: 'granted' })).length > 0) {
+              emit(io, o.json, { requestKey: key, released: [], reentrant: true }, () => io.out(`nothing to release for ${key}: it was answered with the lease of run ${runId}, which the run keeps`));
+              return;
+            }
             process.exitCode = 2;
             emit(io, o.json, { requestKey: key, released: [], refusals: ['unknown-request'] }, () => io.err(`no open request: ${key}`));
             return;
