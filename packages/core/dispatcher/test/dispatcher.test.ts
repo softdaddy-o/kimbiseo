@@ -443,12 +443,12 @@ describe('dispatcher placement (machines.json)', () => {
     it('WL0 busyOn: a lease or a waiting request on a resource named in options.busyOn passes the workspace over; a free list starts the run', async () => {
       const busyPlacement = () => ({ machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a', busyOn: ['pc.ubt', 'pc.editor'] } } } }) });
       const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
-      const r = fakeResources([lease({ id: 'u1', resourceId: 'pc.ubt', state: 'granted', holder: 'sess-easyrain' })]);
+      const r = fakeResources([lease({ id: 'u1', resourceId: 'pc.ubt', state: 'granted', holder: 'sess-a' })]);
       const d = await build(w, 3, { placement: busyPlacement(), resources: r.client });
       const first = await d.tick();
       expect(w.reserveRunKeys).toEqual([]);
       expect(r.calls).toEqual([]);
-      expect(first.stalled).toMatch(/workspace pc.workspace.a is in use by sess-easyrain \(pc.ubt\)/);
+      expect(first.stalled).toMatch(/workspace pc.workspace.a is in use by sess-a \(pc.ubt\)/);
       // the waiting request of the second resource counts too, a released lease does not
       const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
       const r2 = fakeResources([lease({ id: 'e1', resourceId: 'pc.editor', state: 'requested', holder: 'sess-q' })]);
