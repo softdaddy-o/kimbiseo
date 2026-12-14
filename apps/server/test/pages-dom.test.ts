@@ -300,7 +300,7 @@ describe('module pages in a DOM', () => {
     const mt = d.getElementById('rp-machines')!.textContent!;
     expect(mt).toContain('held (3):');
     expect(mt).toContain('queued: none');
-    expect(mt).toMatch(/until \d{1,2}:\d{2}/);
+    expect(mt).toMatch(/until (\d{1,2}\/\d{1,2} )?\d{1,2}:\d{2}/);
     expect(mt).toContain('and 2 more');
     expect(d.getElementById('rp-now')!.querySelector('.kw-sec__empty')!.textContent).toBe('None.');
   });
