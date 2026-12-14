@@ -1,3 +1,4 @@
+import { attachReport, readReport } from '@kimbiseo/reports';
 import { chatPagesFor } from './chat-page.js';
 import { ContractError, SYSTEM_CONTEXT, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import type { ContractDef, CredentialLookup, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
@@ -414,6 +415,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
       };
     },
     ...reportHandlers(() => guardSource({ ledger: host.ledger, sessions: host.sessions, resources: host.resources, dispatcher: host.dispatcher, health: { report: () => health.report() } } as never, (what, cause) => host.logger.warn('report read failed', { event: 'server.report_read_failed', source: what, error: (cause as Error).message }))),
+    async reportAttach(req, ctx) {
+      const by = principalString(ctx.principal);
+      const r = await attachReport({ home, ledger: host.ledger, by }, req);
+      host.logger.info('report attach', { event: 'server.report.attach', taskId: req.taskId, ok: r.ok, ...(r.ok ? { artifactId: r.artifactId, duplicate: r.duplicate, bytes: r.bytes } : { reason: r.reason }), by });
+      return r;
+    },
+    async reportDocument(req) {
+      return readReport({ home, ledger: host.ledger }, req);
+    },
     async issueCredential(req, ctx) {
       const r = credentials.issue(ctx.principal, principalString(ctx.principal), { kind: req.kind, ...(req.subject !== undefined ? { subject: req.subject } : {}), ttlMin: req.ttlMin });
       if ('refusal' in r) {

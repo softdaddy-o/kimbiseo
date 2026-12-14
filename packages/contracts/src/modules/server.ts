@@ -28,13 +28,31 @@ const ReportAt = z.string().min(1).max(40).optional();
 export const ReportDocument = z.object({ schema: z.string(), at: z.string(), partial: z.boolean(), warnings: z.array(z.object({ source: z.string(), message: z.string() })) }).catchall(z.unknown());
 export type ReportDocument = z.infer<typeof ReportDocument>;
 
+/** What may be attached as a report (docs/architecture/reports.md, section 7): the formats and the size limit. */
+export const REPORT_FORMATS = ['md', 'txt', 'html'] as const;
+/** Below the 1 MiB body of the http entrance even when every line break and quote of a text is escaped, so one limit holds on every entrance. */
+export const REPORT_MAX_BYTES = 500_000;
+
+/** The refusals of `reportAttach` and `reportDocument`: a name for each, so a caller can tell the cause. */
+const ReportAttachRefusal = z.enum(['no-such-task', 'bad-name', 'bad-format', 'empty', 'too-large', 'not-text', 'write-failed', 'register-failed']);
+const ReportReadRefusal = z.enum(['not-found', 'not-a-report', 'unopenable', 'missing-file', 'too-large']);
+
 /** The module the resident server itself implements: control and metrics, never task data. */
 export const serverContract = defineContract({
   module: 'server',
-  version: '1.2.0',
+  version: '1.3.0',
   commands: {
     /** Asks for a round soon (a client just wrote something). Harmless to repeat. */
     wake: { req: z.object({}).default({}), res: z.object({ ok: z.literal(true) }), naturallyIdempotent: true },
+    /**
+     * Attaches a document to a task as a report (docs/architecture/reports.md, section 7): the server stores the file under `reports/<task>/` of its home and
+     * registers one artifact of kind `report` (path `report:<task>/<name>`, hash, meta title/format/bytes/name). The same name and content attach once
+     * (the answer says `duplicate`); the same name with other content is stored under a name that ends in the first 8 characters of the hash. No task state changes.
+     */
+    reportAttach: {
+      req: z.object({ commandId: z.string(), taskId: z.string().min(1), name: z.string().min(1).max(200), title: z.string().max(200).optional(), content: z.string().max(REPORT_MAX_BYTES * 4), runId: z.string().nullable().default(null) }),
+      res: z.union([z.object({ ok: z.literal(true), artifactId: z.string(), path: z.string(), hash: z.string(), bytes: z.number().int(), format: z.enum(REPORT_FORMATS), title: z.string(), duplicate: z.boolean() }), z.object({ ok: z.literal(false), reason: ReportAttachRefusal })]),
+    },
     /** Stops starting new runs; running runs keep going and a new server re-attaches to them. */
     drain: { req: z.object({ commandId: z.string() }), res: z.object({ ok: z.literal(true) }) },
     /** Stops the server after the current round. Running runs are not killed. */
@@ -64,6 +82,17 @@ export const serverContract = defineContract({
     reportProgress: { req: z.object({ at: ReportAt, limit: z.number().int().min(1).max(9999).optional(), projects: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
     /** The document of `kim report away --json` (schema `kim.report.away/1`). `since` is the text of `--since` (an ISO time with a zone, a date, or a time of day); without it the window starts at the last input of the owner. */
     reportAway: { req: z.object({ at: ReportAt, since: z.string().min(1).max(40).optional(), limit: z.number().int().min(1).max(9999).optional() }).default({}), res: ReportDocument },
+    /**
+     * The text of one report of a task (section 7 of reports.md). The server opens the file only when it lies inside `reports/<task>/` of its home and is a plain file;
+     * `hashOk` is false when the file changed after it was attached.
+     */
+    reportDocument: {
+      req: z.object({ taskId: z.string().min(1), artifactId: z.string().min(1) }),
+      res: z.union([
+        z.object({ ok: z.literal(true), artifactId: z.string(), taskId: z.string(), name: z.string(), title: z.string(), format: z.enum(REPORT_FORMATS), bytes: z.number().int(), hash: z.string(), hashOk: z.boolean(), registeredAt: z.string(), by: z.string().nullable(), text: z.string() }),
+        z.object({ ok: z.literal(false), reason: ReportReadRefusal }),
+      ]),
+    },
     /** The credentials without their hashes. Read by the user only; others see their own issued ones. */
     credentials: {
       req: z.object({}).default({}),

@@ -24,6 +24,7 @@ import type { PackCommandDeps } from './pack-commands.js';
 import { awayDocument, machineLinesOf, parseReportSince, progressDocument, renderAway, renderProgress, reportExitCode } from '@kimbiseo/reports';
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
+import { attachFiles } from './report-docs.js';
 import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { GoalChange, GroupBy, ListOptions, ListSort } from './roadmap.js';
 import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from './placement.js';
@@ -1045,6 +1046,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--result <file>', 'the result text (a file, or - for standard input)')
     .option('--next <text>', 'give the task back with this next step (the run ends, the task is ready again)')
     .option('--fail <text>', 'the work failed; the text says why (no automatic retry)')
+    .option('--report <file>', 'attach this document to the task as a report before the result is submitted (repeat it for more files)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
     .option('--kind <kind>', 'what the result concludes: done (default), progress (the task goes on and nobody is asked to accept it; --summary, else the first line of the result, is the next step) or blocked (the owner is asked, whatever the ack of the task is)')
     .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
@@ -1053,7 +1055,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--json', 'print one JSON document')
     .description('end your claim with a result, a next step or a failure; the result is applied to the task at once')
-    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; kind?: string; verdict?: string; releaseGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
+    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; kind?: string; verdict?: string; report?: string[]; releaseGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
       const given = [o.result, o.next, o.fail].filter((x) => x !== undefined).length;
       if (given !== 1) {
         io.err('error: give exactly one of --result, --next and --fail');
@@ -1089,6 +1091,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             io.err(`error: ${u.error}`);
             process.exitCode = 2;
             return;
+          }
+          // The reports go first: a file that cannot be attached stops the submit, so a result never claims a document that is not there.
+          if (o.report && o.report.length > 0) {
+            const att = await attachFiles(b, id, o.report, { by: callerName(), commandId: newCommandId('report') });
+            if (!att.ok) {
+              io.err(`refused: ${att.error}; nothing was submitted`);
+              process.exitCode = 2;
+              return;
+            }
           }
           const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
@@ -1459,7 +1470,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
 
   // ---- owner reports (docs/architecture/reports.md): read only. Nothing is written and no "last report" time is kept. -----------------
-  const reportCmd = program.command('report').description('read-only reports for the owner: where the roadmaps stand (progress) and what happened while away (away)');
+  const reportCmd = program.command('report').description('reports: where the roadmaps stand (progress), what happened while away (away), and documents attached to a task (attach, list)');
   type ReportOpts = { json?: boolean; http?: string; limit?: string; projects?: string; since?: string };
   const runReport = async (kind: 'progress' | 'away', o: ReportOpts): Promise<void> => {
     const count = (text: string | undefined, name: string): number | undefined | null => {
@@ -1566,6 +1577,45 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--http <url>', 'read through the web entrance (http://<address>:<port>) with KIM_HTTP_TOKEN')
     .option('--limit <n>', 'rows shown per list (default 5)')
     .action(async (o: ReportOpts) => runReport('away', o));
+  // Documents attached to a task (reports.md, section 7): the one write of this group, and it only adds a file and an artifact; no task state changes.
+  reportCmd
+    .command('attach <task> <file...>')
+    .description('attach documents (.md, .txt, .html) to a task as reports; the task page opens them')
+    .option('--title <text>', 'the title of the report (one file only; default: its first heading or line)')
+    .option('--json', 'print one JSON document')
+    .action(async (taskId: string, files: string[], o: { title?: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const r = await attachFiles(b, id, files, { title: o.title, by: callerName(), commandId: newCommandId('report') });
+          emit(io, o.json, r, () => {
+            for (const a of r.attached) if (a.result.ok) io.out(`attached ${a.file} to ${formatTaskId(id)}${a.result.duplicate ? ' (already attached)' : ''}: ${a.result.title} [${a.result.artifactId}]`);
+            if (!r.ok) io.err(`refused: ${r.error}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  reportCmd
+    .command('list <task>')
+    .description('the reports attached to a task, with the artifact id that the task page opens')
+    .option('--json', 'print one JSON document')
+    .action(async (taskId: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const rows = (await b.ledger.artifactsList({ taskId: id, kind: 'report', limit: 1000 })).map((a) => ({ artifactId: a.id, path: a.path, title: String((a.meta as { title?: unknown }).title ?? ''), format: (a.meta as { format?: unknown }).format ?? null, registeredAt: a.registeredAt, openable: /^report:[A-Za-z0-9_-]+\//.test(a.path) }));
+          emit(io, o.json, rows, () => {
+            if (rows.length === 0) io.out(`no reports on ${formatTaskId(id)}`);
+            for (const r of rows) io.out(`${r.artifactId}  ${r.registeredAt}  ${r.title || r.path}${r.openable ? '' : '  (not an attached file)'}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false, readOnly: true },
+      );
+    });
 
   program
     .command('events')

@@ -14,6 +14,8 @@ interface Fake {
   runs?: any[];
   thread?: Record<string, any[]>;
   byTask?: Record<string, any[]>;
+  artifacts?: Record<string, any[]>; // by task id
+  docs?: Record<string, any>; // by artifact id: the answer of server.reportDocument
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
@@ -30,7 +32,7 @@ afterEach(() => {
 function boot(fake: Fake, hash = '') {
   const virtualConsole = new VirtualConsole();
   virtualConsole.on('jsdomError', (e) => pageErrors.push(String(e.message)));
-  const dom = new JSDOM(chatPageHtml('N', 2, 1), {
+  const dom = new JSDOM(chatPageHtml('N', 2, 1, {}, { server: 1 }), {
     virtualConsole,
     runScripts: 'dangerously',
     pretendToBeVisual: true,
@@ -53,6 +55,8 @@ function boot(fake: Fake, hash = '') {
         } else if (op === 'submitRequests') res = fake.handIn ?? [];
         else if (op === 'active') res = fake.runs ?? [];
         else if (op === 'thread') res = fake.thread?.[req.taskId] ?? [];
+        else if (op === 'artifactsList') res = fake.artifacts?.[req.taskId] ?? [];
+        else if (op === 'reportDocument') res = fake.docs?.[req.artifactId] ?? { ok: false, reason: 'not-found' };
         else if (op === 'byTask') res = fake.byTask?.[req.taskId] ?? [];
         else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
@@ -416,5 +420,80 @@ describe('the chat page in a DOM', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]!.req).toMatchObject({ text: 'hello', channel: 'cli', by: 'user' });
     expect(d.getElementById('note')!.textContent).toBe('Sent');
+  });
+
+  describe('attached reports', () => {
+    const art = (id: string, extra: any = {}) => ({ id, taskId: 't1', projectId: null, runId: null, kind: 'report', path: 'report:t1/' + id + '.md', hash: 'h', meta: { title: 'Title of ' + id, format: 'md', bytes: 2048 }, registeredAt: '2029-06-10T12:00:00.000Z', ...extra });
+    const doc = (o: any = {}) => ({ ok: true, artifactId: 'r1', taskId: 't1', name: 'design.md', title: 'The design', format: 'md', bytes: 40, hash: 'h', hashOk: true, registeredAt: '2029-06-10T12:00:00.000Z', by: 'session:abc', text: '# Heading\n\n- one\n- two\n\n<img src=x onerror=alert(1)>', ...o });
+
+    it('lists the attached reports of a task with a link that opens them, apart from the other files', async () => {
+      const fake = fresh();
+      fake.artifacts = { t1: [art('r1'), { id: 'x1', taskId: 't1', runId: null, kind: 'log', path: 'out.log', meta: {}, registeredAt: '' }, { ...art('r2'), path: 'elsewhere/r2.md' }] };
+      const dom = boot(fake, '#/item/t1');
+      await signIn(dom);
+      const d = dom.window.document;
+      const links = Array.from(d.querySelectorAll('#item a')).filter((a) => (a as HTMLAnchorElement).getAttribute('href')!.startsWith('#/doc/'));
+      expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([['Title of r1', '#/doc/t1/r1']]);
+      expect(d.getElementById('item')!.textContent).toContain('out.log');
+      expect(d.getElementById('item')!.textContent).toContain('2.0 KB');
+    });
+
+    it('opens a markdown report as formatted text, and never as markup', async () => {
+      const fake = fresh();
+      fake.docs = { r1: doc() };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      const d = dom.window.document;
+      expect(d.getElementById('view-doc')!.hidden).toBe(false);
+      expect(d.getElementById('view-item')!.hidden).toBe(true);
+      const box = d.getElementById('doc')!;
+      expect(box.querySelector('h2')!.textContent).toBe('The design');
+      expect(box.querySelectorAll('li').length).toBe(2);
+      expect(box.querySelector('img')).toBeNull();
+      expect(box.textContent).toContain('<img src=x onerror=alert(1)>');
+      expect(box.querySelector('a.back')!.getAttribute('href')).toBe('#/item/t1');
+      expect(fake.calls.filter((c) => c.op === 'reportDocument')[0]!.req).toEqual({ taskId: 't1', artifactId: 'r1' });
+    });
+
+    it('shows an html report as its text only: no script, style or element of it reaches the page', async () => {
+      const fake = fresh();
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><head><style>p{color:red}</style><script>window.hacked=1</script></head><body><h1>Hello</h1><p>world</p><iframe src="http://x.invalid"></iframe></body></html>' }) };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      const d = dom.window.document;
+      const box = d.getElementById('doc')!;
+      expect(box.querySelector('script, style, iframe, h1')).toBeNull();
+      expect(box.querySelector('pre')!.textContent).toContain('Hello');
+      expect(box.querySelector('pre')!.textContent).toContain('world');
+      expect(box.querySelector('pre')!.textContent).not.toContain('hacked');
+      expect(box.querySelector('pre')!.textContent).not.toContain('color:red');
+      expect((dom.window as any).hacked).toBeUndefined();
+    });
+
+    it('asks for the text of an open report once, not at each refresh', async () => {
+      const fake = fresh();
+      fake.docs = { r1: doc() };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+      await tick(100);
+      dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+      await tick(100);
+      expect(fake.calls.filter((c) => c.op === 'reportDocument')).toHaveLength(1);
+      expect(dom.window.document.querySelector('#doc h2')!.textContent).toBe('The design');
+    });
+
+    it('says what is wrong when the stored file changed or cannot be opened', async () => {
+      const fake = fresh();
+      fake.docs = { r1: doc({ hashOk: false, format: 'txt', text: 'plain text' }), r2: { ok: false, reason: 'missing-file' } };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      const d = dom.window.document;
+      expect(d.getElementById('doc')!.textContent).toContain('changed after it was attached');
+      expect(d.querySelector('#doc pre')!.textContent).toBe('plain text');
+      dom.window.location.hash = '#/doc/t1/r2';
+      await tick(100);
+      expect(d.getElementById('doc')!.textContent).toContain('stored file is gone');
+    });
   });
 });

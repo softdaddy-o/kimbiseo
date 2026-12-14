@@ -157,7 +157,10 @@ export const CHAT_SCRIPT = `
         var res = r.result || {};
         return { id: r.id, status: r.status, outcome: r.outcome, summary: cleanSummary(res.summary || null), text: cleanSummary(res.text || null), failure: res.reason ? res.reason + (res.detail ? ': ' + res.detail : '') : null };
       });
-      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), artifacts: all[4].slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
+      // The attached reports (an artifact of kind report whose path is a stored file) are listed apart, so a few other files never push them out.
+      var isDoc = function (a) { return a.kind === 'report' && /^report:[A-Za-z0-9_-]+\\//.test(a.path); };
+      var docs = all[4].filter(isDoc).slice(-20).map(function (a) { var m = a.meta || {}; return { id: a.id, title: typeof m.title === 'string' && m.title ? m.title : a.path, format: typeof m.format === 'string' ? m.format : '', bytes: typeof m.bytes === 'number' ? m.bytes : null, at: a.registeredAt }; });
+      return { task: all[0], asks: all[1], runs: runs, thread: all[3].reverse(), reports: docs, artifacts: all[4].filter(function (a) { return !isDoc(a); }).slice(-5).map(function (a) { return { kind: a.kind, path: a.path }; }) };
     }
 
     /** Everything the page shows: open questions (each with its task and result), the conversation and the tasks in groups (a task that waits for the user's word on a result or a question has its own group). */
@@ -193,10 +196,12 @@ export const CHAT_SCRIPT = `
       return { questions: questions, waiting: inbox.map(function (e) { return { id: e.id, text: e.text, status: e.status, reply: e.reply }; }), conversation: results[2], tasks: groups, taskList: list, handIn: results[5] };
     }
 
+    /** One attached report with its text (the server checks the stored file and says whether it still matches its hash). */
+    function reportDoc(taskId, artifactId) { return mod('server', 'reportDocument', { taskId: taskId, artifactId: artifactId }); }
     function takeChanged() { var c = changed; changed = false; return c; }
     /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
     function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
-    return { takeChanged: takeChanged, call: call, mod: mod, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -469,6 +474,14 @@ ${PAGES_VIEW_SCRIPT}
       if (!r.failure && r.text && r.text !== r.summary) c.appendChild(rich(r.text)); else c.appendChild(rich(txt));
       box.appendChild(c);
     });
+    if (d.reports && d.reports.length > 0) {
+      box.appendChild(el('h3', '', T('Reports')));
+      d.reports.slice().reverse().forEach(function (x) {
+        var p = el('p', 'meta'); var a = el('a', '', x.title); a.href = '#/doc/' + encodeURIComponent(t.id) + '/' + encodeURIComponent(x.id);
+        p.appendChild(a); p.appendChild(document.createTextNode(' · ' + (x.format || 'file') + (x.bytes !== null ? ' · ' + sizeText(x.bytes) : '') + (x.at ? ' · ' + when(x.at) : '')));
+        box.appendChild(p);
+      });
+    }
     if (d.artifacts.length > 0) {
       box.appendChild(el('h3', '', T('Files')));
       d.artifacts.forEach(function (a) { box.appendChild(el('p', 'meta', a.kind + ' · ' + a.path)); });
@@ -484,10 +497,38 @@ ${PAGES_VIEW_SCRIPT}
     renderQuestions(asks, abox);
   }
 
+  function sizeText(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
+  var DOC_REFUSAL = { 'not-found': 'This report is not on the task.', 'not-a-report': 'This is not an attached report.', unopenable: 'The stored file cannot be opened safely.', 'missing-file': 'The stored file is gone.', 'too-large': 'The report is too large to show.', unavailable: 'The report could not be loaded.' };
+  /** An HTML report is shown as its text: the page runs no document of its own (no frame, script or style of it), so the tags are dropped, not run. */
+  function htmlText(src) {
+    var inert = new DOMParser().parseFromString(src, 'text/html');
+    ['script', 'style', 'template', 'noscript'].forEach(function (n) { Array.prototype.slice.call(inert.querySelectorAll(n)).forEach(function (x) { x.remove(); }); });
+    return String((inert.body && inert.body.textContent) || '').replace(/\\n{3,}/g, '\\n\\n').trim();
+  }
+  function renderDoc(box, d, r) {
+    box.textContent = '';
+    var back = el('a', 'back', T('Back to the task')); back.href = '#/item/' + encodeURIComponent(r.id);
+    box.appendChild(back);
+    if (!d || d.ok !== true) { box.appendChild(el('p', 'note bad', T(DOC_REFUSAL[d && d.reason] || DOC_REFUSAL.unavailable))); return; }
+    box.appendChild(el('h2', '', d.title));
+    box.appendChild(el('p', 'meta', d.name + ' · ' + d.format + ' · ' + sizeText(d.bytes) + ' · ' + ref(d.taskId) + ' · ' + when(d.registeredAt) + (d.by ? ' · ' + d.by : '')));
+    if (!d.hashOk) box.appendChild(el('p', 'note bad', T('The stored file changed after it was attached; what is shown is not what was attached.')));
+    if (d.format === 'html') {
+      box.appendChild(el('p', 'note', T('An HTML report is shown as plain text here.')));
+      var pre = el('pre', 'doc-plain'); pre.textContent = htmlText(d.text); box.appendChild(pre);
+    } else if (d.format === 'txt') {
+      var plain = el('pre', 'doc-plain'); plain.textContent = d.text; box.appendChild(plain);
+    } else {
+      box.appendChild(rich(d.text));
+    }
+  }
+
   function route() {
     var h = location.hash || '#/board';
     var m = /^#\\/item\\/(.+)$/.exec(h);
     if (m) { try { return { name: 'item', id: decodeURIComponent(m[1]) }; } catch (e) { return { name: 'board' }; } }
+    var dm = /^#\\/doc\\/([^/]+)\\/([^/]+)$/.exec(h);
+    if (dm) { try { return { name: 'doc', id: decodeURIComponent(dm[1]), doc: decodeURIComponent(dm[2]) }; } catch (e) { return { name: 'board' }; } }
     var rm = /^#\\/roadmap(?:\\/(.*))?$/.exec(h);
     if (rm) { try { return { name: 'page', key: 'roadmap', arg: rm[1] ? decodeURIComponent(rm[1]) : '' }; } catch (e) { return { name: 'board' }; } }
     var rp = /^#\\/report(?:\\/(away))?$/.exec(h);
@@ -499,8 +540,8 @@ ${PAGES_VIEW_SCRIPT}
 
   var NAVS = ['board', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
   function showView(r) {
-    ['board', 'item', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
-    var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board';
+    ['board', 'item', 'doc', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
+    var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
     NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
   }
 
@@ -511,6 +552,8 @@ ${PAGES_VIEW_SCRIPT}
 
   var seq = 0; // the newest refresh: an older answer that arrives late is dropped
   var shownItem = null;
+  var shownDoc = null;
+  var docCache = null; // the report that is open: its text is asked for once, not at each refresh (a stored report does not change; a failed answer is asked again)
   function refresh() {
     if (!core) return Promise.resolve();
     var r = route();
@@ -526,7 +569,10 @@ ${PAGES_VIEW_SCRIPT}
     var pending = core.load();
     var pageP = r.name === 'page' ? KimPages.load(r.key, core.mod, r.arg).then(function (d) { return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { pageError: e.message }; }) : null;
     var itemP = r.name === 'item' ? core.detail(r.id).catch(function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { task: null }; }) : null;
-    return Promise.all([pending, itemP, pageP]).then(function (res) {
+    var docKey = r.name === 'doc' ? r.id + '/' + r.doc : null;
+    if (docKey !== null && (docCache ? docCache.key !== docKey : shownDoc !== null && shownDoc.indexOf(docKey + '/') !== 0)) { docCache = null; shownDoc = null; $('doc').textContent = ''; } // another report: the last one is not shown while this one loads
+    var docP = docKey === null ? null : docCache ? Promise.resolve(docCache.data) : core.reportDoc(r.id, r.doc).then(function (d) { if (d && d.ok) docCache = { key: docKey, data: d }; return d; }, function (e) { if (/Unauthorized|bearer token/.test(e.message)) throw e; return { ok: false, reason: 'unavailable', message: e.message }; });
+    return Promise.all([pending, itemP, pageP, docP]).then(function (res) {
       if (ticket !== seq) return;
       // A successful request completes any explicit reauthentication attempt. Future 401s are transient.
       forgetOnUnauthorized = false;
@@ -541,6 +587,10 @@ ${PAGES_VIEW_SCRIPT}
         renderBoard(state.taskList);
       } else if (r.name === 'page') {
         renderPage(r.key, res[2], r.arg);
+      } else if (r.name === 'doc') {
+        // drawn again only when another report, or other text, is shown: the 3 second refresh must not reset the reader's scroll
+        var dkey = r.id + '/' + r.doc + '/' + (res[3] && res[3].ok ? 'shown' : String(res[3] && res[3].reason));
+        if (dkey !== shownDoc) { shownDoc = dkey; renderDoc($('doc'), res[3], r); }
       } else if (r.name === 'item') {
         // renderItem keeps an open rename form in place and redraws the rest; Save, Cancel, Escape or showing another task end the form
         if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
@@ -603,6 +653,7 @@ ${PAGES_VIEW_SCRIPT}
     resetBoardOwner();
     root.KimPages.resetRoadmapCache(); // the report and roadmap answers of the last account go too
     shownItem = null;
+    shownDoc = null; docCache = null; $('doc').textContent = ''; // the text of the last account's report goes too
     clearTimeout(timer);
     if (forgetToken === true) store.del('kim.token');
     $('app').hidden = true;
@@ -679,6 +730,7 @@ const BODY = `
         <p id="comment-note" class="note" role="status"></p>
       </form>
     </section>
+    <section id="view-doc" hidden><div id="doc"></div></section>
     <section id="view-page" hidden><div id="page"></div></section>
     <section id="view-chat" hidden>
       <h2>Chat</h2>

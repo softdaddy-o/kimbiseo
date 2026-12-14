@@ -5,6 +5,8 @@ Two read-only reports for the owner. They replace the progress report and the aw
 - `kim report progress`: where each roadmap stands now, what waits on the owner, and what each machine is doing.
 - `kim report away [--since <time>]`: what happened since the owner last wrote: decisions taken for them, finished work, new questions, what runs, what stalled, what waits, machines, problems.
 
+The documents of a task (a design, a result write-up) are a separate part, section 7: `kim report attach` stores one and the task page opens it. That part writes a file and an artifact; the two reports above stay read-only.
+
 Both read the ledger, the resource manager, the dispatcher and the health report. Nothing is written: no "last report" time is stored, no state moves. Every value in a report is derived from a stored record at the moment it is built (single source rule); a report is never read back as an input.
 
 ## 1. Shape
@@ -149,3 +151,40 @@ Held tasks. `ledger.holds` reads each held task's history and names who put it o
 Grants in `machines`. Each held grant carries `worker` (`{kind, id}` as `workerOf` gives it): the lease has no run id, so the report takes the live run of the lease's task from `sessions.active` and reads its worker. `null`: the task has no live run; absent: the runs were not read. Nothing is stored on the lease.
 
 All projects (`projectProgress`; new in `kim.report.progress/2`, its `top` was a plain array in a40edfa and is a list since 63346d5, nothing reads the old shape). One row per project of any status (never cut to the busiest five) and one last row with `id: null`, title `Tasks of no project`, status `none` and group `-` for the tasks that belong to no project. Rows are in the order of `kim roadmap --all` (ended projects count too): groups by the smallest rank they hold (then name, the group `-` last), inside a group by rank then id. Each row: `group` (`goal.group`, else `goal.track`, else `-`), `groupRank` (the place of the group in that order, 0 first; the order comes from the ranks the owner set, no group name is built in), `rank` (`goal.order` or null), `status`, `milestones` done/total, `current` milestone, `counts` of its tasks in every state, and `top`: a list (`total` is every task that is not done, held included, taken from `ledger.counts`; three rows) of the most urgent open tasks, held ones last, each with `state` and `stateLabel`. The label is the state the task is in; only an open question on the task changes it (`In review` for a result question, `Question open` for any other). Counts come from `ledger.counts` (a read of the tasks is cut at a page); the section is absent when the tasks, projects, milestones, questions or counts could not be read.
+
+## 7. Documents attached to a task
+
+A worker or the owner puts a document on a task so that it can be read from the task page, in the web page and from another machine, without a path on the writer's disk.
+
+**What is stored.** One file and one ledger artifact; nothing else (single source rule). The link, the title shown and the text a reader sees are derived.
+
+| Part | Value |
+|---|---|
+| File | `<home>/reports/<task>/<name>`, written once, never changed by KimBiseo |
+| Artifact | kind `report`, `path = report:<task>/<name>`, `hash` = sha256 of the bytes, `meta = {title, format, bytes, name, by}` |
+| Task thread | one note "Report attached: <title> (<name>)" for each new attach (best effort; the artifact is the record) |
+
+**Rules (one function, used by the CLI in local mode and by the server).**
+
+- Name: letters, digits and `. _ -`, starting with a letter or digit, at most 100 characters, no `..`; no path separator, drive or space. The extension gives the format: `md`/`markdown` is markdown, `txt` is text, `html`/`htm` is html. Any other extension is refused.
+- Content: text (no NUL), not empty, at most 500,000 bytes (REPORT_MAX_BYTES; below the 1 MiB body limit of the web entrance, so one limit holds on every entrance).
+- Title: `--title`, else the first heading or non-empty line, else the name.
+- The same text under the same name attaches once (the answer says `duplicate`). A different text under a taken name is stored next to it as `<base>-<hash8>.<ext>`; an attached file is never overwritten (the name, then the name with 8 and then 24 hash characters; a name taken by a file of another text is never written over). If the stored file of an already attached report is gone, attaching the same text again writes it again.
+- Bytes that are not UTF-8 are refused (`not-text`), never changed, so the stored hash is the hash of the file as it was. A device name of Windows (`con`, `nul`, `com1` ...) is not a name. Names are compared without case.
+- The task must exist.
+
+**Opening one.** `server.reportDocument {taskId, artifactId}` finds the artifact of that task with kind `report`, takes the stored name from its path, and opens `<home>/reports/<task>/<name>` only when it is a plain file (not a link) whose real path is inside the reports folder. It answers the text with `hashOk`, which tells whether the file still matches the registered hash; a changed file is shown with that warning, never silently. Refusals: `not-found` (no such report on that task), `not-a-report` (the path is not one this part stored), `unopenable`, `missing-file`, `too-large`.
+
+**Commands.**
+
+| Command | Does |
+|---|---|
+| `kim report attach <task> <file...> [--title <t>]` | attaches each file; the first refusal stops the rest (earlier files stay); exit 2 on refusal |
+| `kim report list <task> [--json]` | the reports of a task with the artifact id the page opens |
+| `kim submit <task> ... --report <file>` (repeatable) | attaches the files first; if one cannot be attached nothing is submitted, so a result never names a document that is not there. A submit that the ledger refuses after the attach leaves the reports attached (attaching the same file again is harmless) |
+
+**Web page.** The task page lists the reports (title, format, size, time) above the other files. A report opens at `#/doc/<task>/<artifact>`: markdown and text are drawn as written text (markdown marks only; never markup), an html report is shown as its plain text because the page runs no document of its own (its script, style and elements are dropped). The page changes no state.
+
+**Server contract.** `server` 1.3.0 adds `reportAttach` and `reportDocument`. A server older than 1.3.0 has neither route; upgrade the server first (`kim service upgrade`).
+
+**Not covered.** Editing or deleting an attached report; links to reports from the away and progress reports (a later step).

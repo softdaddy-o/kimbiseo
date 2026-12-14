@@ -3,6 +3,8 @@ import type { dispatcherContract, healthContract, ledgerContract, resourcesContr
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
 export type * from './overview.js';
+export { attachReport, readReport, reportNameInfo, reportTitleOf } from './attached.js';
+export type { AttachReq, AttachResult, ReadResult, ReportFormat } from './attached.js';
 import type { AskView, ContractClient, HealthReport, LabelVal, StateLabel, HealthScoreSignal, MachineView, MilestoneView, ProjectView, RunView, TaskView, ThreadView, Transport, TransitionRow, WaitView } from '@kimbiseo/contracts';
 
 /**

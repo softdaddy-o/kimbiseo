@@ -133,6 +133,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-rmrow__num { color: var(--muted); font-size: .85rem; white-space: nowrap; }
 .kw-toolbar--open .kw-rmmore { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2); }
 @media (max-width: 600px) { .kw-rmrow { flex-wrap: wrap; } .kw-rmrow__side { max-width: none; justify-content: flex-start; flex-basis: 100%; padding-left: 2.2em; } }
+.doc-plain{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:8px 0}
 .md { overflow-wrap: anywhere; }
 .md > :last-child { margin-bottom: 0; }
 .md p { margin: 0 0 var(--sp-2); white-space: normal; }

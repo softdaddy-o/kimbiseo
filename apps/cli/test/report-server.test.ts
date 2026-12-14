@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openBackend } from '../src/backend.js';
-import { kim, makeHome } from './helpers.js';
+import { kim, makeHome, seedTask } from './helpers.js';
 import type { TestHome } from './helpers.js';
 
 // The hard gate of the web report page (#1969 C): the document that `kim report ... --json` prints and the document that the server answers to
@@ -87,6 +87,39 @@ describe('the report documents: the command and the server say the same', { time
       const strip = (d: Record<string, unknown>) => ({ ...d, problems: ((d.problems as { rows: Array<{ id: string; level: string }> } | null | undefined)?.rows ?? []).map((p) => `${p.id}:${p.level}`) });
       expect(strip(awayServer)).toEqual(strip(awayDoc));
       expect(awayServer.schema).toBe('kim.report.away/1');
+    } finally {
+      await opened.backend.close();
+    }
+  });
+
+  it('an attached report goes through the server: kim report attach stores it, the thread notes it, server.reportDocument reads it, and an unknown artifact is refused', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const file = join(home.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(file, 'utf8')) as { plugins: Array<Record<string, unknown>> };
+    plugins.plugins.push({ id: 'judgment-llm', enabled: false });
+    writeFileSync(file, JSON.stringify(plugins));
+    const id = await seedTask(home, 'a task that gets a report');
+    await startServerProc(home);
+    const doc = join(home.home, 'design.md');
+    writeFileSync(doc, '# Design\n\nbody\n');
+    const r = await kim(home, ['report', 'attach', id, doc, '--json']);
+    expect(r.code, r.stderr).toBe(0);
+    const attached = JSON.parse(r.stdout).attached[0].result as { artifactId: string; duplicate: boolean };
+    expect(attached.duplicate).toBe(false);
+    const again = JSON.parse((await kim(home, ['report', 'attach', id, doc, '--json'])).stdout).attached[0].result;
+    expect(again).toMatchObject({ duplicate: true, artifactId: attached.artifactId });
+
+    const opened = await openBackend({ home: home.home, env: home.env, graceMs: 3000 });
+    if (!opened.ok) throw new Error(opened.reason);
+    try {
+      const server = opened.backend.server;
+      if (!server) throw new Error('no server');
+      expect(await server.reportDocument({ taskId: id, artifactId: attached.artifactId })).toMatchObject({ ok: true, title: 'Design', format: 'md', hashOk: true, text: '# Design\n\nbody\n' });
+      expect(await server.reportDocument({ taskId: id, artifactId: 'nope' })).toEqual({ ok: false, reason: 'not-found' });
+      expect(await server.reportAttach({ commandId: 'bad-1', taskId: id, name: '../x.md', content: 'x', runId: null })).toEqual({ ok: false, reason: 'bad-name' });
+      const thread = await opened.backend.ledger.thread({ taskId: id, limit: 20 });
+      expect(thread.filter((e) => e.text.startsWith('Report attached: Design'))).toHaveLength(1);
     } finally {
       await opened.backend.close();
     }
