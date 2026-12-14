@@ -478,7 +478,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // No request exists: the crash came between `reserveRun` and the request (WL0 will not run again). A run of a workspace that names a resource asks now, with the same request key.
       const entry = !run.machine && opts.placement ? resolveWorkspace(opts.placement.machines, opts.placement.machineId, run.workspace?.project ?? null) : null;
       const options = entry && entry.kind === 'mapped' ? entry.entry.options : null;
-      const ids = startResourceSet(options);
+      // The same ids the start path would have asked for: an unregistered `busyOn` id is left out, or the whole request would be rejected and the run would start with no lease.
+      const bad = options && startCheck() !== 'off' && opts.resources ? await unregisteredStartIds(run.taskId ?? '', { options }) : [];
+      const ids = startResourceSet(options).filter((id) => !bad.includes(id));
       if (ids.length === 0) return true;
       const timeoutSec = opts.profiles[run.profile]?.timeoutSec ?? 0;
       const { leased, why } = await requestWorkspaceBundle(run.id, run.runKey, run.taskId, ids, timeoutSec + 600);

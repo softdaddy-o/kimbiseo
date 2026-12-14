@@ -264,6 +264,20 @@ describe('dispatcher saga recovery', () => {
       expect(w.calls).toContain('release release:r1');
     });
 
+    it('a run undone for the executor is not a failed start: the next real failure does not reach the limit early', async () => {
+      const reserved = run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null });
+      const w = world({ tasks: [task({ executor: 'external' } as Partial<TaskView>)], runs: [reserved] });
+      const d = await build(w, 2);
+      await d.tick();
+      expect(w.calls).toContain('cancel cancel:r1');
+      // the fake cancel leaves the run as it was: a real cancel ends it. The task is for kim again; its first real start fails.
+      w.runs = [{ ...reserved, status: 'cancelled' } as RunView];
+      w.tasks.set('t1', task());
+      w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'lost', pid: null }) };
+      await d.tick();
+      expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+    });
+
     it('settle: a refusal for another reason (a stale rev) leaves the run alone', async () => {
       const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
       w.refuseEvent = { event: 'run-start', reason: 'rev-mismatch' };
@@ -888,11 +902,10 @@ describe('dispatcher placement (machines.json)', () => {
 
         describe('crash between reserveRun and the request: nothing exists in resources yet', () => {
           const withWorkspace = () => run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null, workspace: { plugin: 'workspace-p4', project: 'p1', units: [] } } as Partial<RunView>);
-          const setup = async (request: (req: { requestKey: string }) => Promise<unknown>) => {
+          const setup = async (request: (req: { requestKey: string }) => Promise<unknown>, all: L[] = []) => {
             const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [withWorkspace()] });
             w.startResult = { ok: true, reason: null, run: run({ status: 'running' }) };
             const asked: string[][] = [];
-            const all: L[] = [];
             const r = fakeResources(all, {
               requestStatus: status(null, 'unknown-request'),
               request: async (req: { requestKey: string; needs: Array<{ resource: string }> }) => { asked.push(req.needs.map((n) => n.resource)); return request(req); },
@@ -902,17 +915,30 @@ describe('dispatcher placement (machines.json)', () => {
             return { w, asked, all, d };
           };
           it('the lease is asked for now, with the same key; granted: the run starts', async () => {
-            const all: L[] = [];
             const { w, asked } = await setup(async (req) => ({ leases: [lease({ id: 'g', requestKey: req.requestKey, state: 'granted', holderKind: 'run', runId: 'r1' })], rejected: [], errors: [], refusal: null, reply: null }));
-            void all;
             expect(asked).toEqual([['pc.workspace.a', 'pc.ubt', 'pc.editor']]);
             expect(w.calls).toContain('start start:t1:1:0');
           });
+          it('an unregistered busyOn id is left out of the request on resume too (the same ids as the start path)', async () => {
+            const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [withWorkspace()] });
+            w.startResult = { ok: true, reason: null, run: run({ status: 'running' }) };
+            const asked: string[][] = [];
+            const r = fakeResources([], {
+              requestStatus: status(null, 'unknown-request'),
+              resources: async () => [{ id: 'pc.workspace.a', active: true }, { id: 'pc.ubt', active: true }],
+              request: async (req: { requestKey: string; needs: Array<{ resource: string }> }) => { asked.push(req.needs.map((n) => n.resource)); return { leases: req.needs.map((n) => lease({ id: n.resource, requestKey: req.requestKey, resourceId: n.resource, state: 'granted', holderKind: 'run', runId: 'r1' })), rejected: [], errors: [], refusal: null, reply: null }; },
+            });
+            await (await build(w, 3, { placement: p(), resources: r.client })).tick();
+            expect(asked).toEqual([['pc.workspace.a', 'pc.ubt']]);
+            expect(w.calls).toContain('start start:t1:1:0');
+          });
           it('another holder has it: the run is never started, it is undone (token released, run cancelled)', async () => {
-            const { w } = await setup(async (req) => ({ leases: [lease({ id: 'q', requestKey: req.requestKey, state: 'requested', holderKind: 'run', runId: 'r1' })], rejected: [], errors: [], refusal: null, reply: null }));
+            const all: L[] = [];
+            const { w } = await setup(async (req) => { const l = lease({ id: 'q', requestKey: req.requestKey, state: 'requested', holderKind: 'run', runId: 'r1' }); all.push(l); return { leases: [l], rejected: [], errors: [], refusal: null, reply: null }; }, all);
             expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
             expect(w.calls).toContain('cancel cancel:r1');
             expect(w.calls).toContain('release release:r1');
+            expect(all.some((l) => l.state === 'released')).toBe(true);
           });
           it('resources cannot answer: D1, the run starts and the trace says so', async () => {
             const { w, d } = await setup(async () => { throw new Error('down'); });
