@@ -6,7 +6,7 @@ import { boot, mk } from './helpers.js';
 describe('ledger data versions', () => {
   it('a fresh ledger is stamped with the current version', async () => {
     const h = await boot();
-    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(11);
+    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(12);
   });
 
   it('a ledger without a _schema row (data from before versions) is adopted and brought to the current version and keeps its rows', async () => {
@@ -17,7 +17,7 @@ describe('ledger data versions', () => {
       await tx.update('_schema', 'ledger', { version: 0 });
     });
     await createLedger({ storage: ns, clock: h.clock });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(11);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(12);
     const rows = await ns.transaction((tx) => tx.read('thread', 0, 10));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.v ?? null).toBeNull();
@@ -26,9 +26,9 @@ describe('ledger data versions', () => {
   it('a ledger from a newer program refuses to start and changes nothing', async () => {
     const h = await boot();
     const ns = h.storage.namespace('ledger');
-    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 12 }));
+    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 13 }));
     await expect(createLedger({ storage: ns, clock: h.clock })).rejects.toBeInstanceOf(VersionError);
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(12);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(13);
   });
 
   it('migration 8 to 9 rewrites executor session to external on tasks and project settings', async () => {
@@ -46,7 +46,7 @@ describe('ledger data versions', () => {
     expect(rows.a?.executor).toBe('external');
     expect(rows.b?.executor ?? null).toBeNull();
     expect(rows.p?.settings).toEqual({ executor: 'external', requireReview: true });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(11);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(12);
   });
 
   it('migration 9 to 10 gives a question written before its decision', async () => {
@@ -65,6 +65,42 @@ describe('ledger data versions', () => {
     const got = await ns.transaction(async (tx) => Promise.all(['a1', 'a2', 'a3', 'a4'].map((id) => tx.get('asks', id))));
     expect(got.map((a) => a?.decision)).toEqual(['accept-result', 'escalation', 'vcs-conflict', 'run-question']);
     expect(got[0]?.conclusion).toEqual({ resultKind: 'done' });
+  });
+
+  it('migration 11 to 12 withdraws the open question of a progress result and puts the task back to ready with its summary', async () => {
+    const h = await boot();
+    const ns = h.storage.namespace('ledger');
+    const prog = await mk(h);
+    const fin = await mk(h);
+    const row = (id: string, taskId: string, runId: string, kind: string) => ({ id, taskId, kind: 'result_review', subject: `result-review:${runId}`, question: 'q', options: ['approve', 'changes'], recommend: null, reversible: true, status: 'open', createdAt: h.iso(), answeredAt: null, answer: null, answeredBy: null, fromWait: null, decision: 'accept-result', conclusion: { resultKind: kind } });
+    const art = (id: string, taskId: string, runId: string, kind: string) => ({ id, taskId, runId, kind: 'result', path: `run:${runId}`, hash: '', meta: { kind, summary: `summary of ${runId}` }, registeredAt: h.iso(), projectId: null });
+    await ns.transaction(async (tx) => {
+      await tx.insert('asks', row('ap', prog.id, 'rp', 'progress'));
+      await tx.insert('asks', row('af', fin.id, 'rf', 'done'));
+      await tx.insert('artifacts', art('xp', prog.id, 'rp', 'progress'));
+      await tx.insert('artifacts', art('xf', fin.id, 'rf', 'done'));
+      await tx.update('tasks', prog.id, { state: 'running', runId: null });
+      await tx.update('tasks', fin.id, { state: 'running', runId: null });
+      await tx.update('_schema', 'ledger', { version: 11 });
+    });
+    await createLedger({ storage: ns, clock: h.clock });
+    const got = await ns.transaction(async (tx) => ({
+      ap: await tx.get('asks', 'ap'),
+      af: await tx.get('asks', 'af'),
+      p: await tx.get('tasks', prog.id),
+      f: await tx.get('tasks', fin.id),
+      moves: await tx.find('transitions', { where: { taskId: prog.id, actor: 'ledger' } }),
+    }));
+    expect(got.ap?.status).toBe('cancelled');
+    expect(got.af?.status).toBe('open');
+    expect(got.p?.state).toBe('ready');
+    expect(got.p?.nextStep).toMatchObject({ kind: 'work', text: 'summary of rp', by: 'ledger' });
+    expect(got.f?.state).toBe('running');
+    expect(got.moves).toHaveLength(1);
+    expect(got.moves[0]).toMatchObject({ from: 'running', to: 'ready', rule: 'V7p' });
+    // run again: nothing more to withdraw
+    await createLedger({ storage: ns, clock: h.clock });
+    expect(await ns.transaction((tx) => tx.find('transitions', { where: { taskId: prog.id, actor: 'ledger' } }))).toHaveLength(1);
   });
 
   it('appended rows carry v; a row of a newer v is kept but not returned', async () => {

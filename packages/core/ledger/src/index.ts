@@ -2,7 +2,7 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ContractError, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { attentionOf, attentionText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
@@ -131,6 +131,35 @@ const MIGRATIONS = [
     to: 11,
     name: 'task properties',
     run: async () => {},
+  },
+  {
+    // #1998: a progress result asks nobody (V7p), but a question opened for one before that rule still waits for a person, and accepting it would close an unfinished
+    // task. Each such open question is cancelled and its task goes on as `ready` with the result's summary as the next step: the same outcome as V7p, written as one
+    // V7p row (event `run-end:result`, actor `ledger`, evidence names the question) so the log reads like a run that ended with progress.
+    from: 11,
+    to: 12,
+    name: 'progress result questions are withdrawn',
+    run: async (tx: Tx) => {
+      for (const a of await tx.find('asks', { where: { status: 'open' }, limit: 5000 })) {
+        if (a.decision !== 'accept-result') continue;
+        const runId = String(a.subject ?? '').startsWith('result-review:') ? String(a.subject).slice('result-review:'.length) : '';
+        const art = runId === '' ? null : (await tx.find('artifacts', { where: { taskId: a.taskId as string, kind: 'result' } })).find((x) => x.runId === runId) ?? null;
+        const meta = (art?.meta ?? {}) as Rec;
+        const concluded = ((a.conclusion ?? {}) as Rec).resultKind;
+        if (concluded !== 'progress' && meta.kind !== 'progress') continue;
+        const task = await tx.get('tasks', a.taskId as string);
+        // Only a task that waits on this question: running, no run, no other open question.
+        if (!task || task.state !== 'running' || task.runId) continue;
+        const at = iso(new Date());
+        const summary = typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress');
+        const rev = (task.rev as number) + 1;
+        await tx.update('asks', a.id as string, { status: 'cancelled' });
+        await tx.update('tasks', task.id as string, { state: 'ready', runId: null, nextRunAt: null, nextStep: { kind: 'work', text: summary, by: 'ledger', at }, rev, updatedAt: at });
+        await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: 'ledger', kind: 'system', text: stepText('progress-question-withdrawn'), runId: null, ref: null });
+        const seq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'running', to: 'ready', rule: 'V7p', event: 'run-end:result', actor: 'ledger', rev, evidence: { migration: 'progress-question-withdrawn', askId: a.id, runId }, commandId: `migrate-12:${String(a.id)}`, at });
+        await tx.append('events', { v: ROW_V, type: 'task.transitioned', taskId: task.id, actor: 'ledger', payload: { from: 'running', to: 'ready', rule: 'V7p', branch: 'V7p', event: 'run-end:result', transitionSeq: seq }, at });
+      }
+    },
   },
 ];
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */
