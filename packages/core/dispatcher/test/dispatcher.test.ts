@@ -669,11 +669,11 @@ describe('dispatcher placement (machines.json)', () => {
         expect(validateStartResourceSet([], new Set())).toEqual({ ok: true });
       });
 
-      it('warn (the default): the run starts, one owner notice names the id, and it is not repeated every round', async () => {
+      it('warn (the default without the atomic bundle): the run starts, one owner notice names the id, and it is not repeated every round', async () => {
         const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
         w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
         const r = fakeResources([], { resources: async () => defs(['pc.workspace.a', 'pc.ubt']) });
-        const d = await build(w, 3, { placement: p(), resources: r.client });
+        const d = await build(w, 3, { placement: p(), resources: r.client, atomicWorkspaceBundle: false });
         await d.tick();
         expect(w.calls).toContain('start start:t1:1:0');
         w.tasks.set('t1', task({ project: 'p1' } as Partial<TaskView>));
@@ -729,6 +729,125 @@ describe('dispatcher placement (machines.json)', () => {
         const d = await build(w, 3, { placement: p(), resources: r.client, startResourceCheck: 'off' });
         await d.tick();
         expect(reads).toBe(0);
+      });
+    });
+
+    describe('occupancy v2 stage 3c: one atomic request for the whole start set, and the fail-open of D1', () => {
+      const p = () => ({ machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a', busyOn: ['pc.ubt', 'pc.editor'] } } } }) });
+      const defs = [{ id: 'pc.workspace.a', active: true }, { id: 'pc.ubt', active: true }, { id: 'pc.editor', active: true }];
+      /** A request fake that keeps every need as its own lease of the one request key, all in `state`. */
+      const bundleRequest = (leases: L[], requests: Array<{ requestKey: string; resources: string[]; mode: string[] }>, state: 'granted' | 'requested') => async (req: { requestKey: string; holder: { key: string; runId: string | null }; needs: Array<{ resource: string; mode: string }> }) => {
+        requests.push({ requestKey: req.requestKey, resources: req.needs.map((n) => n.resource), mode: req.needs.map((n) => n.mode) });
+        const made = req.needs.map((n) => lease({ id: `l-${req.requestKey}-${n.resource}`, requestKey: req.requestKey, resourceId: n.resource, holder: req.holder.key, holderKind: 'run', runId: req.holder.runId, state }));
+        leases.push(...made);
+        return { leases: made, rejected: [], errors: [], refusal: null, reply: null };
+      };
+
+      it('WL1 asks for the workspace and every busyOn resource in one request, all exclusive', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const requests: Array<{ requestKey: string; resources: string[]; mode: string[] }> = [];
+        const all: L[] = [];
+        const r = fakeResources(all, { request: bundleRequest(all, requests, 'granted'), resources: async () => defs });
+        const d = await build(w, 3, { placement: p(), resources: r.client });
+        await d.tick();
+        expect(requests).toEqual([{ requestKey: 'ws:new-1', resources: ['pc.workspace.a', 'pc.ubt', 'pc.editor'], mode: ['exclusive', 'exclusive', 'exclusive'] }]);
+        expect(w.calls).toContain('start start:t1:1:0');
+      });
+
+      it('a race: another holder wins one of the resources after WL0: no lease stays granted, no start, token and run undone', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        const requests: Array<{ requestKey: string; resources: string[]; mode: string[] }> = [];
+        const all: L[] = [];
+        const r = fakeResources(all, { request: bundleRequest(all, requests, 'requested'), resources: async () => defs });
+        const d = await build(w, 3, { placement: p(), resources: r.client });
+        const first = await d.tick();
+        expect(first.stalled).toMatch(/was taken while the run was starting/);
+        expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+        expect(w.calls).toContain('cancel cancel:new-1');
+        expect(w.calls).toContain('release release:new-1');
+        expect(all.filter((l) => l.state === 'granted')).toHaveLength(0);
+        expect(all.filter((l) => l.state === 'released')).toHaveLength(3);
+        expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+      });
+
+      it('D1: resources that cannot answer the request: the run starts without a lease, the trace says so, no stop', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const all: L[] = [];
+        const r = fakeResources(all, { request: async () => { throw new Error('timeout'); }, resources: async () => defs });
+        const d = await build(w, 3, { placement: p(), resources: r.client });
+        await d.tick();
+        expect(w.calls).toContain('start start:t1:1:0');
+        const out = await d.handlers.traceOutbox({ afterSeq: 0, limit: 50 });
+        expect(out.find((e) => e.name === 'dispatcher.workspace.lease_unknown')).toMatchObject({ outcome: 'started-without-lease', inputs: { why: 'timeout' } });
+      });
+
+      it('with atomicWorkspaceBundle off only the workspace resource is requested (the old way)', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        const requests: Array<{ requestKey: string; resources: string[]; mode: string[] }> = [];
+        const all: L[] = [];
+        const r = fakeResources(all, { request: bundleRequest(all, requests, 'granted') });
+        const d = await build(w, 3, { placement: p(), resources: r.client, atomicWorkspaceBundle: false });
+        await d.tick();
+        expect(requests[0]?.resources).toEqual(['pc.workspace.a']);
+      });
+
+      it('a busyOn id that no resource defines: no run, one notice, no request (the bundle would be refused for good)', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        const requests: Array<{ requestKey: string; resources: string[]; mode: string[] }> = [];
+        const all: L[] = [];
+        const r = fakeResources(all, { request: bundleRequest(all, requests, 'granted'), resources: async () => defs.slice(0, 2) });
+        const d = await build(w, 3, { placement: p(), resources: r.client });
+        await d.tick();
+        await d.tick();
+        expect(w.reserveRunKeys).toEqual([]);
+        expect(requests).toEqual([]);
+        expect((await d.handlers.traceOutbox({ afterSeq: 0, limit: 200 })).filter((e) => e.name === 'dispatcher.workspace.config_invalid')).toHaveLength(1);
+      });
+
+      describe('settle of a reserved run after a crash (N3)', () => {
+        const reservedRun = () => run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null });
+        const status = (state: 'open' | 'held' | 'ended' | null, refusal: 'unknown-request' | null = null) => async () => ({ refusal, state, event: null, reason: null, reply: null, leases: [] });
+        const go = async (over: Record<string, unknown>, tasks = [task()]) => {
+          const w = world({ tasks, runs: [reservedRun()] });
+          w.startResult = { ok: true, reason: null, run: run({ status: 'running' }) };
+          const all: L[] = [lease({ id: 'wl1', requestKey: 'ws:r1', resourceId: 'pc.workspace.a', holderKind: 'run', runId: 'r1', state: 'requested' })];
+          const r = fakeResources(all, over);
+          const d = await build(w, 3, { placement: p(), resources: r.client });
+          await d.tick();
+          return { w, r };
+        };
+
+        it('request held: the run starts', async () => {
+          const { w } = await go({ requestStatus: status('held') });
+          expect(w.calls).toContain('start start:t1:1:0');
+        });
+        it('request still open (busy): no start, the bundle is withdrawn, the token released and the run cancelled', async () => {
+          const { w, r } = await go({ requestStatus: status('open') });
+          expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+          expect(w.calls).toContain('cancel cancel:r1');
+          expect(r.calls).toContain('release wl1 withdrawn');
+        });
+        it('request ended: no start, the run is cancelled', async () => {
+          const { w } = await go({ requestStatus: status('ended') });
+          expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+          expect(w.calls).toContain('cancel cancel:r1');
+        });
+        it('no request at all (unknown-request): the run starts as before', async () => {
+          const { w } = await go({ requestStatus: status(null, 'unknown-request') });
+          expect(w.calls).toContain('start start:t1:1:0');
+        });
+        it('the status cannot be read: D1, the run starts and the trace says so', async () => {
+          const { w } = await go({ requestStatus: async () => { throw new Error('down'); } });
+          expect(w.calls).toContain('start start:t1:1:0');
+        });
+        it('the task became external while the run sat reserved: the run is cancelled, never started', async () => {
+          const { w } = await go({ requestStatus: status('held') }, [task({ executor: 'external' } as Partial<TaskView>)]);
+          expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+          expect(w.calls).toContain('cancel cancel:r1');
+        });
       });
     });
 

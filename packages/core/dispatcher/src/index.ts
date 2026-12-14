@@ -118,6 +118,12 @@ export interface DispatcherOptions {
    * as `workspace-config`, so no run is made and cancelled every round. `off`: not checked. A resource list that cannot be read is never a reason to stop (fail open).
    */
   startResourceCheck?: 'off' | 'warn' | 'block';
+  /**
+   * Stage 3c (occupancy-v2.md, N3, D1): WL1 asks for the workspace resource and every `options.busyOn` resource in one request (all `exclusive`, all granted or none, R2), a start
+   * that finds it busy is undone as WL2, and `settle` carries on with a reserved run only when its request is held. On unless `false` (the rollback: the workspace resource only,
+   * `busyOn` read only at WL0). While it is on, `startResourceCheck` defaults to `block`. Resources that cannot answer never stop a start (D1, workspace-lease.md WL3).
+   */
+  atomicWorkspaceBundle?: boolean;
   /** Called after every round (the host pulls trace outboxes here). */
   afterTick?: () => Promise<void>;
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
@@ -414,6 +420,41 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     await releaseWorkspaceLease(run.id, 'returned');
   }
 
+  /**
+   * A `reserved` run found after a crash. Without this check `sessions.start` would run it with no lease at all when the crash came between a busy answer and the undo (N3), or
+   * for a task that became `external` meanwhile (N4). Returns whether the run may start; when not, it is undone here.
+   * `held` or no request: start. `open`: WL2 (the bundle is withdrawn). `ended`: the run is cancelled. A status that cannot be read: start and say so (D1).
+   */
+  async function mayResumeReserved(run: RunView): Promise<boolean> {
+    const task = run.taskId ? await ledger.get({ id: run.taskId }) : null;
+    if (task) {
+      const project = task.project && !task.executor ? (await ledger.projects({})).find((p) => p.id === task.project) : null;
+      if (effectiveExecutor(task, project as { settings?: { executor?: 'kim' | 'external' } } | null) !== 'kim') {
+        await undoRefusedStart(run, 'executor-external');
+        return false;
+      }
+    }
+    if (!atomicBundle() || !opts.resources) return true;
+    let state: 'open' | 'held' | 'ended' | null = null;
+    try {
+      const st = await opts.resources.requestStatus({ requestKey: `ws:${run.id}` });
+      state = st.refusal === 'unknown-request' ? null : st.state;
+    } catch (e) {
+      await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_unknown', taskId: run.taskId, runId: run.id, reason: 'workspace-lease-unknown', inputs: { why: e instanceof Error ? e.message.slice(0, 120) : 'status-failed' }, outcome: 'started-without-lease' });
+      return true;
+    }
+    if (state === null || state === 'held') return true;
+    // `open`: another holder has part of the bundle (WL2). `ended`: nothing of it is held. Either way the run must not start.
+    if (state === 'open') {
+      busyCancelled.add(run.id);
+      if (run.taskId) workspaceBusyAt.set(run.taskId, clock.now().getTime());
+      await releaseWorkspaceLease(run.id, 'withdrawn');
+    }
+    if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
+    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended' });
+    return false;
+  }
+
   async function settle(): Promise<number> {
     let applied = 0;
     const active = await sessions.active({});
@@ -433,6 +474,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       if (fresh.status === 'reserved') {
         // S1 stopped after the run was reserved: carry on from there instead of cancelling (start is idempotent).
         await trace({ kind: 'action', name: 'dispatcher.run.resumed', taskId: fresh.taskId, runId: fresh.id, reason: 'reserved-run-found', inputs: {}, outcome: 'resuming' });
+        // N3/N4 (occupancy-v2.md 2.2): the run is carried on only when its task is still for `kim` and its workspace request, if it has one, is held.
+        if (!(await mayResumeReserved(fresh))) continue;
         const started = await sessions.start({ commandId: `start:${fresh.runKey}`, runId: fresh.id });
         fresh = started.run;
         startedHere.add(fresh.id);
@@ -649,9 +692,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         }
       }
       // N2 (occupancy-v2.md 3b): ids of the start resource set that no active resource defines.
-      if (wsResource && opts.resources && (opts.startResourceCheck ?? 'warn') !== 'off') {
+      if (wsResource && opts.resources && startCheck() !== 'off') {
         const bad = await unregisteredStartIds(task.id, workspace);
-        if (bad.length > 0 && (opts.startResourceCheck ?? 'warn') === 'block') {
+        if (bad.length > 0 && startCheck() === 'block') {
           countSkip('workspace-config');
           stalled = `workspace ${wsResource} names resources that no resource file defines: ${bad.join(', ')}`;
           passOver(task.id, 'workspace-config', stalled);
@@ -761,7 +804,7 @@ ${history.text}` : basePrompt;
             commandId: `ws:${run.id}`,
             requestKey: `ws:${run.id}`,
             holder: { key: runKey, taskId: task.id, kind: 'run', runId: run.id },
-            needs: [{ resource: wsResource, mode: 'exclusive' }],
+            needs: (atomicBundle() ? startResourceSet(workspace?.options) : [wsResource]).map((resource) => ({ resource, mode: 'exclusive' as const })),
             ttlSec: profile.timeoutSec + 600,
           });
           if (rr.refusal || rr.errors.length > 0 || rr.rejected.length > 0) why = rr.refusal ?? rr.rejected[0]?.reason ?? 'invalid-request';
@@ -873,6 +916,8 @@ ${history.text}` : basePrompt;
     }
     return out;
   };
+  const atomicBundle = (): boolean => opts.atomicWorkspaceBundle !== false;
+  const startCheck = (): 'off' | 'warn' | 'block' => opts.startResourceCheck ?? (atomicBundle() ? 'block' : 'warn');
   /** The workspace entries already reported, so the owner notice comes once per entry and id list (memory only: a restart may repeat it once). */
   const reportedConfig = new Set<string>();
   /** The ids of the start resource set that no active resource defines; reports them once. A resource list that cannot be read gives none (fail open). */
@@ -891,7 +936,7 @@ ${history.text}` : basePrompt;
     if (!reportedConfig.has(key)) {
       reportedConfig.add(key);
       opts.logger?.warn?.('workspace start resources are not defined', { resource: ids[0], ids: v.bad });
-      await trace({ kind: 'failure', name: 'dispatcher.workspace.config_invalid', taskId, reason: 'busyOn-unregistered', inputs: { resource: ids[0] ?? '', ids: v.bad }, outcome: opts.startResourceCheck === 'block' ? 'passed-over' : 'warned' });
+      await trace({ kind: 'failure', name: 'dispatcher.workspace.config_invalid', taskId, reason: 'busyOn-unregistered', inputs: { resource: ids[0] ?? '', ids: v.bad }, outcome: startCheck() === 'block' ? 'passed-over' : 'warned' });
     }
     return v.bad;
   }
