@@ -975,3 +975,5 @@ export async function progressDocument(src: ReportSource, o: { at: string; limit
 export async function awayDocument(src: ReportSource, o: { at: string; since?: string | null; limit?: number }): Promise<AwayDoc> {
   return buildAway(await collectAway(src, { at: o.at, since: o.since ?? null }), { at: o.at, ...(o.limit ? { limit: o.limit } : {}) });
 }
+export { occupancyOf } from './occupancy.js';
+export type { Liveness, OccupancyInput, OccupancyPhase, OccupancyRow } from './occupancy.js';
