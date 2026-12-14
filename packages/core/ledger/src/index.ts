@@ -144,36 +144,39 @@ const MIGRATIONS = [
         const concluded = ((a.conclusion ?? {}) as Rec).resultKind;
         // The question must come from a work run's result artifact: a review run that ends with progress has none (V7p does not apply to it) and keeps its question.
         if (!art || (concluded !== 'progress' && meta.kind !== 'progress')) return null;
-        return { text: typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress'), note: stepText('progress-question-withdrawn'), why: 'progress-question-withdrawn' };
+        return { text: typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress'), note: stepText('progress-question-withdrawn'), why: 'progress-question-withdrawn', rule: 'V7p', event: 'run-end:result' };
       }),
   },
   {
     // One-time repair decided by the coordinator on 2026-12-14. Three questions were opened for results that the dispatcher had stamped `done` although the runs did not
     // finish the work (the result carried no declared kind before #1998), so neither the kind nor the text tells them from a real final result. No person answers them:
-    // each question is withdrawn the way migration 12 does it, and the task goes on as `ready` with the coordinator's reason as the next step. Rows that are not
-    // open any more match nothing, so a second installation or a second run changes nothing.
+    // each question is withdrawn as a `changes` answer by the ledger (V14), the task goes on as `ready`, and a superseded task is then held (V15). The reasons in
+    // detail are posted to the task threads by the coordinator's session, not kept here. A row that is not open matches nothing, so another installation or a second run changes nothing.
     from: 12,
     to: 13,
     name: 'withdraw three result questions named by the coordinator',
     run: (tx: Tx) =>
       withdrawAcceptQuestions(tx, (a) => {
-        const text = ONE_TIME_WITHDRAWALS[a.id as string];
-        return text ? { text, note: stepText('result-question-withdrawn', { reason: text }), why: 'coordinator-decision-2026-12-14' } : null;
+        const disposition = ONE_TIME_WITHDRAWALS[a.id as string];
+        if (!disposition) return null;
+        return disposition === 'continue'
+          ? { text: stepText('withdrawn-continue'), note: stepText('result-question-withdrawn'), why: 'coordinator-decision-2026-12-14', rule: 'V14', event: 'answer', hold: false }
+          : { text: stepText('withdrawn-superseded'), note: stepText('result-question-withdrawn'), why: 'coordinator-decision-2026-12-14', rule: 'V14', event: 'answer', hold: true };
       }),
   },
 ];
-/** The coordinator's reason for each question that migration 13 withdraws (ask id -> next step of the task). */
-const ONE_TIME_WITHDRAWALS: Record<string, string> = {
-  '01M9NTXEPE40NXFA73A77YP72H': 'The work continues: make the caller change list and run the teleport test.',
-  '01M9Q1NQZYPR8Y9NP1MY2K7Q73': 'Superseded by the preload-fix brief (new change list from 73991); do not continue this task.',
-  '01M9Q4FZ1VGXBAQ981SDGRVJDY': 'Superseded by the preload-fix brief (new change list from 73991); do not continue this task.',
+/** What migration 13 does with each named question (ask id): the task `continue`s as ready, or is `superseded` and held. */
+const ONE_TIME_WITHDRAWALS: Record<string, 'continue' | 'superseded'> = {
+  '01M9NTXEPE40NXFA73A77YP72H': 'continue',
+  '01M9Q1NQZYPR8Y9NP1MY2K7Q73': 'superseded',
+  '01M9Q4FZ1VGXBAQ981SDGRVJDY': 'superseded',
 };
 
 /**
  * Cancels open `accept-result` questions that `pick` selects and puts their tasks back to `ready` with the next step `pick` gives, as one V7p row each (the same outcome
  * as a progress result). A task counts only when it waits on that question alone: running, no run, no other open question (I2, I6).
  */
-async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null, meta: Rec) => { text: string; note: string; why: string } | null): Promise<void> {
+async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null, meta: Rec) => { text: string; note: string; why: string; rule: string; event: string; hold?: boolean } | null): Promise<void> {
   for (const a of await tx.find('asks', { where: { status: 'open' }, limit: 5000 })) {
     if (a.decision !== 'accept-result') continue;
     const runId = String(a.subject ?? '').startsWith('result-review:') ? String(a.subject).slice('result-review:'.length) : '';
@@ -184,12 +187,20 @@ async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null,
     if (!task || task.state !== 'running' || task.runId) continue;
     if ((await tx.find('asks', { where: { taskId: task.id as string, status: 'open' }, limit: 20 })).some((x) => x.id !== a.id && x.kind !== 'spec_gap')) continue;
     const at = iso(new Date());
+    const { rule, event } = picked;
     const rev = (task.rev as number) + 1;
     await tx.update('asks', a.id as string, { status: 'cancelled', answeredAt: at, answeredBy: 'ledger' });
     await tx.update('tasks', task.id as string, { state: 'ready', runId: null, nextRunAt: null, nextStep: { kind: 'work', text: picked.text, by: 'ledger', at }, rev, updatedAt: at });
     await tx.append('thread', { v: ROW_V, taskId: task.id, at, by: 'ledger', kind: 'system', text: picked.note, runId: null, ref: null });
-    const seq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'running', to: 'ready', rule: 'V7p', event: 'run-end:result', actor: 'ledger', rev, evidence: { migration: picked.why, askId: a.id, runId }, commandId: `migrate:${picked.why}:${String(a.id)}`, at });
-    await tx.append('events', { v: ROW_V, type: 'task.transitioned', taskId: task.id, actor: 'ledger', payload: { from: 'running', to: 'ready', rule: 'V7p', branch: 'V7p', event: 'run-end:result', transitionSeq: seq }, at });
+    const seq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'running', to: 'ready', rule, event, actor: 'ledger', rev, evidence: { migration: picked.why, askId: a.id, runId }, commandId: `migrate:${picked.why}:${String(a.id)}`, at });
+    await tx.append('events', { v: ROW_V, type: 'task.transitioned', taskId: task.id, actor: 'ledger', payload: { from: 'running', to: 'ready', rule, branch: rule, event, transitionSeq: seq }, at });
+    if (picked.hold) {
+      // V15: held from `ready`, the owner decides when it resumes.
+      await tx.update('tasks', task.id as string, { state: 'held', heldFrom: 'ready', heldAt: at, holdUntil: null, runId: null, nextRunAt: null, rev: rev + 1, updatedAt: at });
+      const hseq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'ready', to: 'held', rule: 'V15', event: 'hold', actor: 'ledger', rev: rev + 1, evidence: { reason: stepText('withdrawn-superseded'), decider: 'owner', migration: picked.why }, commandId: `migrate:${picked.why}:hold:${String(a.id)}`, at });
+      await tx.append('events', { v: ROW_V, type: 'task.transitioned', taskId: task.id, actor: 'ledger', payload: { from: 'ready', to: 'held', rule: 'V15', branch: 'V15', event: 'hold', transitionSeq: hseq }, at });
+      await tx.append('events', { v: ROW_V, type: 'task.held', taskId: task.id, actor: 'ledger', payload: { reason: stepText('withdrawn-superseded'), decider: 'owner' }, at });
+    }
   }
 }
 /** `v` of the rows this ledger appends: the major version of its contract, which names the shape of its events. */

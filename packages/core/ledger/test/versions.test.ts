@@ -137,29 +137,32 @@ describe('ledger data versions', () => {
     expect(states.map((t) => t?.state)).toEqual(['running', 'running', 'running', 'held']);
   });
 
-  it('migration 12 to 13 withdraws the three questions the coordinator named and leaves other open result questions', async () => {
+  it('migration 12 to 13 withdraws the three named questions (one continues as ready, two are held), skips a named task that is not waiting on it, and leaves other questions', async () => {
     const h = await boot();
     const ns = h.storage.namespace('ledger');
-    const named = await mk(h);
-    const other = await mk(h);
+    const [cont, sup, busy, other] = [await mk(h), await mk(h), await mk(h), await mk(h)];
+    const CONT = '01M9NTXEPE40NXFA73A77YP72H', SUP = '01M9Q1NQZYPR8Y9NP1MY2K7Q73', BUSY = '01M9Q4FZ1VGXBAQ981SDGRVJDY';
     const row = (id: string, taskId: string, runId: string) => ({ id, taskId, kind: 'result_review', subject: `result-review:${runId}`, question: 'q', options: ['approve', 'changes'], recommend: 'approve', reversible: true, status: 'open', createdAt: h.iso(), answeredAt: null, answer: null, answeredBy: null, fromWait: null, decision: 'accept-result', conclusion: { resultKind: 'done' } });
-    const art = (id: string, taskId: string, runId: string) => ({ id, taskId, runId, kind: 'result', path: `run:${runId}`, hash: '', meta: { kind: 'done', summary: 's' }, registeredAt: h.iso(), projectId: null });
     await ns.transaction(async (tx) => {
-      await tx.insert('asks', row('01M9Q1NQZYPR8Y9NP1MY2K7Q73', named.id, 'r1'));
-      await tx.insert('artifacts', art('x1', named.id, 'r1'));
-      await tx.insert('asks', row('other-ask', other.id, 'r2'));
-      await tx.insert('artifacts', art('x2', other.id, 'r2'));
-      for (const t of [named, other]) await tx.update('tasks', t.id, { state: 'running', runId: null });
+      for (const [id, t, r] of [[CONT, cont, 'r1'], [SUP, sup, 'r2'], [BUSY, busy, 'r3'], ['other-ask', other, 'r4']] as const) await tx.insert('asks', row(id, t.id, r));
+      for (const t of [cont, sup, busy, other]) await tx.update('tasks', t.id, { state: 'running', runId: null });
+      await tx.update('tasks', busy.id, { state: 'running', runId: 'live-run' });
       await tx.update('_schema', 'ledger', { version: 12 });
     });
     await createLedger({ storage: ns, clock: h.clock });
-    const got = await ns.transaction(async (tx) => ({ a: await tx.get('asks', '01M9Q1NQZYPR8Y9NP1MY2K7Q73'), b: await tx.get('asks', 'other-ask'), n: await tx.get('tasks', named.id), o: await tx.get('tasks', other.id) }));
-    expect(got.a?.status).toBe('cancelled');
-    expect(got.b?.status).toBe('open');
-    expect(got.n?.state).toBe('ready');
-    expect(String((got.n?.nextStep as { text?: string })?.text)).toMatch(/Superseded by the preload-fix brief/);
-    expect(got.o?.state).toBe('running');
-    expect(await ns.transaction((tx) => checkTask(tx, named.id))).toEqual([]);
+    const get = (id: string) => ns.transaction((tx) => tx.get('tasks', id));
+    expect((await get(cont.id))?.state).toBe('ready');
+    expect(String(((await get(cont.id))?.nextStep as { text?: string })?.text)).toBe('The work is not finished; continue it.');
+    const s2 = await get(sup.id);
+    expect(s2?.state).toBe('held');
+    expect(s2?.heldFrom).toBe('ready');
+    expect((await get(busy.id))?.state).toBe('running');
+    expect((await get(other.id))?.state).toBe('running');
+    const asks = await ns.transaction(async (tx) => Promise.all([CONT, SUP, BUSY, 'other-ask'].map((id) => tx.get('asks', id))));
+    expect(asks.map((x) => x?.status)).toEqual(['cancelled', 'cancelled', 'open', 'open']);
+    const moves = await ns.transaction((tx) => tx.find('transitions', { where: { taskId: sup.id, actor: 'ledger' } }));
+    expect(moves.map((m) => `${m.from}>${m.to}:${m.rule}`)).toEqual(['running>ready:V14', 'ready>held:V15']);
+    for (const t of [cont, sup]) expect(await ns.transaction((tx) => checkTask(tx, t.id))).toEqual([]);
   });
 
   it('appended rows carry v; a row of a newer v is kept but not returned', async () => {
