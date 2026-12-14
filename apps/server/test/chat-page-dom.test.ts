@@ -455,18 +455,25 @@ describe('the chat page in a DOM', () => {
       expect(fake.calls.filter((c) => c.op === 'reportDocument')[0]!.req).toEqual({ taskId: 't1', artifactId: 'r1' });
     });
 
-    it('shows an html report as its text only: no script, style or element of it reaches the page', async () => {
+    it('shows an html report rebuilt from a short list of elements: no script, style, frame, handler or unsafe link reaches the page', async () => {
       const fake = fresh();
-      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><head><style>p{color:red}</style><script>window.hacked=1</script></head><body><h1>Hello</h1><p>world</p><iframe src="http://x.invalid"></iframe></body></html>' }) };
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><head><style>p{color:red}</style><script>window.hacked=1</script></head><body><div onclick="window.hacked=2"><h1 id="x">Hello</h1><p style="color:red">world <a href="javascript:window.hacked=3">bad</a> <a href="https://ok.invalid/p" onclick="window.hacked=4">good</a></p><table><tr><th>A</th><td>1</td></tr></table></div><iframe src="http://x.invalid"></iframe><img src="http://x.invalid/i.png"><svg><script>window.hacked=5</script></svg></body></html>' }) };
       const dom = boot(fake, '#/doc/t1/r1');
       await signIn(dom);
       const d = dom.window.document;
       const box = d.getElementById('doc')!;
-      expect(box.querySelector('script, style, iframe, h1')).toBeNull();
-      expect(box.querySelector('pre')!.textContent).toContain('Hello');
-      expect(box.querySelector('pre')!.textContent).toContain('world');
-      expect(box.querySelector('pre')!.textContent).not.toContain('hacked');
-      expect(box.querySelector('pre')!.textContent).not.toContain('color:red');
+      const out = box.querySelector('.htmldoc')!;
+      expect(out.querySelector('script, style, iframe, img, svg, div')).toBeNull();
+      expect(out.querySelector('h1')!.textContent).toBe('Hello');
+      expect(out.querySelector('h1')!.getAttribute('id')).toBeNull();
+      expect(out.querySelector('p')!.getAttribute('style')).toBeNull();
+      expect(out.querySelector('table th')!.textContent).toBe('A');
+      const links = Array.from(out.querySelectorAll('a'));
+      expect(links.map((a) => a.getAttribute('href'))).toEqual([null, 'https://ok.invalid/p']);
+      expect(links[1]!.getAttribute('rel')).toBe('noopener noreferrer');
+      expect(links.every((a) => a.getAttribute('onclick') === null)).toBe(true);
+      expect(out.textContent).not.toContain('hacked');
+      expect(out.textContent).not.toContain('color:red');
       expect((dom.window as any).hacked).toBeUndefined();
     });
 

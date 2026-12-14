@@ -183,7 +183,7 @@ A worker or the owner puts a document on a task so that it can be read from the 
 | `kim report list <task> [--json]` | the reports of a task with the artifact id the page opens |
 | `kim submit <task> ... --report <file>` (repeatable) | attaches the files first; if one cannot be attached nothing is submitted, so a result never names a document that is not there. A submit that the ledger refuses after the attach leaves the reports attached (attaching the same file again is harmless) |
 
-**Web page.** The task page lists the reports (title, format, size, time) above the other files. A report opens at `#/doc/<task>/<artifact>`: markdown and text are drawn as written text (markdown marks only; never markup), an html report is shown as its plain text because the page runs no document of its own (its script, style and elements are dropped). The page changes no state.
+**Web page.** The task page lists the reports (title, format, size, time) above the other files. A report opens at `#/doc/<task>/<artifact>`: markdown and text are drawn as written text (markdown marks only; never markup), an html report is rebuilt from a short list of elements (headings, paragraphs, lists, tables, code, quotes, links to http(s) addresses) because the page runs no document of its own: its script, style, frames, forms, images and every attribute but a web link are left out. The page changes no state.
 
 **Server contract.** `server` 1.3.0 adds `reportAttach` and `reportDocument`. A server older than 1.3.0 has neither route; upgrade the server first (`kim service upgrade`).
 
