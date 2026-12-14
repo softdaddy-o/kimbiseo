@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ContractError, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -144,7 +144,7 @@ const MIGRATIONS = [
         const concluded = ((a.conclusion ?? {}) as Rec).resultKind;
         // The question must come from a work run's result artifact: a review run that ends with progress has none (V7p does not apply to it) and keeps its question.
         if (!art || (concluded !== 'progress' && meta.kind !== 'progress')) return null;
-        return { text: typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress'), note: stepText('progress-question-withdrawn'), why: 'progress-question-withdrawn', rule: 'V7p', event: 'run-end:result' };
+        return { text: typeof meta.summary === 'string' && meta.summary.trim() !== '' ? meta.summary.trim().slice(0, 4000) : stepText('result-progress'), note: stepText('progress-question-withdrawn'), why: 'progress-question-withdrawn', rule: 'V7p', event: 'run-end:result', autoRun: true };
       }),
   },
   {
@@ -176,18 +176,24 @@ const ONE_TIME_WITHDRAWALS: Record<string, 'continue' | 'superseded'> = {
  * Cancels open `accept-result` questions that `pick` selects and puts their tasks back to `ready` with the next step `pick` gives, as one V7p row each (the same outcome
  * as a progress result). A task counts only when it waits on that question alone: running, no run, no other open question (I2, I6).
  */
-async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null, meta: Rec) => { text: string; note: string; why: string; rule: string; event: string; hold?: boolean } | null): Promise<void> {
+async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null, meta: Rec) => { text: string; note: string; why: string; rule: string; event: string; hold?: boolean; autoRun?: boolean } | null): Promise<void> {
   for (const a of await tx.find('asks', { where: { status: 'open' }, limit: 5000 })) {
     if (a.decision !== 'accept-result') continue;
     const runId = String(a.subject ?? '').startsWith('result-review:') ? String(a.subject).slice('result-review:'.length) : '';
     const art = runId === '' ? null : (await tx.find('artifacts', { where: { taskId: a.taskId as string, kind: 'result' } })).find((x) => x.runId === runId) ?? null;
-    const picked = pick(a, art, (art?.meta ?? {}) as Rec);
+    let picked = pick(a, art, (art?.meta ?? {}) as Rec);
     if (!picked) continue;
     const task = await tx.get('tasks', a.taskId as string);
     if (!task || task.state !== 'running' || task.runId) continue;
     if ((await tx.find('asks', { where: { taskId: task.id as string, status: 'open' }, limit: 20 })).some((x) => x.id !== a.id && x.kind !== 'spec_gap')) continue;
     const at = iso(new Date());
     const { rule, event } = picked;
+    // A repair that hands a task to `ready` hands it to the dispatcher when the task's executor is `kim` (the #1966 incident, 2026-12-14: it started a run in the owner's workspace
+    // seconds after the server came up). The author of a repair must say so with `autoRun: true`; without it such a task is held instead, and the owner decides.
+    const project = task.project ? await tx.get('projects', task.project as string) : null;
+    const autoStart = !picked.hold && effectiveExecutor({ executor: (task.executor ?? null) as 'kim' | 'external' | null }, project as { settings?: { executor?: 'kim' | 'external' } } | null) === 'kim';
+    const forcedHold = autoStart && !picked.autoRun;
+    if (forcedHold) picked = { ...picked, hold: true };
     const rev = (task.rev as number) + 1;
     await tx.update('asks', a.id as string, { status: 'cancelled', answeredAt: at, answeredBy: 'ledger' });
     await tx.update('tasks', task.id as string, { state: 'ready', runId: null, nextRunAt: null, nextStep: { kind: 'work', text: picked.text, by: 'ledger', at }, rev, updatedAt: at });
@@ -197,9 +203,9 @@ async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null,
     if (picked.hold) {
       // V15: held from `ready`, the owner decides when it resumes.
       await tx.update('tasks', task.id as string, { state: 'held', heldFrom: 'ready', heldAt: at, holdUntil: null, runId: null, nextRunAt: null, rev: rev + 1, updatedAt: at });
-      const hseq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'ready', to: 'held', rule: 'V15', event: 'hold', actor: 'ledger', rev: rev + 1, evidence: { reason: stepText('withdrawn-superseded'), decider: 'owner', migration: picked.why }, commandId: `migrate:${picked.why}:hold:${String(a.id)}`, at });
+      const hseq = await tx.append('transitions', { v: ROW_V, taskId: task.id, from: 'ready', to: 'held', rule: 'V15', event: 'hold', actor: 'ledger', rev: rev + 1, evidence: { reason: stepText(forcedHold ? 'repair-held-for-owner' : 'withdrawn-superseded'), decider: 'owner', migration: picked.why }, commandId: `migrate:${picked.why}:hold:${String(a.id)}`, at });
       await tx.append('events', { v: ROW_V, type: 'task.transitioned', taskId: task.id, actor: 'ledger', payload: { from: 'ready', to: 'held', rule: 'V15', branch: 'V15', event: 'hold', transitionSeq: hseq }, at });
-      await tx.append('events', { v: ROW_V, type: 'task.held', taskId: task.id, actor: 'ledger', payload: { reason: stepText('withdrawn-superseded'), decider: 'owner' }, at });
+      await tx.append('events', { v: ROW_V, type: 'task.held', taskId: task.id, actor: 'ledger', payload: { reason: stepText(forcedHold ? 'repair-held-for-owner' : 'withdrawn-superseded'), decider: 'owner' }, at });
     }
   }
 }

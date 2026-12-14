@@ -53,7 +53,7 @@ export function questionText(decision: 'accept-result' | 'escalation' | 'spec-ga
  * written here from a key and facts, never by the code that decides, so no ledger source holds a sentence (the sentence test); a locale translates the
  * text of the key. A text the person or a run supplied is not one of these and is stored as given.
  */
-export type StepKey = 'woken-on-schedule' | 'review-changes' | 'result-progress' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'executor-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted' | 'handed-back' | 'wait-refused' | 'handed-back-to-kim' | 'workspace-conflict' | 'judgment-no-provider' | 'judgment-budget-denied' | 'judgment-start-failed' | 'judgment-timeout' | 'judgment-gone' | 'judgment-not-ended' | 'handed-back-to-wait' | 'policy-violation' | 'invalid-result' | 'handed-over' | 'no-parsed-output' | 'released-by' | 'undo-concurrent-run' | 'progress-question-withdrawn' | 'result-question-withdrawn' | 'withdrawn-continue' | 'withdrawn-superseded';
+export type StepKey = 'woken-on-schedule' | 'review-changes' | 'result-progress' | 'answer-on-file' | 'result-not-accepted' | 'policy-answered' | 'policy-stopped' | 'conflict-cleared' | 'keep-waiting-failed' | 'woken' | 'vcs-holder-wait' | 'wake-cleared' | 'precedence-cleared' | 'wait-cleared' | 'priority-changed' | 'title-changed' | 'executor-changed' | 'import-released' | 'tier-changed' | 'project-changed' | 'unit-claimed' | 'unit-released' | 'start-failed' | 'run-ended' | 'wake-set' | 'wait-set' | 'vcs-lock-retry' | 'vcs-waiting' | 'vcs-replan-next' | 'vcs-replan-note' | 'vcs-needs-decision' | 'adopted' | 'handed-back' | 'wait-refused' | 'handed-back-to-kim' | 'workspace-conflict' | 'judgment-no-provider' | 'judgment-budget-denied' | 'judgment-start-failed' | 'judgment-timeout' | 'judgment-gone' | 'judgment-not-ended' | 'handed-back-to-wait' | 'policy-violation' | 'invalid-result' | 'handed-over' | 'no-parsed-output' | 'released-by' | 'undo-concurrent-run' | 'progress-question-withdrawn' | 'result-question-withdrawn' | 'withdrawn-continue' | 'withdrawn-superseded' | 'repair-held-for-owner';
 export function stepText(key: StepKey, facts: { subject?: string; answer?: string; reason?: string; note?: string; from?: string | number | null; to?: string | number | null; ref?: string } = {}): string {
   const why = facts.reason ? `: ${facts.reason}` : '';
   switch (key) {
@@ -67,6 +67,8 @@ export function stepText(key: StepKey, facts: { subject?: string; answer?: strin
       return 'The coordinator withdrew the question to accept this result: the run did not finish the work. Nobody needs to answer.';
     case 'withdrawn-continue':
       return 'The work is not finished; continue it.';
+    case 'repair-held-for-owner':
+      return 'A repair put this task back in the queue, but KimBiseo would start it at once; held until the owner decides who works it.';
     case 'withdrawn-superseded':
       return 'Replaced by a newer brief; held until the owner decides.';
     case 'progress-question-withdrawn':

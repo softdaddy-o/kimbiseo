@@ -613,11 +613,12 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const wsResource = machine === null && opts.resources ? workspaceResource(workspace) : null;
       if (wsResource && opts.resources) {
         try {
-          const held = await openLeasesOf(wsResource);
+          // The resources that guard the workspace (`options.resource`) and those that mean the same people work in it (`options.busyOn`, for example the build tool and the editor of that PC).
+          const held = (await Promise.all([wsResource, ...workspaceBusyOn(workspace)].map((id) => openLeasesOf(id)))).flat();
           const cooling = (workspaceBusyAt.get(task.id) ?? 0) + 60_000 > clock.now().getTime();
           if (held.length > 0 || cooling) {
             countSkip('workspace-busy');
-            stalled = `workspace ${wsResource} is in use by ${held[0]?.holder ?? 'another holder'}${held.length === 0 ? ' (the last start found it taken)' : ''}`;
+            stalled = `workspace ${wsResource} is in use by ${held[0]?.holder ?? 'another holder'}${held[0] && held[0].resourceId !== wsResource ? ` (${held[0].resourceId})` : ''}${held.length === 0 ? ' (the last start found it taken)' : ''}`;
             passOver(task.id, 'workspace-busy', stalled);
             continue;
           }
@@ -823,6 +824,8 @@ ${history.text}` : basePrompt;
     if (!res) return [];
     return [...(await res.leases({ resourceId, state: 'granted' })), ...(await res.leases({ resourceId, state: 'requested' }))];
   }
+  /** `options.busyOn`: more resources whose lease or waiting request makes the dispatcher pass the workspace over (read only; a run never requests them). */
+  const workspaceBusyOn = (w: { options: Record<string, unknown> } | null): string[] => (Array.isArray(w?.options?.busyOn) ? (w!.options.busyOn as unknown[]).filter((x): x is string => typeof x === 'string' && x !== '') : []);
   const workspaceResource = (w: { options: Record<string, unknown> } | null): string | null => (typeof w?.options?.resource === 'string' ? w.options.resource : null);
   /** The resources that guard a workspace of this machine. */
   const workspaceResourceIds = (): Set<string> => {
