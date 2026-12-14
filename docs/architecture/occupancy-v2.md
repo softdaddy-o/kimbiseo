@@ -305,6 +305,10 @@ Virtual event/actor names such as `Bundle granted`, `AssignmentStarted` and `Sto
 
 Stage 3b first turns on the warning only and does not block. The entry condition of 3c is "the `busyOn` ids of all machine configs match defined active resources". In 3c, when `startResourceCheck` is `warn`, an unregistered id is excluded from `needs` (to prevent a permanent rejection loop) and a warning is left.
 
+The host also reads `KIM_OCCUPANCY_V2=off` and then sets `occupancyBundleLeases: false`, `atomicWorkspaceBundle: false` and `startResourceCheck: 'warn'` in one step (no code change). `executorGuard` (ledger option) stays on, because it only refuses a start the owner has already moved to `external`.
+
+**Open risk before the default stays on (3c).** A run holds every `busyOn` resource exclusively for its time limit. If a dispatched worker inside that run asks for one of those resources itself with `kim grant request` (holder kind `external`), its request waits behind its own run. This was not confirmed for the deployed workers. Until it is, the coordinator may start the server with `KIM_OCCUPANCY_V2=off`; a same-task pass-through in resources is the real fix and is not part of this design.
+
 Rollback only turns off feature flags and derived traces/views. It uses no deletion, force push or row rewrite. The existing task/run/lease/wait and requestKey/commandId are still read, so there is no migration that cannot be regenerated.
 
 ## 8. Review reflection and decision record

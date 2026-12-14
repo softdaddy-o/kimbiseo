@@ -314,6 +314,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       workspaces: registry.workspaces,
       clock,
       logger,
+      // Occupancy v2 rollback (docs/architecture/occupancy-v2.md 7.2): `KIM_OCCUPANCY_V2=off` restores the single-resource workspace lease and the warn-only check without a code change.
+      ...(env.KIM_OCCUPANCY_V2 === 'off' ? { occupancyBundleLeases: false, atomicWorkspaceBundle: false, startResourceCheck: 'warn' as const } : {}),
       ...(opts.acceptNew ? { acceptNew: opts.acceptNew } : {}),
       schedules: () => loaded.packLayer.schedules.map((sc) => ({ key: sc.key, ...(sc.cron !== undefined ? { cron: sc.cron } : { everyMs: everyMs(sc.every as string) }), missedPolicy: sc.missedPolicy, template: sc.template })),
       pollIntervalMs: config.pollIntervalMs,
