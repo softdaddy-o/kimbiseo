@@ -1013,7 +1013,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             if (needs.length === 0) return done();
             const label = needs.map((n) => `${n.resource ?? `any ${n.kind}`} (${n.mode})`).join(', ');
             if (!o.grant) {
-              if (!o.json) io.out(`this task needs ${label}; ask with kim grant request or claim with --grant`);
+              if (!o.json) io.out(`this task needs ${label}; ask with kim grant request or claim with --grant. A grant needs a sign of life: wait for it with kim grant wait <key> --session <id>, then kim grant heartbeat <key> while you work`);
               return;
             }
             const key = process.env.KIM_SESSION_ID?.toLowerCase();
@@ -1027,9 +1027,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               io.err(`grant refused: ${g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0])}`);
               return done(null, g.refusal ?? JSON.stringify(g.errors[0] ?? g.rejected[0]));
             }
-            const status = await b.resources.requestStatus({ requestKey });
+            const status = await beatGranted(b, requestKey, await b.resources.requestStatus({ requestKey }));
             if (o.json) done(status);
-            else showGrant(status);
+            else {
+              showGrant(status);
+              grantAdvice(requestKey, status);
+            }
           } catch (e) {
             // The claim is done and its run is not lost: a JSON caller still gets the one document, with the reason.
             done(null, `error: ${(e as Error).message}`);
@@ -2475,6 +2478,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
     return null;
   };
+  /** What the holder does next, said in the answer to the request (R8: a grant that no sign of life follows is warned and revoked as not-started). */
+  const grantAdvice = (key: string, status: RequestStatus): void => {
+    if (status.leases.some((l) => l.state === 'granted')) io.out(`you hold it from now: keep it alive with \`kim grant heartbeat ${key}\` while you work, and give it back with \`kim grant release ${key} --contract-protection free\` when you are done; a grant that never shows a sign of life is revoked as not-started`);
+    else if (status.leases.some((l) => l.state === 'requested')) io.out(`you are queued: wait with \`kim grant wait ${key}\` (add --session <id>); the return of the wait counts as your start. Do not poll \`kim grant status\` and then forget it: a grant that arrives and is not taken is revoked as not-started`);
+  };
+  /** A grant given at once is in the holder's hands when the answer returns: that is its start (R8). Returns the status to show. */
+  const beatGranted = async (b: Backend, key: string, status: RequestStatus): Promise<RequestStatus> => {
+    const mine = status.leases.filter((l) => l.state === 'granted' && l.requestKey === key);
+    for (const l of mine) await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } }).catch(() => undefined);
+    return mine.length > 0 ? await b.resources.requestStatus({ requestKey: key }) : status;
+  };
   const showGrant = (status: RequestStatus): void => {
     for (const l of status.leases) io.out(`${l.resourceId} ${l.mode}: ${l.state}${l.blockedReason ? ` (waits: ${l.blockedReason})` : ''}${l.endReason ? ` (${l.endReason})` : ''}`);
     if (status.reply) io.out(`place in the queue: ${status.reply.rank}${status.reply.conflicts.length > 0 ? `; waits for ${status.reply.conflicts.join(', ')}` : ''}`);
@@ -2553,17 +2567,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           }
           let status = await b.resources.requestStatus({ requestKey: key });
           // A grant that is given at once is in the holder's hands when this returns: that is its start (R8), like a first heartbeat. Not for `--for`: that holder is another worker.
-          if (o.for === undefined) {
-            const mine = status.leases.filter((l) => l.state === 'granted' && l.requestKey === key);
-            for (const l of mine) await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } }).catch(() => undefined);
-            if (mine.length > 0) status = await b.resources.requestStatus({ requestKey: key });
-          }
+          if (o.for === undefined) status = await beatGranted(b, key, status);
           // The server names a session as itself: `--for` from anyone but the owner or a coordinator ends with another holder, and that is said.
           const named = status.leases[0]?.holder;
           if (o.for !== undefined && named !== undefined && named !== o.for && !o.json) io.err(`note: the holder is ${named}, not ${o.for}: --for is for the owner or a coordinator`);
           emit(io, o.json, { requestKey: key, ...status }, () => {
             io.out(`request ${key}`);
             showGrant(status);
+            if (o.for === undefined) grantAdvice(key, status);
           });
         },
         { quiet: true, json: o.json ?? false },

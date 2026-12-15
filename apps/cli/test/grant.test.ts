@@ -57,6 +57,14 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'ended', event: 'released' });
   });
 
+  it('the text answer says what to do next: heartbeat and release when granted, wait when queued', async () => {
+    const home = fresh();
+    const a = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    expect(a.stdout).toMatch(/you hold it from now: keep it alive with `kim grant heartbeat ka`/);
+    const q = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    expect(q.stdout).toMatch(/you are queued: wait with `kim grant wait kb`/);
+  });
+
   it('refuses a release by a session that does not hold the grant, and changes nothing', async () => {
     const home = fresh();
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
