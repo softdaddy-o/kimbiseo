@@ -721,6 +721,8 @@ export const ledgerContract = defineContract({
         dependsOn: z.array(z.string()).default([]),
         /** `import:<source>` marks the milestone as imported (`importedBy`). A write without it clears the mark: a person's or a session's edit ends the import's hold. */
         origin: z.string().regex(/^import:[A-Za-z0-9._-]+$/).optional(),
+        /** Who writes it; kept on the `milestone.status_changed` event written when the status changes. */
+        actor: z.string().default('user'),
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
     },

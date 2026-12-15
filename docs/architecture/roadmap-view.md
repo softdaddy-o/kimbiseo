@@ -42,6 +42,8 @@ Transition: read the project (`ledger.projects`), change only those keys in a co
 | Surface | What | Source |
 |---|---|---|
 | `kim roadmap [--group-by group\|tag\|status\|none] [--sort rank\|title\|progress\|tasks] [--status s,..] [--group g] [--tag t] [--all] [--json]` | the list: one line per project: rank, title, group, tags, status, milestones done/total, the current milestone, open tasks | `ledger.projects`, `ledger.milestones` (all projects, one call), `ledger.counts` (open states) |
+| `kim roadmap status <project> <milestone> <pending\|active\|done\|dropped>` | the owner's correction of one milestone's status (the roadmap is otherwise read-only): goal, order, dependencies and specification stay; the import mark is cleared; one `milestone.status_changed` event records author, old and new status; no specification or task rule is checked (SV7 and SV17 are not applied: this is a manual override of the ledger where the work happened) | `putMilestone` |
+| `kim task milestone <task> <milestone\|none>` | links a task to a milestone of its project (`ledger.setMilestone`), refused while the task is running or when the milestone is unknown or of another project | `setMilestone` |
 | `kim roadmap show <project>` | the detail: goal text, milestones with goal, deliverable, success, state and linked task counts | the same three queries |
 | web `#/roadmap` | the list with the same options as controls: group-by (group, tag, status, none), sort, status filter, search; the "Same in the CLI" line names the command of the current choice | the same three queries |
 | web `#/roadmap/<project>` | the detail | the same three queries |

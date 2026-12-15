@@ -17,10 +17,14 @@ afterEach(async () => {
 
 const fixture = {
   format: 'song-roadmap-export/1',
-  projects: [{ legacyId: 'alpha', order: 0, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha' }, settings: {} }],
+  projects: [
+    { legacyId: 'alpha', order: 0, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha' }, settings: {} },
+    { legacyId: 'beta', order: 1, title: 'Beta', status: 'active', legacyStatus: 'active', goal: { text: 'Build beta' }, settings: {} },
+  ],
   milestones: [
     { legacyId: 'alpha/M1', projectLegacyId: 'alpha', order: 1, status: 'pending', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] },
     { legacyId: 'alpha/M2', projectLegacyId: 'alpha', order: 2, status: 'pending', goal: { title: 'Second' }, dependsOn: ['alpha/M1'] },
+    { legacyId: 'beta/M1', projectLegacyId: 'beta', order: 1, status: 'pending', goal: { title: 'Other' }, dependsOn: [] },
   ],
   reports: [],
 };
@@ -43,7 +47,13 @@ describe('kim task milestone and kim roadmap status', () => {
     expect(JSON.parse((await kim(home, ['show', id, '--json'])).stdout).task.milestone).toBe('alpha/M1');
     const shown = JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout) as { milestones: Array<{ id: string; tasks?: unknown }> };
     expect(JSON.stringify(shown)).toContain('alpha/M1');
-    expect((await kim(home, ['task', 'milestone', id, 'alpha/none-such'])).stderr).toMatch(/milestone-unknown/);
+    const unknown = await kim(home, ['task', 'milestone', id, 'alpha/none-such']);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toMatch(/milestone-unknown/);
+    const other = await kim(home, ['task', 'milestone', id, 'beta/M1']);
+    expect(other.code).toBe(2);
+    expect(other.stderr).toMatch(/milestone-project-mismatch/);
+    expect((await kim(home, ['task', 'milestone', id, 'M2'])).stdout.trim()).toBe(`milestone of #${id}: alpha/M2`);
     expect((await kim(home, ['task', 'milestone', id, 'none'])).code).toBe(0);
     expect(JSON.parse((await kim(home, ['show', id, '--json'])).stdout).task.milestone).toBeNull();
 
@@ -51,8 +61,11 @@ describe('kim task milestone and kim roadmap status', () => {
     expect(set.code, set.stderr).toBe(0);
     expect(set.stdout.trim()).toBe('milestone alpha/M1: pending -> done');
     expect((await kim(home, ['roadmap', 'status', 'alpha', 'M2', 'active'])).stdout.trim()).toBe('milestone alpha/M2: pending -> active');
+    expect((await kim(home, ['roadmap', 'status', 'alpha', 'alpha/M1', 'done'])).stdout.trim()).toBe('milestone alpha/M1: already done');
     const view = JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout) as { milestones: Array<{ id: string; status?: string; state?: string }> };
-    expect(JSON.stringify(view)).toMatch(/done/);
+    const stateOf = (mid: string) => view.milestones.find((x) => x.id === mid);
+    expect(JSON.stringify(stateOf('alpha/M1'))).toContain('done');
+    expect(JSON.stringify(stateOf('alpha/M2'))).toContain('active');
     expect((await kim(home, ['roadmap', 'status', 'alpha', 'alpha/M1', 'finished'])).code).toBe(2);
     expect((await kim(home, ['roadmap', 'status', 'alpha', 'alpha/M9', 'done'])).code).toBe(2);
   });

@@ -1523,10 +1523,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
         // Only an import keeps the mark; every other write clears it (an edit or a status change ends the import's hold on J4).
         const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: req.origin ?? null };
-        if (await tx.get('milestones', req.id)) await tx.update('milestones', req.id, row);
+        const existing = await tx.get('milestones', req.id);
+        if (existing) await tx.update('milestones', req.id, row);
         else await tx.insert('milestones', { id: req.id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
         // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
         if (req.status === 'done' || req.status === 'dropped') for (const a of await tx.find('asks', { where: { ownerId: req.id, status: 'open' }, limit: 20 })) if (a.ownerKind === 'milestone') await tx.update('asks', a.id as string, { status: 'cancelled' });
+        // A change of status has an author and a record, whoever wrote it (the roadmap import, a person's `kim roadmap status`, a session).
+        if (existing && existing.status !== req.status) await tx.append('events', { v: ROW_V, type: 'milestone.status_changed', taskId: `milestone:${req.id}`, actor: req.actor, payload: { from: existing.status, to: req.status }, at: stamp(mkEnv(tx)) });
         await assertMilestone(tx, req.id);
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));

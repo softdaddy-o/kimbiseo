@@ -869,7 +869,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .argument('<taskId>', 'task number (123 or #123)')
     .argument('<milestone>', 'the milestone id (kim roadmap show lists them), or none')
     .option('--json', 'print one JSON document')
-    .description('link a task to a milestone of its project, or unlink it with none (owner or a judgment run; refused while a run holds the task)')
+    .description('link a task to a milestone of its project, or unlink it with none (owner or a judgment run; refused while the task is running). A milestone id without the project prefix is read in the project of the task')
     .action(async (taskId: string, milestoneText: string, o: { json?: boolean }) => {
       const milestone = milestoneText === 'none' ? null : milestoneText;
       await withBackend(
@@ -882,9 +882,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
-          const r = await b.ledger.setMilestone({ commandId: newCommandId('tms'), taskId: id, rev: task.rev, actor: 'user', milestone });
+          let target = milestone;
+          if (target !== null && task.project !== null && !target.includes('/') && (await b.ledger.milestones({ projectId: task.project })).some((x) => x.id === `${task.project}/${target}`)) target = `${task.project}/${target}`;
+          const r = await b.ledger.setMilestone({ commandId: newCommandId('tms'), taskId: id, rev: task.rev, actor: 'user', milestone: target });
           emit(io, o.json, r, () => {
-            if (r.ok) io.out(`milestone of ${formatTaskId(id)}: ${milestone ?? 'none'}`);
+            if (r.ok) io.out(`milestone of ${formatTaskId(id)}: ${target ?? 'none'}`);
             else io.err(`refused: ${r.reason}`);
           });
           if (!r.ok) process.exitCode = 2;
@@ -1459,7 +1461,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .argument('<milestone>', 'the milestone id as kim roadmap show prints it')
     .argument('<status>', 'pending, active, done or dropped')
     .option('--json', 'print one JSON document')
-    .description('set the status of one milestone (its goal, order and dependencies stay; the import mark is cleared, as for every edit; a done or dropped milestone has no open question)')
+    .description('set the status of one milestone as the owner correction of the roadmap (its goal, order, dependencies and specification stay; the import mark is cleared, as for every edit; a status change is recorded as a milestone.status_changed event; a done or dropped milestone has no open question; no rule about the specification or the tasks is checked)')
     .action(async (project: string, milestoneId: string, status: string, o: { json?: boolean }) => {
       if (status !== 'pending' && status !== 'active' && status !== 'done' && status !== 'dropped') {
         io.err('error: status must be pending, active, done or dropped');
@@ -1476,7 +1478,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
-          const r = await b.ledger.putMilestone({ commandId: newCommandId('mst'), id: m.id, projectId: m.projectId, order: m.order, status, goal: m.goal, dependsOn: m.dependsOn });
+          if (m.status === status) {
+            emit(io, o.json, { ok: true, id: m.id, unchanged: true }, () => io.out(`milestone ${m.id}: already ${status}`));
+            return;
+          }
+          const r = await b.ledger.putMilestone({ commandId: newCommandId('mst'), actor: 'user', id: m.id, projectId: m.projectId, order: m.order, status, goal: m.goal, dependsOn: m.dependsOn });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`milestone ${m.id}: ${m.status} -> ${status}`);
             else io.err(`refused: ${r.reason}`);
