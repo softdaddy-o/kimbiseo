@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +39,7 @@ async function serverClient(): Promise<{ remote: { close(): Promise<void> }; srv
 }
 
 /** Runs the user's install command without a shell; the text is split into a program and arguments (double quotes group words). */
-function runInstallCommand(command: string): Promise<void> {
+function runInstallCommand(command: string, env?: Record<string, string>): Promise<void> {
   const argv = splitCommandLine(command);
   if (argv.length === 0) return Promise.reject(new Error('the install command is empty'));
   let file = argv[0] as string;
@@ -51,7 +51,7 @@ function runInstallCommand(command: string): Promise<void> {
     args = [...npm.prefix, ...args];
   }
   return new Promise((done, fail) => {
-    const child = spawn(file, args, { shell: false, stdio: 'inherit', windowsHide: true });
+    const child = spawn(file, args, { shell: false, stdio: 'inherit', windowsHide: true, env: { ...process.env, ...env } });
     child.on('error', fail);
     child.on('exit', (code) => (code === 0 ? done() : fail(new Error('the install command exited with ' + code))));
   });
@@ -69,10 +69,21 @@ export function deployDir(): string {
  * install on a lock change, build, point the global kim at the checkout). A checkout that predates the script uses the copy in the
  * service folder of the home.
  */
-export function defaultInstallCommand(dir: string, home: string): string {
+export function defaultInstallScript(dir: string, home: string): string {
   const own = join(dir, 'tools', 'deploy-run.mjs');
-  const script = existsSync(own) ? own : join(home, 'service', 'deploy-run.mjs');
-  return `"${process.execPath}" "${script}"`;
+  return existsSync(own) ? own : join(home, 'service', 'deploy-run.mjs');
+}
+
+export function defaultInstallCommand(dir: string, home: string): string {
+  return `"${process.execPath}" "${defaultInstallScript(dir, home)}"`;
+}
+
+/** Why the defaults of `kim service upgrade` cannot be used from this place, or null when they can. */
+export function defaultsRefusal(dir: string): string | null {
+  if (!existsSync(join(dir, '.git')) || !existsSync(join(dir, 'apps', 'cli', 'package.json'))) {
+    return 'this program is not run from a deploy checkout (' + dir + '), so there is no default install step: give --install-cmd and --expect, or set KIMBISEO_DEPLOY_DIR';
+  }
+  return null;
 }
 
 /** The version the deploy checkout builds (read after the install step, because this process still runs the old build). */
@@ -399,6 +410,25 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
     .action(async (o: { installCmd?: string; expect?: string; json?: boolean }) => {
       try {
         const home = loadConfig().home;
+        const dir = deployDir();
+        // The defaults are checked before anything is stopped: a refusal here changes nothing.
+        let before: string | null = null;
+        if (o.installCmd === undefined || o.expect === undefined) {
+          const why = defaultsRefusal(dir);
+          if (why !== null) throw new Error(why);
+        }
+        if (o.installCmd === undefined) {
+          const script = defaultInstallScript(dir, home);
+          // Only the script of the repo knows --check; the older copy in the home would deploy on it.
+          if (script === join(dir, 'tools', 'deploy-run.mjs')) {
+            try {
+              execFileSync(process.execPath, [script, '--check'], { stdio: 'inherit', windowsHide: true, env: { ...process.env, KIMBISEO_DEPLOY_DIR: dir } });
+            } catch {
+              throw new Error('the deploy check refused (nothing was stopped or changed); fix what it printed, or give --install-cmd');
+            }
+          }
+          before = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
+        }
         const version = async (): Promise<string | null> => {
           const c = await serverClient();
           if (!c) return null;
@@ -432,7 +462,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
               if (pid !== null && pidExists(pid)) throw new Error('the server process ' + pid + ' is still running after 30 seconds, so the database is not free for the backup');
             },
             backup: async () => (await backupHome({ home })).dir,
-            install: () => runInstallCommand(o.installCmd ?? defaultInstallCommand(deployDir(), home)),
+            install: () => runInstallCommand(o.installCmd ?? defaultInstallCommand(dir, home), { KIMBISEO_DEPLOY_DIR: dir }),
             start: async () => {
               await startService({ home });
               // A slow but healthy boot is not a failure: wait while a server process of this folder is starting or running.
@@ -455,7 +485,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
               if (!w.ok) io.err('the server did not answer after the start: ' + (w.reason ?? '') + ' (what the server process said when it ended: ' + join(home, 'logs', 'server-exit.log') + ')');
             },
           },
-          () => o.expect ?? builtVersion(deployDir()),
+          () => o.expect ?? builtVersion(dir),
         );
         d.emit(io, o.json, r, () => {
           io.out(`steps done: ${r.done.join(', ')}`);
@@ -463,6 +493,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
           else {
             io.err(`upgrade failed at ${r.failed?.step}: ${r.failed?.reason}`);
             if (r.rollback) io.err(`to go back: ${r.rollback}`);
+            if (before !== null) io.err(`default install: if it failed before the build, nothing changed and the server only needs: kim service start; to return the code of the checkout: git -C ${dir} reset --hard ${before}, then npm run build in that folder`);
           }
         });
         if (!r.ok) process.exitCode = 1;

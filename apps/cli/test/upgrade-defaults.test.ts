@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { builtVersion, defaultInstallCommand, deployDir } from '../src/ext.js';
+import { builtVersion, defaultInstallCommand, defaultsRefusal, deployDir } from '../src/ext.js';
 
 const dirs: string[] = [];
 const tmp = (): string => {
@@ -32,6 +32,15 @@ describe('kim service upgrade defaults', () => {
     const d = tmp();
     process.env.KIMBISEO_DEPLOY_DIR = d;
     expect(deployDir()).toBe(d);
+  });
+
+  it('the defaults are refused outside a deploy checkout, before anything is stopped', () => {
+    const d = tmp();
+    expect(defaultsRefusal(d)).toMatch(/--install-cmd and --expect/);
+    mkdirSync(join(d, '.git'));
+    mkdirSync(join(d, 'apps', 'cli'), { recursive: true });
+    writeFileSync(join(d, 'apps', 'cli', 'package.json'), '{}');
+    expect(defaultsRefusal(d)).toBeNull();
   });
 
   it('the expected version is the version the checkout builds', () => {

@@ -10,30 +10,51 @@ import { fileURLToPath } from 'node:url';
 
 // The deploy checkout is the repository this file sits in, unless KIMBISEO_DEPLOY_DIR names another one.
 const RUN = process.env.KIMBISEO_DEPLOY_DIR || resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const npmCli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-const git = (...a) => execFileSync('git', ['-C', RUN, ...a], { encoding: 'utf8' }).trim();
-const npm = (...a) => execFileSync(process.execPath, [npmCli, ...a], { cwd: RUN, stdio: 'inherit', windowsHide: true });
+const npmCliPath = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+const haveNpmCli = existsSync(npmCliPath);
+const git = (...a) => execFileSync('git', ['-C', RUN, ...a], { encoding: 'utf8', windowsHide: true }).trim();
+// Next to node on Windows; elsewhere the npm on the PATH.
+const npmRun = (opts, ...a) => (haveNpmCli ? execFileSync(process.execPath, [npmCliPath, ...a], opts) : execFileSync('npm', a, opts));
+const npm = (...a) => npmRun({ cwd: RUN, stdio: 'inherit', windowsHide: true }, ...a);
 const lockHash = () => createHash('sha256').update(readFileSync(join(RUN, 'package-lock.json'))).digest('hex');
 
+// Preflight: everything that can refuse the deploy is checked before anything is changed, so a refusal leaves the checkout as it was.
+// `kim service upgrade` runs this with --check before it drains and stops the server.
+if (resolve(git('rev-parse', '--git-dir')) !== resolve(git('rev-parse', '--git-common-dir')) && !process.env.KIMBISEO_ALLOW_WORKTREE_DEPLOY)
+  throw new Error('the deploy checkout is a linked worktree: ' + RUN + ' (the service must run from the deploy checkout; set KIMBISEO_DEPLOY_DIR, or KIMBISEO_ALLOW_WORKTREE_DEPLOY=1 to override)');
 if (git('status', '--porcelain', '--untracked-files=no') !== '') throw new Error('deploy checkout has local changes: ' + RUN);
+git('fetch', 'origin');
+try {
+  git('merge-base', '--is-ancestor', 'HEAD', 'origin/main');
+} catch {
+  throw new Error('deploy checkout is not behind origin/main (it cannot be fast-forwarded): ' + RUN);
+}
+if (process.argv.includes('--check')) {
+  console.log('deploy check ok: ' + RUN);
+  process.exit(0);
+}
 const before = git('rev-parse', 'HEAD');
 const lockBefore = lockHash();
-git('fetch', 'origin');
 git('merge', '--ff-only', 'origin/main');
 const after = git('rev-parse', 'HEAD');
 console.log('deploy ' + before.slice(0, 7) + ' -> ' + after.slice(0, 7));
 if (lockHash() !== lockBefore) npm('ci', '--no-audit', '--no-fund');
-npm('run', 'build');
+try {
+  npm('run', 'build');
+} catch (e) {
+  console.error('build failed; to go back to the old code: git -C ' + RUN + ' reset --hard ' + before + ' && npm run build (in that folder), then kim service start');
+  throw e;
+}
 
 // Global `kim`: the npm global link @kimbiseo/cli must point at the deploy checkout's CLI.
-const prefix = execFileSync(process.execPath, [npmCli, 'prefix', '-g'], { encoding: 'utf8', windowsHide: true }).trim();
+const prefix = npmRun({ encoding: 'utf8', windowsHide: true }, 'prefix', '-g').trim();
 const link = join(prefix, 'node_modules', '@kimbiseo', 'cli');
 const want = resolve(RUN, 'apps', 'cli');
 let current = null;
 try {
   if (lstatSync(link).isSymbolicLink()) current = resolve(readlinkSync(link));
 } catch {}
-if (current === null || current.toLowerCase() !== want.toLowerCase()) {
+if (current === null || (process.platform === 'win32' ? current.toLowerCase() !== want.toLowerCase() : current !== want)) {
   if (existsSync(link) || current !== null) renameSync(link, link + '.old-' + Date.now());
   symlinkSync(want, link, 'junction');
   console.log('global kim -> ' + want);
