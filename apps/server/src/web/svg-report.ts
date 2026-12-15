@@ -115,7 +115,7 @@ export const SVG_REPORT_SCRIPT = String.raw`
       // The report's style over the element's own attributes, as in CSS: by specificity (tag, class, tag and class), source order within it.
       var classes = String(s.getAttribute('class') || '').split(/\s+/);
       var weight = function (r) { return (r.tag ? 1 : 0) + (r.cls ? 10 : 0); };
-      st.rules.map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) { return weight(a.r) - weight(b.r) || a.i - b.i; }).map(function (x) { return x.r; }).forEach(function (r) {
+      (st.sorted || (st.sorted = st.rules.map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) { return weight(a.r) - weight(b.r) || a.i - b.i; }).map(function (x) { return x.r; }))).forEach(function (r) {
         if ((r.tag && r.tag !== tag) || (r.cls && classes.indexOf(r.cls) < 0)) return;
         r.decls.forEach(function (p) { attrs[p[0]] = p[1]; });
       });
