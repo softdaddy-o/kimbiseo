@@ -3,7 +3,7 @@ import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, Pr
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, assigneesOfExecutor, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, actorMatches, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -459,7 +459,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     const task = run.taskId ? await ledger.get({ id: run.taskId }) : null;
     if (task) {
       const project = task.project && !task.assignees ? (await ledger.projects({})).find((p) => p.id === task.project) : null;
-      if (effectiveExecutor(task, project as { settings?: { assignees?: string[] | null } } | null) !== 'kim') {
+      if (startRefusal(task, project as ProjectSet) !== null) {
         await undoRefusedStart(run, 'executor-external');
         return false;
       }
@@ -566,6 +566,14 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     return applied;
   }
 
+  type ProjectSet = { settings?: { assignees?: readonly string[] | null } } | null | undefined;
+  /** A2d: the one start rule. The dispatcher starts a ready task only when its effective set is exactly one autonomous actor that this dispatcher serves: `kimbiseo:auto` or a pin to a configured profile. */
+  const startRefusal = (task: TaskView, project: ProjectSet): 'assignee-elsewhere' | 'assignee-not-served' | null => {
+    const actor = autonomousOf(task, project);
+    if (actor === null) return 'assignee-elsewhere';
+    return servedActors(Object.keys(opts.profiles)).includes(actor) ? null : 'assignee-not-served';
+  };
+
   // ---- S1: start one candidate ------------------------------------------------------------------------------
 
   const pickProvider = (profile: Profile) => selectProviders(opts.providers(), profile);
@@ -631,7 +639,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     const projects = await projectsById(ready);
     const due = [];
     for (const t of ready) {
-      if (effectiveExecutor(t, t.project ? projects.get(t.project) : null) !== 'kim') countSkip('executor-external');
+      const refusal = startRefusal(t, t.project ? projects.get(t.project) : null);
+      if (refusal !== null) countSkip(refusal);
       else due.push(t);
     }
     roundCandidates = due.length;
@@ -661,7 +670,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const tierProfile = tierProfiles[task.tier] ?? 'worker-small';
       // The profile of the project is `<tier>@<project>`; failing that, the `profile` its workspace entry names on this machine (placement.md 1): `<tier>@<that>`.
       const entryProfile = task.project && opts.placement ? workspaceEntryFor(opts.placement.machines.machines[opts.placement.machineId]?.workspaces ?? {}, task.project)?.profile : undefined;
-      const profileName = task.project && opts.profiles[`${tierProfile}@${task.project}`] ? `${tierProfile}@${task.project}` : entryProfile && opts.profiles[`${tierProfile}@${entryProfile}`] ? `${tierProfile}@${entryProfile}` : tierProfile;
+      const autoProfile = task.project && opts.profiles[`${tierProfile}@${task.project}`] ? `${tierProfile}@${task.project}` : entryProfile && opts.profiles[`${tierProfile}@${entryProfile}`] ? `${tierProfile}@${entryProfile}` : tierProfile;
+      // A pin (`kimbiseo:<profile>`) names the profile outright; `kimbiseo:auto` keeps the choice above (assignee-model.md decision 5).
+      const pinned = autonomousOf(task, task.project ? projects.get(task.project) : null);
+      const pinName = pinned !== null && pinned !== 'kimbiseo:auto' ? pinned.slice('kimbiseo:'.length) : null;
+      const profileName = pinName ?? autoProfile;
       const profile = opts.profiles[profileName];
       if (!profile) {
         countSkip('no-profile');
@@ -1344,7 +1357,7 @@ ${history.text}` : basePrompt;
       const found = await ledger.find({ states: ['ready', 'running'], limit: 500 });
       const projects = await projectsById(found);
       // A task meant for a session is not this dispatcher's to finish: leaving it in `pending` would report a stall for ever.
-      const pending = found.filter((t) => effectiveExecutor(t, t.project ? projects.get(t.project) : null) === 'kim');
+      const pending = found.filter((t) => startRefusal(t, t.project ? projects.get(t.project) : null) === null);
       const active = (await sessions.active({})).filter((r) => r.kind === 'work');
       if (pending.length === 0 && active.length === 0) {
         await batch?.idle();
@@ -1374,7 +1387,7 @@ ${history.text}` : basePrompt;
   type ClaimAnswer = { ok: boolean; reason: string | null; run: RunView | null; state: string | null; rev: number | null };
   const refusedClaim = (reason: string): ClaimAnswer => ({ ok: false, reason, run: null, state: null, rev: null });
   /** Whether `actor` may act for the run: the claimer, or the user for a person or owner run. */
-  const mayAct = (actor: string, r: RunView): boolean => r.claimedBy === actor || (callerClass(actor) === 'user' && r.workerKind !== 'session');
+  const mayAct = (actor: string, r: RunView): boolean => r.claimedBy === actor || (callerClass(actor) === 'user' && (r.workerKind === 'person' || r.workerKind === 'owner'));
   /** The live external run of a task and whether `actor` may act for it (the claimer, or the user for a person or owner run); else the reason it may not. */
   async function heldRun(taskId: string, actor: string): Promise<{ run: RunView } | { reason: string }> {
     const runs = (await sessions.byTask({ taskId })).filter((r) => r.kind === 'external');
@@ -1401,12 +1414,26 @@ ${history.text}` : basePrompt;
     return (await ledger.transitions({ taskId })).some((r) => r.event !== 'run-start' && r.evidence.runId === runId);
   }
 
-  /** The steps of a claim once the caller is allowed to make it (shared by `claim` and `handover`). */
-  async function claimCore(task: TaskView, actor: string, req: { commandId: string; workerKind: 'session' | 'person' | 'owner'; workerId: string | null; ttlSec: number | null; due: string | null; provider: string; model: string; account: string | null; host: string; cwd: string }): Promise<ClaimAnswer> {
+  /** The actor reference of a claiming worker: `session:<guid>`, `llm:<label>`, `person:<name>`; the owner is `person:owner`. */
+  const claimingActor = (actor: string, workerKind: 'session' | 'person' | 'owner' | 'llm', workerId: string | null): string =>
+    workerKind === 'session' ? `session:${actor.slice(actor.indexOf(':') + 1)}` : workerKind === 'owner' ? 'person:owner' : workerKind === 'llm' ? (workerId as string) : (workerId as string);
+  /** A2: who may claim. The effective set must not be one autonomous actor (the dispatcher starts those), and the claiming actor must be in it (a class form `kind:*` matches every actor of the kind). A review step may also be claimed by the owner. */
+  async function claimEligibility(task: TaskView, actor: string, workerKind: 'session' | 'person' | 'owner' | 'llm', workerId: string | null): Promise<string | null> {
     const projects = await projectsById([task]);
-    if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
+    const project = task.project ? projects.get(task.project) : null;
+    if (autonomousOf(task, project) !== null) return 'autonomous-task';
+    const who = claimingActor(actor, workerKind, workerId);
+    if (effectiveAssignees(task, project).some((e) => actorMatches(e, who))) return null;
+    if (task.nextStep?.kind === 'review' && who === 'person:owner') return null;
+    return 'not-assignee';
+  }
+
+  /** The steps of a claim once the caller is allowed to make it (shared by `claim` and `handover`). */
+  async function claimCore(task: TaskView, actor: string, req: { commandId: string; workerKind: 'session' | 'person' | 'owner' | 'llm'; workerId: string | null; ttlSec: number | null; due: string | null; provider: string; model: string; account: string | null; host: string; cwd: string }): Promise<ClaimAnswer> {
+    const refused = await claimEligibility(task, actor, req.workerKind, req.workerId);
+    if (refused) return refusedClaim(refused);
     const live = (await sessions.byTask({ taskId: task.id })).find((r) => ACTIVE_RUN_STATUSES.includes(r.status));
-    const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && (req.workerKind !== 'person' || live.workerId === req.workerId);
+    const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && ((req.workerKind !== 'person' && req.workerKind !== 'llm') || live.workerId === req.workerId);
     if (live && !mine) return refusedClaim('task-has-live-run');
     if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
     if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, req.workerKind === 'person' ? req.workerId : null))) return refusedClaim('self-review');
@@ -1465,8 +1492,11 @@ ${history.text}` : basePrompt;
         // A reason older than the last round that looked at the ready tasks is not shown: no round has tried the task since.
         const seen = passedOver.get(t.id);
         const passed = seen && lastStartRoundAt !== null && seen.at >= lastStartRoundAt ? seen : undefined;
-        const status = executor !== 'kim' ? ('external' as const) : notBefore ? ('not-due' as const) : passed ? ('skipped' as const) : ('next' as const);
-        return { t, executor, notBefore, passed, status };
+        const refusal = startRefusal(t, t.project ? projects.get(t.project) : null);
+        // A task for another actor is `external`; a task for KimBiseo's own actor that this dispatcher does not serve is `skipped` with its reason.
+        const status = refusal === 'assignee-elsewhere' ? ('external' as const) : refusal ? ('skipped' as const) : notBefore ? ('not-due' as const) : passed ? ('skipped' as const) : ('next' as const);
+        const shown = refusal === 'assignee-not-served' ? { reason: refusal, detail: `${autonomousOf(t, t.project ? projects.get(t.project) : null) ?? ''} is not a profile this dispatcher serves`, at: lastStartRoundAt ?? nowIso } : passed;
+        return { t, executor, notBefore, passed: shown, status };
       });
       const rank = (s: string): number => (s === 'external' ? 2 : s === 'not-due' ? 1 : 0);
       rows.sort((a, b) => rank(a.status) - rank(b.status) || (a.t.lane === b.t.lane ? 0 : a.t.lane === 'fast' ? -1 : 1) || b.t.priority - a.t.priority || a.t.createdAt.localeCompare(b.t.createdAt));
@@ -1542,7 +1572,7 @@ ${history.text}` : basePrompt;
       ]);
       // `ready` counts the ready tasks this dispatcher is responsible for (executor kim): a task for an external worker waits for its worker, not for a slot here.
       const readyProjects = await projectsById(readyAll);
-      const ready = readyAll.filter((t) => effectiveExecutor(t, t.project ? readyProjects.get(t.project) : null) === 'kim');
+      const ready = readyAll.filter((t) => startRefusal(t, t.project ? readyProjects.get(t.project) : null) === null);
       const oldest = found.length ? Math.max(...found.map((f) => f.ageMs)) : null;
       return {
         activeRuns: active.length,
@@ -1644,6 +1674,11 @@ ${history.text}` : basePrompt;
         if (who === 'unknown') return refusedClaim('identity-required');
         if (who !== 'session' && who !== 'declared') return refusedClaim('claimer-must-be-a-session');
         if (req.workerId !== null) return refusedClaim('session-has-no-worker-id');
+      } else if (req.workerKind === 'llm') {
+        // A local model is driven by a session: the caller is that session and the label names the model.
+        if (who === 'unknown') return refusedClaim('identity-required');
+        if (who !== 'session' && who !== 'declared') return refusedClaim('claimer-must-be-a-session');
+        if (req.workerId === null || !/^llm:\S{1,64}$/.test(req.workerId)) return refusedClaim('llm-id-invalid');
       } else if (req.workerKind === 'person') {
         if (who !== 'user' && who !== 'coordinator') return refusedClaim('not-owner');
         if (req.workerId === null || !/^person:\S{1,64}$/.test(req.workerId)) return refusedClaim('person-id-invalid');
@@ -1668,8 +1703,8 @@ ${history.text}` : basePrompt;
       const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
       const live = externals.find((r) => r.status === 'running');
       // What step 2 would refuse is checked before step 1, so a refusal never costs the claimer its run.
-      const projects = await projectsById([task]);
-      if (effectiveExecutor(task, task.project ? projects.get(task.project) : null) === 'kim') return refusedClaim('not-external-task');
+      const notEligible = await claimEligibility(task, actor, toOwner ? 'owner' : 'person', toOwner ? null : req.to);
+      if (notEligible) return refusedClaim(notEligible);
       if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? null : req.to))) return refusedClaim('self-review');
       const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text.split('\n')[0]!.slice(0, 300)})` : '';
       const note = stepText('handed-over', { subject: req.to, note: req.note.trim(), reason: prevText });

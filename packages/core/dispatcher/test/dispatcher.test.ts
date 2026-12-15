@@ -1245,6 +1245,17 @@ describe('executor: a task meant for a local session is never started (dual-exec
     expect(w.reserveRunKeys).toEqual(['k1:1:0']);
   });
 
+  it('A2d: a pin to a profile this dispatcher does not serve is skipped (assignee-not-served) and shown in the queue; a pin to a served profile is started', async () => {
+    const w = world({ tasks: [task({ id: 'ghost', assignees: ['kimbiseo:ghost'] } as Partial<TaskView>), task({ id: 'pin', assignees: ['kimbiseo:worker-small'] } as Partial<TaskView>), task({ id: 'person', assignees: ['person:Mina'] } as Partial<TaskView>)], runs: [] });
+    const d = await build(w);
+    await d.tick();
+    expect(w.reserveRunKeys).toEqual(['pin:1:0']);
+    const q = await d.handlers.queue({ limit: 50 } as never);
+    const row = (id: string) => q.rows.find((r: { taskId: string }) => r.taskId === id) as { status: string; reason: string | null };
+    expect(row('ghost')).toMatchObject({ status: 'skipped', reason: 'assignee-not-served' });
+    expect(row('person')).toMatchObject({ status: 'external' });
+  });
+
   it('a task without its own executor follows its project: session is skipped, no setting or no project is started', async () => {
     const w = world({ tasks: [task({ id: 'a', project: 'ps' } as Partial<TaskView>)], runs: [] });
     w.projects = [{ id: 'ps', settings: { executor: 'external' } }];

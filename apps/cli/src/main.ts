@@ -977,7 +977,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   program
     .command('claim')
     .argument('<taskId>', 'task number (123 or #123)')
-    .option('--for <worker>', 'record the claim for a person (person:<name>) or for the owner (owner); without it the caller claims for itself, as a session')
+    .option('--as <actor>', 'claim as an actor: person:<name>, person:owner, or llm:<label> (a local model that this session drives); without it the caller claims for itself, as a session')
+    .option('--for <worker>', 'old name of --as: person:<name> or owner')
     .option('--ttl <duration>', 'lease of a session claim, renewed by every call of the session (30m, 2h; default 60m)')
     .option('--due <time>', 'when a person or owner claim is expected to be done (default 7 days after the claim); only reports read it')
     .option('--provider <name>', 'the provider of the session (claude, codex, other)', 'other')
@@ -985,16 +986,20 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--grant', 'also ask for the machines and editors the task needs (all of them or none), and say whether they are granted or what place you have in the queue')
     .option('--json', 'print one JSON document')
     .description('take a ready task that is meant for an external worker (executor external) and work on it yourself: the task shows as running with you as the worker')
-    .action(async (taskId: string, o: { for?: string; ttl?: string; due?: string; provider: string; model: string; grant?: boolean; json?: boolean }) => {
-      let workerKind: 'session' | 'person' | 'owner' = 'session';
+    .action(async (taskId: string, o: { as?: string; for?: string; ttl?: string; due?: string; provider: string; model: string; grant?: boolean; json?: boolean }) => {
+      let workerKind: 'session' | 'person' | 'owner' | 'llm' = 'session';
       let workerId: string | null = null;
-      if (o.for !== undefined) {
-        if (o.for === 'owner') workerKind = 'owner';
-        else if (/^person:\S{1,64}$/.test(o.for)) {
+      const who = o.as ?? o.for;
+      if (who !== undefined) {
+        if (who === 'owner' || who === 'person:owner') workerKind = 'owner';
+        else if (/^llm:\S{1,64}$/.test(who)) {
+          workerKind = 'llm';
+          workerId = who;
+        } else if (/^person:\S{1,64}$/.test(who)) {
           workerKind = 'person';
-          workerId = o.for;
+          workerId = who;
         } else {
-          io.err('error: --for must be person:<name> (no spaces) or owner');
+          io.err('error: --as must be person:<name> (no spaces), person:owner, or llm:<label>');
           process.exitCode = 2;
           return;
         }

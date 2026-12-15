@@ -543,7 +543,7 @@ A refusal code is one closed code per cause. Its remedy is data (`command` is a 
 | `task-changed` | the task was written after the lapse (`touchSeq` differs) | `kim claim <id>`, then read the task again |
 | `resume-window-over` | `resumeWindowSec` passed | `kim claim <id>` |
 | `not-ready:<status>` | the task is not `ready` | by status: `waiting`, owner or coordinator `clear-wait` (V35); `held`, `resume` (V16); `backlog`, promote (V2) |
-| `not-external-task` | effective executor is `kim` | owner or coordinator `kim task executor <id> external` |
+| `autonomous-task` (was `not-external-task`) | the effective assignee set is one autonomous actor | owner or coordinator `kim task executor <id> external` |
 | `claimer-must-be-a-session` | the caller is `user` or `coordinator` | `kim claim <id> --for person:<name>` or set `KIM_SESSION_ID` |
 | `not-holder` | the caller is neither holder nor actor | owner or coordinator `kim grant revoke <key> --reason ...` (LG5), or the holder `kim grant release <key>` |
 | `contract-needs-lease` | the holder's contract check says the lease is still needed | holder `kim grant release <key> --contract-protection free` after checking |

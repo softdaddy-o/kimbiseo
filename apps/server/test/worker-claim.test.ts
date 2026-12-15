@@ -91,7 +91,7 @@ describe('claim', () => {
     await h.claim(S1, id);
     expect(await h.claim(S2, id)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
     const kim = await h.mk('plain');
-    expect(await h.claim(S1, kim)).toMatchObject({ ok: false, reason: 'not-external-task' });
+    expect(await h.claim(S1, kim)).toMatchObject({ ok: false, reason: 'autonomous-task' });
     const id2 = await h.mk();
     expect(await h.claim(as('unknown'), id2)).toMatchObject({ ok: false, reason: 'identity-required' });
     expect(await h.claim(USER, id2)).toMatchObject({ ok: false, reason: 'claimer-must-be-a-session' });
@@ -114,6 +114,39 @@ describe('claim', () => {
     h.clock.advance(60 * 86_400_000);
     await h.d.handlers.tick({});
     expect(await h.l.get({ id: a })).toMatchObject({ state: 'running' });
+  });
+});
+
+describe('A2: the assignees decide who may claim', () => {
+  it('a named set admits only its members; a class admits the whole kind; the owner may still review; a set of one autonomous actor admits nobody', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const assign = (taskId: string, assignees: string[] | null) => h.l.setAssignees({ commandId: h.cid(), taskId, actor: 'user', assignees, reason: '' });
+    expect(await assign(id, ['person:Mina'])).toMatchObject({ ok: true });
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'not-assignee' });
+    expect(await h.claim(COORD, id, { workerKind: 'person', workerId: 'person:Bo' })).toMatchObject({ ok: false, reason: 'not-assignee' });
+    expect(await h.claim(COORD, id, { workerKind: 'person', workerId: 'person:Mina' })).toMatchObject({ ok: true, run: { workerKind: 'person', workerId: 'person:Mina' } });
+    const b = await h.mk();
+    await assign(b, ['session:*']);
+    expect(await h.claim(S1, b)).toMatchObject({ ok: true });
+    const c = await h.mk();
+    await assign(c, ['kimbiseo:auto']);
+    expect(await h.claim(S1, c)).toMatchObject({ ok: false, reason: 'autonomous-task' });
+  });
+
+  it('a local model is claimed by the session that drives it, as llm:<label>, and only when llm is an assignee', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    expect(await h.claim(S1, id, { workerKind: 'llm', workerId: null })).toMatchObject({ ok: false, reason: 'llm-id-invalid' });
+    expect(await h.claim(USER, id, { workerKind: 'llm', workerId: 'llm:local-7b' })).toMatchObject({ ok: false, reason: 'claimer-must-be-a-session' });
+    const only = await h.mk();
+    await h.l.setAssignees({ commandId: h.cid(), taskId: only, actor: 'user', assignees: ['person:*'], reason: '' });
+    expect(await h.claim(S1, only, { workerKind: 'llm', workerId: 'llm:local-7b' })).toMatchObject({ ok: false, reason: 'not-assignee' });
+    const r = await h.claim(S1, id, { workerKind: 'llm', workerId: 'llm:local-7b' });
+    expect(r).toMatchObject({ ok: true, run: { workerKind: 'llm', workerId: 'llm:local-7b', claimedBy: SN1 } });
+    // the owner is not a proxy for a model run
+    expect(await h.submit(USER, id)).toMatchObject({ ok: false });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: true });
   });
 });
 
@@ -244,7 +277,7 @@ describe('handback', () => {
     await h.claim(S1, id);
     expect(await h.handback(COORD, id, { to: 'kim', force: true })).toMatchObject({ ok: true, state: 'ready' });
     expect(await h.l.get({ id })).toMatchObject({ executor: 'kim' });
-    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'not-external-task' });
+    expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'autonomous-task' });
   });
 
   it('only the owner or a coordinator takes a run from its claimer, and the run is cancelled', async () => {
@@ -447,7 +480,7 @@ describe('handover (X12)', () => {
     await h.claim(S1, id);
     await h.l.putProject({ commandId: 'pj', id: 'core', title: 'core', status: 'active', goal: {}, settings: { executor: 'kim' } } as never);
     const r = await h.handover(S1, id, { to: 'person:Bob' });
-    expect(r).toMatchObject({ ok: false, reason: 'not-external-task' });
+    expect(r).toMatchObject({ ok: false, reason: 'autonomous-task' });
     expect((await h.s.byTask({ taskId: id })).filter((x) => x.status === 'running')).toHaveLength(1);
   });
 });

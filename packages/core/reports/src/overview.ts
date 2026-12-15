@@ -56,7 +56,7 @@ export interface NowRow {
   taskId: string | null;
   title: string;
   kind: 'work' | 'judgment' | 'external';
-  worker: { kind: 'kimbiseo' | 'session' | 'person' | 'owner'; id: string };
+  worker: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string };
   /** Where the run is. A KimBiseo run: the machine it is placed on (the local machine id for a local run). An external claim: the machines of the granted leases of its task, sorted and joined with a comma. `no machine` when none is known. */
   machine: string;
   since: string | null;
@@ -352,7 +352,7 @@ function section<T>(label: string, l: List<T> | undefined, fmt: (r: T) => string
 
 const WAKE_TEXT: Record<WakeRow['effect'], string> = { resume: 'The held task resumes.', promote: 'The task is promoted through the gate.', reopen: 'The task is reopened.', note: 'A note is added to the task.' };
 
-const WORKER: Record<NowRow['worker']['kind'], string> = { kimbiseo: 'KimBiseo', session: 'session', person: 'person', owner: 'the owner' };
+const WORKER: Record<NowRow['worker']['kind'], string> = { kimbiseo: 'KimBiseo', session: 'session', person: 'person', llm: 'local model', owner: 'the owner' };
 
 export function overviewLines(o: Overview): string[] {
   const out: string[] = [];

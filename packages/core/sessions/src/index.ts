@@ -67,7 +67,7 @@ export const sessionsSchema: CollectionSchema[] = [
       runKey: { type: 'string' },
       kind: { type: 'string', enum: ['work', 'judgment', 'external'] },
       claimedBy: { type: 'string', nullable: true },
-      workerKind: { type: 'string', nullable: true, enum: ['session', 'person', 'owner'] },
+      workerKind: { type: 'string', nullable: true, enum: ['session', 'person', 'owner', 'llm'] },
       workerId: { type: 'string', nullable: true },
       status: { type: 'string', enum: ['reserved', 'launching', 'running', 'unknown', 'ended', 'lost', 'cancelled'] },
       provider: { type: 'string' },
@@ -196,9 +196,10 @@ export function isToolCallMarkup(text: string): boolean {
   return /^\s*<\/?(?:invoke|parameter|function_calls|antml:[a-z_]+)\b/i.test(text);
 }
 
-/** The rule for the worker fields of an `external` run: a session has no stored id (it is `claimedBy`), a person is `person:<name>`, the owner is `owner`. */
+/** The rule for the worker fields of an `external` run: a session has no stored id (it is `claimedBy`), a person is `person:<name>`, a local model is `llm:<label>`, the owner is `owner`. */
 function externalWorkerProblem(kind: string, id: string | null): string | null {
   if (kind === 'session') return id === null ? null : 'a session run stores no workerId';
+  if (kind === 'llm') return id !== null && /^llm:\S{1,64}$/.test(id) ? null : 'an llm run has a workerId llm:<label> (1 to 64 characters, no spaces)';
   if (kind === 'owner') return id === 'owner' ? null : 'an owner run has the workerId "owner"';
   return id !== null && /^person:\S{1,64}$/.test(id) ? null : 'a person run has a workerId person:<name> (1 to 64 characters, no spaces)';
 }

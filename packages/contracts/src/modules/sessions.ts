@@ -33,7 +33,7 @@ export const RunSpecSchema = z.object({
 export const RunWorkspaceSchema = z.object({ plugin: z.string().min(1), options: z.record(z.string(), z.unknown()).default({}), project: z.string().nullable().default(null), /** The units the task owns on this machine (vcs-conflicts.md 5); the dispatcher fills it. */ units: z.array(OwnedUnitSchema).optional() });
 
 /** Who works an `external` run (dual-execution.md section 13): a local `session`, an outside `person` or the `owner`. */
-export const WorkerKind = z.enum(['session', 'person', 'owner']);
+export const WorkerKind = z.enum(['session', 'person', 'owner', 'llm']);
 export type WorkerKind = z.infer<typeof WorkerKind>;
 
 export const RunView = z.object({
@@ -98,7 +98,7 @@ export const workerOf = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'worke
 
 export const sessionsContract = defineContract({
   module: 'sessions',
-  version: '1.5.0',
+  version: '1.6.0',
   commands: {
     reserveRun: {
       req: z.object({
@@ -191,7 +191,7 @@ export const sessionsContract = defineContract({
     get: { req: z.object({ runId: z.string() }), res: RunView.nullable() },
     /** Live runs, oldest first. Filters: `kinds` (run kinds), `workerKind` and `workerId` (the worker of `workerOf`: a session matches by `claimedBy`). */
     active: {
-      req: z.object({ kinds: z.array(z.enum(['work', 'judgment', 'external'])).min(1).optional(), workerKind: z.enum(['kimbiseo', 'session', 'person', 'owner']).optional(), workerId: z.string().min(1).optional() }).default({}),
+      req: z.object({ kinds: z.array(z.enum(['work', 'judgment', 'external'])).min(1).optional(), workerKind: z.enum(['kimbiseo', 'session', 'person', 'llm', 'owner']).optional(), workerId: z.string().min(1).optional() }).default({}),
       res: z.array(RunView),
     },
     byTask: { req: z.object({ taskId: z.string() }), res: z.array(RunView) },

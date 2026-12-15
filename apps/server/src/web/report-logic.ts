@@ -33,7 +33,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   var SERVER_TEXT = ['Held by the system.', 'The round passed the task over.'];
   function known(text) { var k = SERVER_TEXT.indexOf(text) >= 0 || Object.keys(PASS_OVER).some(function (c) { return PASS_OVER[c] === text; }); return k ? m(text) : m('{r}', { r: text || '' }); }
 
-  var WORKER = { kimbiseo: 'kim', session: 'session', person: 'person', owner: 'owner' };
+  var WORKER = { kimbiseo: 'kim', session: 'session', person: 'person', llm: 'llm', owner: 'owner' };
   var HELD_BY = { owner: { kind: 'owner', name: 'Owner' }, coordinator: { kind: 'session', name: 'Coordinator', fixed: true }, session: { kind: 'session', name: 'Session', fixed: true }, system: { kind: 'kim', name: 'KimBiseo' }, import: { kind: 'person', name: 'Import', fixed: true } };
   var WAKE_TEXT = { resume: 'The held task resumes.', promote: 'The task is promoted through the gate.', reopen: 'The task is reopened.', note: 'A note is added to the task.' };
   var STUCK_NEXT = { 'each-round': 'Tried again every round; it starts when the reason is gone.', 'owner-resume': 'Waits for the owner or a coordinator to resume it.' };

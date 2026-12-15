@@ -133,7 +133,7 @@ export interface OwnerTurn {
 export interface MachineState {
   id: string;
   resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null; /** Holders of the granted leases that overlap this resource (the same resource or an ancestor or descendant path, by the grant rule): a leased resource is in use whatever its probe says. */ heldBy: string[] }>;
-  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'owner'; id: string } | null }>;
+  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
   queued: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; requestedAt: string; blockedReason: string | null; etaMin: number | null }>;
 }
 
@@ -490,7 +490,7 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
   const atMs = ms(at);
   // Who holds a grant: the live run of the lease's task, by its worker (a lease has no run id; nothing new is stored). Absent when the runs were not read.
   const liveRuns = (data as { runs?: RunView[] }).runs;
-  const workerFor = (taskId: string | null): { kind: 'kimbiseo' | 'session' | 'person' | 'owner'; id: string } | null => {
+  const workerFor = (taskId: string | null): { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null => {
     const run = taskId === null ? undefined : liveRuns?.find((x) => x.taskId === taskId);
     return run ? workerOf(run) : null;
   };
