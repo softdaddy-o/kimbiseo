@@ -864,6 +864,34 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  taskCmd
+    .command('milestone')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('<milestone>', 'the milestone id (kim roadmap show lists them), or none')
+    .option('--json', 'print one JSON document')
+    .description('link a task to a milestone of its project, or unlink it with none (owner or a judgment run; refused while a run holds the task)')
+    .action(async (taskId: string, milestoneText: string, o: { json?: boolean }) => {
+      const milestone = milestoneText === 'none' ? null : milestoneText;
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const task = await b.ledger.get({ id });
+          if (!task) {
+            emit(io, o.json, { ok: false, reason: 'no-such-task' }, () => io.err('refused: no-such-task'));
+            process.exitCode = 2;
+            return;
+          }
+          const r = await b.ledger.setMilestone({ commandId: newCommandId('tms'), taskId: id, rev: task.rev, actor: 'user', milestone });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`milestone of ${formatTaskId(id)}: ${milestone ?? 'none'}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   const projectCmd = program.command('project').description('projects of the ledger');
   projectCmd
     .command('add')
@@ -1387,7 +1415,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   const roadmapCmd = program
     .command('roadmap')
-    .description('the roadmap of the ledger (read-only): one line per project, grouped and ordered; "kim roadmap show <project>" opens one (docs/architecture/roadmap-view.md)')
+    .description('the roadmap of the ledger (read-only except `status`): one line per project, grouped and ordered; "kim roadmap show <project>" opens one (docs/architecture/roadmap-view.md)')
     .option('--group-by <by>', `group by ${GROUP_BY_KEYS.join(', ')}`, 'group')
     .option('--sort <key>', `order inside a group: ${LIST_SORT_KEYS.join(', ')}`, 'rank')
     .option('--status <list>', 'comma list of planned, active, parked, retired, done (default: all but retired and done)')
@@ -1423,6 +1451,39 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },
+      );
+    });
+  roadmapCmd
+    .command('status')
+    .argument('<project>', 'the project id')
+    .argument('<milestone>', 'the milestone id as kim roadmap show prints it')
+    .argument('<status>', 'pending, active, done or dropped')
+    .option('--json', 'print one JSON document')
+    .description('set the status of one milestone (its goal, order and dependencies stay; the import mark is cleared, as for every edit; a done or dropped milestone has no open question)')
+    .action(async (project: string, milestoneId: string, status: string, o: { json?: boolean }) => {
+      if (status !== 'pending' && status !== 'active' && status !== 'done' && status !== 'dropped') {
+        io.err('error: status must be pending, active, done or dropped');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const ms = await b.ledger.milestones({ projectId: project });
+          const m = ms.find((x) => x.id === milestoneId) ?? ms.find((x) => x.id === `${project}/${milestoneId}`);
+          if (!m) {
+            emit(io, o.json, { ok: false, reason: 'no-such-milestone', project, milestone: milestoneId }, () => io.err(`refused: no milestone ${milestoneId} in ${project}`));
+            process.exitCode = 2;
+            return;
+          }
+          const r = await b.ledger.putMilestone({ commandId: newCommandId('mst'), id: m.id, projectId: m.projectId, order: m.order, status, goal: m.goal, dependsOn: m.dependsOn });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`milestone ${m.id}: ${m.status} -> ${status}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
       );
     });
   roadmapCmd

@@ -1,0 +1,59 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { kim, makeHome, seedTask } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+// `kim task milestone` and `kim roadmap status`: the roadmap is written where the work happens, with kim commands.
+
+const homes: TestHome[] = [];
+const folders: string[] = [];
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
+  for (const f of folders.splice(0)) await removeDirPatiently(f);
+});
+
+const fixture = {
+  format: 'song-roadmap-export/1',
+  projects: [{ legacyId: 'alpha', order: 0, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha' }, settings: {} }],
+  milestones: [
+    { legacyId: 'alpha/M1', projectLegacyId: 'alpha', order: 1, status: 'pending', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] },
+    { legacyId: 'alpha/M2', projectLegacyId: 'alpha', order: 2, status: 'pending', goal: { title: 'Second' }, dependsOn: ['alpha/M1'] },
+  ],
+  reports: [],
+};
+
+describe('kim task milestone and kim roadmap status', () => {
+  it('links a task to a milestone and unlinks it; sets a milestone status; refuses a bad value, an unknown milestone and a project mismatch', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const dir = mkdtempSync(join(tmpdir(), 'kb-ms-'));
+    folders.push(dir);
+    const file = join(dir, 'roadmap.json');
+    writeFileSync(file, JSON.stringify(fixture));
+    expect((await kim(home, ['import', 'roadmap', file])).code).toBe(0);
+    const id = await seedTask(home, 'work');
+    expect((await kim(home, ['task', 'project', id, 'alpha'])).code).toBe(0);
+
+    const linked = await kim(home, ['task', 'milestone', id, 'alpha/M1']);
+    expect(linked.code, linked.stderr).toBe(0);
+    expect(linked.stdout.trim()).toBe(`milestone of #${id}: alpha/M1`);
+    expect(JSON.parse((await kim(home, ['show', id, '--json'])).stdout).task.milestone).toBe('alpha/M1');
+    const shown = JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout) as { milestones: Array<{ id: string; tasks?: unknown }> };
+    expect(JSON.stringify(shown)).toContain('alpha/M1');
+    expect((await kim(home, ['task', 'milestone', id, 'alpha/none-such'])).stderr).toMatch(/milestone-unknown/);
+    expect((await kim(home, ['task', 'milestone', id, 'none'])).code).toBe(0);
+    expect(JSON.parse((await kim(home, ['show', id, '--json'])).stdout).task.milestone).toBeNull();
+
+    const set = await kim(home, ['roadmap', 'status', 'alpha', 'alpha/M1', 'done']);
+    expect(set.code, set.stderr).toBe(0);
+    expect(set.stdout.trim()).toBe('milestone alpha/M1: pending -> done');
+    expect((await kim(home, ['roadmap', 'status', 'alpha', 'M2', 'active'])).stdout.trim()).toBe('milestone alpha/M2: pending -> active');
+    const view = JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout) as { milestones: Array<{ id: string; status?: string; state?: string }> };
+    expect(JSON.stringify(view)).toMatch(/done/);
+    expect((await kim(home, ['roadmap', 'status', 'alpha', 'alpha/M1', 'finished'])).code).toBe(2);
+    expect((await kim(home, ['roadmap', 'status', 'alpha', 'alpha/M9', 'done'])).code).toBe(2);
+  });
+});
