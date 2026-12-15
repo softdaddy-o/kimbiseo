@@ -1529,7 +1529,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
         if (req.status === 'done' || req.status === 'dropped') for (const a of await tx.find('asks', { where: { ownerId: req.id, status: 'open' }, limit: 20 })) if (a.ownerKind === 'milestone') await tx.update('asks', a.id as string, { status: 'cancelled' });
         // A change of status has an author and a record, whoever wrote it (the roadmap import, a person's `kim roadmap status`, a session).
-        if (existing && existing.status !== req.status) await tx.append('events', { v: ROW_V, type: 'milestone.status_changed', taskId: `milestone:${req.id}`, actor: req.actor, payload: { from: existing.status, to: req.status }, at: stamp(mkEnv(tx)) });
+        if (existing && existing.status !== req.status) await tx.append('events', { v: ROW_V, type: 'milestone.status_changed', taskId: `milestone:${req.id}`, actor: req.origin ?? req.actor, payload: { from: existing.status, to: req.status }, at: stamp(mkEnv(tx)) });
         await assertMilestone(tx, req.id);
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
