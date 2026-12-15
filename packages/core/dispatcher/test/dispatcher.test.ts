@@ -399,6 +399,8 @@ describe('dispatcher placement (machines.json)', () => {
     const after = await d.handlers.queue({ limit: 10 }, undefined as never);
     expect(after.rows[0]).toMatchObject({ taskId: 'a', status: 'skipped', reason: 'workspace-unmapped' });
     expect(after.rows.at(-1)).toMatchObject({ taskId: 'b', status: 'external', reason: null });
+    // every row carries the effective set of actors
+    expect(Object.fromEntries(after.rows.map((r) => [r.taskId, r.assignees]))).toEqual({ a: ['kimbiseo:auto'], b: ['session:*', 'llm:*', 'person:*'] });
   });
 
   it('changeLink fills the submitLink of the workspace entry that serves the project, without listing anything', async () => {
@@ -1316,6 +1318,19 @@ describe('executor: a task meant for a local session is never started (dual-exec
     const d4 = await build(w4);
     expect(await d4.handlers.setExecutor({ commandId: 'c5', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'run-started-value-kept' });
     expect(await d2.handlers.setExecutor({ commandId: 'c3', taskId: 'nope', actor: 'user', executor: 'kim', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'unknown-task' });
+  });
+
+  it('setAssignees takes the same path: refused while a run is live, written as the caller principal, an unknown task refused', async () => {
+    const w = world({ tasks: [task()], runs: [run({ status: 'running' })] });
+    const d = await build(w);
+    expect(await d.handlers.setAssignees({ commandId: 'a1', taskId: 't1', actor: 'user', assignees: ['person:*'], reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
+    expect(w.executorWrites ?? []).toEqual([]);
+    const w2 = world({ tasks: [task()], runs: [] });
+    const d2 = await build(w2);
+    const ok = await d2.handlers.setAssignees({ commandId: 'a2', taskId: 't1', actor: 'user', assignees: ['person:*', 'llm:*'], reason: 'pair' }, { principal: { kind: 'coordinator', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c' } } as never);
+    expect(ok).toMatchObject({ ok: true });
+    expect(w2.executorWrites![0]).toMatchObject({ actor: 'coordinator:0f8fad5b-d9cb-469f-a165-70867728950e', assignees: ['person:*', 'llm:*'], reason: 'pair' });
+    expect(await d2.handlers.setAssignees({ commandId: 'a3', taskId: 'nope', actor: 'user', assignees: null, reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'unknown-task' });
   });
 });
 

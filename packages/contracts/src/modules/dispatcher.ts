@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Assignees } from '../actors.js';
 import { ExecutorInput } from './ledger.js';
 import { RunView, WorkerKind } from './sessions.js';
 import { defineContract } from '../contract.js';
@@ -15,7 +16,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.13.0',
+  version: '1.14.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -25,6 +26,11 @@ export const dispatcherContract = defineContract({
      */
     setExecutor: {
       req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), executor: ExecutorInput.nullable(), reason: z.string().default('') }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+    },
+    /** A1 with the same check as `setExecutor`: the assignees of a task are refused while any run of the task is live (`task-has-live-run`). `assignees` null inherits the project's set. The caller's principal is the actor. */
+    setAssignees: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), assignees: Assignees.nullable(), reason: z.string().default('') }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
     },
     /** V32 with the check the ledger cannot make: the tier of a task is refused while any run of the task is live (`task-has-live-run`). The caller's principal is the actor. */
@@ -132,6 +138,8 @@ export const dispatcherContract = defineContract({
             project: z.string().nullable(),
             priority: z.number().int(),
             executor: z.enum(['kim', 'external']),
+            /** The effective set of actors asked to perform the task (the task's own, else its project's, else `kimbiseo:auto`). */
+            assignees: z.array(z.string()).default([]),
             /** Not due yet (`nextRunAt` in the future). */
             notBefore: z.string().nullable(),
             status: z.enum(['next', 'skipped', 'external', 'not-due']),

@@ -3,7 +3,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_REFUSED, CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
+import { CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -760,6 +760,42 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.dispatcher.setExecutor({ commandId: newCommandId('exec'), actor: 'user', taskId: id, executor, reason: o.reason.trim() });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`executor of ${formatTaskId(id)}: ${executorText}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  // A1: the owner (or a coordinator) sets who is asked to perform a task, as a set of actor references. `inherit` clears the task's own value.
+  taskCmd
+    .command('assign')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('<actors...>', 'actor references (kimbiseo:auto, kimbiseo:<profile>, session:*, session:<id>, llm:*, llm:<label>, person:*, person:<name>) or the single word inherit (the project value, else kimbiseo:auto)')
+    .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)', '')
+    .option('--json', 'print one JSON document')
+    .description('set who is asked to perform a task (owner or coordinator; refused while a run holds the task)')
+    .action(async (taskId: string, actors: string[], o: { reason: string; json?: boolean }) => {
+      const inherit = actors.length === 1 && actors[0] === 'inherit';
+      const flaw = inherit ? null : assigneesFlaw(actors);
+      if (flaw) {
+        io.err(`error: the actors are not valid (${flaw})`);
+        process.exitCode = 2;
+        return;
+      }
+      if (o.reason.trim().length > 500) {
+        io.err('error: --reason must be at most 500 characters');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          // Through the dispatcher: it also refuses while any run of the task is live, which the ledger cannot see.
+          const r = await b.dispatcher.setAssignees({ commandId: newCommandId('assign'), actor: 'user', taskId: id, assignees: inherit ? null : actors, reason: o.reason.trim() });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`assignees of ${formatTaskId(id)}: ${inherit ? 'inherit' : actors.join(' ')}`);
             else io.err(`refused: ${r.reason}`);
           });
           if (!r.ok) process.exitCode = 2;

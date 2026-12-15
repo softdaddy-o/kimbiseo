@@ -1382,6 +1382,36 @@ ${history.text}` : basePrompt;
 
   /** The caller as the stored principal string: a bound principal wins; `system` (the host) keeps the name it gives. */
   const actorOf = (given: string, ctx: { principal: Parameters<typeof principalString>[0] } | undefined): string => (ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : given);
+  /**
+   * The change of a task's assignees with the check the ledger cannot make: refused while any run of the task is live (`task-has-live-run`).
+   * `write` sends the change to the ledger as the given actor; the value that must be in place afterwards is `wanted`.
+   */
+  const setAssigneesChecked = async (
+    req: { commandId: string; taskId: string; actor: string },
+    ctx: { principal: Parameters<typeof principalString>[0] } | undefined,
+    wanted: readonly string[] | null,
+    write: (actor: string) => Promise<{ ok: true; state: string; rev: number } | { ok: false; reason: string; state: string | null; rev: number | null }>,
+  ): Promise<{ ok: boolean; reason: string | null; state: string | null; rev: number | null }> => {
+    const task = await ledger.get({ id: req.taskId });
+    if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+    // `system` is the host itself and keeps the name it gives; any other caller acts as its principal.
+    const actor = actorOf(req.actor, ctx);
+    const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
+    if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+    const res = await write(actor);
+    if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
+    // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
+    // The answer is ok only when the value is in place and no run is live.
+    const now = await ledger.get({ id: req.taskId });
+    const same = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean => JSON.stringify(a ? [...a].sort() : null) === JSON.stringify(b ? [...b].sort() : null);
+    if (now && same(now.assignees, wanted) && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
+    if (now && !same(now.assignees, task.assignees) && (await live())) {
+      const undone = await ledger.setAssignees({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, assignees: task.assignees ?? null, reason: stepText('undo-concurrent-run') });
+      // The ledger refuses the undo when the run already holds the task (V25): the value stays and the caller is told so.
+      if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
+    }
+    return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+  };
   const callerClass = (actor: string): 'user' | 'coordinator' | 'session' | 'declared' | 'unknown' | 'other' =>
     actor === 'user' ? 'user' : actor.startsWith('coordinator:') ? 'coordinator' : actor.startsWith('session:') ? 'session' : actor.startsWith('declared:') ? 'declared' : actor === 'unknown' ? 'unknown' : 'other';
   type ClaimAnswer = { ok: boolean; reason: string | null; run: RunView | null; state: string | null; rev: number | null };
@@ -1498,18 +1528,19 @@ ${history.text}` : basePrompt;
         // A task for another actor is `external`; a task for KimBiseo's own actor that this dispatcher does not serve is `skipped` with its reason.
         const status = refusal === 'assignee-elsewhere' ? ('external' as const) : refusal ? ('skipped' as const) : notBefore ? ('not-due' as const) : passed ? ('skipped' as const) : ('next' as const);
         const shown = refusal === 'assignee-not-served' ? { reason: refusal, detail: `${autonomousOf(t, t.project ? projects.get(t.project) : null) ?? ''} is not a profile this dispatcher serves`, at: lastStartRoundAt ?? nowIso } : passed;
-        return { t, executor, notBefore, passed: shown, status };
+        return { t, executor, assignees: [...effectiveAssignees(t, t.project ? projects.get(t.project) : null)], notBefore, passed: shown, status };
       });
       const rank = (s: string): number => (s === 'external' ? 2 : s === 'not-due' ? 1 : 0);
       rows.sort((a, b) => rank(a.status) - rank(b.status) || (a.t.lane === b.t.lane ? 0 : a.t.lane === 'fast' ? -1 : 1) || b.t.priority - a.t.priority || a.t.createdAt.localeCompare(b.t.createdAt));
       return {
         total: rows.length,
-        rows: rows.slice(0, limit).map(({ t, executor, notBefore, passed, status }) => ({
+        rows: rows.slice(0, limit).map(({ t, executor, assignees, notBefore, passed, status }) => ({
           taskId: t.id,
           title: t.title,
           project: t.project,
           priority: t.priority,
           executor,
+          assignees,
           notBefore,
           status,
           reason: status === 'skipped' ? (passed?.reason ?? null) : null,
@@ -1612,25 +1643,10 @@ ${history.text}` : basePrompt;
     async setExecutor(req, ctx) {
       // The transport has already read the old name `session` as `external`; a direct caller may not have been through it.
       const wanted = (req.executor as string | null) === 'session' ? 'external' : req.executor;
-      const task = await ledger.get({ id: req.taskId });
-      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
-      // `system` is the host itself and keeps the name it gives; any other caller acts as its principal.
-      const actor = ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : req.actor;
-      const live = async (): Promise<boolean> => (await sessions.byTask({ taskId: task.id })).some((r) => ACTIVE_RUN_STATUSES.includes(r.status));
-      if (await live()) return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
-      const res = await ledger.setExecutor({ commandId: req.commandId, taskId: req.taskId, actor, executor: wanted, reason: req.reason });
-      if (!res.ok) return { ok: false, reason: res.reason, state: res.state, rev: res.rev };
-      // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
-      // The answer is ok only when the value is in place and no run is live.
-      const now = await ledger.get({ id: req.taskId });
-      const same = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean => JSON.stringify(a ? [...a].sort() : null) === JSON.stringify(b ? [...b].sort() : null);
-      if (now && same(now.assignees, assigneesOfExecutor(wanted)) && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
-      if (now && !same(now.assignees, task.assignees) && (await live())) {
-        const undone = await ledger.setAssignees({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, assignees: task.assignees ?? null, reason: stepText('undo-concurrent-run') });
-        // The ledger refuses the undo when the run already holds the task (V25): the value stays and the caller is told so.
-        if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
-      }
-      return { ok: false, reason: 'task-has-live-run', state: task.state, rev: task.rev };
+      return setAssigneesChecked(req, ctx, assigneesOfExecutor(wanted), (actor) => ledger.setExecutor({ commandId: req.commandId, taskId: req.taskId, actor, executor: wanted, reason: req.reason }));
+    },
+    async setAssignees(req, ctx) {
+      return setAssigneesChecked(req, ctx, req.assignees, (actor) => ledger.setAssignees({ commandId: req.commandId, taskId: req.taskId, actor, assignees: req.assignees, reason: req.reason }));
     },
     async setTier(req, ctx) {
       const task = await ledger.get({ id: req.taskId });

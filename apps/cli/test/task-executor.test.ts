@@ -38,6 +38,35 @@ describe('kim task executor', () => {
   });
 });
 
+describe('kim task assign', () => {
+  it('sets a set of actors, shows it, clears it with inherit and leaves a note per change', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'own fix');
+    const r = await kim(h, ['task', 'assign', id, 'person:Tanaka', 'llm:*', '--reason', 'review by hand']);
+    expect(r.code).toBe(0);
+    expect(r.stdout.trim()).toBe(`assignees of #${id}: person:Tanaka llm:*`);
+    const shown = JSON.parse((await kim(h, ['show', id, '--json'])).stdout) as { task: { assignees: string[] | null } };
+    expect(shown.task.assignees).toEqual(['person:Tanaka', 'llm:*']);
+    expect((await kim(h, ['task', 'assign', `#${id}`, 'inherit'])).code).toBe(0);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.assignees).toBeNull();
+  });
+
+  it('an autonomous actor must stand alone; a pin is accepted; a bad set exits 2 and changes nothing', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const id = await seedTask(h, 'own fix');
+    expect((await kim(h, ['task', 'assign', id, 'kimbiseo:fast'])).code).toBe(0);
+    const mixed = await kim(h, ['task', 'assign', id, 'kimbiseo:auto', 'person:*']);
+    expect(mixed.code).toBe(2);
+    expect(mixed.stderr).toMatch(/autonomous-exclusive/);
+    const unknown = await kim(h, ['task', 'assign', id, 'robot:x']);
+    expect(unknown.code).toBe(2);
+    expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.assignees).toEqual(['kimbiseo:fast']);
+    expect((await kim(h, ['task', 'assign', 'no-such-task', 'person:*'])).stderr).toMatch(/refused/);
+  });
+});
+
 describe('kim project add and kim task project', () => {
   it('creates a project, moves a task into it and out again; refuses an existing project and an unknown one', async () => {
     const h = makeHome();
