@@ -38,9 +38,11 @@ describe('bareChatArgv: `kim "<text>"` is `kim chat "<text>"`', () => {
 describe('mistypedCommand: a one-word slip is not a request', () => {
   const nested = new Map([['whoami', 'kim auth whoami']]);
   it('names the command for a sub-command word and for a known guess, and leaves real text alone', () => {
-    expect(mistypedCommand(['whoami'], COMMANDS, nested)).toBe('kim auth whoami');
-    expect(mistypedCommand(['resources'], COMMANDS, nested)).toBe('kim machines');
-    expect(mistypedCommand(['whoami', '--json'], COMMANDS, nested)).toBe('kim auth whoami');
+    expect(mistypedCommand(['whoami'], COMMANDS, nested)).toEqual({ word: 'whoami', command: 'kim auth whoami' });
+    expect(mistypedCommand(['--task', '12', 'whoami'], COMMANDS, nested)?.word).toBe('whoami');
+    expect(mistypedCommand(['test'], COMMANDS, new Map([['test', 'kim plugin test']]))).toBeNull();
+    expect(mistypedCommand(['resources'], COMMANDS, nested)?.command).toBe('kim machines');
+    expect(mistypedCommand(['whoami', '--json'], COMMANDS, nested)?.command).toBe('kim auth whoami');
     expect(mistypedCommand(['hello'], COMMANDS, nested)).toBeNull();
     expect(mistypedCommand(['fix the build'], COMMANDS, nested)).toBeNull();
     expect(mistypedCommand(['whoami', 'x'], COMMANDS, nested)).toBeNull();

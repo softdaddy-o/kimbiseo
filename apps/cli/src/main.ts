@@ -3,7 +3,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
+import { CREDENTIAL_REFUSED, CREDENTIAL_SESSION, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -2241,7 +2241,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         });
         if (!opened) return;
         if (!opened.ok) {
-          if (opened.kind === 'down') {
+          // A refused credential is not a down server: queueing would only be refused again later.
+          if (opened.kind === 'down' && !opened.reason.startsWith(CREDENTIAL_REFUSED)) {
             const file = enqueue(loadConfig().home, { commandId, kind: 'transition', taskId: id, event, actor: 'user', evidence });
             emit(io, o.json, { ok: false, queued: true, commandId, reason: opened.reason }, () => io.err(`error: ${opened.reason}. The command was queued (${file}) and is sent when the server is back.`));
           } else io.err(`error: ${opened.reason}`);
@@ -2983,10 +2984,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   const commandNames = new Set([...program.commands.flatMap((c) => [c.name(), ...c.aliases()]), 'help']);
   // A one-word slip such as `kim whoami` must not become a task: name the command it probably meant.
   const nested = new Map<string, string>();
-  for (const c of program.commands) for (const sub of c.commands) if (!nested.has(sub.name())) nested.set(sub.name(), `kim ${c.name()} ${sub.name()}`);
+  for (const c of program.commands) for (const sub of c.commands) if (!nested.has(sub.name()) || c.name() === 'auth') nested.set(sub.name(), `kim ${c.name()} ${sub.name()}`);
   const slip = mistypedCommand(argv, commandNames, nested);
   if (slip !== null) {
-    io.err(`error: unknown command '${argv.find((a) => !a.startsWith('-'))}', did you mean \`${slip}\`? (nothing was sent; to send it as a request, write it as a sentence or use kim chat "<text>")`);
+    io.err(`error: unknown command '${slip.word}', did you mean \`${slip.command}\`? (nothing was sent; to send it as a request, write it as a sentence or use kim chat "<text>")`);
     process.exitCode = 1;
     return;
   }

@@ -56,12 +56,15 @@ export function bareChatArgv(argv: string[], commandNames: ReadonlySet<string>):
 /** Words a user tries for a command that is named differently; the answer says the real command. */
 const COMMAND_GUESSES: Readonly<Record<string, string>> = { resources: 'kim machines', resource: 'kim machines', whoami: 'kim auth whoami', tasks: 'kim ls', list: 'kim ls' };
 
+/** Sub-command names that are also ordinary words: a lone one may be text, so it is not refused. */
+const PLAIN_WORDS: ReadonlySet<string> = new Set(['test', 'start', 'wait', 'check', 'add', 'remove', 'set', 'request', 'title', 'map', 'install', 'away', 'progress']);
+
 /**
  * A single bare word that names a sub-command of another command (`whoami` is `auth whoami`), or a guess from the table above, is
  * a slip, not a request: it must not become a task. Returns the command to suggest, or null when the word may be text.
  * `nested` maps a sub-command name to the full command that has it.
  */
-export function mistypedCommand(argv: string[], commandNames: ReadonlySet<string>, nested: ReadonlyMap<string, string>): string | null {
+export function mistypedCommand(argv: string[], commandNames: ReadonlySet<string>, nested: ReadonlyMap<string, string>): { word: string; command: string } | null {
   const positional: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string;
@@ -75,7 +78,9 @@ export function mistypedCommand(argv: string[], commandNames: ReadonlySet<string
   const word = positional[0];
   if (positional.length !== 1 || word === undefined || commandNames.has(word) || /\s/.test(word)) return null;
   const lower = word.toLowerCase();
-  return nested.get(lower) ?? COMMAND_GUESSES[lower] ?? null;
+  if (PLAIN_WORDS.has(lower)) return null;
+  const command = nested.get(lower) ?? COMMAND_GUESSES[lower];
+  return command === undefined ? null : { word, command };
 }
 
 /** One insertion, deletion, replacement or swap of two neighbours turns one word into the other. */
