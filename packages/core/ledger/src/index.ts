@@ -171,15 +171,18 @@ const MIGRATIONS = [
     to: 14,
     name: 'task assignees',
     run: async (tx: Tx) => {
-      for (const t of await tx.find('tasks', { where: { executor: { isNull: false } }, limit: 100000 })) {
+      for (const t of await tx.find('tasks', { limit: 1000000 })) {
+        if (t.executor === undefined || t.executor === null) continue;
         const set = t.assignees !== undefined && t.assignees !== null ? t.assignees : assigneesOfExecutor(t.executor as 'kim' | 'external' | 'session');
         await tx.update('tasks', t.id as string, { assignees: set, executor: null });
       }
       for (const p of await tx.find('projects', {})) {
         const { executor, ...rest } = (p.settings ?? {}) as Rec;
         if (executor === undefined) continue;
-        const set = rest.assignees ?? assigneesOfExecutor(executor as 'kim' | 'external' | 'session');
-        await tx.update('projects', p.id as string, { settings: set !== null && executor !== 'kim' ? { ...rest, assignees: set } : rest });
+        // The old key is the later wording, as in `putProject`: `kim` clears a set, `external` or `session` is the class set.
+        const { assignees: _kept, ...bare } = rest;
+        const set = assigneesOfExecutor(executor as 'kim' | 'external' | 'session');
+        await tx.update('projects', p.id as string, { settings: executor !== 'kim' && set !== null ? { ...bare, assignees: set } : bare });
       }
     },
   },

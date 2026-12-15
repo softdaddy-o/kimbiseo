@@ -253,6 +253,22 @@ describe('runRoadmapImport', () => {
     expect((await c.projects({ id: 'beta' }))[0]!.status).toBe('done');
   });
 
+  it('the old executor key of a project in the file is read as the set it stands for; kim clears a stored set, and a second run changes nothing', async () => {
+    const c = await boot();
+    const withExecutor = (executor: string) => {
+      const d = doc();
+      (d.projects[0] as { settings: Record<string, unknown> }).settings = { requireReview: true, executor };
+      return parsed(d);
+    };
+    expect((await runRoadmapImport(c, withExecutor('external'), opts({}, { allowUnresolved: true }))).outcome).toBe('applied');
+    expect((await c.projects({ id: 'alpha' }))[0]!.settings).toEqual({ requireReview: true, assignees: ['session:*', 'llm:*', 'person:*'] });
+    const again = await runRoadmapImport(c, withExecutor('external'), opts({}, { allowUnresolved: true }));
+    expect(again.counts.projects).toMatchObject({ insert: 0, update: 0 });
+    expect((await runRoadmapImport(c, withExecutor('kim'), opts({}, { allowUnresolved: true }))).outcome).toBe('applied');
+    expect((await c.projects({ id: 'alpha' }))[0]!.settings).toEqual({ requireReview: true });
+    expect((await runRoadmapImport(c, withExecutor('kim'), opts({}, { allowUnresolved: true }))).counts.projects).toMatchObject({ insert: 0, update: 0 });
+  });
+
   it('lays the file over a project that exists: a live setting and a live goal key survive, and the merged value is what is compared', async () => {
     const c = await boot();
     await c.putProject({ commandId: 'seed', id: 'alpha', title: 'Alpha', status: 'active', goal: { liveKey: 'kept' }, settings: { judgmentAssignable: false } });

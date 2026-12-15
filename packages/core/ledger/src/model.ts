@@ -63,7 +63,7 @@ export const ledgerSchema: CollectionSchema[] = [
     fields: {
       state: { type: 'string', enum: enums.state },
       executor: { type: 'string', enum: ['kim', 'external', 'session'], nullable: true },
-      /** A1: who is asked to perform the task, a JSON array of actor references (assignee-model.md 1.2); null inherits. `executor` above is its rollback cache. */
+      /** A1: who is asked to perform the task, a JSON array of actor references (assignee-model.md 1.2); null inherits. `executor` above is always null since schema 14 (dropped in schema 15). */
       assignees: { type: 'json', nullable: true },
       wakeAt: { type: 'timestamp', nullable: true },
       wakeEverySec: { type: 'int', nullable: true },

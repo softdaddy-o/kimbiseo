@@ -1591,7 +1591,7 @@ ${history.text}` : basePrompt;
       // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
       // The answer is ok only when the value is in place and no run is live.
       const now = await ledger.get({ id: req.taskId });
-      const same = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+      const same = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean => JSON.stringify(a ? [...a].sort() : null) === JSON.stringify(b ? [...b].sort() : null);
       if (now && same(now.assignees, assigneesOfExecutor(wanted)) && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
       if (now && !same(now.assignees, task.assignees) && (await live())) {
         const undone = await ledger.setAssignees({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, assignees: task.assignees ?? null, reason: stepText('undo-concurrent-run') });

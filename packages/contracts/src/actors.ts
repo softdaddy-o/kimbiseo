@@ -108,7 +108,7 @@ export function servedActors(profileNames: readonly string[]): string[] {
   return ['kimbiseo:auto', ...profileNames.map((p) => `kimbiseo:${p}`)];
 }
 
-/** The old `executor` value that stands for a set (the rollback cache of one release): `kim` when the set is one autonomous actor, else `external`; null for null. */
+/** The old `executor` value that a set reads as (the derived read of the old field): `kim` when the set is one autonomous actor, else `external`; null for null. */
 export function cacheOf(assignees: readonly string[] | null | undefined): 'kim' | 'external' | null {
   if (assignees === null || assignees === undefined) return null;
   return assignees.length === 1 && kindOf(assignees[0]!)?.autonomous === true ? 'kim' : 'external';

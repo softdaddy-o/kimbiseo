@@ -273,12 +273,13 @@ export function desiredProject(p: RoadmapProject): { title: string; status: Proj
   const settings: Record<string, unknown> = {};
   const legacy: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(p.settings)) {
-    if (k === 'executor' && (v === 'kim' || v === 'external' || v === 'session')) {
-      // The old wording is read as the set it stands for; `kim` is the default, so it clears a stored set (an undefined value overrides the stored one in the merge and is not serialised).
-      settings.assignees = v === 'kim' ? undefined : assigneesOfExecutor(v);
-    } else if (KNOWN_SETTINGS.has(k)) settings[k] = v;
+    if (k === 'executor') continue; // read below, so that the old key wins over `assignees` whatever the order of the file's keys (as in `putProject`)
+    if (KNOWN_SETTINGS.has(k)) settings[k] = v;
     else if (v !== null && v !== undefined) legacy[k] = v;
   }
+  const old = p.settings.executor;
+  // The old wording is read as the set it stands for; `kim` is the default, so it clears a stored set (an undefined value overrides the stored one in the merge and is not serialised).
+  if (old === 'kim' || old === 'external' || old === 'session') settings.assignees = old === 'kim' ? undefined : assigneesOfExecutor(old);
   const goal: Record<string, unknown> = { ...p.goal, order: p.order, ...(p.legacyStatus !== null ? { legacyStatus: p.legacyStatus } : {}), ...(Object.keys(legacy).length > 0 ? { legacySettings: legacy } : {}) };
   return { title: p.title, status: p.status, goal, settings };
 }

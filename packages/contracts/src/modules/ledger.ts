@@ -42,7 +42,7 @@ export const ExecutorInput = z.union([Executor, z.literal('session').transform((
 
 /**
  * The executor a task has, read from its assignees (docs/architecture/assignee-model.md): `kim` when the effective set is one autonomous actor, else `external`.
- * Derived here and never stored as an authority; the stored `executor` is only the rollback cache of one release. Readers move to `autonomousOf` (the dispatcher
+ * Derived here and never stored as an authority; the old stored `executor` column is always null since schema 14. Readers move to `autonomousOf` (the dispatcher
  * start rule needs the actor itself); this stays for the ones that ask only "is this KimBiseo's task".
  */
 export const effectiveExecutor = (task: { assignees?: readonly string[] | null }, project: { settings?: { assignees?: readonly string[] | null } } | null | undefined): Executor => (autonomousOf(task, project) !== null ? 'kim' : 'external');
@@ -620,7 +620,7 @@ export const ledgerContract = defineContract({
     setPriority: { req: SetPriorityReq, res: TransitionRes },
     /** V36: sets `title` for the owner or a coordinator; a thread note and an event keep the old and the new title. `rev` is neither compared nor raised. */
     setTitle: { req: SetTitleReq, res: TransitionRes },
-    /** V25: sets `executor` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
+    /** V25 in the old wording of `setAssignees` (`kim` is `[kimbiseo:auto]`, `external` and `session` are the class set, null inherits), for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
     /** A1 (V25 generalised): sets `assignees` for the owner or a coordinator; refused while a run holds the task or when the set breaks I14. `rev` is neither compared nor raised. */
     setAssignees: { req: SetAssigneesReq, res: TransitionRes },
