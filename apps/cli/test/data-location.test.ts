@@ -10,7 +10,7 @@ import type { TestHome } from './helpers.js';
 const homes: TestHome[] = [];
 const scratch: string[] = [];
 const fresh = () => {
-  const h = makeHome();
+  const h = makeHome({ seed: false });
   homes.push(h);
   return h;
 };

@@ -10,7 +10,7 @@ import type { TestHome } from './helpers.js';
 const homes: TestHome[] = [];
 const scratch: string[] = [];
 const fresh = () => {
-  const h = makeHome();
+  const h = makeHome({ seed: false });
   homes.push(h);
   return h;
 };
@@ -37,7 +37,7 @@ let sharedBackup: Promise<SharedBackup> | undefined;
 /** The tests that depend on it all fail with the same first cause, named once: the shared backup could not be made. */
 const shared = (): Promise<SharedBackup> =>
   (sharedBackup ??= (async () => {
-    const home = makeHome();
+    const home = makeHome({ seed: false });
     const scratch = mkdtempSync(join(tmpdir(), 'kb-shared-backup-'));
     try {
       const ran = await runToEnd(home, 'say hello in one word');

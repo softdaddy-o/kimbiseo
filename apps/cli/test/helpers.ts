@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,8 @@ import { fakeProviderCliPath, removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { CommanderError } from 'commander';
 import { openBackend } from '../src/backend.js';
 import { main } from '../src/main.js';
+import { writeHomeFiles } from './home-files.js';
+import type { HomeOptions } from './home-files.js';
 
 const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 export const kimBin = join(root, 'apps', 'cli', 'dist', 'bin.js');
@@ -18,39 +20,16 @@ export interface TestHome {
   cleanup(): Promise<void>;
 }
 
-export interface HomeOptions {
-  retryBaseSec?: number;
-  maxAttempts?: number;
-  receiptTimeoutSec?: number;
-  executable?: string;
-  prefixArgs?: string[];
-}
+export type { HomeOptions };
 
 /** A throwaway state folder whose plugin list points the provider at the fake CLI. */
 export function makeHome(o: HomeOptions = {}): TestHome {
   const home = mkdtempSync(join(tmpdir(), 'kb-home-'));
-  const config = join(home, 'config');
-  mkdirSync(config, { recursive: true });
-  writeFileSync(
-    join(config, 'plugins.json'),
-    JSON.stringify({
-      plugins: [
-        { id: 'fake-llm', slot: 'provider', package: '@kimbiseo/provider-claude', options: { executable: o.executable ?? process.execPath, prefixArgs: o.prefixArgs ?? [fakeCli] } },
-        { id: 'main-db', slot: 'storage', package: '@kimbiseo/storage-pglite' },
-      ],
-    }),
-  );
-  mkdirSync(join(config, 'profiles'), { recursive: true });
-  writeFileSync(join(config, 'profiles', 'worker-small.json'), JSON.stringify({ model: 'test-model', timeoutSec: 60, prefer: ['fake-llm'], estimateTokens: 100 }));
-  writeFileSync(
-    join(config, 'kimbiseo.json'),
-    JSON.stringify({
-      retry: { baseSec: o.retryBaseSec ?? 0, capSec: 0, maxAttempts: o.maxAttempts ?? 3 },
-      receiptTimeoutSec: o.receiptTimeoutSec ?? 20,
-      pollIntervalMs: 50,
-      strictIndexes: false,
-    }),
-  );
+  writeHomeFiles(home, o);
+  // The first open of a new home creates and migrates the database (seconds); a copy of an opened one is ready at once. The copy
+  // is made when the run has a seed (tools/vitest/seed-home.ts) and the case does not ask for a first open (`seed: false`).
+  const seed = process.env.KIM_TEST_SEED_DIR;
+  if (seed && o.seed !== false && existsSync(seed)) cpSync(seed, join(home, 'data'), { recursive: true });
   return {
     home,
     env: { ...process.env, KIMBISEO_HOME: home, KIM_VALIDATE_RESPONSES: '1', KIM_STARTUP_GRACE_MS: '500' },

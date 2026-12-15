@@ -84,7 +84,7 @@ const open = async (dataDir: string): Promise<Storage> => {
 
 /** Builds a database as the previous program left it: text ids, ULIDs, mixed subjects, JSON references and a dangling reference. */
 async function oldDatabase(o: { danglingThread?: boolean; activeRun?: boolean; ledgerVersion?: number; clashingLease?: boolean } = {}): Promise<Fixture> {
-  const h = makeHome();
+  const h = makeHome({ seed: false });
   homes.push(h);
   const dataDir = join(h.home, 'data', 'db');
   const s = await open(dataDir);
