@@ -1437,8 +1437,10 @@ ${history.text}` : basePrompt;
     if (live && !mine) return refusedClaim('task-has-live-run');
     if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
     if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, req.workerKind === 'person' ? req.workerId : null))) return refusedClaim('self-review');
-    const ttl = req.workerKind === 'session' ? (req.ttlSec ?? 3600) : null;
-    const due = req.workerKind === 'session' ? req.due : (req.due ?? iso(new Date(clock.now().getTime() + 7 * 86_400_000)));
+    // A kind with a lease (session, llm: the session driving the model keeps it alive) lapses when its calls stop; a person or the owner has a due time instead.
+    const leased = req.workerKind === 'session' || req.workerKind === 'llm';
+    const ttl = leased ? (req.ttlSec ?? 3600) : null;
+    const due = leased ? req.due : (req.due ?? iso(new Date(clock.now().getTime() + 7 * 86_400_000)));
     const known = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external' && r.taskRev === task.rev).length;
     const runKey = mine ? live!.runKey : `${task.id}:${task.rev}:external:${known + 1}`;
     const opened = await sessions.openExternal({
@@ -1695,7 +1697,7 @@ ${history.text}` : basePrompt;
       const actor = actorOf(req.actor, ctx);
       const who = callerClass(actor);
       const owner = who === 'user' || who === 'coordinator';
-      const toOwner = req.to === 'owner';
+      const toOwner = req.to === 'owner' || req.to === 'person:owner';
       if (!toOwner && !/^person:\S{1,64}$/.test(req.to)) return refusedClaim('person-id-invalid');
       const endId = `handover:${actor}:${req.commandId}:end`;
       const claimId = `handover:${req.commandId}`;
@@ -1820,7 +1822,7 @@ ${history.text}` : basePrompt;
         }
       }
       const note = req.note.trim() || stepText('released-by', { subject: actor });
-      const holds = live.claimedBy === actor || (who === 'user' && live.workerKind !== 'session');
+      const holds = mayAct(actor, live);
       if (resumed) {
         // the run is already ended or cancelled: finish the apply, then the executor step below
         await applyRun((await sessions.get({ runId: live.id })) ?? live);

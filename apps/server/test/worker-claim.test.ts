@@ -150,6 +150,29 @@ describe('A2: the assignees decide who may claim', () => {
   });
 });
 
+describe('A2: lease of a model run, repeat, and handover checks', () => {
+  it('a repeat llm claim returns the same run and the claim lapses with its lease like a session claim', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    const r = await h.claim(S1, id, { workerKind: 'llm', workerId: 'llm:local-7b' });
+    expect(r).toMatchObject({ ok: true, run: { leaseTtlSec: 3600 } });
+    expect(await h.claim(S1, id, { workerKind: 'llm', workerId: 'llm:local-7b' })).toMatchObject({ ok: true, run: { id: r.run!.id } });
+    h.clock.advance(2 * 3600_000);
+    await h.d.handlers.tick({});
+    expect(await h.l.get({ id })).toMatchObject({ state: 'ready' });
+  });
+
+  it('a handover to someone who is not an assignee is refused before the claimer loses its run', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.l.setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: ['session:*', 'person:Mina'], reason: '' });
+    expect(await h.claim(S1, id)).toMatchObject({ ok: true });
+    expect(await h.handover(USER, id, { to: 'person:Bo' })).toMatchObject({ ok: false, reason: 'not-assignee' });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    expect(await h.handover(USER, id, { to: 'person:Mina' })).toMatchObject({ ok: true });
+  });
+});
+
 describe('a judgment wait that nothing else ends (#1993)', () => {
   it('after a policy stop: wake refused, hold and resume return to waiting, claim refused; the owner clears the wait and the task is claimed again', async () => {
     const h = await boot();

@@ -72,7 +72,7 @@ export const CHAT_SCRIPT = `
     /** Who works a run: a person or the owner by name, a session by the start of its id, the dispatcher as KimBiseo. */
     function workerLabel(r) {
       if (r.kind !== 'external') return 'KimBiseo';
-      if (r.workerKind === 'person' || r.workerKind === 'owner') return r.workerId || r.workerKind;
+      if (r.workerKind === 'person' || r.workerKind === 'owner' || r.workerKind === 'llm') return r.workerId || r.workerKind;
       { var g = String(r.claimedBy || '').replace(/^[a-z]+:/, ''); return 'session ' + g.slice(0, 8); }
     }
     /** The runs of a task (the result summary lives there). The page works without it when the sessions major is not given. */
