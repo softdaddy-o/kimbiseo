@@ -44,9 +44,10 @@ describe('ledger data versions', () => {
     });
     await createLedger({ storage: ns, clock: h.clock });
     const rows = await ns.transaction(async (tx) => ({ a: await tx.get('tasks', a.id), b: await tx.get('tasks', b.id), p: await tx.get('projects', 'old') }));
-    expect(rows.a?.executor).toBe('external');
-    expect(rows.b?.executor ?? null).toBeNull();
-    expect(rows.p?.settings).toEqual({ executor: 'external', assignees: ['session:*', 'llm:*', 'person:*'], requireReview: true });
+    // migration 9 rewrites `session` to `external`; migration 14 then moves the value into the set
+    expect(rows.a?.assignees).toEqual(['session:*', 'llm:*', 'person:*']);
+    expect(rows.b?.assignees ?? null).toBeNull();
+    expect(rows.p?.settings).toEqual({ assignees: ['session:*', 'llm:*', 'person:*'], requireReview: true });
     expect(await readSchemaVersion(ns, 'ledger')).toBe(14);
   });
 

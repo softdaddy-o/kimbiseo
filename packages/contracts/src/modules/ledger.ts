@@ -73,7 +73,7 @@ export const TaskView = z.object({
   runId: z.string().nullable(),
   /** Who is asked to perform the task: a set of actor references (I14); null inherits the project's set, else `kimbiseo:auto`. Written only by `setAssignees` (A1). */
   assignees: Assignees.nullable().default(null),
-  /** Rollback cache of one release (assignee-model.md 3.3): the old executor value of `assignees`, written with it and read by no reader. Dropped with the aliases. */
+  /** Derived on read from `assignees` (`kim` when the task's own set is one autonomous actor, else `external`, null when it inherits); never stored. Dropped with the aliases (assignee-model.md 3.3). */
   executor: Executor.nullable().default(null),
   /** The next scheduled wake of the task (WK, roadmap): null for none. Written only by `setWake` and by the `wake` event. */
   wakeAt: ts.nullable().default(null),
@@ -207,7 +207,7 @@ export const ProjectSettings = z
     requireReview: z.boolean(),
     /** Who is asked to perform the project's tasks that have no assignees of their own. Absent: `kimbiseo:auto`. */
     assignees: Assignees,
-    /** Old name of `assignees`, kept for one release as the rollback cache and as input: `kim` is `kimbiseo:auto`, `external` and `session` are the class set. */
+    /** Old name of `assignees`, accepted as input for one release and never stored: `kim` is the default, `external` and `session` are the class set. */
     executor: ExecutorInput,
     queuePolicy: z.enum(['gate', 'exempt']),
     /** `false`: a judgment run (an LLM) may not put a new task into this project; only an import or a person's command may. Default: allowed. */

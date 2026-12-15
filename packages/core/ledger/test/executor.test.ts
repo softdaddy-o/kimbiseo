@@ -80,7 +80,7 @@ describe('V25 set-executor (the old name of set-assignees, A1)', () => {
     const put = await h.host.putProject({ commandId: h.cid(), id: 'p1', title: 'own fixes', status: 'active', goal: {}, settings: { executor: 'external' } } as never);
     expect(put).toMatchObject({ ok: true });
     const project = (await h.host.projects({})).find((p) => p.id === 'p1')!;
-    expect(project.settings).toMatchObject({ executor: 'external', assignees: ['session:*', 'llm:*', 'person:*'] });
+    expect(project.settings).toEqual({ assignees: ['session:*', 'llm:*', 'person:*'] });
     const id = await h.mk('p1');
     const task = (await h.host.get({ id }))!;
     expect(task.assignees).toBeNull();
@@ -98,6 +98,6 @@ describe('executor `session` is the old name of `external`', () => {
     expect(await h.set(USER, id, 'session')).toMatchObject({ ok: true });
     expect(await h.host.get({ id })).toMatchObject({ executor: 'external' });
     await h.host.putProject({ commandId: h.cid(), id: 'old', title: 'old', status: 'active', goal: {}, settings: { executor: 'session' } } as never);
-    expect((await h.host.projects({ id: 'old' }))[0]!.settings).toMatchObject({ executor: 'external' });
+    expect((await h.host.projects({ id: 'old' }))[0]!.settings).toEqual({ assignees: ['session:*', 'llm:*', 'person:*'] });
   });
 });

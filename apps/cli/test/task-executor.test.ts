@@ -19,7 +19,7 @@ describe('kim task executor', () => {
     expect(r.stdout.trim()).toBe(`executor of #${id}: external`);
     const shown = JSON.parse((await kim(h, ['show', id, '--json'])).stdout) as { task: { executor: string | null }; thread: Array<{ text: string }> };
     expect(shown.task.executor).toBe('external');
-    expect(shown.thread.map((e) => e.text)).toEqual(['executor inherit -> external: my own fix']);
+    expect(shown.thread.map((e) => e.text)).toEqual(['assignees inherit -> session:*, llm:*, person:*: my own fix']);
     expect((await kim(h, ['task', 'executor', `#${id}`, 'inherit'])).code).toBe(0);
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.executor).toBeNull();
   });

@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { assigneesFlaw, buildConflictQuestion, cacheOf, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -606,9 +606,9 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
         const flaw = assigneesFlaw(to);
         if (flaw) return reject(flaw);
       }
-      if (JSON.stringify(from) === JSON.stringify(to)) return plan('V25', 'V25:same', task.state, {}, { bump: false });
-      // The old `executor` is written with it as the rollback cache of one release; no reader reads it.
-      const p = plan('V25', 'V25', task.state, { assignees: to, executor: cacheOf(to) }, { bump: false, events: [{ type: 'task.assignees.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      // A set has no order: the same members again change nothing (no note, no event).
+      if (JSON.stringify(from === null ? null : [...from].sort()) === JSON.stringify(to === null ? null : [...to].sort())) return plan('V25', 'V25:same', task.state, {}, { bump: false });
+      const p = plan('V25', 'V25', task.state, { assignees: to }, { bump: false, events: [{ type: 'task.assignees.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
       p.thread.push({ by: actor, kind: 'note', text: stepText('assignees-changed', { from: from === null ? null : from.join(', '), to: to === null ? null : to.join(', '), reason: (ev.reason as string | undefined) || undefined }) });
       return p;
     }
