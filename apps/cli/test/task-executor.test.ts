@@ -39,7 +39,7 @@ describe('kim task executor', () => {
 });
 
 describe('kim task assign', () => {
-  it('sets a set of actors, shows it, clears it with inherit and leaves a note per change', async () => {
+  it('sets a set of actors, shows it and clears it with inherit', async () => {
     const h = makeHome();
     homes.push(h);
     const id = await seedTask(h, 'own fix');
