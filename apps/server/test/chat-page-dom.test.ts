@@ -544,6 +544,26 @@ describe('the chat page in a DOM', () => {
       expect((dom.window as any).hacked).toBeUndefined();
     });
 
+    it('keeps a drawing in its box and refuses odd var() forms, unclosed comments and wrong rule order', async () => {
+      const fake = fresh();
+      const svg = '<svg viewBox="0 0 9 9" transform="translate(-900 -900) scale(40)" aria-label="ok label"><style>/* never closed .q{fill:red} .h{fill:var(--surface-2)} .f{fill:var(--fg,red)}</style><rect class="q" width="1" height="1"/></svg>' +
+        '<svg viewBox="0 0 9 9"><style>.a{fill:var(--fg)} rect{fill:var(--bad)} .h{fill:var(--surface-2)} .f{fill:var(--fg,red)}</style><rect class="a" width="1" height="1"/><rect class="h" width="1" height="1"/><rect class="f" width="1" height="1"/><svg transform="scale(9)" viewBox="0 0 1 1"/></svg>';
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><body>' + svg + '</body></html>' }) };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      const out = dom.window.document.querySelector('#doc .htmldoc')!;
+      const svgs = Array.from(out.querySelectorAll('svg'));
+      expect(svgs.every((s) => s.getAttribute('transform') === null)).toBe(true);
+      expect(svgs[0]!.getAttribute('aria-label')).toBe('ok label');
+      const rects = Array.from(out.querySelectorAll('rect'));
+      // the unclosed comment hides the rest of the first style: its .q rule (red) never applies, only the tag rule of the other style does
+      expect(rects[0]!.getAttribute('fill')).toBe('var(--bad)');
+      // class beats tag whatever the order; var() forms outside the table drop the declaration
+      expect(rects[1]!.getAttribute('fill')).toBe('var(--fg)');
+      expect(rects[2]!.getAttribute('fill')).toBe('var(--bad)');
+      expect(rects[3]!.getAttribute('fill')).toBe('var(--bad)');
+    });
+
     it('asks for the text of an open report once, not at each refresh', async () => {
       const fake = fresh();
       fake.docs = { r1: doc() };

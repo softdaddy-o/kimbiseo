@@ -28,6 +28,8 @@ export const SVG_REPORT_SCRIPT = String.raw`
   function value(v) {
     var s = String(v == null ? '' : v).trim();
     if (s.length > 4000) return null;
+    // A var() that is not exactly var(--name) of the table (hyphen, fallback) is refused, not passed on to the page's own properties.
+    if (/var\(/i.test(s.replace(/var\(\s*--[a-z]+\s*\)/gi, ''))) return null;
     var m = mapVars(s);
     if (m === null) return null;
     // After the mapping the only parentheses of var(...) and color-mix(...) that remain are the viewer's own; the source text is checked first.
@@ -38,7 +40,7 @@ export const SVG_REPORT_SCRIPT = String.raw`
   function readStyle(texts) {
     var rules = [];
     texts.forEach(function (text) {
-      var css = String(text).replace(/\/\*[\s\S]*?\*\//g, '');
+      var css = String(text).replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
       var i = 0;
       while (i < css.length) {
         var open = css.indexOf('{', i);
@@ -93,7 +95,10 @@ export const SVG_REPORT_SCRIPT = String.raw`
       Array.prototype.slice.call(s.attributes || []).forEach(function (a) {
         var key = a.name.toLowerCase();
         if (!ATTRS[key] || (key === 'id' && tag !== 'marker')) return;
+        // A drawing stays in its box: no transform on an svg element (it would move the whole drawing over the page).
+        if (key === 'transform' && tag === 'svg') return;
         var v = String(a.value);
+        if (key === 'aria-label') { if (v.length <= 300 && !/[\u0000-\u001f]/.test(v)) attrs[key] = v; return; }
         if (key.indexOf('marker-') === 0) {
           var m = /^url\(#([A-Za-z][\w-]*)\)$/.exec(v.trim());
           if (m) attrs[key] = 'ur' + 'l(#' + prefix + m[1] + ')';
@@ -107,9 +112,10 @@ export const SVG_REPORT_SCRIPT = String.raw`
         var ok = value(v);
         if (ok !== null) attrs[key] = ok;
       });
-      // The report's style over the element's own attributes, as in CSS: tag rules, then class rules, later rules last.
+      // The report's style over the element's own attributes, as in CSS: by specificity (tag, class, tag and class), source order within it.
       var classes = String(s.getAttribute('class') || '').split(/\s+/);
-      st.rules.forEach(function (r) {
+      var weight = function (r) { return (r.tag ? 1 : 0) + (r.cls ? 10 : 0); };
+      st.rules.map(function (r, i) { return { r: r, i: i }; }).sort(function (a, b) { return weight(a.r) - weight(b.r) || a.i - b.i; }).map(function (x) { return x.r; }).forEach(function (r) {
         if ((r.tag && r.tag !== tag) || (r.cls && classes.indexOf(r.cls) < 0)) return;
         r.decls.forEach(function (p) { attrs[p[0]] = p[1]; });
       });
