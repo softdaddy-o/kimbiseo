@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Command } from 'commander';
@@ -55,6 +55,29 @@ function runInstallCommand(command: string): Promise<void> {
     child.on('error', fail);
     child.on('exit', (code) => (code === 0 ? done() : fail(new Error('the install command exited with ' + code))));
   });
+}
+
+/** The checkout this program runs from (the deploy checkout when the global `kim` links to it), or KIMBISEO_DEPLOY_DIR. */
+export function deployDir(): string {
+  const env = process.env.KIMBISEO_DEPLOY_DIR;
+  if (env) return env;
+  return join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+}
+
+/**
+ * What `kim service upgrade` runs when --install-cmd is not given: the deploy script of the checkout (fast-forward to origin/main,
+ * install on a lock change, build, point the global kim at the checkout). A checkout that predates the script uses the copy in the
+ * service folder of the home.
+ */
+export function defaultInstallCommand(dir: string, home: string): string {
+  const own = join(dir, 'tools', 'deploy-run.mjs');
+  const script = existsSync(own) ? own : join(home, 'service', 'deploy-run.mjs');
+  return `"${process.execPath}" "${script}"`;
+}
+
+/** The version the deploy checkout builds (read after the install step, because this process still runs the old build). */
+export function builtVersion(dir: string): string {
+  return (JSON.parse(readFileSync(join(dir, 'packages', 'core', 'host', 'package.json'), 'utf8')) as { version: string }).version;
 }
 
 export function registerOps(program: Command, io: Io, d: ExtDeps): void {
@@ -369,11 +392,11 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
     });
   svc
     .command('upgrade')
-    .requiredOption('--install-cmd <command>', 'the command that installs the new version; it runs without a shell, so pipes and && are not interpreted (for example: npm install -g @kimbiseo/cli@latest)')
-    .requiredOption('--expect <version>', 'the version the server must report after the upgrade')
+    .option('--install-cmd <command>', 'the command that installs the new version; it runs without a shell, so pipes and && are not interpreted (default: the deploy script of this checkout, tools/deploy-run.mjs; for a package install: npm install -g @kimbiseo/cli@latest)')
+    .option('--expect <version>', 'the version the server must report after the upgrade (default: the version the checkout builds)')
     .option('--json', 'print one JSON document')
     .description('drain, stop, back up, install, start, and check the version; on a failure stop and say how to go back')
-    .action(async (o: { installCmd: string; expect: string; json?: boolean }) => {
+    .action(async (o: { installCmd?: string; expect?: string; json?: boolean }) => {
       try {
         const home = loadConfig().home;
         const version = async (): Promise<string | null> => {
@@ -409,7 +432,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
               if (pid !== null && pidExists(pid)) throw new Error('the server process ' + pid + ' is still running after 30 seconds, so the database is not free for the backup');
             },
             backup: async () => (await backupHome({ home })).dir,
-            install: () => runInstallCommand(o.installCmd),
+            install: () => runInstallCommand(o.installCmd ?? defaultInstallCommand(deployDir(), home)),
             start: async () => {
               await startService({ home });
               // A slow but healthy boot is not a failure: wait while a server process of this folder is starting or running.
@@ -432,7 +455,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
               if (!w.ok) io.err('the server did not answer after the start: ' + (w.reason ?? '') + ' (what the server process said when it ended: ' + join(home, 'logs', 'server-exit.log') + ')');
             },
           },
-          o.expect,
+          () => o.expect ?? builtVersion(deployDir()),
         );
         d.emit(io, o.json, r, () => {
           io.out(`steps done: ${r.done.join(', ')}`);

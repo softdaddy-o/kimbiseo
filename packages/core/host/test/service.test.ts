@@ -152,6 +152,17 @@ describe('upgrade steps (a row per outcome)', () => {
     expect(r.failed?.reason).toMatch(/expected 1.1.0/);
   });
 
+  it('an expected version given as a function is read after the install', async () => {
+    const log: string[] = [];
+    const r = await upgradeService(steps(log), () => (log.includes('install') ? '1.1.0' : 'too early'));
+    expect(r.ok).toBe(true);
+    const bad = await upgradeService(steps([]), () => {
+      throw new Error('no package.json');
+    });
+    expect(bad.failed?.reason).toMatch(/could not be read: no package.json/);
+    expect(bad.rollback).toBeDefined();
+  });
+
   it('no server running: no drain or stop, the backup still happens', async () => {
     const log: string[] = [];
     const r = await upgradeService(steps(log, {}, [null, '1.1.0']), '1.1.0');

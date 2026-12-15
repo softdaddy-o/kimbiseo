@@ -251,7 +251,8 @@ export interface UpgradeOutcome {
   rollback?: string;
 }
 
-export async function upgradeService(s: UpgradeSteps, expectVersion: string): Promise<UpgradeOutcome> {
+/** `expectVersion` may be a function, read after the install step (a default that depends on what the install built). */
+export async function upgradeService(s: UpgradeSteps, expectVersion: string | (() => string)): Promise<UpgradeOutcome> {
   const out: UpgradeOutcome = { ok: false, from: null, to: null, backup: null, done: [] };
   const run = async (step: string, fn: () => Promise<unknown>): Promise<boolean> => {
     try {
@@ -276,8 +277,15 @@ export async function upgradeService(s: UpgradeSteps, expectVersion: string): Pr
   if (!(await run('install', () => s.install()))) return back();
   if (!(await run('start', () => s.start()))) return back();
   if (!(await run('version-after', async () => (out.to = await s.runningVersion())))) return back();
-  if (out.to !== expectVersion) {
-    out.failed = { step: 'version-after', reason: 'the server reports version ' + (out.to ?? '(none)') + ', expected ' + expectVersion };
+  let expected: string;
+  try {
+    expected = typeof expectVersion === 'function' ? expectVersion() : expectVersion;
+  } catch (e) {
+    out.failed = { step: 'version-after', reason: 'the expected version could not be read: ' + (e as Error).message };
+    return back();
+  }
+  if (out.to !== expected) {
+    out.failed = { step: 'version-after', reason: 'the server reports version ' + (out.to ?? '(none)') + ', expected ' + expected };
     return back();
   }
   out.ok = true;
