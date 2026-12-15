@@ -4,7 +4,7 @@ import { client, createInprocTransport, createTestStorage, fixedClock, sequentia
 import { createLedger } from '@kimbiseo/ledger';
 import { T0 } from './helpers.js';
 
-// A1 (assignee-model.md): who is asked to perform a task is a set of actor references. I14, the project value, the project value and the migration of the old executor.
+// A1 (assignee-model.md): who is asked to perform a task is a set of actor references. I14, the project value and the migration of the old executor.
 
 async function boot() {
   const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
