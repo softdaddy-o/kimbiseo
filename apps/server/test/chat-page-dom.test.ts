@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterEach, describe, expect, it } from 'vitest';
 import { chatPageHtml } from '../src/chat-page.js';
@@ -463,7 +466,8 @@ describe('the chat page in a DOM', () => {
       const d = dom.window.document;
       const box = d.getElementById('doc')!;
       const out = box.querySelector('.htmldoc')!;
-      expect(out.querySelector('script, style, iframe, img, svg, div')).toBeNull();
+      expect(out.querySelector('script, style, iframe, img, div')).toBeNull();
+      expect(out.querySelector('svg')!.childNodes.length).toBe(0);
       expect(out.querySelector('h1')!.textContent).toBe('Hello');
       expect(out.querySelector('h1')!.getAttribute('id')).toBeNull();
       expect(out.querySelector('p')!.getAttribute('style')).toBeNull();
@@ -474,6 +478,69 @@ describe('the chat page in a DOM', () => {
       expect(links.every((a) => a.getAttribute('onclick') === null)).toBe(true);
       expect(out.textContent).not.toContain('hacked');
       expect(out.textContent).not.toContain('color:red');
+      expect((dom.window as any).hacked).toBeUndefined();
+    });
+
+    it('redraws the inline svg diagrams of the real review report (anonymised text) with the viewer theme and nothing unsafe', async () => {
+      const fake = fresh();
+      const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'report-with-diagrams.html'), 'utf8');
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text }) };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      const out = dom.window.document.querySelector('#doc .htmldoc')!;
+      const svgs = Array.from(out.querySelectorAll('svg'));
+      expect(svgs).toHaveLength(10);
+      expect(out.querySelectorAll('svg text').length).toBe(205);
+      expect(out.querySelectorAll('svg line, svg path, svg rect').length).toBe(123 + 100 + 78);
+      expect(out.querySelector('style, script, foreignObject')).toBeNull();
+      expect(svgs[0]!.getAttribute('viewBox')).toBe('0 0 940 676');
+      // the report's class rules became attributes with the viewer's colours
+      const bold = out.querySelector('svg text[font-weight="bold"]')!;
+      expect(bold.getAttribute('fill')).toBe('var(--fg)');
+      expect(bold.getAttribute('class')).toBeNull();
+      const arrow = out.querySelector('svg path[fill="var(--accent)"]');
+      expect(arrow).not.toBeNull();
+      expect(out.querySelector('svg line[stroke="var(--accent)"]')!.getAttribute('fill')).toBe('none');
+      for (const e of Array.from(out.querySelectorAll('svg, svg *'))) {
+        for (const a of Array.from(e.attributes)) {
+          expect(a.name.startsWith('on')).toBe(false);
+          expect(['class', 'style', 'href', 'xlink:href']).not.toContain(a.name);
+          expect(a.value).not.toMatch(/url\(|javascript|expression/i);
+        }
+      }
+      expect(Array.from(out.querySelectorAll('svg text')).some((t) => /^t\d+$/.test(t.textContent ?? ''))).toBe(true);
+    });
+
+    it('keeps no script, handler, external reference, foreignObject, image or unknown colour name in an svg', async () => {
+      const fake = fresh();
+      const svg =
+        '<svg viewBox="0 0 10 10" width="500" onload="window.hacked=1" style="position:fixed"><script>window.hacked=2</script><style>.a{fill:var(--fg);stroke:url(javascript:1);font:bold 12px x}.b{fill:var(--nope)}</style>' +
+        '<foreignObject><div>html</div></foreignObject><image href="http://x.invalid/i.png"/><a href="javascript:window.hacked=3"><rect x="9" y="9" width="1" height="1"/></a><rect class="a" x="1" y="1" width="5" height="5" onclick="window.hacked=4" fill="url(http://x.invalid/f)"/>' +
+        '<use href="#x"/><g><circle class="b" cx="5" cy="5" r="2" fill="red"/><text x="1" y="2" onmouseover="window.hacked=5">hi<tspan>there</tspan><script>window.hacked=6</script></text></g>' +
+        '<marker id="m" markerWidth="4"><path d="M0 0 L4 2" marker-end="url(#m)" stroke="url(#evil)"/></marker></svg>';
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><body>' + svg + '</body></html>' }) };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      const out = dom.window.document.querySelector('#doc .htmldoc')!;
+      expect(out.querySelector('script, foreignObject, image, use, a, div, style')).toBeNull();
+      const root = out.querySelector('svg')!;
+      expect(root.getAttribute('onload')).toBeNull();
+      expect(root.getAttribute('style')).toBeNull();
+      expect(root.getAttribute('width')).toBeNull();
+      expect(out.querySelectorAll('rect')).toHaveLength(1);
+      const rect = out.querySelector('rect')!;
+      expect(rect.getAttribute('onclick')).toBeNull();
+      expect(rect.getAttribute('fill')).toBe('var(--fg)');
+      expect(rect.getAttribute('stroke')).toBeNull();
+      expect(rect.getAttribute('font-weight')).toBe('bold');
+      const circle = out.querySelector('circle')!;
+      expect(circle.getAttribute('fill')).toBe('red');
+      expect(out.querySelector('text')!.textContent).toBe('hithere');
+      expect(out.querySelector('text')!.getAttribute('onmouseover')).toBeNull();
+      expect(out.querySelector('marker')!.getAttribute('id')).toMatch(/^svg0-m$/);
+      const path = out.querySelector('path')!;
+      expect(path.getAttribute('marker-end')).toBe('url(#svg0-m)');
+      expect(path.getAttribute('stroke')).toBeNull();
       expect((dom.window as any).hacked).toBeUndefined();
     });
 

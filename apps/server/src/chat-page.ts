@@ -5,6 +5,7 @@ import { MARKDOWN_SCRIPT } from './web/markdown.js';
 import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
 import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
 import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
+import { SVG_REPORT_SCRIPT } from './web/svg-report.js';
 import { PAGE_STYLE } from './web/style.js';
 import { WIDGETS_SCRIPT } from './web/widgets.js';
 
@@ -501,7 +502,7 @@ ${PAGES_VIEW_SCRIPT}
   var DOC_REFUSAL = { 'not-found': 'This report is not on the task.', 'not-a-report': 'This is not an attached report.', unopenable: 'The stored file cannot be opened safely.', 'missing-file': 'The stored file is gone.', 'too-large': 'The report is too large to show.', unavailable: 'The report could not be loaded.' };
   /** An HTML report is rebuilt from a short list of elements (headings, paragraphs, lists, tables, code, quotes, links): the page runs no document of its own, so its script, style, frames, forms, images and every attribute but a web link are left out. */
   var HTML_KEEP = { h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, p: 1, ul: 1, ol: 1, li: 1, table: 1, thead: 1, tbody: 1, tfoot: 1, tr: 1, th: 1, td: 1, pre: 1, code: 1, blockquote: 1, strong: 1, b: 1, em: 1, i: 1, br: 1, hr: 1, a: 1 };
-  var HTML_DROP = { script: 1, style: 1, template: 1, noscript: 1, iframe: 1, frame: 1, object: 1, embed: 1, svg: 1, math: 1, head: 1, title: 1, meta: 1, link: 1, form: 1, input: 1, button: 1, select: 1, textarea: 1, audio: 1, video: 1, canvas: 1, img: 1, picture: 1 };
+  var HTML_DROP = { script: 1, style: 1, template: 1, noscript: 1, iframe: 1, frame: 1, object: 1, embed: 1, math: 1, head: 1, title: 1, meta: 1, link: 1, form: 1, input: 1, button: 1, select: 1, textarea: 1, audio: 1, video: 1, canvas: 1, img: 1, picture: 1 };
   function htmlInto(parent, src, st, depth) {
     Array.prototype.slice.call(src.childNodes).forEach(function (n) {
       if (st.left <= 0) return;
@@ -509,6 +510,7 @@ ${PAGES_VIEW_SCRIPT}
       if (n.nodeType === 3) { parent.appendChild(document.createTextNode(n.nodeValue)); return; }
       if (n.nodeType !== 1) return;
       var tag = n.tagName.toLowerCase();
+      if (tag === 'svg' && window.KimSvg && n.namespaceURI === window.KimSvg.NS) { window.KimSvg.svgInto(parent, n, st, depth); return; }
       if (HTML_DROP[tag]) return;
       if (depth > 40) { parent.appendChild(document.createTextNode(n.textContent)); return; }
       if (HTML_KEEP[tag]) {
@@ -522,7 +524,9 @@ ${PAGES_VIEW_SCRIPT}
   function htmlDoc(src) {
     var inert = new DOMParser().parseFromString(src, 'text/html');
     var box = el('div', 'htmldoc');
-    htmlInto(box, inert.body, { left: 20000 }, 0);
+    // The report's style blocks (head and inside diagrams) are read as data for the diagrams only; nothing of them is inserted.
+    var rules = window.KimSvg ? window.KimSvg.readStyle(Array.prototype.map.call(inert.querySelectorAll('style'), function (x) { return x.textContent; })) : [];
+    htmlInto(box, inert.body, { left: 20000, rules: rules, n: 0 }, 0);
     return box;
   }
   function renderDoc(box, d, r) {
@@ -534,7 +538,7 @@ ${PAGES_VIEW_SCRIPT}
     box.appendChild(el('p', 'meta', d.name + ' · ' + d.format + ' · ' + sizeText(d.bytes) + ' · ' + ref(d.taskId) + ' · ' + when(d.registeredAt) + (d.by ? ' · ' + d.by : '')));
     if (!d.hashOk) box.appendChild(el('p', 'note bad', T('The stored file changed after it was attached; what is shown is not what was attached.')));
     if (d.format === 'html') {
-      box.appendChild(el('p', 'note', T('An HTML report is shown without its own style, scripts and images.')));
+      box.appendChild(el('p', 'note', T('An HTML report is shown without its own style, scripts and images; diagrams are redrawn from a safe subset.')));
       box.appendChild(htmlDoc(d.text));
     } else if (d.format === 'txt') {
       var plain = el('pre', 'doc-plain'); plain.textContent = d.text; box.appendChild(plain);
@@ -777,6 +781,7 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
 <script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${REPORT_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${SVG_REPORT_SCRIPT}</script>
 <script nonce="${nonce}">${MARKDOWN_SCRIPT}</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }
