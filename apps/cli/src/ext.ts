@@ -493,7 +493,7 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
           else {
             io.err(`upgrade failed at ${r.failed?.step}: ${r.failed?.reason}`);
             if (r.rollback) io.err(`to go back: ${r.rollback}`);
-            if (before !== null) io.err(`default install: if it failed before the build, nothing changed and the server only needs: kim service start; to return the code of the checkout: git -C ${dir} reset --hard ${before}, then npm run build in that folder`);
+            if (before !== null) io.err(`default install: if it failed before the fast-forward, nothing changed and the server only needs: kim service start; otherwise return the checkout: git -C ${dir} reset --hard ${before}, then npm ci and npm run build in that folder, then kim service start`);
           }
         });
         if (!r.ok) process.exitCode = 1;

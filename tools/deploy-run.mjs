@@ -20,14 +20,14 @@ const lockHash = () => createHash('sha256').update(readFileSync(join(RUN, 'packa
 
 // Preflight: everything that can refuse the deploy is checked before anything is changed, so a refusal leaves the checkout as it was.
 // `kim service upgrade` runs this with --check before it drains and stops the server.
-if (resolve(git('rev-parse', '--git-dir')) !== resolve(git('rev-parse', '--git-common-dir')) && !process.env.KIMBISEO_ALLOW_WORKTREE_DEPLOY)
+if (resolve(git('rev-parse', '--git-dir')) !== resolve(git('rev-parse', '--git-common-dir')) && process.env.KIMBISEO_ALLOW_WORKTREE_DEPLOY !== '1')
   throw new Error('the deploy checkout is a linked worktree: ' + RUN + ' (the service must run from the deploy checkout; set KIMBISEO_DEPLOY_DIR, or KIMBISEO_ALLOW_WORKTREE_DEPLOY=1 to override)');
 if (git('status', '--porcelain', '--untracked-files=no') !== '') throw new Error('deploy checkout has local changes: ' + RUN);
 git('fetch', 'origin');
 try {
   git('merge-base', '--is-ancestor', 'HEAD', 'origin/main');
 } catch {
-  throw new Error('deploy checkout is not behind origin/main (it cannot be fast-forwarded): ' + RUN);
+  throw new Error('deploy checkout has commits that origin/main does not have (it cannot be fast-forwarded): ' + RUN);
 }
 if (process.argv.includes('--check')) {
   console.log('deploy check ok: ' + RUN);
@@ -38,11 +38,11 @@ const lockBefore = lockHash();
 git('merge', '--ff-only', 'origin/main');
 const after = git('rev-parse', 'HEAD');
 console.log('deploy ' + before.slice(0, 7) + ' -> ' + after.slice(0, 7));
-if (lockHash() !== lockBefore) npm('ci', '--no-audit', '--no-fund');
 try {
+  if (lockHash() !== lockBefore) npm('ci', '--no-audit', '--no-fund');
   npm('run', 'build');
 } catch (e) {
-  console.error('build failed; to go back to the old code: git -C ' + RUN + ' reset --hard ' + before + ' && npm run build (in that folder), then kim service start');
+  console.error('install or build failed; to go back to the old code: git -C ' + RUN + ' reset --hard ' + before + ', then npm ci and npm run build in that folder, then kim service start');
   throw e;
 }
 
