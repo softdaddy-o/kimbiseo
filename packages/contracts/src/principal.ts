@@ -39,6 +39,9 @@ export const USER: Principal = { kind: 'user', id: 'owner', credentialId: null }
 /** The context of an in-process call that no connection made: the host itself. */
 export const SYSTEM_CONTEXT: CallContext = { principal: SYSTEM('host') };
 
+/** The start of the message a client gets when the server refuses its credential: the cause follows. */
+export const CREDENTIAL_REFUSED = 'credential refused: ';
+
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**

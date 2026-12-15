@@ -71,6 +71,18 @@ describe('local socket (named pipe or Unix socket)', () => {
     }
   });
 
+  it('tells a refused credential why, instead of closing silently', async () => {
+    const ep = endpoint();
+    const who: Transport = { async call() { return { total: 0 }; } };
+    const server = await listenLocal({ endpoint: ep, token: 'tok', credentials: async () => null, explainRefusal: async (t) => (t === 'old' ? 'token expired at T; reissue with kim auth issue' : null) }, who);
+    try {
+      await expect(dialLocal({ endpoint: ep, token: 'tok', hello: { credential: 'old' } })).rejects.toThrow('credential refused: token expired at T; reissue with kim auth issue');
+      await expect(dialLocal({ endpoint: ep, token: 'tok', hello: { credential: 'other' } })).rejects.toThrow(/closed the connection/);
+    } finally {
+      await server.close();
+    }
+  });
+
   it('refuses a client with a wrong token', async () => {
     const ep = endpoint();
     const server = await listenLocal({ endpoint: ep, token: 'tok' }, service());

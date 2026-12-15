@@ -1,4 +1,4 @@
-import { StorageLockedError, client, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
+import { CREDENTIAL_REFUSED, StorageLockedError, client, sleep, dispatcherContract, ledgerContract, resourcesContract, serverContract, sessionsContract, tokensContract, traceContract, trackerContract } from '@kimbiseo/contracts';
 import type { ContractClient, RemoteTransport } from '@kimbiseo/contracts';
 import { createHost, flushOutbox, loadConfig, probeServer, readStarting } from '@kimbiseo/host';
 import type { FlushResult } from '@kimbiseo/host';
@@ -113,6 +113,8 @@ async function openOnce(o: OpenOptions, env: NodeJS.ProcessEnv): Promise<OpenAtt
       }),
     };
   }
+  // The server answered and refused the credential: say why, not "server down" and not the database lock.
+  if (probe.state === 'unreachable' && probe.reason.includes(CREDENTIAL_REFUSED)) return { ok: false, kind: 'down', reason: probe.reason.slice(probe.reason.indexOf(CREDENTIAL_REFUSED)), starting: false };
   if (probe.state === 'unsupported') return { ok: false, kind: 'unsupported', reason: probe.reason };
   if (o.serverOnly) return { ok: false, kind: 'down', reason: probe.state === 'unreachable' ? probe.reason : 'no server is running', starting: false };
   // A server that waits for the database lock leaves a marker. Taking the lock the moment it is freed would leave that server without a

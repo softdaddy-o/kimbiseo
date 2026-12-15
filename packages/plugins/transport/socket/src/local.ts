@@ -4,7 +4,7 @@ import { connect, createServer } from 'node:net';
 import type { Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import type { CallContext, ListenOptions, ListeningServer, RemoteTransport, Transport } from '@kimbiseo/contracts';
-import { ContractError, principalOf } from '@kimbiseo/contracts';
+import { CREDENTIAL_REFUSED, ContractError, principalOf } from '@kimbiseo/contracts';
 
 // The resident entrance (M4): a Windows named pipe or a Unix socket carrying the same JSON lines as the loopback
 // entrance. A Unix socket file is made readable by the current user only (0600). A named pipe is protected by the
@@ -70,7 +70,15 @@ export async function listenLocal(o: ListenOptions, local: Transport): Promise<L
         const hello = { ...(typeof msg.credential === 'string' ? { credential: msg.credential } : {}), ...(typeof msg.session === 'string' ? { session: msg.session } : {}) };
         void principalOf(hello, o.credentials).then(
           (principal) => {
-            if (!principal) return void sock.destroy();
+            if (!principal) {
+              const token = hello.credential;
+              if (token === undefined || !o.explainRefusal) return void sock.destroy();
+              // The client learns the cause (expired, revoked, unknown) before the connection closes.
+              return void o.explainRefusal(token).then(
+                (why) => (why ? sock.end(JSON.stringify({ refused: why }) + '\n') : sock.destroy()),
+                () => sock.destroy(),
+              );
+            }
             ctx = { principal };
             authed = true;
             send({ ready: true });
@@ -147,11 +155,15 @@ export async function dialLocal(o: ListenOptions, opts: { timeoutMs?: number } =
     });
     s.once('connect', () => s.write(JSON.stringify({ auth: o.token, ...(o.hello?.credential ? { credential: o.hello.credential } : {}), ...(o.hello?.session ? { session: o.hello.session } : {}) }) + '\n'));
     createInterface({ input: s }).on('error', () => {}).on('line', (line) => {
-      let msg: { ready?: boolean; id?: number; ok?: boolean; res?: unknown; error?: { message?: string } };
+      let msg: { ready?: boolean; refused?: string; id?: number; ok?: boolean; res?: unknown; error?: { message?: string } };
       try {
         msg = JSON.parse(line);
       } catch {
         return;
+      }
+      if (typeof msg.refused === 'string') {
+        clearTimeout(t);
+        return rej(new ContractError(CREDENTIAL_REFUSED + msg.refused));
       }
       if (msg.ready) {
         clearTimeout(t);

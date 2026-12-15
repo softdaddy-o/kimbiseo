@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it } from 'vitest';
 import type { AskView, InboxView, RecentExchange } from '@kimbiseo/contracts';
-import { MAX_ENTRY_CHARS, answerFor, bareChatArgv, chatLoop, specGapAnswerFor } from '../src/chat.js';
+import { MAX_ENTRY_CHARS, answerFor, bareChatArgv, mistypedCommand, chatLoop, specGapAnswerFor } from '../src/chat.js';
 import type { Backend } from '../src/backend.js';
 
 // The conversation loop and the argument rules against a stand-in ledger: no process, no socket, no database.
@@ -32,6 +32,19 @@ describe('bareChatArgv: `kim "<text>"` is `kim chat "<text>"`', () => {
     expect(bareChatArgv(['stauts'], COMMANDS)).toEqual(['stauts']);
     expect(bareChatArgv(['shw'], COMMANDS)).toEqual(['chat', 'shw']);
     expect(bareChatArgv(['hello'], COMMANDS)).toEqual(['chat', 'hello']);
+  });
+});
+
+describe('mistypedCommand: a one-word slip is not a request', () => {
+  const nested = new Map([['whoami', 'kim auth whoami']]);
+  it('names the command for a sub-command word and for a known guess, and leaves real text alone', () => {
+    expect(mistypedCommand(['whoami'], COMMANDS, nested)).toBe('kim auth whoami');
+    expect(mistypedCommand(['resources'], COMMANDS, nested)).toBe('kim machines');
+    expect(mistypedCommand(['whoami', '--json'], COMMANDS, nested)).toBe('kim auth whoami');
+    expect(mistypedCommand(['hello'], COMMANDS, nested)).toBeNull();
+    expect(mistypedCommand(['fix the build'], COMMANDS, nested)).toBeNull();
+    expect(mistypedCommand(['whoami', 'x'], COMMANDS, nested)).toBeNull();
+    expect(mistypedCommand(['status'], COMMANDS, nested)).toBeNull();
   });
 });
 

@@ -81,12 +81,15 @@ describe('caller identity: credential store', () => {
     now = new Date('2026-12-11T01:00:01Z');
     expect(await store.lookup(r.token)).toBeNull();
 
+    expect(await store.explain(r.token)).toBe('token expired at 2026-12-11T01:00:00.000Z; reissue with kim auth issue');
+    expect(await store.explain('nope')).toMatch(/not known to this server/);
     const s = store.issue(USER, 'user', { kind: 'coordinator', subject: GUID });
     if ('refusal' in s) throw new Error(s.refusal);
     expect(store.revoke({ kind: 'declared', id: GUID, credentialId: null }, `declared:${GUID}`, s.row.id)).toEqual({ refusal: 'not-allowed' });
     expect(store.revoke(USER, 'user', 'nope')).toEqual({ refusal: 'not-found' });
     expect('ok' in store.revoke(USER, 'user', s.row.id)).toBe(true);
     expect(await store.lookup(s.token)).toBeNull();
+    expect(await store.explain(s.token)).toMatch(/^token revoked at .*; reissue with kim auth issue$/);
   });
 
   it('refuses an issuer outside the table and a session credential without a GUID', () => {

@@ -50,6 +50,8 @@ export function mayIssue(issuer: Principal, kind: CredentialKind): boolean {
 export interface CredentialStore {
   /** The principal of a live token, or null (unknown, revoked or expired). */
   lookup(token: string): Promise<Principal | null>;
+  /** Why a token is not live: when it expired or was revoked, or that it is unknown. Null when it is live. */
+  explain(token: string): Promise<string | null>;
   issue(issuer: Principal, issuedBy: string, o: { kind: CredentialKind; subject?: string; ttlMin?: number | null }): { token: string; row: CredentialRow } | { refusal: IssueRefusal };
   /** Revokes a credential; the user may revoke any, an issuer its own. */
   revoke(caller: Principal, callerString: string, id: string): { ok: true; row: CredentialRow } | { refusal: 'not-found' | 'not-allowed' };
@@ -114,6 +116,18 @@ export function openCredentialStore(home: string, now: () => Date = () => new Da
       });
       if (!row || !live(row, at)) return null;
       return { kind: row.kind, id: row.subject, credentialId: row.id };
+    },
+    async explain(token) {
+      if (token === '') return 'the token is empty; reissue with kim auth issue';
+      const h = Buffer.from(hashOf(token));
+      const row = read().find((r) => {
+        const x = Buffer.from(r.tokenHash);
+        return x.length === h.length && timingSafeEqual(x, h);
+      });
+      if (!row) return 'the token is not known to this server (wrong home or already dropped); reissue with kim auth issue';
+      if (row.revokedAt !== null) return `token revoked at ${row.revokedAt}; reissue with kim auth issue`;
+      if (!live(row, now())) return `token expired at ${row.expiresAt}; reissue with kim auth issue`;
+      return null;
     },
     issue(issuer, issuedBy, o) {
       if (!mayIssue(issuer, o.kind)) return { refusal: 'not-allowed' };

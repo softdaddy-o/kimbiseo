@@ -53,6 +53,8 @@ export interface ListenOptions {
   token: string;
   /** Listener: resolves a credential token that a client presents to its principal (caller-identity.md). Without it a client that presents a credential is refused. */
   credentials?: CredentialLookup;
+  /** Listener: why a credential token was refused (expired, revoked, unknown), told to the client before the connection closes; null for no reason to give. */
+  explainRefusal?: (token: string) => Promise<string | null>;
   /** Dialer: the credential and the declared session this client presents. */
   hello?: Hello;
   /**

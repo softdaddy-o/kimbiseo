@@ -53,6 +53,31 @@ export function bareChatArgv(argv: string[], commandNames: ReadonlySet<string>):
   return ['chat', ...argv];
 }
 
+/** Words a user tries for a command that is named differently; the answer says the real command. */
+const COMMAND_GUESSES: Readonly<Record<string, string>> = { resources: 'kim machines', resource: 'kim machines', whoami: 'kim auth whoami', tasks: 'kim ls', list: 'kim ls' };
+
+/**
+ * A single bare word that names a sub-command of another command (`whoami` is `auth whoami`), or a guess from the table above, is
+ * a slip, not a request: it must not become a task. Returns the command to suggest, or null when the word may be text.
+ * `nested` maps a sub-command name to the full command that has it.
+ */
+export function mistypedCommand(argv: string[], commandNames: ReadonlySet<string>, nested: ReadonlyMap<string, string>): string | null {
+  const positional: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string;
+    if (a === '-h' || a === '--help' || a === '-V' || a === '--version') return null;
+    if (a.startsWith('-')) {
+      if (VALUE_OPTIONS.has(a)) i++;
+      continue;
+    }
+    positional.push(a);
+  }
+  const word = positional[0];
+  if (positional.length !== 1 || word === undefined || commandNames.has(word) || /\s/.test(word)) return null;
+  const lower = word.toLowerCase();
+  return nested.get(lower) ?? COMMAND_GUESSES[lower] ?? null;
+}
+
 /** One insertion, deletion, replacement or swap of two neighbours turns one word into the other. */
 function nearMiss(a: string, b: string): boolean {
   if (a === b || Math.abs(a.length - b.length) > 1) return false;

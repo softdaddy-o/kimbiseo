@@ -17,7 +17,7 @@ import { verifyFiles } from './import-verify.js';
 import { countPlan, missingProjects, parseProjectsFile, planProjects } from './import-projects.js';
 import { parseRoadmap, parseTaskMap, releaseProjects, renderResult, runRoadmapImport } from './import-roadmap.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
-import { bareChatArgv, registerChat } from './chat.js';
+import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
 import type { PackCommandDeps } from './pack-commands.js';
@@ -2981,5 +2981,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
 
   // `kim "<text>"` is `kim chat "<text>"` when the one word is not a command name.
   const commandNames = new Set([...program.commands.flatMap((c) => [c.name(), ...c.aliases()]), 'help']);
+  // A one-word slip such as `kim whoami` must not become a task: name the command it probably meant.
+  const nested = new Map<string, string>();
+  for (const c of program.commands) for (const sub of c.commands) if (!nested.has(sub.name())) nested.set(sub.name(), `kim ${c.name()} ${sub.name()}`);
+  const slip = mistypedCommand(argv, commandNames, nested);
+  if (slip !== null) {
+    io.err(`error: unknown command '${argv.find((a) => !a.startsWith('-'))}', did you mean \`${slip}\`? (nothing was sent; to send it as a request, write it as a sentence or use kim chat "<text>")`);
+    process.exitCode = 1;
+    return;
+  }
   await program.parseAsync(bareChatArgv(argv, commandNames), { from: 'user' });
 }

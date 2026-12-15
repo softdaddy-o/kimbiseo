@@ -517,7 +517,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // Re-attach to runs left by an earlier server before anyone can talk to us (no new run is started in this round: see preListen).
   await runRound();
   try {
-    listener = await kit.listen({ endpoint, token, credentials: (t) => credentials.lookup(t) }, served);
+    listener = await kit.listen({ endpoint, token, credentials: (t) => credentials.lookup(t), explainRefusal: (t) => credentials.explain(t) }, served);
     if (httpPlan && httpKit) httpListener = await openHttpEntrance(host, httpPlan, httpKit, served, () => [...host.transport.mounted(), ...own.mounted()], (t) => credentials.lookup(t));
   } catch (e) {
     return failStart(e);
