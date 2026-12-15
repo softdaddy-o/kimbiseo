@@ -67,6 +67,7 @@
           "prompt": "say hello"
         },
         "createdAt": "2030-01-01T00:00:00.000Z",
+        "assignees": null,
         "executor": null,
         "heldAt": null,
         "heldFrom": null,
@@ -174,6 +175,7 @@
           "prompt": "say hello"
         },
         "createdAt": "2030-01-01T00:00:00.000Z",
+        "assignees": null,
         "executor": null,
         "heldAt": null,
         "heldFrom": null,
@@ -363,6 +365,7 @@
             "prompt": "say hello"
           },
           "createdAt": "2030-01-01T00:00:00.000Z",
+          "assignees": null,
           "executor": null,
           "heldAt": null,
           "heldFrom": null,

@@ -31,7 +31,14 @@ function task(over: Partial<TaskView> = {}): TaskView {
     ack: 'auto',
     createdAt: NOW,
     ...over,
+    // A test names the old executor value; the dispatcher reads the set it stands for (assignee-model.md 3.1). A value it does not know is a kind that is not in the table.
+    ...(over && 'executor' in over ? { assignees: executorSet((over as { executor?: string | null }).executor) } : {}),
   } as TaskView;
+}
+
+function executorSet(executor: string | null | undefined): string[] | null {
+  if (executor === null || executor === undefined) return null;
+  return executor === 'kim' ? ['kimbiseo:auto'] : executor === 'external' ? ['session:*', 'llm:*', 'person:*'] : [`${executor}:x`];
 }
 
 function run(over: Partial<RunView> = {}): RunView {
@@ -114,17 +121,24 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
     transitions: async () => [],
     asks: async () => [],
     get: async ({ id }: { id: string }) => w.tasks.get(id) ?? null,
-    projects: async () => w.projects ?? [],
+    projects: async () => (w.projects ?? []).map((p) => ((p.settings as { executor?: string }).executor !== undefined && (p.settings as { assignees?: unknown }).assignees === undefined ? { ...p, settings: { ...p.settings, assignees: executorSet((p.settings as { executor?: string }).executor) } } : p)),
     setExecutor: async (req: Record<string, unknown>) => {
       (w.executorWrites ??= []).push(req);
       const t = w.tasks.get(req.taskId as string) as TaskView;
       const refused = (w.tasks.get(t.id) as TaskView).state === 'running' && String(req.commandId).endsWith(':undo');
       if (refused) return { ok: false, reason: 'running-task', state: t.state, rev: t.rev };
-      w.tasks.set(t.id, { ...t, executor: req.executor } as TaskView);
+      w.tasks.set(t.id, { ...t, executor: req.executor, assignees: executorSet(req.executor as string | null) } as TaskView);
       if (w.raceAfterWrite && !String(req.commandId).endsWith(':undo')) {
         w.runs.push(run({ id: 'raced', taskId: t.id, status: 'running' }));
         if (w.raceAfterWrite.holds) w.tasks.set(t.id, { ...(w.tasks.get(t.id) as TaskView), state: 'running' } as TaskView);
       }
+      return { ok: true, state: t.state, rev: t.rev };
+    },
+    setAssignees: async (req: Record<string, unknown>) => {
+      (w.executorWrites ??= []).push(req);
+      const t = w.tasks.get(req.taskId as string) as TaskView;
+      if (t.state === 'running' && String(req.commandId).endsWith(':undo')) return { ok: false, reason: 'running-task', state: t.state, rev: t.rev };
+      w.tasks.set(t.id, { ...t, assignees: req.assignees } as TaskView);
       return { ok: true, state: t.state, rev: t.rev };
     },
     setTier: async (req: Record<string, unknown>) => {
@@ -1283,8 +1297,8 @@ describe('executor: a task meant for a local session is never started (dual-exec
     w3.raceAfterWrite = { holds: false };
     const d3 = await build(w3);
     expect(await d3.handlers.setExecutor({ commandId: 'c4', taskId: 't1', actor: 'user', executor: 'external', reason: '' }, undefined as never)).toMatchObject({ ok: false, reason: 'task-has-live-run' });
-    expect(w3.executorWrites!.map((x) => [x.commandId, x.executor])).toEqual([['c4', 'external'], ['c4:undo', null]]);
-    expect((w3.tasks.get('t1') as TaskView & { executor: unknown }).executor).toBeNull();
+    expect(w3.executorWrites!.map((x) => [x.commandId, x.executor ?? x.assignees])).toEqual([['c4', 'external'], ['c4:undo', null]]);
+    expect((w3.tasks.get('t1') as TaskView & { assignees: unknown }).assignees).toBeNull();
     // the run already holds the task, so the ledger refuses the undo and the answer says the value stayed
     const w4 = world({ tasks: [task()], runs: [] });
     w4.raceAfterWrite = { holds: true };

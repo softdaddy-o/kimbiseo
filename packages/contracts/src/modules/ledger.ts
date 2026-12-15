@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
+import { Assignees, autonomousOf } from '../actors.js';
 import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -39,8 +40,12 @@ export type Executor = z.infer<typeof Executor>;
 /** What a request may carry: `session` is the old name of `external` and is accepted for one release (old CLIs, stored settings); it is read as `external`. */
 export const ExecutorInput = z.union([Executor, z.literal('session').transform((): 'external' => 'external')]);
 
-/** The executor a task has: its own value, else its project's, else `kim`. The effective value is derived here and never stored. */
-export const effectiveExecutor = (task: { executor?: Executor | null }, project: { settings?: { executor?: Executor } } | null | undefined): Executor => task.executor ?? project?.settings?.executor ?? 'kim';
+/**
+ * The executor a task has, read from its assignees (docs/architecture/assignee-model.md): `kim` when the effective set is one autonomous actor, else `external`.
+ * Derived here and never stored as an authority; the stored `executor` is only the rollback cache of one release. Readers move to `autonomousOf` (the dispatcher
+ * start rule needs the actor itself); this stays for the ones that ask only "is this KimBiseo's task".
+ */
+export const effectiveExecutor = (task: { assignees?: readonly string[] | null }, project: { settings?: { assignees?: readonly string[] | null } } | null | undefined): Executor => (autonomousOf(task, project) !== null ? 'kim' : 'external');
 
 export const TaskView = z.object({
   id: z.string(),
@@ -66,7 +71,9 @@ export const TaskView = z.object({
   holdUntil: ts.nullable(),
   /** The run that currently holds the task: set by run-start, cleared when the run's result is applied. */
   runId: z.string().nullable(),
-  /** The task's own executor; null inherits the project's setting (`effectiveExecutor`). Written only by `setExecutor`. */
+  /** Who is asked to perform the task: a set of actor references (I14); null inherits the project's set, else `kimbiseo:auto`. Written only by `setAssignees` (A1). */
+  assignees: Assignees.nullable().default(null),
+  /** Rollback cache of one release (assignee-model.md 3.3): the old executor value of `assignees`, written with it and read by no reader. Dropped with the aliases. */
   executor: Executor.nullable().default(null),
   /** The next scheduled wake of the task (WK, roadmap): null for none. Written only by `setWake` and by the `wake` event. */
   wakeAt: ts.nullable().default(null),
@@ -198,7 +205,9 @@ export const FollowUp = z.object({ title: z.string().min(1), body: json.default(
 export const ProjectSettings = z
   .object({
     requireReview: z.boolean(),
-    /** Who works the project's tasks that have no executor of their own. Absent: `kim`. */
+    /** Who is asked to perform the project's tasks that have no assignees of their own. Absent: `kimbiseo:auto`. */
+    assignees: Assignees,
+    /** Old name of `assignees`, kept for one release as the rollback cache and as input: `kim` is `kimbiseo:auto`, `external` and `session` are the class set. */
     executor: ExecutorInput,
     queuePolicy: z.enum(['gate', 'exempt']),
     /** `false`: a judgment run (an LLM) may not put a new task into this project; only an import or a person's command may. Default: allowed. */
@@ -496,6 +505,15 @@ export const SetExecutorReq = z.object({
   reason: z.string().default(''),
 });
 
+/** A1: the owner sets who is asked to perform a task (a set of actor references, or null to inherit the project's set). */
+export const SetAssigneesReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  actor: z.string(),
+  assignees: Assignees.nullable(),
+  reason: z.string().default(''),
+});
+
 /** V33: the owner or a coordinator moves a task that the import held and nobody handled since to backlog. */
 export const ReleaseImportHoldReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), reason: z.string().default('') });
 export const HeldBy = z.enum(['import', 'owner', 'coordinator', 'session', 'system']);
@@ -584,7 +602,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.15.0',
+  version: '2.16.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -604,6 +622,8 @@ export const ledgerContract = defineContract({
     setTitle: { req: SetTitleReq, res: TransitionRes },
     /** V25: sets `executor` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
+    /** A1 (V25 generalised): sets `assignees` for the owner or a coordinator; refused while a run holds the task or when the set breaks I14. `rev` is neither compared nor raised. */
+    setAssignees: { req: SetAssigneesReq, res: TransitionRes },
     /** V32: sets `tier` for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. */
     setTier: { req: SetTierReq, res: TransitionRes },
     /** V33: held -> backlog for a task whose whole history is the import (`touched-since-import` otherwise). `rev` is not compared (the event reads the history) but is raised. */

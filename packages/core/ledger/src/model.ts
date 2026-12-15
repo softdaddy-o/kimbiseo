@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
 import { StoredConflictSchema, UnitType } from '@kimbiseo/contracts';
-import { ExecutorInput, HoldDecider, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
+import { Assignees, HoldDecider, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent, WorkflowActorClass } from '@kimbiseo/contracts';
 
@@ -63,6 +63,8 @@ export const ledgerSchema: CollectionSchema[] = [
     fields: {
       state: { type: 'string', enum: enums.state },
       executor: { type: 'string', enum: ['kim', 'external', 'session'], nullable: true },
+      /** A1: who is asked to perform the task, a JSON array of actor references (assignee-model.md 1.2); null inherits. `executor` above is its rollback cache. */
+      assignees: { type: 'json', nullable: true },
       wakeAt: { type: 'timestamp', nullable: true },
       wakeEverySec: { type: 'int', nullable: true },
       wakeNote: { type: 'string', nullable: true },
@@ -300,7 +302,7 @@ export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^co
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
 
-export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-executor' | 'set-wake' | 'set-project' | 'set-tier' | 'release-import-hold' | 'set-wait' | 'clear-wait' | 'set-title';
+export type EventName = TransitionEvent | 'set-blocked-by' | 'sync-update' | 'set-priority' | 'set-assignees' | 'set-wake' | 'set-project' | 'set-tier' | 'release-import-hold' | 'set-wait' | 'clear-wait' | 'set-title';
 
 export interface TransitionRowDef {
   /** Unique label: the rule, plus `:branch` when one rule has several outcomes. */
@@ -379,7 +381,7 @@ export const TRANSITION_TABLE: readonly TransitionRowDef[] = [
   { id: 'V34', rule: 'V34', event: 'set-wait', from: ['backlog', 'ready', 'held'], to: ['waiting'], summary: 'the owner or a coordinator puts the task in a time wait or a wait on other tasks (adding them to blockedBy in the same transition)' },
   { id: 'V35', rule: 'V35', event: 'clear-wait', from: ['waiting'], to: ['ready', 'waiting'], summary: 'the owner or a coordinator cancels the open wait of any kind (a judgment wait after a failed or stopped run too, #1993); ready through rule X; a task wait with unfinished predecessors is refused still-blocked' },
   { id: 'V35u', rule: 'V35', event: 'clear-wait', from: ['waiting'], to: ['ready', 'waiting'], summary: 'clear the precedence: blockedBy emptied, the task part of the wait dropped; the other parts stay with the old clock' },
-  { id: 'V25', rule: 'V25', event: 'set-executor', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets who works the task (kim, external or inherit); not while a run holds it; rev unchanged' },
+  { id: 'V25', rule: 'V25', event: 'set-assignees', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'A1: the owner or a coordinator sets who is asked to perform the task (a set of actors, or inherit); not while a run holds it; the set must satisfy I14; rev unchanged' },
   { id: 'V32', rule: 'V32', event: 'set-tier', from: ['backlog', 'ready', 'waiting', 'held', 'done'], to: 'same', summary: 'the owner or a coordinator sets the tier (small or large); not while a run holds it; rev unchanged' },
   { id: 'V33', rule: 'V33', event: 'release-import-hold', from: ['held'], to: ['backlog'], summary: 'the owner or a coordinator moves a task that the Song import held and nobody has handled since (its history is only import rows) from held to backlog; rev raised (a client that read the held task has a stale rev, and the import sync sees a handled task)' },
   { id: 'V24', rule: 'V24', event: 'set-priority', from: OPEN.concat('done'), to: 'same', summary: 'the owner or a coordinator sets priority with a reason; rev unchanged' },
@@ -451,7 +453,7 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   // The classes that map to `user` (coordinator, session, declared, unknown) pass here; `decide` then requires `isOwnerActor` and answers `not-owner` otherwise.
   'set-priority': ['user'],
   // Same as V24: the classes that map to `user` pass here and `decide` requires `isOwnerActor`.
-  'set-executor': ['user'],
+  'set-assignees': ['user'],
   // V28: same as V24 and V25.
   'set-project': ['user'],
   // V32: same as V24 and V25.
@@ -569,7 +571,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   'start-failed': z.object({ failures: z.number().int().min(1), lastReason: z.string().default('') }).passthrough(),
   close: z.object({ reason: z.string().min(1) }).passthrough(),
   reopen: z.object({ text: z.string().min(1).optional(), version: z.string().min(1).optional() }).passthrough(),
-  'set-executor': z.object({ executor: ExecutorInput.nullable(), reason: z.string().trim().max(500).default('') }),
+  'set-assignees': z.object({ assignees: Assignees.nullable(), reason: z.string().trim().max(500).default('') }),
   'release-import-hold': z.object({ reason: z.string().trim().max(500).default('') }),
   'set-tier': z.object({ tier: z.enum(['small', 'large']), reason: z.string().trim().max(500).default('') }),
   'set-project': z.object({ project: z.string().trim().min(1).nullable(), reason: z.string().trim().max(500).default('') }),

@@ -3,7 +3,7 @@ import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, Pr
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, assigneesOfExecutor, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -458,8 +458,8 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   async function mayResumeReserved(run: RunView): Promise<boolean> {
     const task = run.taskId ? await ledger.get({ id: run.taskId }) : null;
     if (task) {
-      const project = task.project && !task.executor ? (await ledger.projects({})).find((p) => p.id === task.project) : null;
-      if (effectiveExecutor(task, project as { settings?: { executor?: 'kim' | 'external' } } | null) !== 'kim') {
+      const project = task.project && !task.assignees ? (await ledger.projects({})).find((p) => p.id === task.project) : null;
+      if (effectiveExecutor(task, project as { settings?: { assignees?: string[] | null } } | null) !== 'kim') {
         await undoRefusedStart(run, 'executor-external');
         return false;
       }
@@ -615,10 +615,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   }
 
   /** The settings of every project, by id, for the executor rule. */
-  async function projectsById(tasks: ReadonlyArray<{ executor?: unknown; project: string | null }>): Promise<Map<string, { settings: { executor?: 'kim' | 'external' } }>> {
+  async function projectsById(tasks: ReadonlyArray<{ assignees?: unknown; project: string | null }>): Promise<Map<string, { settings: { assignees?: string[] | null } }>> {
     // Only a task with a project and no executor of its own needs the project's value.
-    if (!tasks.some((t) => !t.executor && t.project)) return new Map();
-    return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { executor?: 'kim' | 'external' } }]));
+    if (!tasks.some((t) => !t.assignees && t.project)) return new Map();
+    return new Map((await ledger.projects({})).map((p) => [p.id, p as { settings: { assignees?: string[] | null } }]));
   }
 
   let changesInFlight: Promise<{ available: boolean; error: string | null; rows: Array<{ workspace: string; change: string; description: string; files: number; ready: boolean; notReady: string[]; link: string | null }> }> | null = null;
@@ -1591,9 +1591,10 @@ ${history.text}` : basePrompt;
       // A claim may start between the check and the write, and a repeated command id answers the first answer without writing: read the task again.
       // The answer is ok only when the value is in place and no run is live.
       const now = await ledger.get({ id: req.taskId });
-      if (now && (now.executor ?? null) === wanted && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
-      if (now && (now.executor ?? null) !== (task.executor ?? null) && (await live())) {
-        const undone = await ledger.setExecutor({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, executor: task.executor ?? null, reason: stepText('undo-concurrent-run') });
+      const same = (a: readonly string[] | null | undefined, b: readonly string[] | null | undefined): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+      if (now && same(now.assignees, assigneesOfExecutor(wanted)) && !(await live())) return { ok: true, reason: null, state: res.state, rev: res.rev };
+      if (now && !same(now.assignees, task.assignees) && (await live())) {
+        const undone = await ledger.setAssignees({ commandId: `${req.commandId}:undo`, taskId: req.taskId, actor, assignees: task.assignees ?? null, reason: stepText('undo-concurrent-run') });
         // The ledger refuses the undo when the run already holds the task (V25): the value stays and the caller is told so.
         if (!undone.ok) return { ok: false, reason: 'run-started-value-kept', state: now.state, rev: now.rev };
       }

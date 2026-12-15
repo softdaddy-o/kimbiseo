@@ -46,7 +46,7 @@ export interface OverviewData {
   /** The newest result line of the tasks that wait for a result review, by task id. */
   resultLines?: Map<string, string>;
   /** The projects' own settings, for the effective executor of a wake. */
-  projectSettings?: Map<string, { settings: { executor?: 'kim' | 'external' } }>;
+  projectSettings?: Map<string, { settings: { assignees?: string[] | null } }>;
 }
 
 // ---- the document -------------------------------------------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ContractError, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -164,7 +164,57 @@ const MIGRATIONS = [
           : { text: stepText('withdrawn-superseded'), note: stepText('result-question-withdrawn'), why: 'coordinator-decision-2026-12-14', rule: 'V14', event: 'answer', hold: true };
       }),
   },
+  {
+    // A1 (assignee-model.md 3.3): `tasks.assignees` (nullable JSON) is added by `define`. It is filled from `tasks.executor` (kim: kimbiseo:auto; external: the class set; null: null) and
+    // each project's `settings.executor` becomes `settings.assignees` (kim or absent: absent). `tasks.executor` and `settings.executor` stay as the rollback cache of one release, written with
+    // the set and read by no reader.
+    from: 13,
+    to: 14,
+    name: 'task assignees',
+    run: async (tx: Tx) => {
+      for (const t of await tx.find('tasks', { where: { executor: { isNull: false } }, limit: 100000 })) {
+        if (t.assignees !== undefined && t.assignees !== null) continue;
+        await tx.update('tasks', t.id as string, { assignees: assigneesOfExecutor(t.executor as 'kim' | 'external' | 'session') });
+      }
+      for (const p of await tx.find('projects', {})) {
+        const settings = (p.settings ?? {}) as Rec;
+        if (settings.assignees !== undefined || (settings.executor !== 'external' && settings.executor !== 'session')) continue;
+        await tx.update('projects', p.id as string, { settings: { ...settings, assignees: assigneesOfExecutor('external'), executor: 'external' } });
+      }
+    },
+  },
 ];
+
+/**
+ * A1 rollback repair (assignee-model.md 3.3 step 4): the new server writes `assignees` and its cache `executor` in one transaction, so a task or project whose cache disagrees with
+ * `cacheOf(assignees)` was written by an older server that ran on this database. The cache wins: the set is rebuilt from it (a named set that the older server could not represent
+ * was read there as `external`, so nothing it could have seen is lost). A task thread note records each repair. Runs at every start, changes nothing when they agree.
+ */
+async function repairAssigneeCache(tx: Tx, at: string): Promise<void> {
+  const rows = new Map<string, Rec>();
+  for (const t of await tx.find('tasks', { where: { executor: { isNull: false } }, limit: 100000 })) rows.set(t.id as string, t);
+  for (const t of await tx.find('tasks', { where: { assignees: { isNull: false } }, limit: 100000 })) rows.set(t.id as string, t);
+  for (const t of rows.values()) {
+    const set = (t.assignees ?? null) as string[] | null;
+    const cache = (t.executor ?? null) as 'kim' | 'external' | 'session' | null;
+    const want = cache === 'session' ? 'external' : cache;
+    if (cacheOf(set) === want) continue;
+    const next = assigneesOfExecutor(want);
+    await tx.update('tasks', t.id as string, { assignees: next, executor: want });
+    await tx.append('thread', { v: ROW_V, taskId: t.id, at, by: 'ledger', kind: 'system', text: stepText('assignees-repaired', { from: set === null ? null : set.join(', '), to: next === null ? null : next.join(', ') }), runId: null, ref: null });
+  }
+  for (const p of await tx.find('projects', {})) {
+    const settings = (p.settings ?? {}) as Rec;
+    const set = (settings.assignees ?? null) as string[] | null;
+    const cache = (settings.executor ?? null) as 'kim' | 'external' | 'session' | null;
+    const want = cache === 'session' ? 'external' : cache;
+    // A project with no `assignees` and the cache `kim` (or none) is the default: they agree.
+    if (set === null ? want === null || want === 'kim' : cacheOf(set) === want) continue;
+    const next = assigneesOfExecutor(want);
+    const { assignees: _drop, ...rest } = settings;
+    await tx.update('projects', p.id as string, { settings: next !== null && want === 'external' ? { ...rest, assignees: next, executor: 'external' } : rest });
+  }
+}
 /** What migration 13 does with each named question (ask id): the task `continue`s as ready, or is `superseded` and held. */
 const ONE_TIME_WITHDRAWALS: Record<string, 'continue' | 'superseded'> = {
   '01M9NTXEPE40NXFA73A77YP72H': 'continue',
@@ -191,7 +241,11 @@ async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null,
     // A repair that hands a task to `ready` hands it to the dispatcher when the task's executor is `kim` (the #1966 incident, 2026-12-14: it started a run in the owner's workspace
     // seconds after the server came up). The author of a repair must say so with `autoRun: true`; without it such a task is held instead, and the owner decides.
     const project = task.project ? await tx.get('projects', task.project as string) : null;
-    const autoStart = !picked.hold && effectiveExecutor({ executor: (task.executor ?? null) as 'kim' | 'external' | null }, project as { settings?: { executor?: 'kim' | 'external' } } | null) === 'kim';
+    // This runs for migration 13, before the one that fills `assignees`: a row that has only the old `executor` is read through it.
+    const own = ((task.assignees ?? assigneesOfExecutor(task.executor as 'kim' | 'external' | null)) ?? null) as string[] | null;
+    const pset = ((project?.settings ?? {}) as Rec);
+    const inherited = ((pset.assignees ?? assigneesOfExecutor(pset.executor as 'kim' | 'external' | null)) ?? null) as string[] | null;
+    const autoStart = !picked.hold && effectiveExecutor({ assignees: own }, { settings: { assignees: inherited } }) === 'kim';
     const forcedHold = autoStart && !picked.autoRun;
     if (forcedHold) picked = { ...picked, hold: true };
     const rev = (task.rev as number) + 1;
@@ -255,7 +309,7 @@ const readable = (r: Rec): boolean => rowReadable(r, ROW_V);
 const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 /** Rows written before MG2c have no `importOutcome`: it reads as null. */
 const view = (r: Rec): TaskView =>
-  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor === 'session' ? 'external' : (r.executor ?? null), wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, props: r.props ?? {}, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
+  ({ ...r, importOutcome: r.importOutcome ?? null, executor: r.executor === 'session' ? 'external' : (r.executor ?? null), assignees: r.assignees ?? null, wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, props: r.props ?? {}, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
 const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
@@ -346,6 +400,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   if (flaws.length > 0) throw new Error(`the workflow definition ${workflow.id} is not valid: ${flaws.slice(0, 5).map((f) => `${f.code} at ${f.where}`).join('; ')}${flaws.length > 5 ? `; and ${flaws.length - 5} more` : ''}`);
   await storage.define(ledgerSchema);
   await ensureSchema({ storage, namespace: 'ledger', migrations: MIGRATIONS, current: LEDGER_SCHEMA_VERSION, appVersion: ledgerContract.version, now: () => clock.now() });
+  await storage.transaction((tx) => repairAssigneeCache(tx, iso(clock.now())));
   const outbox = createOutbox(storage, clock);
   // A template file that is not valid is refused here, not at the first task that reads it (review of SP1, P3).
   const templates = opts.templates ? SpecTemplatesSchema.parse(opts.templates) : SHIPPED_SPEC_TEMPLATES;
@@ -476,6 +531,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     const id = (await tx.insert('tasks', {
       state,
       executor: null,
+      assignees: null,
       wakeAt: null,
       wakeEverySec: null,
       wakeNote: null,
@@ -1045,7 +1101,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     setTier: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-tier', rev: 0, actor: req.actor, evidence: { tier: req.tier, reason: req.reason } }) as never,
 
-    setExecutor: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-executor', rev: 0, actor: req.actor, evidence: { executor: req.executor, reason: req.reason } }) as never,
+    setAssignees: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-assignees', rev: 0, actor: req.actor, evidence: { assignees: req.assignees, reason: req.reason } }) as never,
+    // The old name for one release: `kim` is `kimbiseo:auto`, `external` (and `session`) is the class set, null inherits.
+    setExecutor: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-assignees', rev: 0, actor: req.actor, evidence: { assignees: assigneesOfExecutor(req.executor), reason: req.reason } }) as never,
 
     async setSpec(req) {
       // SV1. Only a user or a judgment run writes a specification (a model drafts, code gates); the run that holds a task never rewrites its own brief.
@@ -1437,7 +1495,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       // Checked again right before storing: a caller that reaches the handler without the transport's validation is held to the same schema.
       const checked = ProjectSettings.safeParse(req.settings);
       if (!checked.success) throw new ContractError(`ledger.putProject request invalid: ${checked.error.message}`);
-      const settings = checked.data;
+      const settings = { ...checked.data } as typeof checked.data;
+      // A1 for a project: `assignees` is the setting, `executor` its rollback cache of one release. A request that carries only the old `executor` is read as the set it stands for.
+      if (settings.assignees !== undefined) {
+        const flaw = assigneesFlaw(settings.assignees);
+        if (flaw) return { ok: false as const, reason: flaw, state: null, rev: null } as never;
+        settings.executor = cacheOf(settings.assignees) as 'kim' | 'external';
+      } else if (settings.executor !== undefined) {
+        const set = assigneesOfExecutor(settings.executor);
+        if (set !== null && cacheOf(set) === 'external') settings.assignees = set;
+      }
       return storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;

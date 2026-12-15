@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { assigneesFlaw, buildConflictQuestion, cacheOf, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -284,11 +284,11 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-executor' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-title' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-assignees' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-title' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
-  if ((event === 'set-priority' || event === 'set-executor' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait' || event === 'set-title') && !isOwnerActor(actor)) return reject('not-owner');
+  if ((event === 'set-priority' || event === 'set-assignees' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait' || event === 'set-title') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -324,7 +324,7 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       // re-reads the task and its project here, inside the transaction, and refuses a task that is not for `kim`. An external claim names `claimedBy` and is the way such a task starts.
       if (env.cfg.executorGuard !== false && ev.claimedBy === undefined) {
         const project = task.project ? await tx.get('projects', task.project as string) : null;
-        if (effectiveExecutor({ executor: (task.executor ?? null) as 'kim' | 'external' | null }, project as { settings?: { executor?: 'kim' | 'external' } } | null) !== 'kim') return reject('executor-external');
+        if (effectiveExecutor({ assignees: task.assignees ?? null }, project as { settings?: { assignees?: string[] | null } } | null) !== 'kim') return reject('executor-external');
       }
       return plan('V4', 'V4', 'running', { runId: ev.runId, nextRunAt: null });
 
@@ -597,14 +597,19 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       return p;
     }
 
-    case 'set-executor': {
-      // V25: an absolute set like V24. A task that a run holds keeps its executor, so the claim and the preference cannot disagree.
+    case 'set-assignees': {
+      // A1 (V25 generalised): an absolute set like V24. A task that a run holds keeps its assignees, so the claim and the preference cannot disagree. I14 is checked here and by putProject.
       if (task.state === 'running') return reject('running-task');
-      const to = ev.executor as 'kim' | 'external' | null;
-      const from = task.executor ?? null;
-      if (from === to) return plan('V25', 'V25:same', task.state, {}, { bump: false });
-      const p = plan('V25', 'V25', task.state, { executor: to }, { bump: false, events: [{ type: 'task.executor.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
-      p.thread.push({ by: actor, kind: 'note', text: stepText('executor-changed', { from, to, reason: (ev.reason as string | undefined) || undefined }) });
+      const to = (ev.assignees as string[] | null) ?? null;
+      const from = (task.assignees ?? null) as string[] | null;
+      if (to !== null) {
+        const flaw = assigneesFlaw(to);
+        if (flaw) return reject(flaw);
+      }
+      if (JSON.stringify(from) === JSON.stringify(to)) return plan('V25', 'V25:same', task.state, {}, { bump: false });
+      // The old `executor` is written with it as the rollback cache of one release; no reader reads it.
+      const p = plan('V25', 'V25', task.state, { assignees: to, executor: cacheOf(to) }, { bump: false, events: [{ type: 'task.assignees.changed', payload: { from, to, reason: (ev.reason as string) ?? '' } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('assignees-changed', { from: from === null ? null : from.join(', '), to: to === null ? null : to.join(', '), reason: (ev.reason as string | undefined) || undefined }) });
       return p;
     }
 

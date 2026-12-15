@@ -345,8 +345,8 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
     }
     return m;
   });
-  const projectSettings = new Map<string, { settings: { executor?: 'kim' | 'external' } }>();
-  for (const p of base.projects ?? []) projectSettings.set(p.id, { settings: (p as unknown as { settings?: { executor?: 'kim' | 'external' } }).settings ?? {} });
+  const projectSettings = new Map<string, { settings: { assignees?: string[] | null } }>();
+  for (const p of base.projects ?? []) projectSettings.set(p.id, { settings: (p as unknown as { settings?: { assignees?: string[] | null } }).settings ?? {} });
   return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(localMachine !== undefined ? { localMachine } : {}), ...(base.machines ? { machineViews: base.machines } : {}), ...(links ? { links } : {}), ...(counts ? { counts } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
 }
 
