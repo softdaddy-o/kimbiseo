@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  DISK_FREE_OP,
   LINK_EXCERPT_MAX,
   LinkError,
   REMOTE_WORK_ROOT,
@@ -283,6 +284,8 @@ export function create(ctx: PluginContext): MachineLink {
         // The script's own limit (inside the target) is the timeout asked for; the ssh call gets a margin on top of it.
         return (await operate('script', { name: eo.script.name, node: eo.script.node, values: copy, timeoutSec: eo.timeoutSec }, eo.timeoutSec + 60)) as ExecResult;
       }
+      // STOPGAP (local/src/disk-free.ts): one read-only op that returns the free and total bytes of each fixed drive of the target.
+      if (op === DISK_FREE_OP) return { exitCode: 0, result: (await operate(DISK_FREE_OP, {}, Math.max(eo.timeoutSec, 30))) ?? null, timedOut: false };
       if (op !== 'echo') throw new LinkError('failed', `link-ssh has no op "${String(op).slice(0, 40)}"`);
       return { exitCode: 0, result: (await operate('echo', { values: copy }, Math.max(eo.timeoutSec, 5))) ?? null, timedOut: false };
     },

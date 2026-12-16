@@ -4,7 +4,7 @@
 import { mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { LINK_RESULT_BEGIN, LINK_RESULT_END, LinkError, checkRemoteRel } from '@kimbiseo/contracts';
+import { DISK_FREE_OP, LINK_RESULT_BEGIN, LINK_RESULT_END, LinkError, checkRemoteRel } from '@kimbiseo/contracts';
 import type { LinkProbeOptions, LinkStatusOptions, PluginContext, SpawnInput, StopHint } from '@kimbiseo/contracts';
 import { create } from './index.js';
 
@@ -58,6 +58,9 @@ async function run(values: Values): Promise<unknown> {
     case 'remove':
       await link.removeRun(String(values.runId));
       return { ok: true };
+    case DISK_FREE_OP:
+      // STOPGAP (disk-free.ts): measured on the target by its own `node`.
+      return (await link.exec(DISK_FREE_OP, {}, { timeoutSec: Math.max(1, Number(values.limitSec) || 30) })).result;
     case 'script':
       return link.exec(String(values.name), (values.values ?? {}) as Record<string, unknown>, { timeoutSec: Number(values.timeoutSec), script: { name: String(values.name), node: String(values.node) } });
     default:

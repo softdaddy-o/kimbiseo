@@ -1,4 +1,4 @@
-import { compareTaskIds, formatTaskId, localTime, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
+import { compareTaskIds, formatTaskId, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
@@ -130,8 +130,21 @@ export interface OwnerTurn {
   act?: List<AskRow>;
   review?: List<AskRow>;
 }
+/** The measured free space of one drive, derived from the health report (`machine.disk_free_gib:<machine>:<drive>`); nothing of it is stored here. */
+export interface DiskRow {
+  drive: string;
+  /** GiB free; null when the last sample is too old to count (`level` is then `unknown`). */
+  freeGiB: number | null;
+  level: string;
+  /** When the value was measured. */
+  sampledAt: string | null;
+  /** Why the level is `unknown`, else null. */
+  note: string | null;
+}
 export interface MachineState {
   id: string;
+  /** The disks of this machine that the health report measured; absent when it measured none (the report then says "not measured"). */
+  disks?: DiskRow[];
   resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null; /** Holders of the granted leases that overlap this resource (the same resource or an ancestor or descendant path, by the grant rule): a leased resource is in use whatever its probe says. */ heldBy: string[] }>;
   held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
   queued: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; requestedAt: string; blockedReason: string | null; etaMin: number | null }>;
@@ -211,6 +224,8 @@ interface BaseData {
   submits?: SubmitView[];
   /** Resources, granted and waiting leases by machine: the one grouping the resource module makes (`resources.machines`). */
   machines?: MachineView[];
+  /** The signals of module `machines` of the health report (the measured disks); absent when no report could be read. */
+  disks?: HealthScoreSignal[];
 }
 export interface ProgressData extends BaseData, OverviewData {
   /** Thread entries of the last 24 hours. */
@@ -327,6 +342,15 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   // Counts per project and state come from the ledger itself: a read of the tasks is cut at a page and would undercount a long list (done above all).
   const counts = await attempt(failures, 'ledger.counts', async () => (await src.ledger.counts({})).rows);
   const holds = (await attempt(failures, 'ledger.holds', () => src.ledger.holds({ limit: 100000 }))) as HoldView | undefined;
+  // The measured disks come from the health report of a running server. A report that cannot be read leaves the disks "not measured" and a note; it does not make the report partial.
+  let disks: HealthScoreSignal[] | undefined;
+  if (src.health) {
+    try {
+      disks = (await src.health.report({})).modules.machines?.signals ?? [];
+    } catch (e) {
+      notes.push({ source: 'health', message: `the measured disks could not be read: ${msg(e)}` });
+    }
+  }
   // Where each change list is submitted: the link template of the machines file, not a query of the version control system.
   const links = await attempt(failures, 'dispatcher.changeLink', async () => {
     const projectOf = new Map((base.tasks ?? []).map((t) => [t.id, t.project ?? null]));
@@ -347,7 +371,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   });
   const projectSettings = new Map<string, { settings: { assignees?: string[] | null } }>();
   for (const p of base.projects ?? []) projectSettings.set(p.id, { settings: (p as unknown as { settings?: { assignees?: string[] | null } }).settings ?? {} });
-  return { ...base, failures, notes, ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(localMachine !== undefined ? { localMachine } : {}), ...(base.machines ? { machineViews: base.machines } : {}), ...(links ? { links } : {}), ...(counts ? { counts } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
+  return { ...base, failures, notes, ...(disks ? { disks } : {}), ...(thread ? { thread } : {}), ...(runs ? { runs } : {}), ...(queue ? { queue } : {}), ...(holds ? { holds } : {}), ...(localMachine !== undefined ? { localMachine } : {}), ...(base.machines ? { machineViews: base.machines } : {}), ...(links ? { links } : {}), ...(counts ? { counts } : {}), ...(resultLines ? { resultLines } : {}), projectSettings };
 }
 
 /** The newest input of the owner in the last 7 days: an inbox entry, a thread entry or an answered question, by `user` only. */
@@ -411,7 +435,7 @@ export async function collectAway(src: ReportSource, opts: { at: string; since?:
       return m;
     });
   }
-  return { ...base, failures, notes, lastInput, optionSince, ...(thread ? { thread } : {}), ...(dispatcher ? { dispatcher } : {}), ...(health !== undefined ? { health } : {}), ...(details ? { details } : {}) };
+  return { ...base, failures, notes, ...(health ? { disks: health.modules.machines?.signals ?? [] } : {}), lastInput, optionSince, ...(thread ? { thread } : {}), ...(dispatcher ? { dispatcher } : {}), ...(health !== undefined ? { health } : {}), ...(details ? { details } : {}) };
 }
 
 // ---- builders --------------------------------------------------------------------------------------------------------------
@@ -480,8 +504,8 @@ function buildOwner(data: BaseData, limit: number, isNew: ((time: string) => boo
 }
 
 /** The machines of `resources.machines` as the report prints them (no task titles: `kim machines` does not read the ledger). */
-export function machineLinesOf(machines: MachineView[], at: string): string[] {
-  return machineLines(buildMachines({ machines } as BaseData, at, 1000));
+export function machineLinesOf(machines: MachineView[], at: string, disks?: HealthScoreSignal[]): string[] {
+  return machineLines(buildMachines({ machines, ...(disks ? { disks } : {}) } as BaseData, at, 1000));
 }
 
 function buildMachines(data: BaseData, at: string, limit: number): MachineState[] | undefined {
@@ -494,8 +518,20 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
     const run = taskId === null ? undefined : liveRuns?.find((x) => x.taskId === taskId);
     return run ? workerOf(run) : null;
   };
-  return data.machines.map((g) => ({
+  const disksOf = (machine: string): DiskRow[] | undefined => {
+    const rows = (data.disks ?? []).flatMap((s): DiskRow[] => {
+      const k = parseDiskKey(s.id);
+      return k && k.machine === machine ? [{ drive: k.drive, freeGiB: s.value, level: s.level, sampledAt: s.sampledAt, note: s.level === 'unknown' ? s.note : null }] : [];
+    });
+    return rows.length > 0 ? rows.sort((a, b) => a.drive.localeCompare(b.drive)) : undefined;
+  };
+  // A machine that has measured disks but no resource of its own still appears: its disks are what the owner looks for.
+  const known = new Set(data.machines.map((g) => g.id));
+  const diskOnly = [...new Set((data.disks ?? []).map((s) => parseDiskKey(s.id)?.machine).filter((m): m is string => m !== undefined && !known.has(m)))].sort();
+  const diskMachines = diskOnly.map((id): MachineView => ({ id, resources: [], held: [], queued: [] }) as unknown as MachineView);
+  return [...data.machines, ...diskMachines].map((g) => ({
       id: g.id,
+      ...(disksOf(g.id) ? { disks: disksOf(g.id) as DiskRow[] } : {}),
       resources: { total: g.resources.length, rows: g.resources.map((r) => ({ id: r.id, kind: r.kind, present: r.present, available: r.available, busyReason: r.busyReason, observedAt: r.observedAt, heldBy: g.held.filter((l) => pathsOverlap(l.resourceId, r.id)).map((l) => l.holder) })) },
       held: list(
         g.held
@@ -862,10 +898,12 @@ function ownerLines(o: OwnerTurn): string[] {
 
 export function machineLines(machines: MachineState[] | undefined): string[] {
   if (!machines) return ['Machines: not read (see warnings)'];
-  const out = ['Machines (disk and memory: not measured)'];
+  const out = ['Machines (memory: not measured)'];
   if (machines.length === 0) out.push('  none');
   for (const m of machines) {
     out.push(`  ${m.id}`);
+    if (!m.disks) out.push('    disk: not measured');
+    for (const d of m.disks ?? []) out.push(`    disk ${d.drive}: ${d.freeGiB === null ? 'unknown' : `${Math.round(d.freeGiB * 10) / 10} GiB free`} (${d.level}${d.sampledAt ? `, sampled ${d.sampledAt}` : ''})${d.level === 'unknown' && d.note ? ` - ${oneLine(d.note, 160)}` : ''}`);
     for (const r of m.resources.rows) {
       const probe = r.observedAt === null ? 'not observed' : r.available === null ? 'unknown' : r.available ? 'free' : `busy${r.busyReason ? `: ${oneLine(r.busyReason, 60)}` : ''}`;
       // The probe says whether the thing can be used now; a granted lease says it is in use by a holder. Both are shown, the lease first: a leased resource is never "free".

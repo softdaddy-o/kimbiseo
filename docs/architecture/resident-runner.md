@@ -6,6 +6,7 @@ Status: design (simplified on 2026-12-12 by the owner, task #1960). It replaces 
 
 - Goal: each machine that runs work for the server has one small resident program, the runner. It connects out to the server, pulls commands, runs them with the code `link-local` already has (run folder, wrapper, launch marker, status, stop) and pushes status, output and results back. The server never opens a connection to a machine.
 - Scope: a `runner` module on the server (command queue, claims, reports, blobs, bundle); `link-runner`, a server-side `machine-link` plugin that turns each `MachineLink` call into a queued command; the runner program (`apps/runner`, rewritten); credential kind `runner`; install and auto start for Windows and macOS; a start-time bundle update; removal of `link-ssh` after the first machine has run work.
+- Disk signals (#2003): the runner measures the fixed drives of its machine and sends them as `health.signal` values (`machine.disk_free_gib:<machine>:<drive>`, core-extensions 4.15.15). That replaces the stopgap op `disk-free` of `link-ssh` and the server's collector, which are deleted then (machine-transport.md 1).
 - Impact: sessions, dispatcher, ledger and workspace plugins keep their states and tables. `machines.json` gets a `runner` entry in place of `link`.
 - Risk: a program, an auto start entry and a token on each machine. A bad bundle can reach every machine, so the runner keeps the last good bundle and falls back to it.
 

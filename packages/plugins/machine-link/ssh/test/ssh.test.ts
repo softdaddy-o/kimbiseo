@@ -121,6 +121,21 @@ describe('link-ssh operations', () => {
     expect(existsSync(join(ops, script))).toBe(true);
   });
 
+  it('STOPGAP op disk-free: the target answers the free and total bytes of its fixed drives, read-only', async () => {
+    const { link } = await open();
+    const r = await link.exec('disk-free', {}, { timeoutSec: 60 });
+    const drives = (r.result as { drives: Array<{ drive: string; freeBytes: number; totalBytes: number }> }).drives;
+    expect(r.exitCode).toBe(0);
+    expect(drives.length).toBeGreaterThan(0);
+    for (const d of drives) {
+      expect(d.drive).toMatch(/^[A-Za-z0-9_-]{1,16}$/);
+      expect(d.totalBytes).toBeGreaterThan(0);
+      expect(d.freeBytes).toBeGreaterThanOrEqual(0);
+      expect(d.freeBytes).toBeLessThanOrEqual(d.totalBytes);
+    }
+    await expect(link.exec('format-disk', {}, { timeoutSec: 10 })).rejects.toThrow(/no op/);
+  });
+
   it('an unreachable machine is the error kind unreachable, and probe never throws', async () => {
     const { link, home } = await open();
     control(home, { unreachable: true });

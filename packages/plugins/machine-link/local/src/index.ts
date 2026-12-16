@@ -4,6 +4,7 @@ import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, 
 import { homedir, tmpdir } from 'node:os';
 import { basename, delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
+  DISK_FREE_OP,
   EXEC_SCRIPT_MAX,
   FORMAT_VERSIONS,
   LINK_RESULT_BEGIN,
@@ -25,6 +26,7 @@ import {
   sleep,
   withoutNames,
 } from '@kimbiseo/contracts';
+import { readDiskFree } from './disk-free.js';
 import type {
   ExecOptions,
   ExecResult,
@@ -445,6 +447,8 @@ export function create(ctx: PluginContext): MachineLink {
       const copy = JSON.parse(JSON.stringify(values)) as Record<string, unknown>;
       if (eo.script) return runScript(eo.script, copy, eo.timeoutSec);
       if (op === 'echo') return { exitCode: 0, result: copy, timedOut: false };
+      // STOPGAP (disk-free.ts): the one read-only op that measures the disks of this machine.
+      if (op === DISK_FREE_OP) return { exitCode: 0, result: await readDiskFree(eo.timeoutSec), timedOut: false };
       throw new LinkError('failed', `link-local has no op "${String(op).slice(0, 40)}"`);
     },
 

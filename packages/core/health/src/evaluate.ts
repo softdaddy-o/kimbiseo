@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { HealthLevel, HealthReport, HealthScoreSignal } from '@kimbiseo/contracts';
+import { diskSignals, parseDiskKey } from './disk.js';
 import { SIGNALS } from './signals.js';
 import type { HealthInputs, SignalDef, Thresholds } from './signals.js';
 
@@ -32,7 +33,7 @@ export function thresholdsOf(def: SignalDef, rules: HealthRules): Thresholds {
 /** Rule names in `health.json` that match no signal; the server logs them so a typo is not silently ignored. */
 export function unknownRuleKeys(rules: HealthRules): string[] {
   const known = new Set(SIGNALS.map((s) => s.id));
-  return Object.keys(rules).filter((k) => !known.has(k));
+  return Object.keys(rules).filter((k) => !known.has(k) && parseDiskKey(k) === null);
 }
 
 /** The same inputs and the same time give the same report (a pure function). */
@@ -65,10 +66,13 @@ export function evaluate(args: { inputs: HealthInputs; rules?: HealthRules }): H
       reasons: level === 'yellow' || level === 'red' ? m.reasons.slice(0, 20) : [],
       note: m.note ?? null,
       unavailable: m.unavailable === true,
+      sampledAt: null,
       computedAt,
     };
     (modules[def.module] ??= { level: 'unknown', score: null, signals: [] }).signals.push(signal);
   }
+  // The signals of the external disk values (module `machines`): one per measured drive, only when something was measured.
+  for (const signal of diskSignals(inputs.external ?? [], rules, inputs.now)) (modules[signal.module] ??= { level: 'unknown', score: null, signals: [] }).signals.push(signal);
   const moduleScores: number[] = [];
   let overall: HealthLevel = 'unknown';
   for (const mod of Object.values(modules)) {

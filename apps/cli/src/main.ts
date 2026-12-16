@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
-import type { RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
+import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
@@ -1336,8 +1336,24 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const machines = await b.resources.machines({});
+          // The measured disks come from the health report of a running server; without one they are "not measured".
+          let disks: HealthScoreSignal[] | undefined;
+          if (b.mode === 'server') {
+            try {
+              const probe = await probeServer({ home: b.home });
+              if (probe.state === 'up') {
+                try {
+                  disks = (await client(healthContract, probe.remote).report({})).modules.machines?.signals ?? [];
+                } finally {
+                  await probe.remote.close();
+                }
+              }
+            } catch {
+              // no measured disks: the lines say "not measured"
+            }
+          }
           emit(io, o.json, machines, () => {
-            for (const line of machineLinesOf(machines, new Date().toISOString())) io.out(line);
+            for (const line of machineLinesOf(machines, new Date().toISOString(), disks)) io.out(line);
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },

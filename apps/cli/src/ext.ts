@@ -306,9 +306,9 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
     });
 
   // ---- health ---------------------------------------------------------------------------------------------------------
-  program
+  const healthCmd = program
     .command('health')
-    .description('show the health score per module; --why <signal> shows what crossed the threshold')
+    .description('show the health score per module; --why <signal> shows what crossed the threshold; `kim health signal` puts an external measurement')
     .option('--why <signal>', 'one signal with the tasks, runs and notes that crossed its threshold')
     .option('--json', 'print one JSON document')
     .action(async (o: { why?: string; json?: boolean }) => {
@@ -344,6 +344,65 @@ export function registerOps(program: Command, io: Io, d: ExtDeps): void {
             }
           });
           if (r.overall.level === 'red') process.exitCode = 1;
+        } finally {
+          await probe.remote.close();
+        }
+      } catch (e) {
+        process.exitCode = d.reportFailure(io, e);
+      }
+    });
+
+  healthCmd
+    .command('signal')
+    .description('put the latest value of an external metric (for a collector): --id <id> --value <n>, or --from-json <file|-> with the document of a collector')
+    .option('--id <id>', 'the metric id, e.g. machine.disk_free_gib:<machine>:<drive>')
+    .option('--value <n>', 'the value (a number of at least 0; GiB for the disk family)')
+    .option('--at <iso>', 'when it was measured (an ISO time with a zone); default now')
+    .option('--source <s>', 'who measured it', 'kim-cli')
+    .option('--from-json <file>', 'a JSON document { signals: [{ id, value, at, source }] } (a file, or - for the standard input), as the machine-health pack prints it')
+    .option('--json', 'print one JSON document')
+    .action(async (o: { id?: string; value?: string; at?: string; source: string; fromJson?: string; json?: boolean }) => {
+      try {
+        let items: Array<{ id: string; value: number; at?: string; source: string }>;
+        if (o.fromJson !== undefined) {
+          const text = o.fromJson === '-' ? readFileSync(0, 'utf8') : readFileSync(o.fromJson, 'utf8');
+          const doc = JSON.parse(text.replace(/^\uFEFF/, '')) as { signals?: unknown };
+          if (!doc || !Array.isArray(doc.signals)) {
+            io.err('error: the document has no "signals" list');
+            process.exitCode = 2;
+            return;
+          }
+          items = (doc.signals as Array<Record<string, unknown>>).map((x) => ({ id: String(x.id), value: x.value as number, ...(typeof x.at === 'string' ? { at: x.at } : {}), source: typeof x.source === 'string' ? x.source : o.source }));
+        } else {
+          const value = o.value !== undefined && /^\s*\d+(\.\d+)?\s*$/.test(o.value) ? Number(o.value) : NaN;
+          if (!o.id || !Number.isFinite(value)) {
+            io.err('error: give --id and --value (a number of at least 0), or --from-json');
+            process.exitCode = 2;
+            return;
+          }
+          items = [{ id: o.id, value, ...(o.at ? { at: o.at } : {}), source: o.source }];
+        }
+        const probe = await probeServer({});
+        if (probe.state !== 'up') {
+          io.err('error: no server is running, so the value cannot be kept (start it with kim server start)');
+          process.exitCode = 3;
+          return;
+        }
+        try {
+          const h = client(healthContract, probe.remote);
+          const results: Array<{ id: string; stored?: boolean; error?: string }> = [];
+          for (const it of items) {
+            try {
+              results.push({ id: it.id, ...(await h.observe(it)) });
+            } catch (e) {
+              results.push({ id: it.id, error: (e as Error).message.slice(0, 200) });
+            }
+          }
+          // `--json` is also an option of `kim health`, which takes it wherever it stands on the line.
+          d.emit(io, o.json ?? healthCmd.opts<{ json?: boolean }>().json, { results }, () => {
+            for (const r of results) io.out(r.error ? 'refused ' + r.id + ': ' + r.error : r.stored ? 'stored ' + r.id : 'not stored (a value measured later is already there) ' + r.id);
+          });
+          if (results.some((r) => r.error)) process.exitCode = 1;
         } finally {
           await probe.remote.close();
         }

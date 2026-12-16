@@ -125,6 +125,21 @@ describe('kim server start and kim health', { timeout: 240_000 }, () => {
     const why = await kim(home, ['health', '--why', 'dispatcher.queue_age']);
     expect(why.stdout).toMatch(/dispatcher\.queue_age: /);
     expect((await kim(home, ['health', '--why', 'nope'])).code).toBe(2);
+    // an external measurement: one value, a bad value, and the document of a collector; the report and `kim machines` show the disk
+    const put = await kim(home, ['health', 'signal', '--id', 'machine.disk_free_gib:bm:D', '--value', '87.5', '--source', 'test', '--json']);
+    expect(put.code, put.stderr).toBe(0);
+    expect(JSON.parse(put.stdout)).toEqual({ results: [{ id: 'machine.disk_free_gib:bm:D', stored: true }] });
+    expect((await kim(home, ['health', 'signal', '--id', 'machine.disk_free_gib:bm:D', '--value', 'lots'])).code).toBe(2);
+    expect((await kim(home, ['health', 'signal', '--id', 'machine.disk_free_gib:bm:D', '--value', '5', '--at', 'yesterday'])).code).toBe(1);
+    const doc = join(home.home, 'collector.json');
+    writeFileSync(doc, JSON.stringify({ formatVersion: 2, signals: [{ id: 'machine.disk_free_gib:bm:C', value: 41.25, at: new Date().toISOString(), source: 'machine-health' }, { id: 'machine.disk_free_gib:bm:D', value: -1, at: new Date().toISOString(), source: 'machine-health' }] }));
+    const bulk = await kim(home, ['health', 'signal', '--from-json', doc]);
+    expect(bulk.code).toBe(1);
+    expect(bulk.stdout).toMatch(/stored machine\.disk_free_gib:bm:C/);
+    expect(bulk.stdout).toMatch(/refused machine\.disk_free_gib:bm:D/);
+    const report = JSON.parse((await kim(home, ['health', '--json'])).stdout);
+    expect(report.modules.machines.signals.map((x: { id: string; value: number }) => [x.id, x.value])).toEqual([['machine.disk_free_gib:bm:C', 41.25], ['machine.disk_free_gib:bm:D', 87.5]]);
+    expect((await kim(home, ['machines'])).stdout).toMatch(/\n  bm\n    disk C: 41\.3 GiB free \(unknown, sampled /);
     expect((await kim(home, ['server', 'stop'])).stdout).toMatch(/stop accepted/);
   });
 });

@@ -131,7 +131,10 @@ interface Channel {
 #### 4.15.15 External observation input
 
 - `tokens.observe({account, kind, usedPct, resetAt, source})` (the same signature as the public API in section 3): puts usage outside KimBiseo (interactive sessions and so on) into the account window. `kim tokens observe`. This is the manual input path. It stays when a usage reader exists (4.15.16), and it goes through the same merge rule as a reader's readings.
-- `health.signal({id, value, at, source})`: metrics from outside the modules, such as machine memory and disk and collection freshness. Only the latest values are kept in the namespace `health.external` (an input to the derived computation, 4.9). Thresholds are in `health.json`.
+- `health.signal({id, value, at, source})`: metrics from outside the modules, such as machine memory and disk and collection freshness. Only the latest values are kept in the namespace `health.external` (an input to the derived computation, 4.9). Thresholds are in `health.json`. Built for the disk family (#2003); the command is named `health.observe` because the query `health.signal` already reads one derived signal. `kim health signal --id <id> --value <n> [--at <iso>] [--source <s>]` calls it, and `--from-json <file|->` takes the document of a collector.
+  - Stored value: one row per id in `health.external`: `value` (finite number of at least 0), `at` (ISO time of the measurement, kept as UTC), `source` (collector id). An input that fails the schema, or whose `at` is over 5 minutes ahead of the clock, is refused and the stored row stays. A value whose `at` is older than the stored one is not stored. Replaying a call changes nothing.
+  - Disk family: id `machine.disk_free_gib:<machine>:<drive>`, value in GiB. The report derives one signal per drive in the module `machines` (below is worse: `value < red` is red, `value < yellow` is yellow). Thresholds are `health.json` `signals` under the same id; an id with no thresholds is measured and shown but never alerts. A sample older than 30 minutes makes the signal `unknown` and unavailable: it never ages to yellow, so a collector that fails is silent. Levels and views are never stored.
+  - Alert (server, code only): when a disk signal changes into yellow or red and no `lowSince` exists for its id, one thread comment goes to the task named by `diskAlert.taskId` in `config/notify.json` (none: no post), with a deterministic command id. Only then `lowSince` is recorded (`<home>/disk-alert-state.json`, which only suppresses repeats and never decides a level). A failed post records nothing and is tried again at the next evaluation. With `lowSince` set nothing is posted again. A sample of at least max(yellow, red) + 5 GiB clears `lowSince`, with no post. The user only edits the thresholds and the target task.
 
 | Extension point | Minimal version | The rest |
 |---|---|---|
@@ -154,7 +157,7 @@ interface Channel {
 | `tokens.observe` | M3 | — |
 | `usage` slot (`readUsage`) | M3 (`usage-claude` and the slot rules; a Codex reader follows `provider-codex`) | a reader for a team account (adapter) |
 | `available` plugin state | M3 | — |
-| `health.signal` | M7 (machine metrics) | collection freshness M10 |
+| `health.signal` (`health.observe`) | disk family built (#2003); the rest of the machine metrics M7 | collection freshness M10 |
 
 #### 4.15.16 Account usage reading slot `usage` and the budget decision
 

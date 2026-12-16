@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import {
   FORMAT_VERSIONS,
+  DISK_FREE_OP,
   LINK_CONFORMANCE_COMMANDS,
   LinkError,
   RUN_FOLDER_FILES,
@@ -65,6 +66,8 @@ export interface FakeLinkWorld {
   scripts: Array<{ op: string; name: string; values: Record<string, unknown> }>;
   /** What a plugin script answers (its JSON result). Without it the answer is `{ ok: true }`. */
   script?: (call: { op: string; name: string; values: Record<string, unknown> }) => unknown;
+  /** What the op `disk-free` answers (the stopgap disk measurement); without it the machine has no drive. */
+  diskFree?: { drives: Array<{ drive: string; freeBytes: number; totalBytes: number }> };
   nextPid: number;
 }
 
@@ -158,6 +161,7 @@ export function create(ctx: PluginContext): MachineLink & { world: FakeLinkWorld
         return { exitCode: 0, result: world.script ? world.script({ op, name: eo.script.name, values: copy }) : { ok: true }, timedOut: false };
       }
       if (op === 'echo') return { exitCode: 0, result: JSON.parse(JSON.stringify(values)) as unknown, timedOut: false };
+      if (op === DISK_FREE_OP) return { exitCode: 0, result: JSON.parse(JSON.stringify(world.diskFree ?? { drives: [] })) as unknown, timedOut: false };
       throw new LinkError('failed', `the fake link has no op "${String(op).slice(0, 40)}"`);
     },
 

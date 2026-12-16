@@ -312,7 +312,7 @@ describe('module pages in a DOM', () => {
       now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) }, owner: { submit: L([]), review: L([]), decide: L([]), act: L([]) },
       projectProgress: L([{ id: null, title: 'Tasks of no project', status: 'none', group: '-', groupRank: 1, rank: null, milestones: { done: 0, total: 0 }, current: null, counts: { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 2 }, top: L([]) }]),
       machines: [
-        { id: 'pc', resources: L([{ id: 'editor', kind: 'editor', present: true, available: false, busyReason: 'baking', observedAt: '2026-12-12T00:00:00.000Z' }, { id: 'gpu', kind: 'gpu', present: false, available: null, busyReason: null, observedAt: null }]),
+        { id: 'pc', disks: [{ drive: 'D', freeGiB: 90.04, level: 'yellow', sampledAt: new Date(Date.now() - 120e3).toISOString(), note: null }, { drive: 'E', freeGiB: null, level: 'unknown', sampledAt: '2026-12-11T00:00:00.000Z', note: 'pc E: the last sample is older than 30 minutes' }], resources: L([{ id: 'editor', kind: 'editor', present: true, available: false, busyReason: 'baking', observedAt: '2026-12-12T00:00:00.000Z' }, { id: 'gpu', kind: 'gpu', present: false, available: null, busyReason: null, observedAt: null }]),
           held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, overdue: false, worker: { kind: 'session', id: 's-1' } }], 3),
           queued: L([{ leaseId: 'l2', resourceId: 'editor', holder: 'task:9', taskId: '9', title: 'Next bake', requestedAt: '2026-12-12T00:00:00.000Z', blockedReason: 'editor busy', etaMin: 20 }]) },
         { id: 'mac', resources: L([]), held: L([]), queued: L([]) },
@@ -320,9 +320,12 @@ describe('module pages in a DOM', () => {
     const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const items = [...d.getElementById('rp-machines')!.querySelectorAll('h4, li')].map((x) => x.textContent!);
     // every line the CLI prints for the machines is a line of the page, up to the time (the page shows a clock or an age where the CLI prints the ISO time)
-    const cli = machineLines(P2.machines as any).slice(1).map((l: string) => l.trim().replace(/ (until|since|asked) \d{4}-\S+?(,|$)/, ' $1 TIME$2').replace(/OVERDUE since \S+/, 'OVERDUE since TIME'));
-    const page = items.map((l) => l.replace(/ (until|asked) (\d{1,2}\/\d{1,2} )?(\d{1,2}:\d{2}|[^,]+? ago|just now)(,|$)/, ' $1 TIME$4'));
+    const cli = machineLines(P2.machines as any).slice(1).map((l: string) => l.trim().replace(/ (until|since|asked) \d{4}-\S+?(,|$)/, ' $1 TIME$2').replace(/OVERDUE since \S+/, 'OVERDUE since TIME').replace(/, sampled [^)]+\)/, ', sampled TIME)'));
+    const page = items.map((l) => l.replace(/ (until|asked) (\d{1,2}\/\d{1,2} )?(\d{1,2}:\d{2}|[^,]+? ago|just now)(,|$)/, ' $1 TIME$4').replace(/, sampled [^)]+\)/, ', sampled TIME)'));
     expect(page).toEqual(cli);
+    expect(page).toContain('disk D: 90 GiB free (yellow, sampled TIME)');
+    expect(page).toContain('disk: not measured');
+    expect(d.getElementById('rp-machines')!.textContent).toContain('memory: not measured');
     const row = d.getElementById('rp-projects')!.querySelector('a.kw-row, div.kw-row')!;
     expect(row.textContent).toContain('Tasks of no project');
     expect(row.textContent).toContain('-  (no project) - -');

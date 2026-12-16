@@ -88,6 +88,8 @@ export interface FakeLinkWorld {
   scripts: Array<{ op: string; name: string; values: Record<string, unknown> }>;
   /** What a plugin script answers (its JSON result). Without it the answer is `{ ok: true }`. */
   script?: (call: { op: string; name: string; values: Record<string, unknown> }) => unknown;
+  /** What the op `disk-free` answers (the stopgap disk measurement); without it the machine has no drive. */
+  diskFree?: { drives: Array<{ drive: string; freeBytes: number; totalBytes: number }> };
   nextPid: number;
 }
 

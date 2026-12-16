@@ -18,6 +18,8 @@ import {
 import { everyMs } from '@kimbiseo/packs';
 import type { PackLayer } from '@kimbiseo/packs';
 import { loadRegistry } from '@kimbiseo/registry';
+import { createExternalStore } from '@kimbiseo/health';
+import type { ExternalStore } from '@kimbiseo/health';
 import { createNotifier } from '@kimbiseo/notify';
 import type { Notifier, OpenChannel } from '@kimbiseo/notify';
 import { backupFromStorage, resolveStorage } from './backup.js';
@@ -125,6 +127,10 @@ export interface Host {
    * channel file names events, so the module (not the M18 stop-gap) tells the user, even while that channel cannot open.
    */
   notify: { channels: () => OpenChannel[]; tells: boolean; setTaskChannel: Notifier['setTaskChannel'] };
+  /** The latest external health values (`health.external`, core-extensions 4.15.15): the one thing the health module stores. */
+  healthExternal: ExternalStore;
+  /** The links of the linked machines of `machines.json` by machine id, with the id of the plugin that opened each (empty for a host that only reads). */
+  machineLinks: ReadonlyMap<string, { plugin: string; link: MachineLink }>;
   /** Writes a backup through this host's own open database (the database lock is ours, so `kim backup` cannot be used while a server runs). */
   backup(opts?: BackupOptions): Promise<BackupResult>;
   close(): Promise<void>;
@@ -237,6 +243,10 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       // Each run gets its own worker credential (caller-identity.md, ID1d). A host that only reads starts no run and keeps none.
       ...(credentialStore ? { workerCredentials: workerCredentialsOf(credentialStore) } : {}),
     });
+
+    const healthExternal = await createExternalStore({ storage: scoped('health'), clock });
+    const machineLinks = new Map<string, { plugin: string; link: MachineLink }>();
+    for (const [id, link] of links) machineLinks.set(id, { plugin: (loaded.machines.machines[id] as { link: { plugin: string } }).link.plugin, link });
 
     const transport = (inproc.local as NonNullable<typeof inproc.local>)({ validateResponses: env.KIM_VALIDATE_RESPONSES === '1' });
     transport.mount(ledgerContract, ledger.handlers);
@@ -414,6 +424,8 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
         await dispatcher.flushRoundWindow();
         await trace.pull();
       },
+      healthExternal,
+      machineLinks,
       recordServerEvent: (e) => serverOutbox.recordAlone({ component: 'server', actor: 'server', ...e }),
       backup: (o = {}) => backupFromStorage(loaded, storageId, storage, { logger, ...o }),
       notify: {

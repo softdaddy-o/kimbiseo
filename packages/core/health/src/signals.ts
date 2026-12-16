@@ -37,6 +37,8 @@ export interface HealthInputs {
   tracker?: { maxLagSec: number; conflicts: number; reasons: string[]; links: Array<{ id: string; taskId: string; syncState: string }> } | null;
   /** Whether server.json could be restricted to the current user (the token in it is the only guard of the local entrance on Windows). */
   endpointProtection?: { ok: boolean; reason?: string } | null;
+  /** The latest external values (`health.external`): the disk family becomes the signals of module `machines`. `null`: they could not be read. */
+  external?: Array<{ id: string; value: number; at: string; source: string }> | null;
   /** The signals of the `context.*` family need M2 data (usage, `sessions.run.context`): not measured yet. */
   context?: unknown;
   /** Per signal, when it first became `unknown` (a derived cache of the server; `unknown` for over an hour counts as yellow). */

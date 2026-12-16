@@ -48,7 +48,7 @@ const SAMPLE: Record<string, Record<string, unknown>> = {
   'desktop-presence': { machine: 'example-pc', idleSeconds: 300, plugin: 'presence' },
   'desktop-editor': { machine: 'example-pc', processName: 'EditorApp.exe', projectPath: '/example/project', toolPortMin: 4100, toolPortMax: 4199 },
   p4: { machine: 'example-pc', server: 'p4.example.com:1666', client: 'example-client', pathClasses: [{ pattern: '//depot/tools/...', class: 'tools' }], submitClasses: ['tools'], unclassified: 'deny', checkCommand: '' },
-  'machine-health': { machine: 'example-pc', paths: '/', cron: '*/5 * * * *', memoryFreeWarnPct: 15, memoryFreeCriticalPct: 5, diskFreeWarnPct: 15, diskFreeCriticalPct: 5 },
+  'machine-health': { machine: 'example-pc', paths: '/', cron: '*/15 * * * *' },
   'ci-routing': { resultDir: '/example/results', jobs: 'example-job', project: 'example-project', ciAddress: 'https://ci.example.com', stateFile: 'ci-routing.state.json', cron: '*/10 * * * *', priority: 2 },
 };
 
@@ -170,47 +170,78 @@ afterAll(() => {
 });
 
 describe('machine-health collector', () => {
-  const mod = () => import(pathToFileURL(join(root, 'machine-health', 'scripts', 'collect.mjs')).href) as Promise<{ collect: (o: unknown) => { formatVersion: number; signals: Array<{ name: string; value: number; level: string; path?: string }>; notes: Array<{ path: string }> }; level: (f: number, w: number, c: number) => string }>;
+  type Out = { formatVersion: number; machine: string; signals: Array<{ id: string; value: number; at: string; source: string }>; notes: Array<{ path: string; error: string }> };
+  const mod = () => import(pathToFileURL(join(root, 'machine-health', 'scripts', 'collect.mjs')).href) as Promise<{ collect: (o: unknown) => Out; driveOf: (p: string, mounts: string[] | null) => string | null }>;
 
-  it.each([
-    [50, 'ok'],
-    [15.1, 'ok'],
-    [15, 'warn'],
-    [5.1, 'warn'],
-    [5, 'critical'],
-    [0, 'critical'],
-  ])('%s percent free is %s', async (pct, want) => {
-    expect((await mod()).level(pct, 15, 5)).toBe(want);
+  it.each([['C:\\games', 'C'], ['d:' + '/x', 'D'], ['E:', 'E']])('the drive of %s is %s', async (path, want) => {
+    expect((await mod()).driveOf(path, null)).toBe(want);
   });
 
-  it('turns figures into signals, one per distinct disk, and notes a disk it cannot read', async () => {
+  it('names a mount as the disk-free op does (same literals): root for /, else <last part>_<tag>, never tagging /, whatever other mounts exist', async () => {
+    const { driveOf } = await mod();
+    const mounts = ['/', '/mnt/data', '/srv/data', '/root', '/mnt/data disk'];
+    expect(driveOf('/x/y', mounts)).toBe('root');
+    expect(driveOf('/mnt/data/sub/dir', mounts)).toBe('data_7c83');
+    expect(driveOf('/srv/data', mounts)).toBe('data_1b6d');
+    expect(driveOf('/root/work', mounts)).toBe('root_bd81');
+    expect(driveOf('/mnt/data disk/q', mounts)).toBe('data_disk_44de');
+    expect(driveOf('/mnt/datax', mounts)).toBe('root');
+    expect(driveOf('/x', null)).toBeNull();
+  });
+
+  it('with no readable mount list a path gives a note and no signal, never a guessed name', async () => {
+    const { collect } = await mod();
+    const out = collect({ machine: 'm', paths: ['/data'], read: { statfs: () => ({ blocks: 10, bsize: 1024, bavail: 5, bfree: 5 }), mounts: () => null } });
+    expect(out.signals).toEqual([]);
+    expect(out.notes).toEqual([{ path: '/data', error: 'mount point unknown' }]);
+  });
+
+  it('reads the mount list once for all paths and names each by its mount', async () => {
+    const { collect } = await mod();
+    let reads = 0;
+    const out = collect({
+      machine: 'm',
+      paths: ['/mnt/data/a', '/srv/data/bb'],
+      read: { statfs: (p: string) => ({ blocks: p.length * 100, bsize: 1024, bavail: 5, bfree: 5 }), mounts: () => (reads++, ['/', '/mnt/data', '/srv/data']) },
+    });
+    expect(reads).toBe(1);
+    expect(out.signals.map((x) => x.id)).toEqual(['machine.disk_free_gib:m:data_7c83', 'machine.disk_free_gib:m:data_1b6d']);
+  });
+
+  it('prints GiB free under machine.disk_free_gib:<machine>:<drive>, one figure per distinct disk, and notes a disk it cannot read', async () => {
     const { collect } = await mod();
     const out = collect({
       machine: 'example-pc',
-      paths: ['/a', '/b', '/gone'],
+      paths: ['C:\\a', 'C:\\b', 'D:\\x', 'F:\\gone'],
+      at: '2030-01-01T00:00:00.000Z',
       read: {
-        freemem: () => 200,
-        totalmem: () => 1000,
         statfs: (p: string) => {
-          if (p === '/gone') throw Object.assign(new Error('no such folder'), { code: 'ENOENT' });
-          return { blocks: 1000, bsize: 4096, bfree: 100, bavail: 80 };
+          if (p.startsWith('F:')) throw Object.assign(new Error('no such folder'), { code: 'ENOENT' });
+          return p.startsWith('D:') ? { blocks: 2000, bsize: 1024 ** 2, bfree: 10, bavail: 1024 } : { blocks: 1000, bsize: 1024 ** 2, bfree: 100, bavail: 2560 };
         },
       },
     });
-    expect(out.formatVersion).toBe(1);
-    expect(out.signals.map((s) => [s.name, s.value, s.level])).toEqual([
-      ['machine.memory_free_pct', 20, 'ok'],
-      ['machine.disk_free_pct', 8, 'warn'],
+    expect(out.formatVersion).toBe(2);
+    expect(out.signals).toEqual([
+      { id: 'machine.disk_free_gib:example-pc:C', value: 2.5, at: '2030-01-01T00:00:00.000Z', source: 'machine-health' },
+      { id: 'machine.disk_free_gib:example-pc:D', value: 1, at: '2030-01-01T00:00:00.000Z', source: 'machine-health' },
     ]);
-    expect(out.signals[1]?.path).toBe('/a');
-    expect(out.notes).toEqual([{ path: '/gone', error: 'ENOENT' }]);
+    expect(out.notes).toEqual([{ path: 'F:\\gone', error: 'ENOENT' }]);
+  });
+
+  it('the figures pass the intake schema of health.observe (the same ids and values the server accepts)', async () => {
+    const { collect } = await mod();
+    const { healthContract } = await import('@kimbiseo/contracts');
+    const out = collect({ machine: 'example-pc', paths: ['C:\\a'], read: { statfs: () => ({ blocks: 10, bsize: 4096, bfree: 5, bavail: 5 }) } });
+    for (const sig of out.signals) expect(healthContract.commands.observe.req.safeParse(sig).success).toBe(true);
   });
 
   it('the script runs on this machine and prints one JSON document', () => {
     const script = join(root, 'machine-health', 'scripts', 'collect.mjs');
-    const out = JSON.parse(execFileSync(process.execPath, [script, '--machine', 'example-pc', '--paths', tmpdir()], { encoding: 'utf8', windowsHide: true })) as { formatVersion: number; machine: string; signals: Array<{ name: string; value: number }> };
-    expect(out).toMatchObject({ formatVersion: 1, machine: 'example-pc' });
-    expect(out.signals.some((s) => s.name === 'machine.memory_free_pct' && s.value > 0)).toBe(true);
+    const out = JSON.parse(execFileSync(process.execPath, [script, '--machine', 'example-pc', '--paths', tmpdir()], { encoding: 'utf8', windowsHide: true })) as Out;
+    expect(out).toMatchObject({ formatVersion: 2, machine: 'example-pc' });
+    expect(out.signals[0]?.id).toMatch(/^machine\.disk_free_gib:example-pc:[A-Za-z0-9_-]+$/);
+    expect(out.signals[0]?.value).toBeGreaterThan(0);
   });
 });
 

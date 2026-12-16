@@ -3,12 +3,15 @@ import { join } from 'node:path';
 import { parseJsonFile, upgradeConfigDoc } from '@kimbiseo/contracts';
 import type { HealthReport, HealthScoreSignal } from '@kimbiseo/contracts';
 import { HealthRulesSchema, createMonitor, evaluate, signalsOf, trackerInputOf, unknownRuleKeys } from '@kimbiseo/health';
-import type { HealthInputs, HealthRules, LevelChange } from '@kimbiseo/health';
+import type { ExternalStore, HealthInputs, HealthRules, LevelChange } from '@kimbiseo/health';
 import { lastBackupTime } from '@kimbiseo/host';
 import type { Host } from '@kimbiseo/host';
 import { readRestoreTest } from './backup-job.js';
 
 const HOUR = 3_600_000;
+
+/** A run of a model reads health and never puts a measurement (a model only reads, core-extensions 4.15.15): a worker or session credential is refused. */
+export const mayPutExternal = (principal: { kind: string }): boolean => principal.kind !== 'worker' && principal.kind !== 'session';
 
 /** `config/health.json`: thresholds only. A broken file is reported and the defaults are used (fail-open). */
 export function loadHealthRules(configDir: string, warn: (m: string) => void): HealthRules {
@@ -40,6 +43,8 @@ export interface HealthDeps {
   backupTarget: () => string;
   /** How the restriction of server.json went when the server wrote it. */
   endpointProtection: () => { ok: boolean; reason?: string } | null;
+  /** The latest external values (`health.external`); without it nothing external is measured. */
+  external?: Pick<ExternalStore, 'list'>;
   now?: () => Date;
 }
 
@@ -76,6 +81,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
       ] as Array<[string, () => Promise<Array<{ at: string }>>]>
     ).map(async ([module, read]) => ({ module, rows: await safe(read) })),
   );
+  const external = d.external ? await safe(() => d.external!.list()) : null;
   const trackerStatus = await safe(() => host.tracker.status({}));
   const trackerLinks = trackerStatus ? await safe(() => host.tracker.links({ limit: 1000 })) : null;
   const target = d.backupTarget();
@@ -95,6 +101,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
       : outboxes.filter((o) => o.rows && o.rows.length > 0).map((o) => ({ module: o.module, oldestAt: (o.rows as Array<{ at: string }>)[0]!.at })),
     tracker: trackerStatus ? trackerInputOf(trackerStatus, trackerLinks ?? []) : null,
     endpointProtection: d.endpointProtection(),
+    external: external ? external.map((e) => ({ id: e.id, value: e.value, at: e.at, source: e.source })) : null,
     unknownSince,
   };
 }

@@ -1,7 +1,7 @@
 import { noPackCommands } from './helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
-import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, machineLines, renderProgress, reportExitCode } from '@kimbiseo/reports';
+import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, machineLines, machineLinesOf, renderProgress, reportExitCode } from '@kimbiseo/reports';
 import type { AwayDoc, ProgressDoc, ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from '../src/report.js';
 import { main } from '../src/main.js';
@@ -310,6 +310,34 @@ describe('machines', () => {
     expect(heldBy).toEqual({ rackpc: ['sess-c', 'sess-p'], 'rackpc.acme.editor': ['sess-c', 'sess-p'], 'rackpc.acme.binaries': ['sess-p'], 'rackpc2.x': [] });
     const busy = await progress({ resources: [resource('m.a', { available: false, busyReason: 'user' })], leases: [lease('x1', 'm.a', 'granted', { holder: 'sess-1' })] });
     expect(machineLines(busy.machines)).toContain('    m.a (editor): held by sess-1 (busy: user)');
+  });
+
+  it('the measured disks of the health report are shown per machine and drive; a machine with no value says "not measured"; a disk-only machine appears', async () => {
+    const disk = (drive: string, gib: number | null, level: string, o: Any = {}): Any => signal(`machine.disk_free_gib:ue:${drive}`, level, { module: 'machines', value: gib, unit: 'GiB', thresholds: { yellow: 100, red: 80, direction: 'below' }, sampledAt: h(0.1), ...o });
+    const health = { overall: { level: 'yellow', score: 50 }, computedAt: AT, modules: { machines: { level: 'yellow', score: 50, signals: [disk('D', 90, 'yellow'), disk('E', null, 'unknown', { unavailable: true, note: 'ue E: the last sample is older than 30 minutes' }), signal('machine.disk_free_gib:buildmachine:C', 'green', { module: 'machines', value: 200, unit: 'GiB', sampledAt: h(0.1) })] } } };
+    const doc = await progress({ ...world(), health });
+    const ue = doc.machines?.find((m) => m.id === 'ue');
+    expect(ue?.disks).toEqual([{ drive: 'D', freeGiB: 90, level: 'yellow', sampledAt: h(0.1), note: null }, { drive: 'E', freeGiB: null, level: 'unknown', sampledAt: h(0.1), note: 'ue E: the last sample is older than 30 minutes' }]);
+    expect(doc.machines?.find((m) => m.id === 'buildmachine')).toMatchObject({ disks: [{ drive: 'C', freeGiB: 200, level: 'green' }], resources: { total: 0 } });
+    expect(doc.machines?.find((m) => m.id === 'solo')?.disks).toBeUndefined();
+    const lines = machineLines(doc.machines);
+    expect(lines[0]).toBe('Machines (memory: not measured)');
+    expect(lines).toContain(`    disk D: 90 GiB free (yellow, sampled ${h(0.1)})`);
+    expect(lines.some((l) => l.startsWith('    disk E: unknown (unknown, sampled') && l.includes('older than 30 minutes'))).toBe(true);
+    expect(lines).toContain(`    disk C: 200 GiB free (green, sampled ${h(0.1)})`);
+    expect(lines.filter((l) => l === '    disk: not measured').length).toBe((doc.machines?.length ?? 0) - 2);
+    // the away report shows the same disks from the one health report it already reads
+    const gone = await away({ ...world(), health });
+    expect(gone.machines?.find((m) => m.id === 'ue')?.disks?.[0]).toMatchObject({ drive: 'D', freeGiB: 90 });
+    // kim machines (no server) passes the signals itself: the same lines
+    expect(machineLinesOf([], AT, health.modules.machines.signals as never)).toContain(`    disk C: 200 GiB free (green, sampled ${h(0.1)})`);
+  });
+
+  it('a health report that cannot be read leaves the disks "not measured" with a note, and the report stays complete', async () => {
+    const doc = await progress({ ...world(), health: { overall: { level: 'green', score: 100 }, computedAt: AT, modules: {} }, fail: ['health'] });
+    expect(doc.partial).toBe(false);
+    expect(doc.warnings.some((w) => w.source === 'health' && w.message.includes('could not be read'))).toBe(true);
+    expect(doc.machines?.every((m) => m.disks === undefined)).toBe(true);
   });
 
   it('an observed resource with no answer on availability is unknown, not busy', async () => {

@@ -9,6 +9,7 @@ Status: plan. The M18 notifier (`apps/server/src/notifier.ts`) is a stop-gap tha
 - First start tells nothing old (one line with the number of waiting questions). A failed send keeps the cursor and is retried; at most 5 messages per poll plus one summary line.
 - State: `<home>/notify-state.json` `{afterSeq, told[]}`. Settings: `<config>/notify.json`. Secrets only from environment variables named in the settings.
 - Wording: English keys translated through `<config>/web-strings.json`.
+- `notify.json` also holds `diskAlert: { taskId }`, the task that gets the one comment of the disk alert (core-extensions 4.15.15). It is read whether or not the Telegram stop-gap is on, and its repeat-suppression state is `<home>/disk-alert-state.json`; the alert wording is English keys translated through `<config>/messages/*.json`. It is not part of the move to the 6.3 module.
 
 ## Mapping to the 6.3 module
 

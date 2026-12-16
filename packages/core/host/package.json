@@ -19,6 +19,7 @@
   "dependencies": {
     "@kimbiseo/contracts": "*",
     "@kimbiseo/dispatcher": "*",
+    "@kimbiseo/health": "*",
     "@kimbiseo/ledger": "*",
     "@kimbiseo/notify": "*",
     "@kimbiseo/packs": "*",

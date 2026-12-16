@@ -123,6 +123,22 @@ export interface ExecScript {
 }
 
 export const EXEC_SCRIPT_MAX = 512 * 1024;
+
+/**
+ * STOPGAP: cause: the resident runner (resident-runner.md) is not built, so the server has no sanctioned way to measure another machine's disk.
+ * Why the root fix is late: the runner is a large unit sequenced in the KimBiseo roadmap behind the current assignees units. Removal condition: delete this op
+ * and its collector when the runner sends disk signals for the machine. Owning task: #2003.
+ *
+ * The one read-only op `disk-free` of a link's own script set: the free and total bytes of each fixed drive of the machine.
+ */
+export const DISK_FREE_OP = 'disk-free';
+
+/** One fixed drive in the answer of `disk-free`: `drive` is a Windows drive letter (`C`) or, on mac and linux, `root` for `/` and otherwise `<last part>_<4 hex of the full mount path>`. */
+export interface DiskFreeDrive {
+  drive: string;
+  freeBytes: number;
+  totalBytes: number;
+}
 export const LINK_RESULT_BEGIN = '@@KB-RESULT-BEGIN@@';
 export const LINK_RESULT_END = '@@KB-RESULT-END@@';
 

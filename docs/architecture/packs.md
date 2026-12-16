@@ -215,7 +215,7 @@ the script are passed through unchanged. A removed or disabled pack has no comma
 | `desktop-editor` | `resource-app-editor` settings skeleton, an editor lease profile, `bind` (tool port), a release actor (dirty check) | editor executable and project path, tool port range |
 | `p4` | the `workspace-p4` plugin, version-control state as `external` signals, a general submission-scope policy (allowed per path class), a submit-readiness check `command` | server and client names, path classification table |
 | `desktop-presence` | a resource plugin that sets `available` from user input idleness | machines to protect, idle criteria |
-| `machine-health` | a disk and memory collection `command` → `health.signal` | machine list, thresholds |
+| `machine-health` | a disk collection `command` that prints `machine.disk_free_gib:<machine>:<drive>` figures (GiB) → `health.signal` (`kim health signal --from-json -`; no executor for a schedule `command` step exists yet, so an OS scheduler runs the pipe) | machine, folders; thresholds are `health.json` values |
 | `usage-collectors` | collection of interactive-session usage → `tokens.observe` | accounts, collection folders |
 | `google-chat` | `channel-google-chat` (webhooks are `send-only`, an app style `conversation` when needed) | webhook secret name |
 | `jira` | `tracker-jira` mapping presets, a query-condition skeleton | address, project key, account secret name |

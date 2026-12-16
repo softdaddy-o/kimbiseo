@@ -8,7 +8,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { cpus } from 'node:os';
 import { join } from 'node:path';
 import { createBackupJob } from './backup-job.js';
-import { createHealthService, loadHealthRules } from './health.js';
+import { createDiskAlerter } from './disk-alert.js';
+import { createHealthService, loadHealthRules, mayPutExternal } from './health.js';
+import { startDiskCollector } from './disk-collector.js';
 import { guardSource, reportHandlers } from './reports.js';
 import { createNotifier, loadNotifySettings, makeTranslate, telegramChannel } from './notifier.js';
 import type { BackupJob } from './backup-job.js';
@@ -32,6 +34,8 @@ export interface ServerOptions {
   beforeLockAttempt?: () => Promise<void>;
   /** Time between health evaluations. Default 1 minute (core 4.9). */
   healthIntervalMs?: number;
+  /** Time between the disk measurements of the linked machines (the stopgap collector). Default 15 minutes; 0 turns it off. */
+  diskCollectIntervalMs?: number;
   backup?: { firstDelayMs?: number; everyMs?: number; restoreTestEveryMs?: number };
   /** Window of round measurements and the length over which a round counts as slow (passed to the dispatcher). Test hooks. */
   roundWindowMs?: number;
@@ -377,9 +381,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   };
 
   let protection: { ok: boolean; reason?: string } | null = null;
+  const healthRules = loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' }));
   const health = createHealthService(
-    { host, configDir: host.configDir, rounds: () => roundLog, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups'), endpointProtection: () => protection },
-    loadHealthRules(host.configDir, (m) => host.logger.warn(m, { event: 'server.config.invalid' })),
+    { host, configDir: host.configDir, rounds: () => roundLog, external: host.healthExternal, backupDisabled: () => (host.config.backup?.everyMinutes ?? 60) === 0, backupTarget: () => host.config.backup?.target ?? join(host.home, 'backups'), endpointProtection: () => protection },
+    healthRules,
   );
   const credentials = openCredentialStore(home);
   // The server's secrets: the host read state/secrets.env first, then the environment (caller-identity.md).
@@ -453,10 +458,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     },
   };
   own.mount(serverContract, handlers);
-  own.mount(healthContract, {
+  const healthHandlers: Handlers<typeof healthContract> = {
     report: () => health.report(),
     signal: ({ id }) => health.signal(id),
-  });
+    observe: (req, ctx) => {
+      if (!mayPutExternal(ctx.principal)) throw new ContractError('a run of a model reads the health report; it does not put measurements');
+      return host.healthExternal.put({ ...req, at: req.at ?? new Date().toISOString() });
+    },
+    external: ({ prefix }) => host.healthExternal.list(prefix),
+  };
+  own.mount(healthContract, healthHandlers);
 
   // A local session's claim lives as long as the session calls the server (dual-execution.md, NOD 4): any call by its principal renews the lease, at most once
   // per 30 seconds per principal. The renewal never fails the call (fail open).
@@ -529,19 +540,29 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   if (!protection.ok) host.logger.warn('server.json could not be restricted to the current user; the token in it is readable by others', { event: 'server.file_protection_failed', reason: protection.reason });
   endStarting();
   schedule(minGap);
+  const diskAlerter = createDiskAlerter({ ledger: host.ledger, stateFile: join(host.home, 'disk-alert-state.json'), settingsFile: join(host.configDir, 'notify.json'), logger: host.logger, t: makeTranslate(host.messages) });
+  let evaluating = false;
   const evaluateHealth = async (): Promise<void> => {
+    // One evaluation at a time: an overlapping tick would race on the stored state.
+    if (evaluating) return;
+    evaluating = true;
     try {
-      const { changes } = await health.evaluateOnce();
+      const { report, changes } = await health.evaluateOnce();
       for (const c of changes) {
         const log = c.to === 'red' ? host.logger.error : c.to === 'yellow' ? host.logger.warn : host.logger.info;
         log.call(host.logger, 'health level changed', { event: 'health.level_changed', signal: c.id, from: c.from, to: c.to, reasons: c.reasons });
       }
+      await diskAlerter.step(report, changes);
     } catch (e) {
       host.logger.warn('health evaluation failed', { event: 'health.evaluate_failed', error: (e as Error).message });
+    } finally {
+      evaluating = false;
     }
   };
   const healthTimer = setInterval(() => void evaluateHealth(), opts.healthIntervalMs ?? 60_000);
   healthTimer.unref();
+  // STOPGAP (see disk-collector.ts): measures the disks of linked machines until the resident runner sends them.
+  const diskCollector = startDiskCollector({ host, rules: () => healthRules, intervalMs: opts.diskCollectIntervalMs ?? 15 * 60_000 });
 
   // M18: push a message to the user when a question opens or a task finishes. Off unless notify.json enables it and the channel secrets are in the environment.
   let notifyTimer: NodeJS.Timeout | undefined;
@@ -550,7 +571,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
   // A configured channel with events turns the stop-gap off even while it cannot open, so the two never tell the same event.
   const moduleTells = host.notify.tells;
   const notifySettings = moduleTells ? undefined : loadNotifySettings(join(host.configDir, 'notify.json'));
-  if (moduleTells && existsSync(join(host.configDir, 'notify.json'))) host.logger.warn('notify.json is ignored: a channel in channels/ sends the notifications', { event: 'server.notify.stopgap_off' });
+  if (moduleTells && existsSync(join(host.configDir, 'notify.json'))) host.logger.warn('the Telegram stop-gap of notify.json is off: a channel in channels/ sends the notifications (the diskAlert setting of the file still applies)', { event: 'server.notify.stopgap_off' });
   if (notifySettings) {
     const token = secrets.get(notifySettings.channel.tokenEnv);
     const chatId = secrets.get(notifySettings.channel.chatIdEnv);
@@ -576,6 +597,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<RunningServ
     if (notifyTimer) clearInterval(notifyTimer);
     try {
       await notifyRun;
+      await diskCollector.stop();
       await inRound;
       await backupJob.idle();
       await httpListener?.close();

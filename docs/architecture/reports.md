@@ -77,6 +77,7 @@ The groups come from the query `resources.machines` (resources contract 2.4): re
 | `resources` | `{id, kind, present, available, busyReason, observedAt}` per resource; `observedAt = null` is shown as "not observed", never as idle |
 | `held` | leases in `granted` on the group's resources: `{leaseId, resourceId, holder, taskId, title, grantedAt, expiresAt, overdue}`; `overdue` is `expiresAt < at` |
 | `queued` | leases in `requested`: `{leaseId, resourceId, holder, taskId, title, requestedAt, blockedReason, etaMin}`, oldest first. A queued request is not an approval and has no start time |
+| `disks` | the signals of the module `machines` of the health report (core-extensions 4.15.15), by machine: `{drive, freeGiB, level, sampledAt, note}`. A disk that was measured but is stale has `freeGiB = null` and level `unknown`. Absent when the machine has no measured disk (or no health report could be read, which adds a note and does not make the report partial): the report then prints `disk: not measured`. A machine that has disks but no resource still gets a row. Memory is not measured: the header says `Machines (memory: not measured)` |
 
 ## 3. `kim report away`
 
@@ -115,7 +116,7 @@ A task appears in one section only, the first of `owner`, `stalled`, `done`, `ru
 - Open waits, open questions (1000) and change lists (500) are read in one page too; a full page is a failed source and makes the report partial.
 - Tasks are read per state, the newest 1000 of each; a full page of an open state is a warning and makes the report partial.
 
-- Disk free space and memory of a machine: there is no measured value yet (machine-health pack); the report says "not measured".
+- Disk free space of a machine comes from the health report (the stopgap collector or the machine-health pack, core-extensions 4.15.15); a machine without a value says "disk: not measured". Memory is not measured yet.
 - Issue-tracker work items for the owner: only questions and change lists are owner turns; a tracker queue is a later source.
 - No delivery: the reports print. Sending the morning report to a channel is a pack (`reports`, packs.md) built on this command.
 

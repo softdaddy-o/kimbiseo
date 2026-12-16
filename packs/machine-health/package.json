@@ -1,7 +1,7 @@
 {
   "name": "@kimbiseo-packs/machine-health",
   "version": "0.1.0",
-  "description": "Collects disk and memory figures of a machine as health signals",
+  "description": "Collects the free disk space of a machine as external health measurements",
   "license": "Apache-2.0",
   "kimbiseo": {
     "kind": "pack",

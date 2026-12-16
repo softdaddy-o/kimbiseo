@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { client, healthContract } from '@kimbiseo/contracts';
@@ -46,6 +46,70 @@ describe('health in the server', { timeout: 120_000 }, () => {
       expect(sig?.reasons[0]).toMatchObject({ taskId: (made as { id: string }).id });
       await s.evaluateHealth();
       expect(logText(home.home)).toMatch(/health\.level_changed/);
+    } finally {
+      await c.remote.close();
+    }
+  });
+});
+
+describe('external disk values in the server (core-extensions 4.15.15)', { timeout: 120_000 }, () => {
+  const D = 'machine.disk_free_gib:buildmachine:D';
+  const start = async (home: TestHome) => {
+    const s = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20, healthIntervalMs: 3_600_000, backup: { everyMs: 0 }, diskCollectIntervalMs: 0 });
+    servers.push(s);
+    return s;
+  };
+
+  it('keeps the latest value, shows it as a derived machines signal, refuses bad input, and posts one alert on the target task that survives a restart', async () => {
+    const home = makeHome();
+    homes.push(home);
+    mkdirSync(join(home.home, 'config', 'messages'), { recursive: true });
+    writeFileSync(join(home.home, 'config', 'messages', 'disk-alert.json'), JSON.stringify({ 'Builds may fail because the disk is full.': 'OWNER-WORDING-NOTE' }));
+    writeFileSync(join(home.home, 'config', 'health.json'), JSON.stringify({ schemaVersion: 1, signals: { [D]: { yellow: 100, red: 80 }, 'machine.disk_free_gib:buildmachine:C': { yellow: 30, red: 15 } } }));
+    let s = await start(home);
+    expect(logText(home.home)).not.toMatch(/machine\.disk_free_gib.*is not a signal id/);
+    let c = await connect(home.home);
+    try {
+      const h = client(healthContract, c.remote);
+      const made = await c.ledger.create({ commandId: 'dk1', title: 'disk alerts', body: { prompt: 'x' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      const taskId = (made as { id: string }).id;
+      writeFileSync(join(home.home, 'config', 'notify.json'), JSON.stringify({ diskAlert: { taskId } }));
+      await expect(h.observe({ id: D, value: -3, source: 't' })).rejects.toThrow();
+      expect(await h.external({})).toEqual([]);
+      const at = new Date().toISOString();
+      expect(await h.observe({ id: D, value: 150, at, source: 't' })).toEqual({ stored: true });
+      expect(await h.observe({ id: 'machine.disk_free_gib:buildmachine:C', value: 40, at, source: 't' })).toEqual({ stored: true });
+      expect(await h.observe({ id: D, value: 1, at: new Date(Date.now() - 600_000).toISOString(), source: 't' })).toEqual({ stored: false });
+      expect((await h.external({ prefix: 'machine.' })).map((r) => [r.id, r.value])).toEqual([['machine.disk_free_gib:buildmachine:C', 40], [D, 150]]);
+      const r = await h.report({});
+      expect(r.modules.machines?.signals.map((x) => [x.id, x.level, x.unit])).toEqual([['machine.disk_free_gib:buildmachine:C', 'green', 'GiB'], [D, 'green', 'GiB']]);
+      expect((await h.signal({ id: D }))?.sampledAt).toBe(at);
+      await s.evaluateHealth();
+      expect((await c.ledger.thread({ taskId })).filter((e) => e.kind === 'comment')).toHaveLength(0);
+
+      // the drop: one comment, and nothing more while it stays low
+      await h.observe({ id: D, value: 90, at: new Date().toISOString(), source: 't' });
+      await s.evaluateHealth();
+      await h.observe({ id: D, value: 70, at: new Date().toISOString(), source: 't' });
+      await s.evaluateHealth();
+      let posts = (await c.ledger.thread({ taskId })).filter((e) => e.text.includes('Low disk space'));
+      expect(posts).toHaveLength(1);
+      expect(posts[0]?.text).toContain('buildmachine D');
+      // the wording comes from a messages file of the settings folder when there is one
+      expect(posts[0]?.text).toContain('OWNER-WORDING-NOTE');
+      expect(JSON.parse(readFileSync(join(home.home, 'disk-alert-state.json'), 'utf8')).lowSince[D]).toBeDefined();
+
+      // a restart: the value is still there, the drive is still low, nothing is announced again
+      await c.remote.close();
+      await s.stop();
+      s = await start(home);
+      c = await connect(home.home);
+      const h2 = client(healthContract, c.remote);
+      expect((await h2.external({})).find((x) => x.id === D)?.value).toBe(70);
+      await h2.observe({ id: D, value: 60, at: new Date().toISOString(), source: 't' });
+      await s.evaluateHealth();
+      posts = (await c.ledger.thread({ taskId })).filter((e) => e.text.includes('Low disk space'));
+      expect(posts).toHaveLength(1);
     } finally {
       await c.remote.close();
     }
