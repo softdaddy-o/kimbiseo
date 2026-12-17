@@ -504,7 +504,7 @@ ${PAGES_VIEW_SCRIPT}
   var HTML_KEEP = { h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, p: 1, ul: 1, ol: 1, li: 1, table: 1, thead: 1, tbody: 1, tfoot: 1, tr: 1, th: 1, td: 1, pre: 1, code: 1, blockquote: 1, strong: 1, b: 1, em: 1, i: 1, br: 1, hr: 1, a: 1 };
   var HTML_DROP = { script: 1, style: 1, template: 1, noscript: 1, iframe: 1, frame: 1, object: 1, embed: 1, math: 1, head: 1, title: 1, meta: 1, link: 1, form: 1, input: 1, button: 1, select: 1, textarea: 1, audio: 1, video: 1, canvas: 1, picture: 1 };
   /** The one image a report may show: a raster picture embedded in the report itself (an svg image can hold script, and any other address would be a request). */
-  var IMG_DATA = /^data:image[/](?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/;
+  var IMG_DATA = /^data:image[/](?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/]+=*$/i;
   function htmlInto(parent, src, st, depth) {
     Array.prototype.slice.call(src.childNodes).forEach(function (n) {
       if (st.left <= 0) return;
@@ -514,8 +514,8 @@ ${PAGES_VIEW_SCRIPT}
       var tag = n.tagName.toLowerCase();
       if (tag === 'svg' && window.KimSvg && n.namespaceURI === window.KimSvg.NS) { window.KimSvg.svgInto(parent, n, st, depth); return; }
       if (tag === 'img') {
-        var src = (n.getAttribute('src') || '').trim();
-        if (IMG_DATA.test(src)) { var im = document.createElement('img'); im.src = src; im.alt = (n.getAttribute('alt') || '').slice(0, 300); im.loading = 'lazy'; parent.appendChild(im); }
+        var isrc = (n.getAttribute('src') || '').replace(/\\s+/g, '');
+        if (IMG_DATA.test(isrc)) { var im = document.createElement('img'); im.src = isrc; im.alt = (n.getAttribute('alt') || '').slice(0, 300); im.loading = 'lazy'; parent.appendChild(im); }
         return;
       }
       if (HTML_DROP[tag]) return;

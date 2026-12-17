@@ -486,6 +486,7 @@ describe('the chat page in a DOM', () => {
       const jpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
       const html = '<body><p>shots</p><img src="' + png + '" alt="a shot" onerror="window.hacked=1" style="position:fixed"><img src="' + jpg + '">'
         + '<img src="https://x.invalid/i.png"><img src="//x.invalid/i.png"><img src="shot.png"><img src="javascript:window.hacked=2"><img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">'
+        + '<img src="data:image/JPG;base64,/9j/\n4AAQ">'
         + '<img src="data:text/html;base64,PGI+"><img src="data:image/png;base64,AA" srcset="https://x.invalid/a.png 2x"><picture><source srcset="https://x.invalid/b.png"><img src="https://x.invalid/c.png"></picture></body>';
       const fake = fresh();
       fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: html }) };
@@ -493,7 +494,7 @@ describe('the chat page in a DOM', () => {
       await signIn(dom);
       const out = dom.window.document.querySelector('#doc .htmldoc')!;
       const imgs = Array.from(out.querySelectorAll('img'));
-      expect(imgs.map((i) => i.getAttribute('src'))).toEqual([png, jpg, 'data:image/png;base64,AA']);
+      expect(imgs.map((i) => i.getAttribute('src'))).toEqual([png, jpg, 'data:image/JPG;base64,/9j/4AAQ', 'data:image/png;base64,AA']);
       expect(imgs[0]!.getAttribute('alt')).toBe('a shot');
       for (const i of imgs) expect(i.getAttributeNames().filter((n) => !['src', 'alt', 'loading'].includes(n))).toEqual([]);
       expect(out.querySelector('source, picture')).toBeNull();

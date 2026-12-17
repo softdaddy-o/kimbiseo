@@ -146,6 +146,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .htmldoc th { background: var(--surface-2); font-weight: 600; }
 .htmldoc { contain: paint; }
 .htmldoc svg:not(svg svg) { display: block; max-width: 100%; height: auto; margin: var(--sp-2) 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.htmldoc img { display: block; max-width: 100%; height: auto; margin: var(--sp-2) 0; border-radius: 8px; }
 .htmldoc svg text { font-family: var(--font); }
 .doc-plain{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:8px 0}
 .md { overflow-wrap: anywhere; }

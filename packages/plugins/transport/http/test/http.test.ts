@@ -421,7 +421,8 @@ describe('http transport: fixed pages', () => {
       expect(csp).toContain("default-src 'none'");
       expect(csp).toContain("connect-src 'self'");
       // images: only the page's own and embedded data: images (a report with its pictures inline); never a remote address
-      expect(csp).toContain("img-src 'self' data:");
+      expect(csp).toContain("img-src data:");
+      expect(csp).not.toMatch(/img-src[^;]*'self'/);
       expect(csp).not.toMatch(/img-src[^;]*(https?:|\*)/);
       expect(a.headers.get('cache-control')).toBe('no-store');
       expect(a.headers.get('x-content-type-options')).toBe('nosniff');
