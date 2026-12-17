@@ -133,8 +133,8 @@ async function startServer(rawBind: string, port: number, token: string, contrac
         'content-type': page.contentType,
         ...packed.headers,
         'cache-control': 'no-store',
-        // No external request of any kind: scripts and styles only with this response's nonce, calls only to this origin.
-        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        // No external request of any kind: scripts and styles only with this response's nonce, calls only to this origin, images only from this origin or embedded (data:).
+        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       });

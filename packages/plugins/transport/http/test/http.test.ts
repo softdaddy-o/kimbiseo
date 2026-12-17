@@ -420,6 +420,9 @@ describe('http transport: fixed pages', () => {
       expect(csp).toContain(`script-src 'nonce-${nonceA}'`);
       expect(csp).toContain("default-src 'none'");
       expect(csp).toContain("connect-src 'self'");
+      // images: only the page's own and embedded data: images (a report with its pictures inline); never a remote address
+      expect(csp).toContain("img-src 'self' data:");
+      expect(csp).not.toMatch(/img-src[^;]*(https?:|\*)/);
       expect(a.headers.get('cache-control')).toBe('no-store');
       expect(a.headers.get('x-content-type-options')).toBe('nosniff');
       // another path, another method, the API without a token: as before

@@ -481,6 +481,25 @@ describe('the chat page in a DOM', () => {
       expect((dom.window as any).hacked).toBeUndefined();
     });
 
+    it('shows an embedded raster image of an html report (data: png/jpeg/gif/webp) and nothing else that loads', async () => {
+      const png = 'data:image/png;base64,iVBORw0KGgo=';
+      const jpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+      const html = '<body><p>shots</p><img src="' + png + '" alt="a shot" onerror="window.hacked=1" style="position:fixed"><img src="' + jpg + '">'
+        + '<img src="https://x.invalid/i.png"><img src="//x.invalid/i.png"><img src="shot.png"><img src="javascript:window.hacked=2"><img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">'
+        + '<img src="data:text/html;base64,PGI+"><img src="data:image/png;base64,AA" srcset="https://x.invalid/a.png 2x"><picture><source srcset="https://x.invalid/b.png"><img src="https://x.invalid/c.png"></picture></body>';
+      const fake = fresh();
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: html }) };
+      const dom = boot(fake, '#/doc/t1/r1');
+      await signIn(dom);
+      const out = dom.window.document.querySelector('#doc .htmldoc')!;
+      const imgs = Array.from(out.querySelectorAll('img'));
+      expect(imgs.map((i) => i.getAttribute('src'))).toEqual([png, jpg, 'data:image/png;base64,AA']);
+      expect(imgs[0]!.getAttribute('alt')).toBe('a shot');
+      for (const i of imgs) expect(i.getAttributeNames().filter((n) => !['src', 'alt', 'loading'].includes(n))).toEqual([]);
+      expect(out.querySelector('source, picture')).toBeNull();
+      expect((dom.window as any).hacked).toBeUndefined();
+    });
+
     it('redraws the inline svg diagrams of the real review report (anonymised text) with the viewer theme and nothing unsafe', async () => {
       const fake = fresh();
       const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'report-with-diagrams.html'), 'utf8');

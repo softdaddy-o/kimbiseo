@@ -500,9 +500,11 @@ ${PAGES_VIEW_SCRIPT}
 
   function sizeText(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
   var DOC_REFUSAL = { 'not-found': 'This report is not on the task.', 'not-a-report': 'This is not an attached report.', unopenable: 'The stored file cannot be opened safely.', 'missing-file': 'The stored file is gone.', 'too-large': 'The report is too large to show.', unavailable: 'The report could not be loaded.' };
-  /** An HTML report is rebuilt from a short list of elements (headings, paragraphs, lists, tables, code, quotes, links): the page runs no document of its own, so its script, style, frames, forms, images and every attribute but a web link are left out. */
+  /** An HTML report is rebuilt from a short list of elements (headings, paragraphs, lists, tables, code, quotes, links): the page runs no document of its own, so its script, style, frames, forms and every attribute but a web link are left out; an image is kept only when it is a png, jpeg, gif or webp embedded as a data: address. */
   var HTML_KEEP = { h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, p: 1, ul: 1, ol: 1, li: 1, table: 1, thead: 1, tbody: 1, tfoot: 1, tr: 1, th: 1, td: 1, pre: 1, code: 1, blockquote: 1, strong: 1, b: 1, em: 1, i: 1, br: 1, hr: 1, a: 1 };
-  var HTML_DROP = { script: 1, style: 1, template: 1, noscript: 1, iframe: 1, frame: 1, object: 1, embed: 1, math: 1, head: 1, title: 1, meta: 1, link: 1, form: 1, input: 1, button: 1, select: 1, textarea: 1, audio: 1, video: 1, canvas: 1, img: 1, picture: 1 };
+  var HTML_DROP = { script: 1, style: 1, template: 1, noscript: 1, iframe: 1, frame: 1, object: 1, embed: 1, math: 1, head: 1, title: 1, meta: 1, link: 1, form: 1, input: 1, button: 1, select: 1, textarea: 1, audio: 1, video: 1, canvas: 1, picture: 1 };
+  /** The one image a report may show: a raster picture embedded in the report itself (an svg image can hold script, and any other address would be a request). */
+  var IMG_DATA = /^data:image[/](?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/;
   function htmlInto(parent, src, st, depth) {
     Array.prototype.slice.call(src.childNodes).forEach(function (n) {
       if (st.left <= 0) return;
@@ -511,6 +513,11 @@ ${PAGES_VIEW_SCRIPT}
       if (n.nodeType !== 1) return;
       var tag = n.tagName.toLowerCase();
       if (tag === 'svg' && window.KimSvg && n.namespaceURI === window.KimSvg.NS) { window.KimSvg.svgInto(parent, n, st, depth); return; }
+      if (tag === 'img') {
+        var src = (n.getAttribute('src') || '').trim();
+        if (IMG_DATA.test(src)) { var im = document.createElement('img'); im.src = src; im.alt = (n.getAttribute('alt') || '').slice(0, 300); im.loading = 'lazy'; parent.appendChild(im); }
+        return;
+      }
       if (HTML_DROP[tag]) return;
       if (depth > 40) { parent.appendChild(document.createTextNode(n.textContent)); return; }
       if (HTML_KEEP[tag]) {
@@ -538,7 +545,7 @@ ${PAGES_VIEW_SCRIPT}
     box.appendChild(el('p', 'meta', d.name + ' · ' + d.format + ' · ' + sizeText(d.bytes) + ' · ' + ref(d.taskId) + ' · ' + when(d.registeredAt) + (d.by ? ' · ' + d.by : '')));
     if (!d.hashOk) box.appendChild(el('p', 'note bad', T('The stored file changed after it was attached; what is shown is not what was attached.')));
     if (d.format === 'html') {
-      box.appendChild(el('p', 'note', T('An HTML report is shown without its own style, scripts and images; diagrams are redrawn from a safe subset.')));
+      box.appendChild(el('p', 'note', T('An HTML report is shown without its own style and scripts, and with only the images embedded in it; diagrams are redrawn from a safe subset.')));
       box.appendChild(htmlDoc(d.text));
     } else if (d.format === 'txt') {
       var plain = el('pre', 'doc-plain'); plain.textContent = d.text; box.appendChild(plain);
