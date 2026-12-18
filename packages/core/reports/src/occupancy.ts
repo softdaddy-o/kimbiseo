@@ -40,6 +40,16 @@ export interface OccupancyRow {
   overdue: boolean;
 }
 
+/**
+ * The end of a lease's time: its `expiresAt`, else `grantedAt` + `etaMin` (a session grant has no `expiresAt`, only the estimate), else null (no time limit of its own).
+ * The one definition of "overdue" for a lease: `occupancyOf`, `kim machines`, the report and the web all read it here (#2089 U1). Derived, never stored.
+ */
+export function leaseDueAt(l: Pick<LeaseView, 'expiresAt' | 'grantedAt' | 'etaMin'>): string | null {
+  if (l.expiresAt) return l.expiresAt;
+  if (l.etaMin !== null && l.etaMin !== undefined && l.grantedAt && Number.isFinite(Date.parse(l.grantedAt))) return new Date(Date.parse(l.grantedAt) + l.etaMin * 60_000).toISOString();
+  return null;
+}
+
 const LIVE_RUN: ReadonlyArray<RunView['status']> = ['reserved', 'launching', 'running'];
 const TERMINAL_RUN: ReadonlyArray<RunView['status']> = ['ended', 'lost', 'cancelled'];
 
@@ -97,7 +107,10 @@ export function occupancyOf(input: OccupancyInput): OccupancyRow[] {
     const phase: OccupancyPhase = liveness === 'live' || liveness === 'unknown' ? 'running' : granted.length > 0 ? 'holding' : r.leases.length > 0 ? 'queued' : r.waits.length > 0 ? 'waiting' : 'idle';
     const heldByDeadRun = granted.some((l) => l.holderKind === 'run') && liveness !== 'live' && liveness !== 'unknown';
     const liveRunOfIdleTask = liveness === 'live' && run?.kind !== 'external' && task !== undefined && task.state !== 'running';
-    const overdueLease = granted.some((l) => l.etaMin !== null && l.grantedAt !== null && Date.parse(l.grantedAt) + l.etaMin * 60_000 < atMs);
+    const overdueLease = granted.some((l) => {
+      const due = leaseDueAt(l);
+      return due !== null && Date.parse(due) < atMs;
+    });
     const overdueRun = run?.kind === 'external' && run.due !== null && Date.parse(run.due) < atMs && !TERMINAL_RUN.includes(run.status);
     out.push({
       key,

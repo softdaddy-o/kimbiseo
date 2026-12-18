@@ -265,7 +265,7 @@ export const PAGES_VIEW_SCRIPT = `
       l.rows.forEach(function (x) { ul.appendChild(el('li', '', text(x))); });
       if (l.total > l.rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: l.total - l.rows.length })));
     }
-    list(T('held'), m.held, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + workerText(x.worker) + (x.overdue ? ' ' + T('OVERDUE since') + ' ' + rpTime(x.expiresAt) : x.expiresAt ? ' ' + T('until') + ' ' + rpTime(x.expiresAt) : ''); });
+    list(T('held'), m.held, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + workerText(x.worker) + (x.overdue ? ' ' + T('OVERDUE since') + ' ' + rpTime(x.dueAt) : x.dueAt ? ' ' + T('until') + ' ' + rpTime(x.dueAt) : ''); });
     list(T('queued'), m.queued, function (x) { return x.leaseId + ' ' + x.resourceId + ' ' + T('by') + ' ' + x.holder + (x.title ? ' - ' + x.title : '') + ', ' + T('asked') + ' ' + rpTime(x.requestedAt) + (x.blockedReason ? ', ' + x.blockedReason : '') + (x.etaMin !== null ? ', ' + T('eta {n} min', { n: x.etaMin }) : '') + ' (' + T('not approved') + ')'; });
     return [h, ul];
   }

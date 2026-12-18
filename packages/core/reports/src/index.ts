@@ -1,6 +1,7 @@
 import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
+import { leaseDueAt } from './occupancy.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
 export type * from './overview.js';
 export { attachReport, readReport, reportNameInfo, reportTitleOf } from './attached.js';
@@ -146,7 +147,7 @@ export interface MachineState {
   /** The disks of this machine that the health report measured; absent when it measured none (the report then says "not measured"). */
   disks?: DiskRow[];
   resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null; /** Holders of the granted leases that overlap this resource (the same resource or an ancestor or descendant path, by the grant rule): a leased resource is in use whatever its probe says. */ heldBy: string[] }>;
-  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
+  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; dueAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
   queued: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; requestedAt: string; blockedReason: string | null; etaMin: number | null }>;
 }
 
@@ -531,7 +532,8 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
             title: l.taskId ? (titleOf.get(l.taskId) ?? null) : null,
             grantedAt: l.grantedAt,
             expiresAt: l.expiresAt,
-            overdue: l.expiresAt !== null && ms(l.expiresAt) < atMs,
+            dueAt: leaseDueAt(l),
+            overdue: leaseDueAt(l) !== null && ms(leaseDueAt(l) as string) < atMs,
             ...(liveRuns ? { worker: workerFor(l.taskId) } : {}),
           })),
         limit,
@@ -900,7 +902,7 @@ export function machineLines(machines: MachineState[] | undefined): string[] {
       const state = by === '' ? probe : probe === 'free' || probe === 'unknown' || probe === 'not observed' ? by : `${by} (${probe})`;
       out.push(`    ${r.id} (${r.kind}): ${r.present === false && by === '' ? 'absent' : state}`);
     }
-    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.overdue ? ` OVERDUE since ${h.expiresAt}` : h.expiresAt ? ` until ${h.expiresAt}` : ''}`, '    '));
+    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.overdue ? ` OVERDUE since ${h.dueAt}` : h.dueAt ? ` until ${h.dueAt}` : ''}`, '    '));
     out.push(...listLines('queued', m.queued, (q) => `${q.leaseId} ${q.resourceId} by ${q.holder}${q.title ? ` - ${oneLine(q.title, 50)}` : ''}, asked ${q.requestedAt}${q.blockedReason ? `, ${q.blockedReason}` : ''}${q.etaMin !== null ? `, eta ${q.etaMin} min` : ''} (not approved)`, '    '));
   }
   return out;
@@ -1001,5 +1003,5 @@ export async function progressDocument(src: ReportSource, o: { at: string; limit
 export async function awayDocument(src: ReportSource, o: { at: string; since?: string | null; limit?: number }): Promise<AwayDoc> {
   return buildAway(await collectAway(src, { at: o.at, since: o.since ?? null }), { at: o.at, ...(o.limit ? { limit: o.limit } : {}) });
 }
-export { occupancyOf } from './occupancy.js';
+export { leaseDueAt, occupancyOf } from './occupancy.js';
 export type { Liveness, OccupancyInput, OccupancyPhase, OccupancyRow } from './occupancy.js';

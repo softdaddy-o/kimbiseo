@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LeaseView, RunView, WaitView } from '@kimbiseo/contracts';
-import { occupancyOf } from '@kimbiseo/reports';
+import { leaseDueAt, machineLinesOf, occupancyOf } from '@kimbiseo/reports';
 
 const AT = '2026-12-14T12:00:00.000Z';
 const run = (o: Partial<RunView> & { id: string }): RunView =>
@@ -77,5 +77,22 @@ describe('occupancyOf (stage 1: join aliases)', () => {
     const rows = occupancyOf({ tasks, runs: [run({ id: 'r1' })], leases, waits: [], at: AT });
     const seen = rows.flatMap((r) => r.leaseIds).sort();
     expect(seen).toEqual(['a', 'b', 'c', 'd', 'e']);
+  });
+});
+
+describe('leaseDueAt and the machines view (#2089 U1)', () => {
+  it('expiresAt wins; else grantedAt + etaMin; else null', () => {
+    expect(leaseDueAt({ expiresAt: '2026-12-14T13:00:00.000Z', grantedAt: AT, etaMin: 5 })).toBe('2026-12-14T13:00:00.000Z');
+    expect(leaseDueAt({ expiresAt: null, grantedAt: AT, etaMin: 60 })).toBe('2026-12-14T13:00:00.000Z');
+    expect(leaseDueAt({ expiresAt: null, grantedAt: AT, etaMin: null })).toBeNull();
+    expect(leaseDueAt({ expiresAt: null, grantedAt: null, etaMin: 60 })).toBeNull();
+  });
+  it('a session grant (no expiresAt) past its etaMin with no heartbeat is OVERDUE in kim machines', () => {
+    const l = (o: Partial<LeaseView>) => ({ id: 'l1', resourceId: 'pc', holder: 'h', holderKind: 'external', taskId: null, grantedAt: '2026-12-14T05:00:00.000Z', expiresAt: null, etaMin: 60, heartbeatAt: null, ...o }) as unknown as LeaseView;
+    const m = (lease: LeaseView) => [{ id: 'pc', resources: [{ id: 'pc', kind: 'machine', present: true, available: true, busyReason: null, observedAt: AT, held: 1 }], held: [lease], queued: [] }] as never;
+    const late = machineLinesOf(m(l({})), AT).join('\n');
+    expect(late).toContain('OVERDUE since 2026-12-14T06:00:00.000Z');
+    const fresh = machineLinesOf(m(l({ grantedAt: '2026-12-14T11:30:00.000Z' })), AT).join('\n');
+    expect(fresh).not.toContain('OVERDUE');
   });
 });

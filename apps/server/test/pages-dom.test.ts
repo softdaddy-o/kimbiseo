@@ -295,7 +295,7 @@ describe('module pages in a DOM', () => {
     const later = new Date(Date.now() + 3 * 3600e3).toISOString();
     const P2 = { schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
       now: { runs: L([]), empty: null }, next: { queue: L([]), wakes: L([]), waits: L([]) }, blocked: L([]), held: { total: 0, groups: [], rows: L([]) }, owner: { submit: L([]), review: L([]), decide: L([]), act: L([]) },
-      machines: [{ id: 'pc', resources: L([]), held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, overdue: false, worker: null }], 3), queued: L([]) }] };
+      machines: [{ id: 'pc', resources: L([]), held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, dueAt: later, overdue: false, worker: null }], 3), queued: L([]) }] };
     const { d } = await open('#/report', { ...ANSWERS, 'server.reportProgress': P2 });
     const mt = d.getElementById('rp-machines')!.textContent!;
     expect(mt).toContain('held (3):');
@@ -313,7 +313,7 @@ describe('module pages in a DOM', () => {
       projectProgress: L([{ id: null, title: 'Tasks of no project', status: 'none', group: '-', groupRank: 1, rank: null, milestones: { done: 0, total: 0 }, current: null, counts: { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 2 }, top: L([]) }]),
       machines: [
         { id: 'pc', disks: [{ drive: 'D', freeGiB: 90.04, level: 'yellow', sampledAt: new Date(Date.now() - 120e3).toISOString(), note: null }, { drive: 'E', freeGiB: null, level: 'unknown', sampledAt: '2026-12-11T00:00:00.000Z', note: 'pc E: the last sample is older than 30 minutes' }], resources: L([{ id: 'editor', kind: 'editor', present: true, available: false, busyReason: 'baking', observedAt: '2026-12-12T00:00:00.000Z' }, { id: 'gpu', kind: 'gpu', present: false, available: null, busyReason: null, observedAt: null }]),
-          held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, overdue: false, worker: { kind: 'session', id: 's-1' } }], 3),
+          held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, dueAt: later, overdue: false, worker: { kind: 'session', id: 's-1' } }], 3),
           queued: L([{ leaseId: 'l2', resourceId: 'editor', holder: 'task:9', taskId: '9', title: 'Next bake', requestedAt: '2026-12-12T00:00:00.000Z', blockedReason: 'editor busy', etaMin: 20 }]) },
         { id: 'mac', resources: L([]), held: L([]), queued: L([]) },
       ] };
