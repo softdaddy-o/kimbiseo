@@ -444,7 +444,11 @@ describe('liveness (resource-liveness.md, #2089 L1)', () => {
     // a recycled pid (later start time) is not the lease's process
     expect(livenessFromObservation(obs, [{ pid: 2, bornAt: '2026-12-18T11:00:00.000Z' }]).useReadable).toBe(false);
     expect(livenessFromObservation(obs, [{ pid: 3, bornAt: born }])).toMatchObject({ useReadable: false, lastUseAt: null });
-    expect(livenessFromObservation(obs).lastUseAt).toBe(ago(1));
+    // no process record: no activity counts (D6), the process presence still does
+    expect(livenessFromObservation(obs)).toMatchObject({ process: 'present', useReadable: false, lastUseAt: null });
+    // activity older than the grant is not the holder's: it is read, it adds no use
+    expect(livenessFromObservation(obs, [{ pid: 2, bornAt: born }], ago(10))).toMatchObject({ useReadable: true, lastUseAt: null });
+    expect(livenessFromObservation(obs, [{ pid: 1, bornAt: born }], ago(10))).toMatchObject({ useReadable: true, lastUseAt: ago(1) });
     expect(livenessFromObservation({ present: true }).useReadable).toBe(false);
   });
 });

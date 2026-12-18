@@ -23,7 +23,7 @@ Status: design for review, no code yet. Task #2089 (chair direction, thread entr
 ResourcePlugin.liveness?(def: ResourceDef, subject: LivenessSubject): Promise<LivenessReading>
 
 LivenessSubject {
-  processes: Array<{ pid: number; bornAt: string }>   // the lease's own process record (D6); empty: any process matching the def
+  processes: Array<{ pid: number; bornAt: string }>   // the lease's own process record (D6); empty: the default adapter counts no activity (D6); a plugin's own liveness may match at def level
   since: string                                         // lease grantedAt: evidence older than this is not the holder's
 }
 
@@ -37,7 +37,7 @@ LivenessReading {                      // facts only
 livenessState(reading, now, quietMin, heartbeatAt): 'alive' | 'idle' | 'gone' | 'unknown'     // pure, in resources/decisions.ts
 ```
 
-Default for a plugin without `liveness` (`livenessFromObservation`, pure): `process = obs.present ? present : (obs.busyReason === 'unreachable' ? unreadable : absent)`; `lastUseAt` from `obs.activity` entries of the lease's own pids (same-birth check as R11 uses now); `useReadable` = at least one entry with `lastAt` not null. A plugin with a failed or timed-out read gives `unreadable` (the existing observe-failure path).
+Default for a plugin without `liveness` (`livenessFromObservation`, pure): `process = obs.present ? present : (obs.busyReason === 'unreachable' ? unreadable : absent)`; `lastUseAt` from `obs.activity` entries of the lease's own pids (same-birth check as R11 uses now; no process record: no activity counts; activity older than the grant time `since` is read but adds no use); `useReadable` = at least one such entry with `lastAt` not null. A plugin with a failed or timed-out read gives `unreadable` (the existing observe-failure path).
 
 ## 2. Schema
 

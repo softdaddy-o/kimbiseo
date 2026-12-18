@@ -338,14 +338,19 @@ export function sameBirth(recorded: string, observed: string | undefined): boole
 /**
  * The default reading for a plugin without `liveness`, from its observation. `process`: a failed read (null) or `present: false` with `busyReason: 'unreachable'` is
  * `unreadable` (M6: could not observe is not confirmed absent); `present: false` otherwise is `absent`. The use evidence is the activity of the lease's own processes
- * (same pid and start time, D6); with no process record every activity entry of the resource counts.
+ * (same pid and start time, D6). With no process record no activity counts: the activity of the resource as a whole, which other leases make, says nothing about this
+ * lease. Activity older than `since` (the grant time) is not the holder's either; the entry still counts as read, it only adds no use.
  */
-export function livenessFromObservation(obs: ResourceObservation | null | undefined, own: ReadonlyArray<{ pid: number; bornAt: string }> = []): LivenessReading {
+export function livenessFromObservation(obs: ResourceObservation | null | undefined, own: ReadonlyArray<{ pid: number; bornAt: string }> = [], since?: string): LivenessReading {
   if (obs === null || obs === undefined) return { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
   if (!obs.present) return { process: obs.busyReason === 'unreachable' ? 'unreadable' : 'absent', useReadable: false, lastUseAt: null, signals: [] };
-  const mine = (obs.activity ?? []).filter((a) => own.length === 0 || own.some((p) => p.pid === a.pid && sameBirth(p.bornAt, a.bornAt)));
+  const sinceMs = since === undefined ? Number.NEGATIVE_INFINITY : Date.parse(since);
+  const mine = (obs.activity ?? []).filter((a) => own.some((p) => p.pid === a.pid && sameBirth(p.bornAt, a.bornAt)));
   const readable = mine.filter((a) => a.lastAt !== null);
-  const newest = readable.reduce<number | null>((m, a) => Math.max(m ?? 0, Date.parse(a.lastAt as string)), null);
+  const newest = readable.reduce<number | null>((m, a) => {
+    const t = Date.parse(a.lastAt as string);
+    return Number.isFinite(t) && t >= sinceMs ? Math.max(m ?? 0, t) : m;
+  }, null);
   return {
     process: 'present',
     useReadable: readable.length > 0,

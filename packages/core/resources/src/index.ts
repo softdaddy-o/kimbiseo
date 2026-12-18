@@ -738,7 +738,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       } else {
         const { obs, failure } = await observe(def);
         if (failure) await traceObserveFailure(pre.resourceId as string, failure);
-        reading = livenessFromObservation(failure || !obs ? null : own.length > 0 ? obs : { ...obs, activity: undefined }, own);
+        reading = livenessFromObservation(failure || !obs ? null : obs, own, pre.grantedAt as string);
       }
     }
     return storage.transaction(async (tx) => {
