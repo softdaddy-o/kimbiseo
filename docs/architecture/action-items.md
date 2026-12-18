@@ -1,0 +1,225 @@
+# Action items: who must do what, as one normalized read model (`todoOf`)
+
+Status: design proposal for task #2131 (owner request, 2026-12-18). Nothing here is built. It generalises what #1998 did for "what the owner must do" (workflow-config.md section 5) from one task and one class (`owner`) to any actor across all tasks, and it absorbs the design of #2037 (assignee and owner model, M16) and #2039 (question queue by kind, M16).
+
+## Executive Summary
+
+- Goal: a task, a change list or a result that needs a person (or a session) carries **who** must act, **what kind** of act (decide, answer, review, submit, act, read, work), **on which targets** (change list, report, question, link), **with which answers and their consequences**, **by when**, and **how completion is known**. The owner is one actor among others; nothing is written for "the owner" only.
+- Change: one pure read model, `ActionItem`, and one query, `todoOf(actor)`. It is **derived** from facts the ledger already stores (open asks, change artifacts, task assignees, workflow asks). It adds no second list. Only the facts a derivation cannot invent are added as nullable columns on the existing `asks` row: `assignee`, `targets`, `dueAt`, `onDue`, `defaultOption`.
+- Surfaces: `kim todo [--actor <ActorRef>|me|all]` and the web page `#/todo` render the same items and answer through one write op, `ledger.answerTodo`. `kim report away`, `kim report progress`, `kim ls --asked` and the chat page stop classifying asks themselves and group `todoOf` instead.
+- Why it is safe: the schema and the transition table (sections 2 and 3) are checked in code; the first unit is read-only and must reproduce today's owner buckets exactly (section 7), so behaviour does not change until the stored columns land.
+- Cost (estimate, not measured): about 7 working days in six review units (section 7). Rework risk is low because step one is a view.
+- Decision needed from the owner: none that blocks. Section 8 lists defaults taken.
+
+## Non-Obvious Decisions
+
+1. **Extend `asks`, do not add an entity or a state.** The ask row already has the lifecycle an action item needs (`open`, `answered`, `cancelled`), the options, the recommendation, `reversible`, and the invariants I2, I3, I5, I10, I11 around it. A new `action_items` table would be a second place for the same fact (P-77, core NOD 28). A new task state ("owner's turn") is refused by core NOD 6 and I5, and #1684 asks to remove it. The alternatives are in section 6.
+2. **The item is derived; only facts that cannot be derived are stored.** A change list ready to submit is a `change` artifact with `meta.state = submit_ready` (`ledger.submitRequests`, `packages/core/ledger/src/index.ts:1715`); it is already stored once. The item `change:<ref>` is computed from it and disappears when the artifact leaves that state. No row is written, so nothing can disagree.
+3. **"Who" is an `ActorRef`, resolved from a class when the producer named nobody.** The ledger already has `ActorRef` (`<kind>:<id>`, `person:owner`, `session:<guid>`, class form `session:*`; assignee-model.md 1.1). A stored `asks.assignee` wins. Otherwise the workflow ask's audience class (`owner`, `assignee`, `reviewer`, `any-session`; `packages/contracts/src/workflow.ts:12`) resolves to actors through one function, `actorsOf(class, task, project, settings)`. The literal `owner` and the principal `user` stop being the way a surface says "the owner".
+4. **Completion is data, from a closed vocabulary.** `answered` (an answer write), `observed` (code checks a stored fact: change list submitted, task state reached) or `acked` (an acknowledgement event). A person is never asked to confirm what code can observe (principle: facts are looked up, not asked). When an observation source is unavailable the item stays open and offers the manual answer (fail open).
+5. **Due time is a property with a stated consequence.** `dueAt` is never alone: `onDue` says what code does at that time (`none`, `escalate`, `default`, `cancel`). `default` is allowed only for a `reversible` ask and names an option. An unanswered item may not wait without end by accident, and code never takes an irreversible default.
+6. **One write path for answers.** `ledger.answerTodo(itemId, answer, by, via)` dispatches by source to the existing writes (`answer` event, `answerSpecGap`). A surface never calls a source-specific write. The principal rule is the existing one: the answering principal must resolve to an actor of the item (the owner's `user` principal is the proxy of `person:owner`, caller-identity.md).
+7. **Kinds are rows of a table in `contracts`, not an enum scattered over code.** Adding a kind is one row (label key, completion mode, input type). Surfaces order and label from the table.
+
+## 1. What exists today (verified by reading the code)
+
+"Who must do what" is expressed in eight places. Canonical sources are marked **C**, derived views **D**, duplicates of a rule **X**.
+
+| # | Expression | Where | Role |
+|---|---|---|---|
+| 1 | Ask row: `kind` in `direction, decision, user_action, result_review, spec_gap`, `options`, `recommend`, `reversible`, `status`, `answeredBy`, `decision`, `conclusion` | `packages/core/ledger/src/model.ts:124-150` (schema), `packages/contracts/src/modules/ledger.ts:124` (`AskKind`), `model.ts:533` (`AskSpec`: a run may open only `direction`, `decision`, `user_action`) | **C** |
+| 2 | Open question per task: I2, I3, I5, I10, I11. "Owner (a derived value, not stored)" is `user` when a question is open | `docs/architecture/core-schema.md:45-49` | **C** (invariants) |
+| 3 | Workflow `asks`: per status, `of` (actor class or `none`), `need` in `decide, read, work, review, wait, none`, guards, decision spec with option consequences | `packages/contracts/src/workflow.ts:12`, `:55-67` (schema), `:459-469` (`AttentionItem`), `:485` (`attentionOf`) | **C** for the rule, items are **D** |
+| 4 | `ledger.attention({taskId \| milestoneId})`: one task, owner view, calls `attentionOf` with `assignees: []` (a placeholder, so `of: assignee` can never match) | `packages/core/ledger/src/index.ts:1635`; text in `packages/contracts/src/attention-text.ts:178-198` | **D**, incomplete |
+| 5 | Away and progress report: buckets `submit`, `review`, `decide`, `act` | `packages/core/reports/src/index.ts:477` (submit), `:499-501` (kind to bucket), `packages/core/reports/src/overview.ts:140-149` (`OwnerSection`), `:261-273` (second build of the same buckets), `:379-382` (rendering) | **D**, **X** (the kind to bucket rule is coded in two files) |
+| 6 | Change lists the owner must submit: `ledger.submitRequests`, link from the workspace plugin option `submitLink` | `packages/core/ledger/src/index.ts:1715`, `packages/contracts/src/workspace.ts:43-53`, `packages/contracts/src/modules/dispatcher.ts:167` | **C** (artifact) and **D** (list) |
+| 7 | `kim ls --asked` and the `review` label of a running task | `apps/cli/src/main.ts:245-252`, `:349` | **D**, **X** |
+| 8 | Chat page card label per ask kind | `apps/server/src/chat-page.ts:248` (`KIND_LABEL`), `:268` | **D**, **X** |
+| 9 | Who performs a task: `tasks.assignees` as `ActorRef[]`, `kim task assign` | `docs/architecture/assignee-model.md` section 1.2, `apps/cli/src/main.ts` (`task assign`) | **C** |
+
+Findings:
+
+- **Verified duplication.** The rule "which ask kind belongs to which owner bucket" exists in `reports/src/index.ts:499-501` and again in `overview.ts:261-273`; `kim ls --asked` and the chat page count and label asks a third and fourth way.
+- **Verified gap.** `attentionOf` has the audience class and the need, but is called for one task, with no assignees, and only the owner reads it. Nothing answers "what does `session:abc` have to do" or "what is overdue".
+- **Verified gap.** There is no `dueAt`, no target reference list (the change ref lives in artifact meta; a question's targets are only in its prose), and no completion rule besides "answered".
+- **Verified gap.** A submit request is not an ask, so a task with an open question and a change ready for submit shows two unrelated lists with different vocabularies.
+- **Inferred (not tested).** `of: assignee`, `of: reviewer` and `need: work` are defined in the workflow schema but have no consumer that lists them for a person, because `attentionOf` receives `assignees: []`.
+
+## 2. Schema (contracts; stored data and derived model)
+
+### 2.1 Stored: five nullable columns on `asks`
+
+| Field | Type and range | Canonical place | Written by |
+|---|---|---|---|
+| `assignee` | `ActorRef` or null. Null means "resolve from the audience class" | `asks` row | the producer at open time (T1) or the owner or the current actor (T8) |
+| `targets` | JSON array of `TargetRef`, 0 to 8 entries | `asks` row | the producer at open time |
+| `dueAt` | ISO timestamp or null | `asks` row | the producer at open time; the default comes from the kind row (2.4) |
+| `onDue` | `none`, `escalate`, `default`, `cancel`; required when `dueAt` is set, else `none` | `asks` row | with `dueAt` |
+| `defaultOption` | an option id of the ask or null; required when `onDue = default` | `asks` row | with `onDue` |
+
+`TargetRef = { type: 'change' | 'report' | 'artifact' | 'ask' | 'task' | 'link', ref: string, label?: string }`. `ref` is the identifier in the owning system (a change number, an artifact id, a task number, a URL); the full URL of a change is **not** stored: it is derived with the existing `submitLink` template (`dispatcher.changeLink`). All columns are nullable, so no backfill is needed and old rows read as "no assignee, no target, no due".
+
+### 2.2 Derived: `ActionItem`
+
+```ts
+ActionItem = {
+  id: string,                      // `<source>:<key>`: ask:<askId> | change:<ref> | task:<taskId> | read:<taskId>:<seq>
+  source: 'ask' | 'change' | 'task' | 'workflow',
+  kind: ActionKind,                // 2.3
+  actors: ActorRef[],              // resolved, never empty (AI1)
+  taskId: string | null,
+  milestoneId: string | null,
+  targets: TargetRef[],            // with `url` filled in where a template exists
+  prompt: { key: string, vals: Record<string, string>, text?: string },  // attention-text.ts renders; `text` only for a producer's own wording
+  input: { type: 'choice', options: Option[] } | { type: 'value', items: Array<{ path: string, recommend: string | null }> } | { type: 'none' },
+  completion: { mode: 'answered' } | { mode: 'observed', fact: Fact } | { mode: 'acked' },
+  since: string,
+  dueAt: string | null,
+  onDue: 'none' | 'escalate' | 'default' | 'cancel',
+  overdue: boolean,                // derived: dueAt !== null && now > dueAt
+  reversible: boolean,
+  priority: number,                // of the task, or the best task of the milestone (as buildOwner does today)
+}
+Option = { id: string, label?: string, consequence: { toStatus: string | null, stay: boolean, assignees?: ActorRef[] }, recommended: boolean, reasonKey?: string, own?: boolean }
+Fact  = { name: 'change-state', args: { ref: string, equals: 'submitted' } } | { name: 'task-state', args: { taskId: string, in: string[] } }
+```
+
+`Option` is today's `AttentionDecisionOption` (`workflow.ts:450`). `Fact` is a closed vocabulary like guards (workflow-config.md 1.3): adding a name is a code change, using names is data.
+
+### 2.3 `ACTION_KINDS` (a table in `contracts`)
+
+| kind | Meaning | `input` | `completion` | Source today | `ask.kind` it comes from |
+|---|---|---|---|---|---|
+| `decide` | choose one option | `choice` | `answered` | ask | `direction`, `decision` |
+| `answer` | give values for open items | `value` | `answered` | ask | `spec_gap` (`items`) |
+| `review` | check a result and accept or ask for changes | `choice` | `answered` | ask | `result_review` |
+| `submit` | hand a deliverable into a shared system | `none` | `observed` (`change-state` is `submitted`) | change artifact | none (derived) |
+| `act` | do something outside the system and say it is done | `choice` (`done`, `cannot`) or `none` with an observed fact | `answered` or `observed` | ask | `user_action` |
+| `read` | take note of a result that blocks nothing | `none` | `acked` | workflow ask `need: read` | none (derived) |
+| `work` | perform a task assigned to an actor that does not start by itself | `none` | `observed` (`task-state` leaves `ready`/`running` for this actor) | task | none (derived) |
+
+Each row also carries: the label key, the sort order inside `todoOf`, the default `dueAt` offset (null for none), and whether `onDue = default` is allowed. `ask.kind` stays the stored discriminator; `actionKindOf(askKind)` is the one mapping, and it replaces the four copies in section 1.
+
+### 2.4 Actor resolution
+
+`actorsOf(item)` is one pure function:
+
+1. A stored `asks.assignee` is the single actor.
+2. Else the audience class of the workflow ask: `owner` and `user` give `settings.actors.owners` (default `[person:owner]`); `assignee` gives `effectiveAssignees(task, project)` minus autonomous actors; `reviewer` gives the actors R1 of assignee-model.md allows; `any-session` gives `session:*`.
+3. Else (a derived `submit` item) the actors of the project's submit role: `settings.actors.submitters` (default the owners).
+
+`todoOf(actor)` keeps an item when `actor` equals a resolved actor, or a resolved class form matches it (`session:*` matches `session:<guid>`). `me` is resolved from the caller: the `user` principal is `person:owner`, a session principal is `session:<guid>` (caller-identity.md).
+
+### 2.5 Invariants
+
+- **AI1** Every open item has at least one resolved actor. A producer that names an actor with no ledger meaning (not a registered kind) is refused at open time.
+- **AI2** `dueAt` set implies `onDue` set; `onDue = default` implies `defaultOption` is one of the ask's options and `reversible = true`.
+- **AI3** A `submit`, `read` or `work` item has no stored row: it exists exactly while its source fact holds. Two stored places for one item are refused by a test that lists every writer of `asks` and of the derived sources.
+- **AI4** `answerTodo` refuses a principal that does not resolve to an actor of the item (`not-your-item`), except an owner or coordinator, as for `answer` today (`decide.ts:258`, `isOwnerActor`).
+- **AI5** I2 stays: at most one open ask per task (spec-gap and milestone asks as today). Several items of one task are allowed only from different sources, for example one open ask and one `submit` item.
+
+## 3. Transitions
+
+Item lifecycle. `open` and `overdue` are one state (`overdue` is derived from the clock). "Who" is `code` (ledger or dispatcher), `run` (the session that opened the ask), `actor` (a principal that resolves to an actor of the item), `owner` (`isOwnerActor`).
+
+| Row | From | To | When | Who | Conditions (all decidable in code) | Effect |
+|---|---|---|---|---|---|---|
+| T1 open ask | none | open | a run ends with a question (V5, V9, V13 escalation, V29 conflict), or a producer opens a question | run or code | `AskSpec` valid; I2, I3, I5 hold; AI1, AI2 hold; `dueAt` defaults from the kind row | `asks` row with the new columns; event `todo.opened` |
+| T2 appear derived | none | open | a `change` artifact is registered with `state = submit_ready` and `intent = deliverable`; a task becomes `ready` with a non-autonomous assignee; a workflow ask with `need: read` holds | code | the source fact holds; not excluded by the existing filters of `submitRequests` | none stored; the item shows in the next read |
+| T3 answer | open | done | `kim todo answer`, web button, or the existing answer paths | actor or owner | AI4; the option is in `options`, or the value matches `items`; `rev` check as today | the existing answer event or `answerSpecGap`; the ask becomes `answered` with `answeredBy` the principal |
+| T4 observe | open | done | each dispatcher round | code | `completion.mode = observed` and the fact holds (`change-state`, `task-state`) | for an ask: it is answered with `answeredBy = system:observe` and `answer = { observed: fact }`; for a derived item: it simply stops existing |
+| T5 acknowledge | open | done | `kim todo ack <id>` or the web | actor | kind is `read` | event `todo.acked { id, by }`; the derived item hides when an ack newer than `since` exists |
+| T6 become overdue | open | open, `overdue` | the clock passes `dueAt` | none (derived) | none | shown first within its kind |
+| T7 due action | open | done or reassigned | the dispatcher round after `dueAt` | code | `onDue = escalate`: the ask is reassigned to the next actor of `settings.actors.escalation` and `dueAt` is extended once by the same span; `default`: AI2 holds, the `defaultOption` is answered with `answeredBy = system:due`; `cancel`: the ask is cancelled | event `todo.due-handled { id, action }` |
+| T8 reassign | open | open | `kim todo assign <id> <actor>` or an owner call | owner or the current actor | target is a valid `ActorRef`; the item is an ask (a derived item has no row to change: change the assignees of the task or the project setting instead) | `asks.assignee` updated; event `todo.reassigned`; same `commandId` rule as `task assign` |
+| T9 cancel | open | cancelled | the task is closed, held, reopened or its run is cancelled (the existing cancel paths) | code | as built; nothing new | unchanged |
+
+Failure rows (fail open, as the account rule asks): an observation that cannot run (the workspace plugin is unreachable) leaves the item open and adds a note `observe-failed` to the item; the manual answer stays available. A due action that cannot run is retried in the next round and counted; it never answers an irreversible ask.
+
+## 4. Moving the existing expressions onto the model
+
+| Existing | Becomes | Removed or changed | Behaviour risk |
+|---|---|---|---|
+| `asks` rows | same rows plus five nullable columns | nothing removed; `kind` stays | none: nullable |
+| `OwnerTurn` buckets (`reports/index.ts:477, 499-501`) and `OwnerSection` (`overview.ts:140-149, 261-273`) | `groupBy(todoOf(owners), kind)`: `submit`, `review`, `decide` (+`answer`), `act` | the two copies of the kind to bucket rule | equality test on the existing report fixtures (unit AI-2) |
+| `ledger.attention` | `todoOf({ taskId })` filtered by actor `owners`; keeps `attentionText` | the `assignees: []` placeholder; the separate milestone branch becomes `source: ask` with `milestoneId` | text snapshot test |
+| `ledger.submitRequests` | stays the source function of `submit` items | none | none |
+| `kim ls --asked` / `--unasked` and the `review` label (`main.ts:245-252`) | count of `todoOf(owners)` items per task | its own ask query | list tests |
+| chat page `KIND_LABEL` (`chat-page.ts:248`) | label from the `ACTION_KINDS` row | the map | DOM test |
+| workflow `need` (`workflow.ts:55`) | maps to `ActionKind`: `decide` to `decide`/`answer`, `review` to `review`, `read` to `read`, `work` to `work`; `wait` and `none` give no item | none; the workflow schema is unchanged | definition check unchanged |
+| core-schema "Owner (a derived value)" line (`core-schema.md:49`) | one sentence pointing at `todoOf` | the rule text | doc only |
+| #2037 (assignee and owner model) | covered by `actorsOf` and `asks.assignee`; remains as the unit that adds `settings.actors` | none | none |
+| #2039 (question queue by kind, one at a time) | `todoOf --kind` ordering and the one-open-ask invariant (I2) already there; the "one at a time" display is a surface filter, `--first` | none | none |
+
+No data is migrated. Existing open asks read as `assignee = null` (resolved from the workflow class: the owner), `targets = []`, `dueAt = null`, so every report and screen shows the same rows as before.
+
+## 5. CLI and web
+
+### 5.1 CLI (1:1 with the web, core.md NOD 25)
+
+```
+kim todo [--actor <ActorRef>|me|all] [--kind <list>] [--project <id>] [--task <n>] [--overdue] [--first] [--json]
+kim todo show <itemId> [--json]
+kim todo answer <itemId> (<optionId> | --value <path>=<value>... | --accept-recommended) [--note <text>]
+kim todo ack <itemId>
+kim todo assign <itemId> <actor>
+```
+
+Default actor is `me`. Example for the owner (the names are examples; the kinds and counts come from the data):
+
+```
+$ kim todo
+person:owner - 5 open, 1 overdue
+
+submit (2)
+  change 75737  #2098 "p4-submit: shelf clients"        ready since 12-18 08:10   https://.../submit?change=75737
+  change 75741  #2102 "tools: report image"             ready since 12-18 08:42   https://.../submit?change=75741
+review (1)
+  #2006 result of "report images"  accept? [approve*] [changes]            since 12-18 07:55
+decide (1)
+  #1998 "V7p for progress results?"  [yes*] [no] [later]   due 12-19 09:00, then default: later
+act (1)
+  #2077 "log in again at the build site"  [done] [cannot]
+```
+
+`kim todo --actor session:7ffa0cb1-...` lists the `work` items assigned to that session and the questions addressed to it. `kim todo --json` prints `ActionItem[]` as in 2.2 and nothing else: a script or the web can use it without parsing text.
+
+### 5.2 Web `#/todo`
+
+- Reads one query, `ledger.todo({actor})`; the header has an actor picker (default `me`) and the "Same in the CLI: `kim todo`" line (web.md 1.1).
+- Grouped by kind in the order of the `ACTION_KINDS` rows, overdue first; each row is one line (task tag, prompt, due). A row opens at `#/todo/<itemId>` (shareable, reloadable; web.md 1.2).
+- **Answer in place.** A `choice` item shows its options as buttons with the consequence under each (`consequence.toStatus`, `assignees`) and the recommended one marked; one tap calls `ledger.answerTodo`. An irreversible ask (`reversible = false`) needs a second tap. A `value` item shows one field per `item.path` with the recommended value filled and a single "accept recommended" button. A `submit` item shows the change links and no button (completion is observed); an `observe-failed` note shows "I submitted it" as the manual answer. A `read` item has one "seen" button.
+- Phone width, light and dark, empty, loading and failed states as web.md section 1. A refresh that changes nothing does not redraw.
+- The per-task card on the board and the chat page keep their layout; they render the items of their task from the same query.
+
+## 6. Alternatives and recommendation
+
+| Option | What | For | Against |
+|---|---|---|---|
+| **A. Extend `asks` + derive the rest + one read model (recommended)** | section 2 | no second store; reuses invariants, answer paths, options, text rendering; step one is read-only; each unit is reviewable alone | `asks` gains five columns; `submit`, `read`, `work` items have no row, so "snooze" or "assign" cannot act on them (they act on the source) |
+| B. New `action_items` collection; asks, changes and reads write into it | a normalized list as the one store | one table to query | a second place for facts the ask and the artifact already own (P-77); I2, I3, I5, I10, I11 and every answer path move; two writers per fact; migration of open asks; rework of days |
+| C. Add task states (`owner-turn`, `awaiting-submit`) | the state says whose turn | simple to filter | refused by core NOD 6 and I5; `#1684` asks to remove "owner's turn"; one task can need two things at once |
+| D. Derive only, add no column | `todoOf` over what exists | zero migration | cannot express a named actor other than by class, targets, due or a default; this is step one of A, not an end state |
+
+Recommendation: A, delivered in the order D first, then the columns. The deciding rule is the account rule "to express more, extend the values and transitions of the source state; a design with a second place for the fact is refused in review".
+
+## 7. Order of work (estimate about 7 working days; unmeasured)
+
+| Unit | Content | Done when | Est. |
+|---|---|---|---|
+| AI-1 | `contracts`: `ACTION_KINDS`, `TargetRef`, `ActionItem`, `Fact`, `actorsOf`, `actionKindOf`, pure `todoOf` over existing data | unit tests; the buckets of `todoOf(owners)` equal `OwnerTurn` for every existing report fixture | 1.5 d |
+| AI-2 | `ledger.todo` query; reports (`index.ts`, `overview.ts`), `kim ls --asked`, chat page labels use it; delete the duplicated rule | report, list and DOM tests unchanged and passing | 1 d |
+| AI-3 | `asks` columns (`assignee`, `targets`, `dueAt`, `onDue`, `defaultOption`), `AskSpec` fields, AI1, AI2, schema version bump, the due sweep T7 in the dispatcher round | invariant tests, fault tests (due action fails, observation fails) | 1.5 d |
+| AI-4 | `ledger.answerTodo`, `kim todo` (list, show, answer, ack, assign), T3, T4, T5, T8 | CLI tests on every transition row | 1 d |
+| AI-5 | web `#/todo` with in-place answer, the 1:1 CLI line | DOM tests; web.md checklist | 1.5 d |
+| AI-6 | `read` ack and `work` sources; `settings.actors` (`owners`, `submitters`, `escalation`); #2037 and #2039 closed against this design | the M25 success definition | 1 d |
+
+Landing follows the repository rules: one review unit per commit, a gate receipt bound to the sha, an independent review, then `origin/main`.
+
+## 8. Open points (defaults taken; the owner may change them)
+
+1. `settings.actors.owners` defaults to `[person:owner]`. A second owner is one value.
+2. A held task that waits for the owner to resume (`held-by-owner` in the report) is **not** an item in v1. It is the next derived source (`kind: act`, fact `task-state`), added when the report needs it.
+3. Snooze (hide an item until a time) is not designed: it would be a stored fact per actor and item. Not needed while `dueAt` and `onDue` exist.
+4. The `submit` item's actor comes from the project setting, not from the author of the change list in the version-control system. Mapping an author to an actor is a later change (the actor kind `person` needs a user directory).
+5. Notifications ride the existing `notify` events (`question`, `result`); the new events `todo.*` are not forwarded until the channel design (M18) says so.
