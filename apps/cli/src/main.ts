@@ -26,7 +26,7 @@ import { awayDocument, machineLinesOf, parseReportSince, progressDocument, rende
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { attachFiles } from './report-docs.js';
-import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
+import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, planMilestoneAdd, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { GoalChange, GroupBy, ListOptions, ListSort } from './roadmap.js';
 import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from './placement.js';
 import type { Backend, OpenOptions } from './backend.js';
@@ -1707,6 +1707,59 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             else io.err(`refused: ${r.reason}`);
           });
           if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  roadmapCmd
+    .command('add-milestone')
+    .argument('<project>', 'the project id')
+    .argument('<id>', 'the new milestone id, <project>/<name> (for example P-x/M26)')
+    .requiredOption('--title <text>', 'the title')
+    .requiredOption('--goal <text>', 'the goal lines (a new line per item)')
+    .requiredOption('--deliverable <text>', 'the deliverable lines (a new line per item)')
+    .requiredOption('--success <text>', 'the success criteria lines (a new line per item)')
+    .option('--after <milestone>', 'place it right after this milestone (later ones move down by one place); the default is the end')
+    .option('--depends-on <ids...>', 'milestones of the project that must finish first')
+    .option('--state <state>', 'pending or active (not --status: the roadmap list command owns that name)', 'pending')
+    .option('--json', 'print one JSON document')
+    .description('add a milestone to a project of the roadmap (owner correction; refused when the id exists with other content, and a repeat with the same content changes nothing)')
+    .action(async (project: string, id: string, o: { title: string; goal: string; deliverable: string; success: string; after?: string; dependsOn?: string[]; state: string; json?: boolean }, cmd: { optsWithGlobals: () => { json?: boolean } }) => {
+      // `--json` is also an option of `kim roadmap` itself, which takes it first: read it from the merged options.
+      o.json = cmd.optsWithGlobals().json === true;
+      if (o.state !== 'pending' && o.state !== 'active') {
+        io.err('error: --state is pending or active');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const ms = await b.ledger.milestones({ projectId: project });
+          if ((await b.ledger.projects({ id: project })).length === 0) {
+            emit(io, o.json, { ok: false, reason: 'no-such-project', project }, () => io.err(`refused: no project ${project}`));
+            process.exitCode = 2;
+            return;
+          }
+          const plan = planMilestoneAdd(ms, { projectId: project, id, after: o.after ?? null, status: o.state as 'pending' | 'active', dependsOn: (o.dependsOn ?? []).map((d) => (d.includes('/') ? d : `${project}/${d}`)), goal: { title: o.title, goal: o.goal, deliverable: o.deliverable, success: o.success } });
+          if ('error' in plan) {
+            emit(io, o.json, { ok: false, reason: plan.error }, () => io.err(`refused: ${plan.error}`));
+            process.exitCode = 2;
+            return;
+          }
+          if ('unchanged' in plan) {
+            emit(io, o.json, { ok: true, id, unchanged: true }, () => io.out(`milestone ${id}: already as given`));
+            return;
+          }
+          for (const p of plan.puts) {
+            const r = await b.ledger.putMilestone({ commandId: newCommandId('mad'), actor: 'user', id: p.id, projectId: project, order: p.order, status: p.status, goal: p.goal, dependsOn: p.dependsOn, ...(p.origin ? { origin: p.origin } : {}) });
+            if (!r.ok) {
+              emit(io, o.json, { ok: false, reason: r.reason, at: p.id }, () => io.err(`refused at ${p.id}: ${r.reason} (repeat the command: orders may then have gaps, never a lost milestone)`));
+              process.exitCode = 2;
+              return;
+            }
+          }
+          emit(io, o.json, { ok: true, id, writes: plan.puts.length }, () => io.out(`milestone ${id} added (${plan.puts.length - 1} later milestone(s) moved down one place)`));
         },
         { quiet: true, json: o.json ?? false },
       );

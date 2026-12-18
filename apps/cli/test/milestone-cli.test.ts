@@ -70,3 +70,35 @@ describe('kim task milestone and kim roadmap status', () => {
     expect((await kim(home, ['roadmap', 'status', 'alpha', 'alpha/M9', 'done'])).code).toBe(2);
   });
 });
+
+describe('kim roadmap add-milestone', () => {
+  it('adds a milestone after another (later ones move down), repeats without change, and refuses a changed repeat, a bad id, an unknown dependency and an unknown anchor', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const dir = mkdtempSync(join(tmpdir(), 'kb-ms-'));
+    folders.push(dir);
+    const file = join(dir, 'roadmap.json');
+    writeFileSync(file, JSON.stringify(fixture));
+    expect((await kim(home, ['import', 'roadmap', file])).code).toBe(0);
+    const add = ['roadmap', 'add-milestone', 'alpha', 'alpha/M3', '--title', 'Third', '--goal', 'g1\ng2', '--deliverable', 'd', '--success', 's1\ns2', '--after', 'alpha/M1', '--json'];
+    const r = await kim(home, add);
+    expect(r.code, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, id: 'alpha/M3', writes: 2 });
+    const shown = JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout);
+    expect(shown.milestones.map((m: { id: string; order: number }) => [m.id, m.order])).toEqual([['alpha/M1', 1], ['alpha/M3', 2], ['alpha/M2', 3]]);
+    expect(shown.milestones[1]).toMatchObject({ title: 'Third', goal: 'g1\ng2', success: 's1\ns2' });
+    const again = await kim(home, add);
+    expect(JSON.parse(again.stdout)).toMatchObject({ ok: true, unchanged: true });
+    const changed = await kim(home, ['roadmap', 'add-milestone', 'alpha', 'alpha/M3', '--title', 'Other', '--goal', 'x', '--deliverable', 'x', '--success', 'x', '--json']);
+    expect(changed.code).toBe(2);
+    expect(JSON.parse(changed.stdout).reason).toMatch(/other content/);
+    const bad = await kim(home, ['roadmap', 'add-milestone', 'alpha', 'beta/M9', '--title', 't', '--goal', 'g', '--deliverable', 'd', '--success', 's', '--json']);
+    expect(bad.code).toBe(2);
+    const dep = await kim(home, ['roadmap', 'add-milestone', 'alpha', 'alpha/M4', '--title', 't', '--goal', 'g', '--deliverable', 'd', '--success', 's', '--depends-on', 'M9', '--json']);
+    expect(dep.code).toBe(2);
+    const anchor = await kim(home, ['roadmap', 'add-milestone', 'alpha', 'alpha/M5', '--title', 't', '--goal', 'g', '--deliverable', 'd', '--success', 's', '--after', 'nope', '--json']);
+    expect(anchor.code).toBe(2);
+    const end = await kim(home, ['roadmap', 'add-milestone', 'alpha', 'alpha/M6', '--title', 'Last', '--goal', 'g', '--deliverable', 'd', '--success', 's', '--depends-on', 'M1', '--json']);
+    expect(JSON.parse(end.stdout)).toMatchObject({ ok: true, writes: 1 });
+  });
+});
