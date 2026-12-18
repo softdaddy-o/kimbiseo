@@ -75,3 +75,24 @@ describe('todoOf: the work source (W1, W2)', () => {
     expect(todoOf({ actor: 'session:abc', tasks: two, works: [w('1', ['session:*', 'llm:*'])] }).map((i) => i.id)).toEqual(['work:1']);
   });
 });
+
+describe('one classification of the kinds of question', () => {
+  it('no reader outside the contracts and the ledger tests a stored kind or decision of a question itself: they ask ACTION_OF_ASK or ledger.todo', async () => {
+    const { readdirSync, readFileSync, statSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const root = join(process.cwd());
+    const found = new Set<string>();
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        if (name === 'node_modules' || name === 'dist' || name === 'test' || name.startsWith('.')) continue;
+        const p = join(dir, name);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (/\.(ts|js)$/.test(name) && /'(result_review|accept-result|spec_gap|user_action)'/.test(readFileSync(p, 'utf8'))) found.add(p.slice(root.length + 1).replace(/\\/g, '/'));
+      }
+    };
+    walk(join(root, 'apps'));
+    walk(join(root, 'packages'));
+    const allowed = (f: string): boolean => f.startsWith('packages/core/ledger/src/') || f === 'packages/contracts/src/action-items.ts' || f === 'packages/contracts/src/attention-text.ts';
+    expect([...found].filter((f) => !allowed(f))).toEqual([]);
+  });
+});

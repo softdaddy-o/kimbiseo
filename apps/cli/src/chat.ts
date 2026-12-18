@@ -2,7 +2,7 @@ import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Command } from 'commander';
-import { formatTaskId, isHumanActor, parseTaskId, sleep } from '@kimbiseo/contracts';
+import { actionKindOfAsk, formatTaskId, isHumanActor, parseTaskId, sleep } from '@kimbiseo/contracts';
 import type { AskView } from '@kimbiseo/contracts';
 import { listPlugins } from '@kimbiseo/host';
 import type { Backend } from './backend.js';
@@ -166,8 +166,11 @@ export function specGapAnswerFor(ask: Pick<AskView, 'options'>, typed: string): 
   return a.ok ? { ok: true, answer: { choice: 'accept-recommended' } } : a;
 }
 
+/** A question that asks for values of a specification (the kind of act `answer`): it is answered by `answerSpecGap`, not by a task transition. */
+const isSpecQuestion = (ask: AskView): boolean => actionKindOfAsk(ask.kind) === 'answer';
+
 async function answerAsk(b: Backend, ask: AskView, typed: string): Promise<string> {
-  if (ask.kind === 'spec_gap') {
+  if (isSpecQuestion(ask)) {
     const g = specGapAnswerFor(ask, typed);
     if (!g.ok) return g.reason;
     const r = await b.ledger.answerSpecGap({ commandId: `chat-answer:${ask.id}`, askId: ask.id, answer: g.answer, actor: AUTHOR } as never);
@@ -240,12 +243,12 @@ export async function chatLoop(b: Backend, io: ChatIo, o: { task?: string; pollM
   const look = async (first: boolean): Promise<void> => {
     for (const ask of await b.ledger.asks({ status: 'open', limit: 200 })) {
       // A question owned by a milestone has no task: only a specification question (`spec_gap`) is answered here.
-      if (ask.taskId === null && ask.kind !== 'spec_gap') continue;
+      if (ask.taskId === null && !isSpecQuestion(ask)) continue;
       if (shownAsks.has(ask.id)) continue;
       shownAsks.add(ask.id);
       const n = nextNumber++;
       asks.set(n, ask);
-      if (ask.kind === 'spec_gap') {
+      if (isSpecQuestion(ask)) {
         note(`question [${n}] on ${ask.ownerKind ?? 'milestone'} ${ask.ownerId ?? (ask.taskId ? formatTaskId(ask.taskId) : '-')} (specification): ${ask.question}`);
         for (const item of ask.items ?? []) note(`  - ${item.path} (${item.reason})${item.recommend !== undefined ? `: recommended ${JSON.stringify(item.recommend)}` : ': no recommendation, give a value'}`);
         note(`  answer with: /answer ${n} ${ask.options.length > 0 ? '1   (accept every recommended value and approve)' : '{"values": {"<path>": <value>}}'}`);

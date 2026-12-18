@@ -3,7 +3,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ACTION_KIND_NAMES, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, DEFAULT_OWNERS, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -202,18 +202,6 @@ function matchesSearch(t: { id: string; title: string; project: string | null },
   return words.every((w) => hay.includes(w));
 }
 
-/** The items `kim ls` counts: `ledger.todo`, or on a server that does not know the query, the open questions as the same shape (only the fields `listTasks` reads). */
-async function todoOrAsks(b: Backend): Promise<Array<{ taskId: string | null; kind: string; origin: { source: string } }>> {
-  try {
-    return await b.ledger.todo({ limit: 1000 });
-  } catch (e) {
-    // Only a server that does not know the query falls back; a store failure or a refusal is the real error and stays one.
-    if (!(e instanceof Error) || !/ledger\.todo is not in the contract/.test(e.message)) throw e;
-    const asks = await b.ledger.asks({ status: 'open', limit: 1000 });
-    return asks.filter((a) => a.kind !== 'spec_gap' || a.taskId !== null).map((a) => ({ taskId: a.taskId, kind: a.decision === 'accept-result' ? 'review' : 'decide', origin: { source: 'ask' } }));
-  }
-}
-
 /** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
 export async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number; search?: string; minPriority?: number; sort?: (typeof LIST_SORTS)[number]; asc?: boolean; asked?: boolean; unasked?: boolean; withoutProject?: boolean; recent?: number }) {
   const wanted = o.state === undefined ? [...OPEN_STATES] : o.state === 'all' ? [...LIST_STATES] : o.state.split(',').map((x) => x.trim()).filter(Boolean);
@@ -226,8 +214,7 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
   const [found, asks] = await Promise.all([
     Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], summary: true, order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined && o.recent === undefined ? { project: o.project } : {}) }))),
     // The questions that wait for the owner (`ledger.todo`): the one list `--asked`, the `review` label and the board count, not a second classification here.
-    // A server of an older build has no `todo`: the open questions are read the way they were before (`asks`), so `kim ls` keeps working across a rebuild.
-    todoOrAsks(b),
+    b.ledger.todo({ limit: 1000 }),
   ]);
   const tasks = found.flat();
   // a state that returned a full page may hold more tasks than were read: the caller says so
@@ -1193,7 +1180,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           }
           const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
-          const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => a.decision === 'accept-result'); // only the wording depends on it: a failed read must not fail an accepted submit
+          const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.todo({ actor: DEFAULT_OWNERS[0] as string, taskId: id, kinds: ['review'], limit: 1 }).catch(() => [])).length > 0; // only the wording depends on it: a failed read must not fail an accepted submit
           emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
           else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);

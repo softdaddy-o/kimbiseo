@@ -19,6 +19,9 @@ import { WIDGETS_SCRIPT } from './web/widgets.js';
 /** The label of a question by its stored kind, from the label of the kind of act it asks for (`ACTION_KINDS`): one table, not a copy in the page. */
 const ASK_KIND_LABELS = JSON.stringify(Object.fromEntries(Object.entries(ACTION_OF_ASK).map(([askKind, action]) => [askKind, ACTION_KINDS[action].label])));
 
+/** The kind of act of each stored kind of question (`ACTION_OF_ASK`): the page asks "is this a review" of this table, it never tests a stored kind itself. */
+const ASK_ACTIONS = JSON.stringify(ACTION_OF_ASK);
+
 /** The script. `KimChat.makeCore` holds all the calls (no DOM), so a test can run it against a real server; the rest wires the page. */
 export const CHAT_SCRIPT = `
 (function (root) {
@@ -39,6 +42,8 @@ export const CHAT_SCRIPT = `
   var MAX_ENTRY_CHARS = 4000;
   var STATES = ['running', 'waiting', 'ready', 'backlog', 'held', 'done'];
 
+  var ASK_ACTION = ${ASK_ACTIONS};
+  function isReview(ask) { return ASK_ACTION[ask.kind] === 'review'; }
   function makeCore(env) {
     // The last answer of each query with its tag: the server answers 304 when nothing changed, so an unchanged page costs no body.
     var held = {};
@@ -147,7 +152,7 @@ export const CHAT_SCRIPT = `
       var att = await call('attention', { taskId: ask.taskId }).catch(function () { return { items: [] }; });
       var item = (att.items || []).filter(function (i) { return i.askId === ask.id; })[0] || null;
       var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
-      if (ask.kind === 'result_review') {
+      if (isReview(ask)) {
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
         var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
         var run = all[0].filter(function (r) { return r.id === runId; })[0] || all[0].filter(function (r) { return r.result && r.result.summary; }).pop();
@@ -275,7 +280,7 @@ export const CHAT_SCRIPT = `
     box.textContent = '';
     list.forEach(function (ask) {
       var card = el('li', 'card');
-      var review = ask.kind === 'result_review';
+      var review = isReview(ask);
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
       card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
       if (review) {
@@ -457,7 +462,7 @@ ${TODO_VIEW_SCRIPT}
     } else { kept = null; box.textContent = ''; }
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
-    var review = asks.some(function (a) { return a.kind === 'result_review'; });
+    var review = asks.some(isReview);
     if (!kept) {
       var head = el('div', 'item-head'); head.id = 'item-head';
       if (titleEdit === t.id) head.appendChild(titleForm(t));

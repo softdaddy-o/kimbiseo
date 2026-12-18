@@ -1,4 +1,4 @@
-import { DEFAULT_OWNERS, leaseDueAt, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, actionKindOfAsk, leaseDueAt, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import { occupancyOf } from './occupancy.js';
@@ -367,7 +367,7 @@ export async function collectProgress(src: ReportSource, opts: { at: string }): 
   const resultLines = await attempt(failures, 'ledger.results', async () => {
     const m = new Map<string, string>();
     for (const a of base.asks ?? []) {
-      if (a.status !== 'open' || a.decision !== 'accept-result' || !a.taskId) continue;
+      if (a.status !== 'open' || actionKindOfAsk(a.kind) !== 'review' || !a.taskId) continue;
       const entries = await src.ledger.thread({ taskId: a.taskId, order: 'desc', limit: 20 });
       const r = entries.find((e) => e.kind === 'result');
       if (r) m.set(a.taskId, r.text.split(/\r?\n/).find((l) => l.trim() !== '') ?? '');
@@ -630,7 +630,7 @@ function buildProjectProgress(data: ProgressData): List<ProjectSummary> | undefi
   for (const a of data.asks ?? []) if (a.status === 'open' && a.taskId && !openAsk.has(a.taskId)) openAsk.set(a.taskId, a);
   const labelOf = (t: TaskView): string => {
     const a = openAsk.get(t.id);
-    return a ? (a.decision === 'accept-result' ? 'In review' : 'Question open') : (STATE_LABEL[t.state] ?? t.state);
+    return a ? (actionKindOfAsk(a.kind) === 'review' ? 'In review' : 'Question open') : (STATE_LABEL[t.state] ?? t.state);
   };
   const attrs = (g: Record<string, unknown>): { group: string; rank: number | null } => {
     const text = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
