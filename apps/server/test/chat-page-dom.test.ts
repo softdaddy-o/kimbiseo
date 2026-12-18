@@ -681,4 +681,37 @@ describe('the todo page in a DOM', () => {
     expect(d.querySelectorAll('#page button')).toHaveLength(0);
     expect(d.getElementById('status')!.textContent).not.toBe('Connected');
   });
+
+  it('the disarm timer belongs to the page: leaving the page or opening another item removes it and the arm', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1', { reversible: false }), item('ask:q2', { reversible: false })];
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    const setT = dom.window.setTimeout.bind(dom.window);
+    // count the timers the page has pending: set minus cleared or fired
+    const live = new Set<unknown>();
+    (dom.window as any).setTimeout = (fn: () => void, ms: number) => { const id: any = setT(() => { live.delete(id); fn(); }, ms); if (ms >= 5000) live.add(id); return id; };
+    const clearT = dom.window.clearTimeout.bind(dom.window);
+    (dom.window as any).clearTimeout = (id: unknown) => { live.delete(id); clearT(id as number); };
+    byText(d, 'A').click(); // the first tap arms
+    await tick();
+    expect(live.size).toBe(1);
+    dom.window.location.hash = '#/todo/ask%3Aq2'; // another item
+    await tick(80);
+    expect(live.size).toBe(0);
+    dom.window.location.hash = '#/todo';
+    await tick(80);
+    expect(byText(d, 'A').textContent).not.toContain('Tap again');
+    byText(d, 'A').click();
+    await tick();
+    expect(live.size).toBe(1);
+    dom.window.location.hash = '#/board'; // another page
+    await tick(80);
+    expect(live.size).toBe(0);
+    d.getElementById('page')!.textContent = 'MARK';
+    await tick(100);
+    expect(d.getElementById('page')!.textContent).toBe('MARK'); // nothing draws into the page after it was left
+    expect(fake.calls.some((c) => c.op === 'answerTodo')).toBe(false);
+  });
 });

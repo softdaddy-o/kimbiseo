@@ -96,7 +96,7 @@ export const TODO_LOGIC_SCRIPT = String.raw`
 
   /**
    * The page state (action-items-web.md section 3). A state is { name, itemId, reason, armed }; "name" is loading, ready, answering, refused or failed.
-   * step(state, event) returns { state, effect }: the new state and the one call to make, or null. The events are read, response, read-failed, press, disarm, ok, refused; LEGAL says in which states each is allowed.
+   * step(state, event) returns { state, effect }: the new state and the one call to make, or null. The events are read, response, read-failed, press, disarm, leave, ok, refused; LEGAL says in which states each is allowed.
    */
   function initial() { return { name: 'loading', itemId: null, reason: null, armed: null, hasList: false }; }
   function copy(s, over) { var o = {}; Object.keys(s).forEach(function (k) { o[k] = s[k]; }); Object.keys(over || {}).forEach(function (k) { o[k] = over[k]; }); return o; }
@@ -108,6 +108,7 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     'read-failed': ['loading', 'ready', 'refused', 'failed'],
     press: ['ready', 'refused'],
     disarm: ['ready', 'refused'],
+    leave: ['loading', 'ready', 'answering', 'refused', 'failed'],
     ok: ['answering'],
     refused: ['answering']
   };
@@ -120,6 +121,9 @@ export const TODO_LOGIC_SCRIPT = String.raw`
       case 'response':
         // A list arrives: the page is ready again (a refusal ends with the next read); an answer in flight is not interrupted.
         return { state: state.name === 'answering' ? copy(state, { hasList: true }) : copy(state, { name: 'ready', itemId: null, reason: null, hasList: true }), effect: null };
+      case 'leave':
+        // The page is left or another item is opened: the second-tap arm and a shown refusal end with it; a call in flight is not interrupted.
+        return { state: copy(state, { name: state.name === 'refused' ? 'ready' : state.name, itemId: state.name === 'refused' ? null : state.itemId, reason: state.name === 'refused' ? null : state.reason, armed: null }), effect: null };
       case 'disarm':
         // The second-tap window ended: the arm is dropped by this event, not left to be noticed at the next tap.
         return { state: state.armed && nowMs - state.armed.at > ARM_MS ? copy(state, { armed: null }) : state, effect: null };

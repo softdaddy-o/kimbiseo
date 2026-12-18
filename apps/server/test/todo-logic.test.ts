@@ -136,6 +136,14 @@ describe('the state table, row by row', () => {
     expect(T.step(armed, { type: 'disarm' }, NOW + 1000).state.armed).not.toBeNull();
     expect(T.step(armed, { type: 'disarm' }, NOW + T.ARM_MS + 1).state.armed).toBeNull();
   });
+  it('leave: ends the arm and a shown refusal in every state, and keeps a call in flight', () => {
+    const armed = T.step(ready(), { type: 'press', item: item({ reversible: false }), what: 'a', input: { choice: 'a' } }, NOW).state;
+    expect(T.step(armed, { type: 'leave' }, NOW).state).toMatchObject({ name: 'ready', armed: null });
+    const busy = T.step(ready(), { type: 'press', item: item(), what: 'a', input: { choice: 'a' } }, NOW).state;
+    expect(T.step(busy, { type: 'leave' }, NOW).state).toMatchObject({ name: 'answering', itemId: 'ask:1' });
+    const refused = T.step(busy, { type: 'refused', itemId: 'ask:1', reason: 'not-open' }, NOW).state;
+    expect(T.step(refused, { type: 'leave' }, NOW).state).toMatchObject({ name: 'ready', itemId: null, reason: null });
+  });
   it('an event the table does not know changes nothing', () => {
     const s = ready();
     expect(T.step(s, { type: 'nonsense' }, NOW)).toEqual({ state: s, effect: null });

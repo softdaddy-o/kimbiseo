@@ -8,20 +8,34 @@ export const TODO_VIEW_SCRIPT = `
   var TD = root.KimTodo;
   var todoState = TD.initial();
   var todoData = null; // { items, arg } as the last refresh gave them
-  var todoDisarm = null;
+  var todoDisarm = null; // { at, id } of the one pending timer, or null
   var todoDraw = '';
 
+  /** The page is on screen only on its own route. */
+  function todoOnPage() { var r = route(); return r.name === 'page' && r.key === 'todo'; }
+  /**
+   * The disarm timer is owned here and nowhere else: after every event it is made to match the state (a timer exists exactly while a tap is armed, for that
+   * arm), so leaving the page, opening another item or any change that ends the arm removes it.
+   */
+  function todoSyncTimer() {
+    var at = todoState.armed ? todoState.armed.at : null;
+    if (todoDisarm && todoDisarm.at === at) return;
+    if (todoDisarm) { clearTimeout(todoDisarm.id); todoDisarm = null; }
+    if (at === null) return;
+    todoDisarm = { at: at, id: setTimeout(function () { todoDisarm = null; todoEvent({ type: 'disarm' }); }, TD.ARM_MS + 50) };
+  }
   /** One event of the state table; the effect it returns is the one call to make. */
   function todoEvent(ev) {
     var r = TD.step(todoState, ev, Date.now());
     var changed = r.state !== todoState;
     todoState = r.state;
-    if (todoState.armed && !todoDisarm) {
-      todoDisarm = setTimeout(function () { todoDisarm = null; todoEvent({ type: 'disarm' }); drawTodoNow(); }, TD.ARM_MS + 50);
-    } else if (!todoState.armed && todoDisarm) { clearTimeout(todoDisarm); todoDisarm = null; }
+    todoSyncTimer();
     if (r.effect) todoRun(r.effect);
     if (changed) drawTodoNow();
   }
+  /** Leaving the page or opening another item: ends an arm and a shown refusal. */
+  function todoLeave() { if (todoState.armed || todoState.name === 'refused' || todoDisarm) todoEvent({ type: 'leave' }); }
+
   function todoRun(effect) {
     if (effect.call === 'todo') { refresh(); return; }
     var req = Object.assign({ actor: AUTHOR }, effect.req);
@@ -79,7 +93,9 @@ export const TODO_VIEW_SCRIPT = `
     var pairs = [[T('Kind'), item.kind], [T('Since'), when(item.since)], [T('For'), item.actors.join(', ')]];
     if (item.reversible === false) pairs.push([T('Answer'), T('cannot be taken back: tap twice')]);
     if (item.taskId) { var t = el('a', '', ref(item.taskId)); t.href = '#/item/' + encodeURIComponent(item.taskId); pairs.push([T('Task'), t]); }
-    item.targets.forEach(function (x) { pairs.push([x.type, x.label || x.ref]); });
+    item.targets.forEach(function (x) {
+      if (x.type === 'task' && x.ref === item.taskId) return; // the task is already listed above
+      pairs.push([x.type, x.label || x.ref]); });
     box.appendChild(UI.kv(pairs));
     var d = todoDue(item); if (d) box.appendChild(d);
     box.appendChild(todoButtons(item));
@@ -94,7 +110,7 @@ export const TODO_VIEW_SCRIPT = `
 
   /** The page of the last data and the current state; the same state and data draw nothing again (focus and scroll stay). */
   function drawTodoNow() {
-    if (!todoData) return;
+    if (!todoData || !todoOnPage()) return; // a late answer or timer never draws into another page
     var box = $('page');
     var sig = JSON.stringify([todoData, todoState]);
     if (sig === todoDraw && box.querySelector('.kw-todo')) return;
@@ -123,6 +139,7 @@ export const TODO_VIEW_SCRIPT = `
 
   /** Called at each refresh with what KimPages.load gave: the items, or { pageError }. */
   function renderTodo(data, arg) {
+    if (todoData && todoData.arg !== (arg || '')) todoLeave(); // another item: the arm of the last one ends
     if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '' }; drawTodoNow(); return; }
     todoData = { items: data.items, arg: arg || '' };
     todoEvent({ type: 'response' });

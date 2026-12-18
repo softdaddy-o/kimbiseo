@@ -585,6 +585,7 @@ ${TODO_VIEW_SCRIPT}
 
   var NAVS = ['board', 'todo', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
   function showView(r) {
+    if (!(r.name === 'page' && r.key === 'todo')) todoLeave(); // the todo page's arm and timer end when it is left
     ['board', 'item', 'doc', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
     var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
     NAVS.forEach(function (n) { $('nav-' + n).className = n === on ? 'navlink on' : 'navlink'; });
