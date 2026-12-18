@@ -12,7 +12,7 @@ export const isOverdue = (i: ActionItem, nowMs: number): boolean => i.dueAt !== 
 /** One line per item, as the doc's example: the task tag, what it is, the options, since and due. */
 export function itemLine(i: ActionItem, nowMs: number): string {
   const tag = i.taskId !== null ? `#${i.taskId} ` : '';
-  const what = i.origin.source === 'ask' ? `${i.title}: ${i.origin.question}` : `change ${i.origin.ref}  ${i.title}`;
+  const what = i.origin.source === 'ask' ? `${i.title}: ${i.origin.question}` : i.origin.source === 'task' ? `${i.title} (${i.origin.state})` : `change ${i.origin.ref}  ${i.title}`;
   const opts = optionText(i);
   const due = i.dueAt === null ? '' : `   due ${when(i.dueAt)}${i.onDue === 'default' && i.defaultOption ? `, then default: ${i.defaultOption}` : i.onDue ? `, then ${i.onDue}` : ''}${isOverdue(i, nowMs) ? ' (overdue)' : ''}`;
   return `  ${i.id}  ${tag}${what}${opts ? `  ${opts}` : ''}   since ${when(i.since)}${due}`;
@@ -36,6 +36,7 @@ export function renderTodo(items: readonly ActionItem[], actor: string, nowMs: n
 export function renderItem(i: ActionItem, nowMs: number): string[] {
   const out = [`${i.id}  ${i.kind}  ${i.title}`, `for: ${i.actors.join(', ')}`, `since: ${i.since}`];
   if (i.origin.source === 'ask') out.push(`question: ${i.origin.question}`);
+  else if (i.origin.source === 'task') out.push(`task: ${i.origin.state}, waits for work by ${i.actors.join(', ')}`);
   else out.push(`change: ${i.origin.ref}  ${i.origin.description}`);
   if (i.input.type === 'choice') out.push(`options: ${optionText(i)}`);
   if (i.input.type === 'value') out.push('input: values (answer with --value <path>=<value> or --accept-recommended)');

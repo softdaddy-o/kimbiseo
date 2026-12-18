@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ALL_ACTORS, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ALL_ACTORS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -1992,7 +1992,19 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const data = await storage.transaction(async (tx) => {
         const asks = (await tx.find('asks', { where: { status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 1000 })).map(askView);
         const submits = unreadable ? [] : submitRowsOf(await tx.find('artifacts', { where: { kind: 'change' } }));
+        // W1: the tasks that wait for work by someone who is not KimBiseo (the assignees of the task, else of its project, else the default).
+        const workRows = await tx.find('tasks', { where: { state: { in: ['ready', 'running'] } }, limit: 100000 });
+        const projectAssignees = new Map<string, readonly string[] | null>();
+        const works: Array<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string; row: Rec }> = [];
+        for (const r of workRows) {
+          const pid = (r.project as string | null | undefined) ?? null;
+          if (pid !== null && !projectAssignees.has(pid)) projectAssignees.set(pid, (((await tx.get('projects', pid))?.settings as { assignees?: readonly string[] | null } | undefined)?.assignees) ?? null);
+          const set = effectiveAssignees({ assignees: r.assignees as readonly string[] | null }, pid !== null ? { settings: { assignees: projectAssignees.get(pid) ?? null } } : null);
+          if (set.every((e) => kindOf(e)?.autonomous === true)) continue;
+          works.push({ taskId: r.id as string, state: r.state as 'ready' | 'running', assignees: set, since: String(r.updatedAt), row: r });
+        }
         const ownTasks = new Set<string>();
+        for (const w of works) ownTasks.add(w.taskId);
         for (const a of asks) if (a.taskId) ownTasks.add(a.taskId as string);
         for (const s of submits) ownTasks.add(String(s.taskId));
         const milestoneIds = [...new Set(asks.filter((a) => a.ownerKind === 'milestone' && a.ownerId).map((a) => a.ownerId as string))];
@@ -2015,7 +2027,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const parsed = ActorSettingsInput.safeParse(((await tx.get('projects', id))?.settings as Rec | undefined)?.actors ?? {});
           if (parsed.success) projectSettings[id] = parsed.data;
         }
-        return { asks, submits, tasks: [...tasks.values()], milestones, projectSettings };
+        return { asks, submits, works: works.map(({ row: _row, ...w }) => w), tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({
         actor,
@@ -2023,6 +2035,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         milestones: data.milestones,
         projectSettings: data.projectSettings,
         asks: data.asks as never,
+        works: data.works,
         submits: data.submits.map((s) => ({ ref: String(s.ref), taskId: String(s.taskId), description: String(s.description), registeredAt: String(s.registeredAt) })),
       });
       return items.filter((i) => (taskId === undefined || i.taskId === taskId) && (kinds === undefined || kinds.includes(i.kind))).slice(0, limit) as never;

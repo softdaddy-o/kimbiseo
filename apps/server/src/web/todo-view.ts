@@ -73,12 +73,17 @@ export const TODO_VIEW_SCRIPT = `
     var late = Date.parse(item.dueAt) <= Date.now();
     return el('p', late ? 'bad' : 'meta', (late ? T('Overdue since') : T('Due')) + ' ' + when(item.dueAt) + (item.onDue ? ' (' + item.onDue + (item.defaultOption ? ': ' + item.defaultOption : '') + ')' : ''));
   }
+  function originText(o) {
+    if (o.source === 'ask') return o.question;
+    if (o.source === 'task') return T('Waiting for work ({state})', { state: o.state });
+    return T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '');
+  }
   function todoRow(item) {
     var card = el('li', 'card');
     card.appendChild(el('p', 'meta', (item.taskId ? ref(item.taskId) + ' - ' : '') + when(item.since) + (item.reversible === false ? ' - ' + T('cannot be taken back') : '')));
     var link = el('a', 'q', item.title); link.href = TD.routeOf(item.id); card.appendChild(link);
     var o = item.origin;
-    card.appendChild(el('p', '', o.source === 'ask' ? o.question : T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '')));
+    card.appendChild(el('p', '', originText(o)));
     var d = todoDue(item); if (d) card.appendChild(d);
     card.appendChild(todoButtons(item));
     var r = todoRefusal(item); if (r) card.appendChild(r);
@@ -89,7 +94,7 @@ export const TODO_VIEW_SCRIPT = `
     if (!item) { box.appendChild(el('p', 'meta', T('This item is not open any more.') + ' ' + id)); return; }
     box.appendChild(el('h3', '', item.title));
     var o = item.origin;
-    box.appendChild(el('p', '', o.source === 'ask' ? o.question : T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '')));
+    box.appendChild(el('p', '', originText(o)));
     var pairs = [[T('Kind'), item.kind], [T('Since'), when(item.since)], [T('For'), item.actors.join(', ')]];
     if (item.reversible === false) pairs.push([T('Answer'), T('cannot be taken back: tap twice')]);
     if (item.taskId) { var t = el('a', '', ref(item.taskId)); t.href = '#/item/' + encodeURIComponent(item.taskId); pairs.push([T('Task'), t]); }

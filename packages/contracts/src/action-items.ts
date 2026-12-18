@@ -105,6 +105,7 @@ export type ActionOption = z.infer<typeof ActionOption>;
 export const ActionOrigin = z.discriminatedUnion('source', [
   z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.enum(ASK_KIND_NAMES), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
   z.object({ source: z.literal('change'), ref: z.string(), description: z.string(), registeredAt: z.string() }),
+  z.object({ source: z.literal('task'), taskId: z.string(), state: z.enum(['ready', 'running']) }),
 ]);
 export type ActionOrigin = z.infer<typeof ActionOrigin>;
 
@@ -146,6 +147,8 @@ export interface TodoInput {
   projectSettings?: Readonly<Record<string, ActorSettings>>;
   asks?: readonly AskView[];
   submits?: ReadonlyArray<{ ref: string; taskId: string; description: string; registeredAt: string }>;
+  /** Tasks that are `ready` or `running` with their effective assignees (AI-6c). The `work` items come from these; a task whose assignees are all autonomous gives none. */
+  works?: ReadonlyArray<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string }>;
 }
 
 /** The title a goal object carries, else `fallback`. The one copy; reports use it too. */
@@ -224,6 +227,33 @@ export function todoOf(input: TodoInput): ActionItem[] {
         .sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || (a.origin as { ref: string }).ref.localeCompare((b.origin as { ref: string }).ref));
       out.push(...rows);
     }
+  }
+  if (input.works) {
+    const rows: ActionItem[] = [];
+    for (const w of input.works) {
+      // W1: the actors that are not autonomous; a task served by KimBiseo itself gives no item.
+      const actors = w.assignees.filter((e) => kindOf(e)?.autonomous !== true);
+      if (actors.length === 0 || !mine(actors)) continue;
+      rows.push({
+        id: `work:${w.taskId}`,
+        kind: 'work',
+        actors,
+        taskId: w.taskId,
+        title: titleOf.get(w.taskId) ?? formatTaskId(w.taskId),
+        targets: [],
+        input: { type: 'none' },
+        since: w.since,
+        priority: priorityOf.get(w.taskId) ?? 0,
+        origin: { source: 'task', taskId: w.taskId, state: w.state },
+        dueAt: null,
+        onDue: null,
+        defaultOption: null,
+        reversible: true,
+        projectId: projectOfTask.get(w.taskId) ?? null,
+      });
+    }
+    rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+    out.push(...rows);
   }
   return out;
 }

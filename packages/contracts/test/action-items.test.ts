@@ -57,3 +57,21 @@ describe('todoOf', () => {
     expect(i?.input).toEqual({ type: 'choice', options: [{ id: 'yes', recommended: true }, { id: 'no', recommended: false }] });
   });
 });
+
+describe('todoOf: the work source (W1, W2)', () => {
+  const two = [{ id: '1', title: 'one', priority: 1 }, { id: '2', title: 'two', priority: 5 }];
+  const w = (taskId: string, assignees: string[], since = '2030-01-01T00:00:00.000Z') => ({ taskId, state: 'ready' as const, assignees, since });
+  it('gives no item for an autonomous assignee, and leaves the source out when it was not read', () => {
+    expect(todoOf({ actor: 'all', tasks: two, works: [w('1', ['kimbiseo:auto'])] })).toEqual([]);
+    expect(todoOf({ actor: 'person:alice', tasks: two })).toEqual([]);
+  });
+  it('gives the actors that are not autonomous an item with the task origin, most urgent first', () => {
+    const items = todoOf({ actor: 'person:alice', tasks: two, works: [w('1', ['person:alice']), w('2', ['person:alice', 'person:bob'])] });
+    expect(items.map((i) => i.id)).toEqual(['work:2', 'work:1']);
+    expect(items[0]).toMatchObject({ kind: 'work', actors: ['person:alice', 'person:bob'], origin: { source: 'task', taskId: '2', state: 'ready' }, input: { type: 'none' } });
+    expect(todoOf({ actor: 'person:carol', tasks: two, works: [w('1', ['person:alice'])] })).toEqual([]);
+  });
+  it('matches a class entry such as session:*', () => {
+    expect(todoOf({ actor: 'session:abc', tasks: two, works: [w('1', ['session:*', 'llm:*'])] }).map((i) => i.id)).toEqual(['work:1']);
+  });
+});
