@@ -466,6 +466,15 @@ describe('release directives (4.6)', () => {
     expect((await b.c.lease({ leaseId: a.id }))?.reclaim).toBe('none');
   });
 
+  it('a lease view carries dueAt, the one derived end of the lease (#2089 U1)', async () => {
+    const b = await make();
+    await sync(b, def('up'));
+    const a = await ask(b, 'a', 'up', { kind: 'external', etaMin: 60 });
+    const v = await b.c.lease({ leaseId: a.id });
+    expect(v?.dueAt).not.toBeNull();
+    expect(v?.dueAt).toBe(v?.expiresAt ?? new Date(Date.parse(v!.grantedAt!) + 60 * 60_000).toISOString());
+  });
+
   it('M6: a resource that answers present=false because it is unreachable is not confirmed gone; its directive stays open', async () => {
     const b = await make();
     await sync(b, def('up'));

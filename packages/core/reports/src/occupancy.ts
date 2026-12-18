@@ -1,3 +1,4 @@
+import { leaseDueAt } from '@kimbiseo/contracts';
 import type { LeaseView, RunView, TaskView, WaitView } from '@kimbiseo/contracts';
 
 /**
@@ -43,16 +44,6 @@ export interface OccupancyRow {
    * (its executor is external), so nobody will. Derived from the run and the task, never stored (#2089 U4).
    */
   lostClaim: boolean;
-}
-
-/**
- * The end of a lease's time: its `expiresAt`, else `grantedAt` + `etaMin` (a session grant has no `expiresAt`, only the estimate), else null (no time limit of its own).
- * The one definition of "overdue" for a lease: `occupancyOf`, `kim machines`, the report and the web all read it here (#2089 U1). Derived, never stored.
- */
-export function leaseDueAt(l: Pick<LeaseView, 'expiresAt' | 'grantedAt' | 'etaMin'>): string | null {
-  if (l.expiresAt) return l.expiresAt;
-  if (l.etaMin !== null && l.etaMin !== undefined && l.grantedAt && Number.isFinite(Date.parse(l.grantedAt))) return new Date(Date.parse(l.grantedAt) + l.etaMin * 60_000).toISOString();
-  return null;
 }
 
 const LIVE_RUN: ReadonlyArray<RunView['status']> = ['reserved', 'launching', 'running'];

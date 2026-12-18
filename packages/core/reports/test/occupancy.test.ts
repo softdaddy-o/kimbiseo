@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LeaseView, RunView, WaitView } from '@kimbiseo/contracts';
-import { leaseDueAt, machineLinesOf, occupancyOf } from '@kimbiseo/reports';
+import { leaseDueAt } from '@kimbiseo/contracts';
+import { machineLinesOf, occupancyOf } from '@kimbiseo/reports';
 
 const AT = '2026-12-14T12:00:00.000Z';
 const run = (o: Partial<RunView> & { id: string }): RunView =>

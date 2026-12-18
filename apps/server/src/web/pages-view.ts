@@ -149,7 +149,7 @@ export const PAGES_VIEW_SCRIPT = `
         m.resources.map(function (r) { return [r.id, r.kind, yesNo(r.present), yesNo(r.available), r.busyReason || '-', timeCell(r.observedAt)]; }), T('none')));
       p.appendChild(el('h4', '', T('Held leases')));
       p.appendChild(UI.table([{ label: T('Resource') }, { label: T('Holder') }, { label: T('Task') }, { label: T('Granted') }, { label: T('Expires') }],
-        m.held.map(function (l) { var due = PG.leaseDueAt(l); var exp = el('span', '', due ? rpTime(due) : '-'); if (due) exp.title = due; if (PG.overdue(l, now)) exp.appendChild(UI.badge(T('overdue'), 'bad')); return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.grantedAt), exp]; }), T('none')));
+        m.held.map(function (l) { var due = l.dueAt; var exp = el('span', '', due ? rpTime(due) : '-'); if (due) exp.title = due; if (PG.overdue(l, now)) exp.appendChild(UI.badge(T('overdue'), 'bad')); return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.grantedAt), exp]; }), T('none')));
       p.appendChild(el('h4', '', T('Waiting requests')));
       p.appendChild(UI.table([{ label: T('Resource') }, { label: T('Holder') }, { label: T('Task') }, { label: T('Asked') }, { label: T('Blocked because') }, { label: T('Estimate') }],
         m.queued.map(function (l) { return [l.resourceId, l.holder, taskLink(l.taskId), timeCell(l.requestedAt), l.blockedReason || '-', l.etaMin === null || l.etaMin === undefined ? '-' : T('{n} min', { n: l.etaMin })]; }), T('none')));

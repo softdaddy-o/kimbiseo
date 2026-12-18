@@ -1,4 +1,4 @@
-import { ADOPT_UNVERSIONED, START_TOLERANCE_MS, SCHEMA_VERSIONS, ensureSchema, resourcesContract as resourcesContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, START_TOLERANCE_MS, leaseDueAt, SCHEMA_VERSIONS, ensureSchema, resourcesContract as resourcesContractDef } from '@kimbiseo/contracts';
 import type {
   CallContext,
   Clock,
@@ -254,7 +254,10 @@ const MODES: ReadonlySet<string> = new Set(['read', 'write', 'exclusive']);
 /** The contract's `shared` is `read` (G3). */
 const storedMode = (m: string): AccessMode => (m === 'shared' ? 'read' : (m as AccessMode));
 
-const leaseView = (r: Rec): LeaseView => ({
+/** `dueAt` is the one derived end of the lease's time (`leaseDueAt` of the contracts), filled when a view is built. */
+const withDue = (v: LeaseView): LeaseView => ({ ...v, dueAt: leaseDueAt(v) });
+
+const leaseView = (r: Rec): LeaseView => withDue({
   id: r.id as string,
   requestKey: r.requestKey as string,
   resourceId: r.resourceId as string,
@@ -295,6 +298,7 @@ const leaseView = (r: Rec): LeaseView => ({
   notices: (r.notices as LeaseView['notices'] | null) ?? [],
   leftover: (r.leftover as LeaseView['leftover']) ?? null,
   reclaim: r.reclaim as LeaseView['reclaim'],
+  dueAt: null,
 });
 
 const directiveView = (r: Rec): DirectiveView => ({

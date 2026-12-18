@@ -1,7 +1,7 @@
-import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, leaseDueAt, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
-import { leaseDueAt, occupancyOf } from './occupancy.js';
+import { occupancyOf } from './occupancy.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
 export type * from './overview.js';
 export { attachReport, readReport, reportNameInfo, reportTitleOf } from './attached.js';
@@ -1008,5 +1008,5 @@ export async function progressDocument(src: ReportSource, o: { at: string; limit
 export async function awayDocument(src: ReportSource, o: { at: string; since?: string | null; limit?: number }): Promise<AwayDoc> {
   return buildAway(await collectAway(src, { at: o.at, since: o.since ?? null }), { at: o.at, ...(o.limit ? { limit: o.limit } : {}) });
 }
-export { leaseDueAt, occupancyOf } from './occupancy.js';
+export { occupancyOf } from './occupancy.js';
 export type { Liveness, OccupancyInput, OccupancyPhase, OccupancyRow } from './occupancy.js';
