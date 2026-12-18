@@ -1744,6 +1744,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const rej = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
       const id = askIdOfItem(req.itemId);
       if (id === null) return rej('item-not-answerable') as never;
+      if (req.ack === true) {
+        const row = await storage.transaction((tx) => tx.get('asks', id));
+        if (!row) return rej('no-such-item') as never;
+        // T5 is for the `notice` kind of AI-6; no other question is closed by a mere acknowledgement.
+        return rej('not-a-notice') as never;
+      }
       const modes = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true, req.text !== undefined].filter(Boolean).length;
       if (modes !== 1) return rej('answer-shape') as never;
       // A repeat of the same command is answered from what the first one stored (the answer paths remember their result under the command id), before the question is looked at: it is not open any more.
@@ -1806,9 +1812,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     async dueActions() {
       const now = clock.now().getTime();
       const at = iso(new Date(now));
-      const out = { overdue: 0, escalated: 0, answered: 0, cancelled: 0, failed: 0 };
-      // One read of the open questions that have a due action; each is then handled in its own transaction so one failure never stops the rest.
-      const due = (await storage.transaction((tx) => tx.find('asks', { where: { status: 'open' }, limit: 1000 }))).filter((a) => typeof a.dueAt === 'string' && Date.parse(a.dueAt) <= now && a.onDue);
+      const out = { overdue: 0, escalated: 0, answered: 0, cancelled: 0, failed: 0, stuck: 0 };
+      // One read of the open questions that are due (the oldest due first, so a long backlog cannot hide one); each is then handled in its own transaction so one failure never stops the rest.
+      const due = (await storage.transaction((tx) => tx.find('asks', { where: { status: 'open', dueAt: { lte: at } }, orderBy: [{ field: 'dueAt' }], limit: 1000 }))).filter((a) => a.onDue);
       for (const row of due) {
         out.overdue += 1;
         try {
@@ -1818,8 +1824,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             const task = ask.taskId ? await tx.get('tasks', ask.taskId as string) : null;
             const project = task?.project ? await tx.get('projects', task.project as string) : null;
             const chain = (((project?.settings ?? {}) as { actors?: { escalation?: unknown } }).actors?.escalation ?? []) as string[];
-            const act = dueActionOf({ assignee: (ask.assignee as string | null) ?? null, createdAt: ask.createdAt as string, dueAt: ask.dueAt as string, onDue: ask.onDue as 'escalate' | 'default' | 'cancel', defaultOption: (ask.defaultOption as string | null) ?? null, reversible: ask.reversible === true }, Array.isArray(chain) ? chain : [], now);
-            const key = String(ask.taskId ?? ask.ownerId);
+            const act = dueActionOf({ assignee: (ask.assignee as string | null) ?? null, createdAt: ask.createdAt as string, dueAt: ask.dueAt as string, onDue: ask.onDue as 'escalate' | 'default' | 'cancel', defaultOption: (ask.defaultOption as string | null) ?? null, reversible: ask.reversible === true, kind: ask.kind as string, decision: (ask.decision as string | null) ?? null, subject: ask.subject as string, options: (ask.options as string[] | undefined) ?? [] }, Array.isArray(chain) ? chain : [], now);
+            // The events of a milestone question carry the key the elicitation events use (`milestone:<id>`), not the bare id.
+            const key = ask.taskId ? String(ask.taskId) : `milestone:${String(ask.ownerId)}`;
             if (act.do === 'escalate') {
               await tx.update('asks', ask.id as string, { assignee: act.to, dueAt: act.dueAt });
               await tx.append('events', { v: ROW_V, type: 'todo.reassigned', taskId: key, actor: 'dispatcher', payload: { askId: ask.id, from: ask.assignee ?? null, to: act.to, why: 'due' }, at });
@@ -1841,12 +1848,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             // The default answer goes through the one `answer` transition, so every guard of V14 holds; the dispatcher is allowed it for this case alone (decide.ts).
             const r = await transitionCore({ commandId: `due:${String(row.id)}:default`, taskId: row.taskId as string, event: 'answer', rev: outcome.rev, actor: 'dispatcher', evidence: { askId: row.id, answer: { choice: outcome.retry, byDefault: true }, answeredBy: 'dispatcher' } }, true);
             if (r.ok) out.answered += 1;
+            // The owner answered in between (or the task moved on): the question is not open any more, which is the right end, not a failure.
+            else if (['no-open-ask', 'ask-mismatch', 'rev-mismatch', 'not-running'].includes(r.reason) && (await storage.transaction((tx) => tx.get('asks', row.id as string)))?.status !== 'open') out.overdue -= 1;
             else out.failed += 1;
           }
         } catch {
           out.failed += 1;
         }
       }
+      // A due question that nothing was done for (no action possible: an irreversible default, an escalation without a chain, a cancel of a task question) or that failed stays open and overdue: say so.
+      out.stuck = out.overdue - out.escalated - out.answered - out.cancelled;
       return out;
     },
 

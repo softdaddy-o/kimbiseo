@@ -471,6 +471,8 @@ export const AnswerTodoReq = z.object({
   values: z.record(z.string(), z.unknown()).optional(),
   acceptRecommended: z.boolean().optional(),
   text: z.string().min(1).optional(),
+  /** T5: the acknowledgement of a `read` item (a `notice` question). Until the `notice` kind exists (AI-6) every question refuses it with `not-a-notice`. */
+  ack: z.boolean().optional(),
 });
 export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string() }), Rejected]);
 /** AI-4 T8: hands a stored question to another actor. The owner, a coordinator or the current actor may. */
@@ -830,7 +832,7 @@ export const ledgerContract = defineContract({
     /** AI-3 (T7): the due sweep of the dispatcher round. Each open question whose `dueAt` has passed gets its `onDue` action: `escalate` hands it to the next actor of the chain, `default` answers the `defaultOption` (reversible questions only), `cancel` cancels a question that holds no task. One failing question never stops the others; it is counted and retried next round. */
     dueActions: {
       req: z.object({}),
-      res: z.object({ overdue: z.number().int(), escalated: z.number().int(), answered: z.number().int(), cancelled: z.number().int(), failed: z.number().int() }),
+      res: z.object({ overdue: z.number().int(), escalated: z.number().int(), answered: z.number().int(), cancelled: z.number().int(), failed: z.number().int(), /** Due and still open after the sweep (nothing could be done, or it failed): the number a person should look at. */ stuck: z.number().int() }),
     },
     todo: {
       req: z.object({ actor: z.string().default('person:owner'), taskId: z.string().optional(), kinds: z.array(z.enum(ACTION_KIND_NAMES)).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }),

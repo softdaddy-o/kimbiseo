@@ -21,12 +21,18 @@ const ids = async (o: Record<string, unknown>, tasks?: typeof TASKS) => {
 };
 
 describe('kim ls against a server that has no `todo` yet', () => {
+  it('falls back only when the server says the query is not in its contract; any other error stays an error', async () => {
+    const failing = (message: string) => ({ ledger: { find: async () => [], todo: async () => { throw new Error(message); }, asks: async () => [] } }) as never;
+    await expect(listTasks(failing('storage is locked'), { limit: 10 })).rejects.toThrow('storage is locked');
+    await expect(listTasks(failing('ledger.todo is not in the contract'), { limit: 10 })).resolves.toMatchObject({ rows: [] });
+  });
+
   it('counts the open questions from `asks`, with the review label from accept-result', async () => {
     const old = {
       ledger: {
         find: async (q: { states: string[] }) => TASKS.filter((t) => q.states.includes(t.state)),
         todo: async () => {
-          throw new Error('unknown op ledger.todo');
+          throw new Error('ledger.todo is not in the contract');
         },
         asks: async () => [{ taskId: '2', kind: 'direction', decision: 'run-question' }, { taskId: '5', kind: 'result_review', decision: 'accept-result' }],
       },

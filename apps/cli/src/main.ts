@@ -205,7 +205,9 @@ function matchesSearch(t: { id: string; title: string; project: string | null },
 async function todoOrAsks(b: Backend): Promise<Array<{ taskId: string | null; kind: string; origin: { source: string } }>> {
   try {
     return await b.ledger.todo({ limit: 1000 });
-  } catch {
+  } catch (e) {
+    // Only a server that does not know the query falls back; a store failure or a refusal is the real error and stays one.
+    if (!(e instanceof Error) || !/ledger\.todo is not in the contract/.test(e.message)) throw e;
     const asks = await b.ledger.asks({ status: 'open', limit: 1000 });
     return asks.filter((a) => a.kind !== 'spec_gap' || a.taskId !== null).map((a) => ({ taskId: a.taskId, kind: a.decision === 'accept-result' ? 'review' : 'decide', origin: { source: 'ask' } }));
   }
@@ -1370,9 +1372,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--value <path=value...>', 'a value of a specification question (repeat for each path)', (v: string, prev: string[] = []) => [...prev, v])
     .option('--accept-recommended', 'choose the recommended option or accept the recommended values')
     .option('--text <text>', 'a free-text answer, for a question without options')
+    .option('--command-id <id>', 'the id that makes a repeat of this call write nothing more (default: one per item)')
     .option('--json', 'print one JSON document')
     .description('answer an item that is a question')
-    .action(async (itemId: string, option: string | undefined, o: { value?: string[]; acceptRecommended?: boolean; text?: string; json?: boolean }) => {
+    .action(async (itemId: string, option: string | undefined, o: { value?: string[]; acceptRecommended?: boolean; text?: string; commandId?: string; json?: boolean }) => {
       const parsed = o.value === undefined ? null : parseValues(o.value);
       if (parsed && !parsed.ok) {
         io.err(`error: ${parsed.reason}`);
@@ -1383,7 +1386,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const r = await b.ledger.answerTodo({
-            commandId: newCommandId('todo-answer'),
+            // One answer per question: a repeat (a retry, the same command typed twice) is the same command and writes nothing more.
+            commandId: o.commandId ?? `todo-answer:${itemId}`,
             itemId,
             actor: callerName(),
             ...(option !== undefined ? { choice: option } : {}),
@@ -1404,15 +1408,36 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('assign')
     .argument('<itemId>', 'ask:<id>')
     .argument('<actor>', 'an actor reference (person:<name>, session:<id>, llm:<label>)')
+    .option('--command-id <id>', 'the id that makes a repeat of this call write nothing more (default: one per item and actor)')
     .option('--json', 'print one JSON document')
     .description('hand a question to another actor (the owner, a coordinator or its current actor)')
-    .action(async (itemId: string, to: string, o: { json?: boolean }) => {
+    .action(async (itemId: string, to: string, o: { commandId?: string; json?: boolean }) => {
       await withBackend(
         io,
         async (b) => {
-          const r = await b.ledger.assignTodo({ commandId: newCommandId('todo-assign'), itemId, actor: callerName(), to });
+          const r = await b.ledger.assignTodo({ commandId: o.commandId ?? `todo-assign:${itemId}:${to}`, itemId, actor: callerName(), to });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`${itemId} is now for ${r.assignee}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  todoCmd
+    .command('ack')
+    .argument('<itemId>', 'ask:<id> of a `read` item')
+    .option('--command-id <id>', 'the id that makes a repeat of this call write nothing more (default: one per item)')
+    .option('--json', 'print one JSON document')
+    .description('acknowledge an item to read (the `notice` kind arrives with AI-6; until then every question refuses it)')
+    .action(async (itemId: string, o: { commandId?: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.answerTodo({ commandId: o.commandId ?? `todo-ack:${itemId}`, itemId, actor: callerName(), ack: true });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`acknowledged ${itemId}`);
             else io.err(`refused: ${r.reason}`);
           });
           if (!r.ok) process.exitCode = 2;

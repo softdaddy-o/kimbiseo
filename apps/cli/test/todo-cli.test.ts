@@ -48,7 +48,11 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
     expect(done.code).toBe(0);
     expect(done.stdout).toMatch(/answered ask:/);
     expect((await kim(h, ['todo', '--json'])).stdout.trim()).toBe('[]');
-    expect((await kim(h, ['todo', 'answer', `ask:${askId}`, 'a'])).stderr).toMatch(/not-open/);
+    // The same command typed again is a repeat: it writes nothing more and says the same; another command id meets a question that is not open any more.
+    const again = await kim(h, ['todo', 'answer', `ask:${askId}`, '--accept-recommended']);
+    expect(again.code).toBe(0);
+    expect((await kim(h, ['todo', 'answer', `ask:${askId}`, 'a', '--command-id', 'other'])).stderr).toMatch(/not-open/);
+    expect((await kim(h, ['todo', 'ack', `ask:${askId}`])).stderr).toMatch(/not-a-notice/);
   });
 
   it('assign hands the question to a session, which then lists it and the owner no longer does', async () => {

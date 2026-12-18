@@ -86,6 +86,30 @@ describe('ledger.answerTodo', () => {
   });
 });
 
+describe('ledger.answerTodo on a specification question and an acknowledgement', () => {
+  it('a repeat of a specification answer with the same command id gives the first result', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings: {} }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } }));
+    const spec = { goal: 'a failed sync is retried', detail: 'add a bounded retry to the sync job', output: { artifactKind: 'result' }, successCriteria: [{ id: 'c1', text: 'retried', required: true, check: { kind: 'file', path: 'out/result.md', exists: true } }], scope: { allow: ['src'], forbid: ['secrets/**'] } };
+    await h.c.applyJudgment({ commandId: h.cid(), site: 'spec', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec, recommend: {} }] } as never);
+    const ask = (await ns(h, 'asks', { status: 'open' }))[0]!;
+    const commandId = h.cid();
+    const first = await h.c.answerTodo({ commandId, itemId: `ask:${ask.id as string}`, actor: 'user', values: { budget: { maxTurns: 9, maxMinutes: 9 }, 'exceptions.other': { id: 'x-other', when: { kind: 'other' }, action: 'hold', reversible: true }, 'scope.forbid': ['secrets/**'] } });
+    expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+    const before = (await ns(h, 'events')).length;
+    expect(await h.c.answerTodo({ commandId, itemId: `ask:${ask.id as string}`, actor: 'user', values: { budget: { maxTurns: 9, maxMinutes: 9 }, 'exceptions.other': { id: 'x-other', when: { kind: 'other' }, action: 'hold', reversible: true }, 'scope.forbid': ['secrets/**'] } })).toEqual(first);
+    expect((await ns(h, 'events')).length).toBe(before);
+  });
+
+  it('T5 stub: no question can be acknowledged until the notice kind exists', async () => {
+    const h = await boot();
+    const a = await toAsking(h, { title: 'asks' });
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${a.askId}`, actor: 'user', ack: true })).toMatchObject({ ok: false, reason: 'not-a-notice' });
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: 'ask:nope', actor: 'user', ack: true })).toMatchObject({ ok: false, reason: 'no-such-item' });
+  });
+});
+
 describe('ledger.assignTodo (T8)', () => {
   it('the owner hands a question over; it then shows for the new actor only, with an event', async () => {
     const h = await boot();

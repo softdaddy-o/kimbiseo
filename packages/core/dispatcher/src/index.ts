@@ -1283,7 +1283,9 @@ ${history.text}` : basePrompt;
         }
         // AI-3 (T7): the due action of overdue questions. Like the step above, a failure here never stops the round.
         try {
-          await ledger.dueActions({});
+          const due = await ledger.dueActions({});
+          // A question that is due and was not acted on must be visible, not silent: a warning with the counts while any are stuck or failed.
+          if (due && (due.failed > 0 || due.stuck > 0)) opts.logger?.warn?.('due questions not acted on', { overdue: due.overdue, stuck: due.stuck, failed: due.failed, answered: due.answered, escalated: due.escalated, cancelled: due.cancelled });
         } catch (e) {
           opts.logger?.warn?.('due actions failed', { reason: e instanceof Error ? e.message : String(e) });
         }

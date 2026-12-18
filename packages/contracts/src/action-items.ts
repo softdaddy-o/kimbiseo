@@ -221,19 +221,25 @@ export interface AskActionFields {
   reversible?: boolean;
 }
 
-export type AskActionFlaw = 'ask-assignee-not-allowed' | 'ask-assignee-invalid' | 'ask-due-needs-action' | 'ask-default-needs-option' | 'ask-default-not-reversible' | 'ask-due-invalid';
+export type AskActionFlaw = 'ask-assignee-not-allowed' | 'ask-assignee-invalid' | 'ask-due-needs-action' | 'ask-default-needs-option' | 'ask-default-not-reversible' | 'ask-due-invalid' | 'ask-due-in-past' | 'ask-default-not-allowed' | 'ask-action-not-allowed' | 'ask-subject-reserved';
 
 /**
- * AI1 and AI2 for one question, as one pure function. `mayAssign` is false for a run (a run may set `targets` and `dueAt` only); the owner, a coordinator
- * and code pass true. Returns the first flaw, else null.
+ * AI1 and AI2 for one question, as one pure function. `mayAssign` is false for a run: a run may set `targets` and `dueAt`, and `escalate` as the action of
+ * `dueAt` (the one action that cannot answer for anyone); it may not name an `assignee`, a `defaultOption`, or the actions `default` and `cancel`. The owner, a
+ * coordinator and code pass true. `nowMs` (when given) refuses a `dueAt` that is not in the future. Returns the first flaw, else null.
  */
-export function askActionFlaw(f: AskActionFields, mayAssign: boolean): AskActionFlaw | null {
+export function askActionFlaw(f: AskActionFields, mayAssign: boolean, nowMs?: number): AskActionFlaw | null {
+  if (!mayAssign) {
+    if (f.defaultOption !== undefined && f.defaultOption !== null) return 'ask-default-not-allowed';
+    if (f.onDue === 'default' || f.onDue === 'cancel') return 'ask-action-not-allowed';
+  }
   if (f.assignee !== undefined && f.assignee !== null) {
     if (!mayAssign) return 'ask-assignee-not-allowed';
     if (!ActorRef.safeParse(f.assignee).success || kindOf(f.assignee) === undefined) return 'ask-assignee-invalid';
   }
   if (f.dueAt !== undefined && f.dueAt !== null) {
     if (Number.isNaN(Date.parse(f.dueAt))) return 'ask-due-invalid';
+    if (nowMs !== undefined && Date.parse(f.dueAt) <= nowMs) return 'ask-due-in-past';
     if (!f.onDue) return 'ask-due-needs-action';
   }
   if (f.onDue === 'default') {
@@ -243,13 +249,25 @@ export function askActionFlaw(f: AskActionFields, mayAssign: boolean): AskAction
   return null;
 }
 
+/**
+ * May the dispatcher answer this question with its default? Reversibility is decided here, in code, from what the question is, and not taken from the producer's own
+ * `reversible` flag alone: only a plain choice between options (kind `direction` or `decision`, asked by a run, not a policy or result question) can be answered by default,
+ * and the default must still be one of its options.
+ */
+export function defaultAnswerable(ask: { kind: string; decision: string | null; subject: string; reversible: boolean; options: readonly string[]; defaultOption: string | null }): boolean {
+  if (!ask.reversible || !ask.defaultOption || !ask.options.includes(ask.defaultOption)) return false;
+  if (ask.kind !== 'direction' && ask.kind !== 'decision') return false;
+  if (ask.decision !== null && ask.decision !== 'run-question') return false;
+  return !ask.subject.startsWith('policy:');
+}
+
 /** What the due sweep does with one overdue question (T7). Pure: `chain` is `settings.actors.escalation`, empty when none is configured. */
 export type DueAction = { do: 'none' } | { do: 'escalate'; to: ActorRef; dueAt: string } | { do: 'default'; option: string } | { do: 'cancel' };
 
-export function dueActionOf(ask: { assignee: string | null; createdAt: string; dueAt: string | null; onDue: 'escalate' | 'default' | 'cancel' | null; defaultOption: string | null; reversible: boolean }, chain: readonly ActorRef[], nowMs: number): DueAction {
+export function dueActionOf(ask: { assignee: string | null; createdAt: string; dueAt: string | null; onDue: 'escalate' | 'default' | 'cancel' | null; defaultOption: string | null; reversible: boolean; kind?: string; decision?: string | null; subject?: string; options?: readonly string[] }, chain: readonly ActorRef[], nowMs: number): DueAction {
   if (!ask.dueAt || !ask.onDue || Date.parse(ask.dueAt) > nowMs) return { do: 'none' };
   if (ask.onDue === 'cancel') return { do: 'cancel' };
-  if (ask.onDue === 'default') return ask.defaultOption && ask.reversible ? { do: 'default', option: ask.defaultOption } : { do: 'none' };
+  if (ask.onDue === 'default') return defaultAnswerable({ kind: ask.kind ?? '', decision: ask.decision ?? null, subject: ask.subject ?? '', reversible: ask.reversible, options: ask.options ?? [], defaultOption: ask.defaultOption }) ? { do: 'default', option: ask.defaultOption! } : { do: 'none' };
   const at = chain.indexOf(ask.assignee ?? DEFAULT_OWNERS[0]!);
   const next = at >= 0 ? chain[at + 1] : undefined;
   if (!next) return { do: 'none' };

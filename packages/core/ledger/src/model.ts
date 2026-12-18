@@ -547,7 +547,7 @@ export const AskSpec = z.object({
   // AI-3. A run may set `targets` and `dueAt`; `assignee` is refused for a run (`ask-assignee-not-allowed`), see `runEndAsk`.
   assignee: z.string().nullable().optional(),
   targets: z.array(z.object({ type: z.enum(['change', 'report', 'artifact', 'ask', 'task', 'link']), ref: z.string().min(1), label: z.string().optional() })).max(20).optional(),
-  dueAt: z.string().nullable().optional(),
+  dueAt: z.string().datetime({ offset: true }).nullable().optional(),
   onDue: z.enum(['escalate', 'default', 'cancel']).nullable().optional(),
   defaultOption: z.string().nullable().optional(),
 });
