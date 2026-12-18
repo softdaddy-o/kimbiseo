@@ -294,14 +294,15 @@ export function notStarted(i: { nowMs: number; startByMs: number | null; started
 export type LeaseKind = 'normal' | 'user' | 'fasttrack' | 'service';
 export type LeasePhase = 'idle' | 'working' | 'critical';
 
+/** What a plugin's facts add up to (`livenessState`): alive and idle for a present holder, gone for a confirmed absence, unknown when nothing can be said. */
+export type LivenessState = 'alive' | 'idle' | 'gone' | 'unknown';
+
 export interface ReclaimInput {
   nowMs: number;
   grantedAtMs: number;
   etaMin: number;
-  /** The newest evidence of use (the holder's heartbeat or activity of the lease's own processes); null when it cannot be read. */
-  lastEvidenceMs: number | null;
-  /** Minutes without evidence after which an overdue lease is a candidate (a manager setting). */
-  inactiveMin: number;
+  /** The liveness state of the holder (`livenessState`, computed by the caller from the plugin's reading, the holder's keepalive and the quiet window). */
+  liveness: LivenessState;
   kind: LeaseKind;
   /** A property of the resource: false for a resource that is never reclaimed. */
   reclaimable: boolean;
@@ -317,15 +318,13 @@ export function reclaimDecision(i: ReclaimInput): ReclaimDecision {
   if (i.kind !== 'normal' || !i.reclaimable) return { action: 'none', why: 'exempt' };
   if (i.machineHasUserLease) return { action: 'none', why: 'user-lease' };
   if (i.nowMs <= i.grantedAtMs + i.etaMin * 60_000) return { action: 'none', why: 'not-overdue' };
-  if (i.lastEvidenceMs === null) return { action: 'none', why: 'unknown' };
+  if (i.liveness === 'unknown') return { action: 'none', why: 'unknown' };
   if (i.phase === 'critical' || i.jobOpen) return { action: 'none', why: 'protected' };
-  if (i.nowMs - i.lastEvidenceMs <= i.inactiveMin * 60_000) return { action: 'none', why: 'active' };
+  if (i.liveness === 'alive') return { action: 'none', why: 'active' };
   return { action: 'reclaim', endReason: 'inactive' };
 }
 
 // ---- Liveness: does a holder still use the resource (docs/architecture/resource-liveness.md, #2089) ------------------------------------------
-
-export type LivenessState = 'alive' | 'idle' | 'gone' | 'unknown';
 
 /** Two start times name the same process when they are within the tolerance. An entry without a start time cannot be told apart, so it is taken as the same (it only delays a reclaim). */
 export function sameBirth(recorded: string, observed: string | undefined): boolean {
@@ -362,6 +361,11 @@ export interface LivenessInput {
   /** The holder's own newest keepalive; null for none. */
   heartbeatMs: number | null;
   grantedAtMs: number;
+  /**
+   * The holder is expected to keep the grant alive itself (R11: a grant past its estimate stays only while the holder heartbeats). Then the lease row is a readable use
+   * signal even when the plugin reads nothing, and silence is evidence. False: only the plugin's signals count, and a plugin that reads nothing says `unknown`.
+   */
+  keepaliveExpected?: boolean;
 }
 
 /**
@@ -370,13 +374,17 @@ export interface LivenessInput {
  * idle: the process is there, use is readable and older than the window.
  */
 export function livenessState(r: LivenessReading, i: LivenessInput): LivenessState {
-  if (r.process === 'absent') return 'gone';
   if (r.process === 'unreadable') return 'unknown';
   const quietMs = i.quietMin * 60_000;
   const use = r.lastUseAt === null ? null : Date.parse(r.lastUseAt);
   const newest = Math.max(use !== null && Number.isFinite(use) ? use : -Infinity, i.heartbeatMs ?? -Infinity);
-  if (Number.isFinite(newest) && i.nowMs - newest <= quietMs) return 'alive';
-  if (!r.useReadable) return 'unknown';
+  const fresh = Number.isFinite(newest) && i.nowMs - newest <= quietMs;
+  // The check found no process, but the holder's own keepalive says it is in use: the two disagree, so nothing may end (a wrong match in a resource file must not end a healthy lease).
+  if (r.process === 'absent') return fresh ? 'unknown' : 'gone';
+  if (fresh) return 'alive';
+  // A signal that could not be read might have shown use: not idle.
+  if (r.signals.some((s) => !s.readable)) return 'unknown';
+  if (!r.useReadable && i.keepaliveExpected !== true) return 'unknown';
   if (i.nowMs - i.grantedAtMs <= quietMs) return 'alive';
   return 'idle';
 }

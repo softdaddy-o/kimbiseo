@@ -16,6 +16,7 @@ import type {
   Logger,
   Rec,
   ResourceDef,
+  LivenessReading,
   ResourceObservation,
   ResourcePluginLookup,
   ResourceView,
@@ -45,7 +46,8 @@ import {
   pathsOverlap,
   modesCompatible,
   confirmedAbsent,
-  sameBirth,
+  livenessFromObservation,
+  livenessState,
   reclaimDecision,
   requestReply,
   startByMs,
@@ -709,23 +711,34 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     if (pre.state !== 'granted') return 'not-granted';
     if (pre.etaMin === null || pre.etaMin === undefined) return 'exempt';
     const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
-    // The evidence is the activity of the processes in this lease's own record (D6). The activity of the resource as a whole,
-    // which other leases make, says nothing about this one.
-    let activityMs: number | null = null;
-    let readable = true;
+    // The facts come from the plugin's own `liveness`, or from its `observe` (livenessFromObservation). The evidence is the activity of the processes in this lease's own
+    // record (D6): the activity of the resource as a whole, which other leases make, says nothing about this one, so without a record no activity counts.
     const own = (pre.processes as Array<{ pid: number; bornAt: string }> | null) ?? [];
+    let reading: LivenessReading = { process: 'present', useReadable: false, lastUseAt: null, signals: [] };
     if (def) {
-      const { obs, failure } = await observe(def);
-      if (failure) {
-        readable = false;
-        await traceObserveFailure(pre.resourceId as string, failure);
-      } else if (obs?.activity && own.length > 0) {
-        for (const a of obs.activity) {
-          // The same process is the same pid and the same start time. A pid that was recycled has a later start time and is not this lease's process (M-3).
-          if (!own.some((p) => p.pid === a.pid && sameBirth(p.bornAt, a.bornAt))) continue;
-          if (a.lastAt === null) readable = false;
-          else activityMs = Math.max(activityMs ?? 0, Date.parse(a.lastAt));
+      const plugin = opts.plugins.get(def.plugin as string);
+      if (plugin?.liveness) {
+        try {
+          // G7: a read of the outside world has a time limit; a plugin that does not answer is unreadable (unknown).
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            reading = await Promise.race([
+              plugin.liveness(defOf(def), { processes: own, since: pre.grantedAt as string }),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`liveness timed out after ${observeTimeoutMs} ms`)), observeTimeoutMs);
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        } catch (e) {
+          reading = { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
+          await traceObserveFailure(pre.resourceId as string, (e as Error).message);
         }
+      } else {
+        const { obs, failure } = await observe(def);
+        if (failure) await traceObserveFailure(pre.resourceId as string, failure);
+        reading = livenessFromObservation(failure || !obs ? null : own.length > 0 ? obs : { ...obs, activity: undefined }, own);
       }
     }
     return storage.transaction(async (tx) => {
@@ -740,13 +753,12 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         for (const d of defs) if ((await tx.find('leases', { where: { resourceId: d.id as string, state: 'granted', leaseKind: 'user' }, limit: 1 })).length > 0) machineHasUserLease = true;
       }
       const grantedAtMs = Date.parse(l.grantedAt as string);
-      const evidence = readable ? Math.max(grantedAtMs, l.heartbeatAt ? Date.parse(l.heartbeatAt as string) : 0, activityMs ?? 0) : null;
+      const liveness = livenessState(reading, { nowMs: now.getTime(), quietMin: rdef?.quietMin ?? inactiveMin, heartbeatMs: l.heartbeatAt ? Date.parse(l.heartbeatAt as string) : null, grantedAtMs, keepaliveExpected: true });
       const d = reclaimDecision({
         nowMs: now.getTime(),
         grantedAtMs,
         etaMin: (l.etaMin as number | null) ?? Number.POSITIVE_INFINITY,
-        lastEvidenceMs: evidence,
-        inactiveMin,
+        liveness,
         kind: ((l.leaseKind as string | null) ?? 'normal') as LeaseKind,
         reclaimable: rdef?.reclaimable === true,
         phase: ((l.phase as string | null) ?? 'idle') as LeasePhase,

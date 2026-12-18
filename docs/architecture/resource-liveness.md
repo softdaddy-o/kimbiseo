@@ -41,7 +41,7 @@ Default for a plugin without `liveness` (`livenessFromObservation`, pure): `proc
 
 ## 2. Schema
 
-No stored field. `quietMin` is an optional number in the resource file (default 5; the chair's example) next to the existing `reclaimable`, `startWithinMin`. IE1's `activityEvidence` is dropped as a separate config: its `processes` and `files` become the signals of the generic `process` plugin's `liveness`, and `quietAfterMin` is `quietMin`.
+No stored field. `quietMin` is an optional number in the resource file. Absent: the manager's `inactiveMin` (30), so a resource that sets nothing behaves as R11 did before this design; the chair's 5 minutes is the value the editor resource file sets in L5 next to the existing `reclaimable`, `startWithinMin`. IE1's `activityEvidence` is dropped as a separate config: its `processes` and `files` become the signals of the generic `process` plugin's `liveness`, and `quietAfterMin` is `quietMin`.
 
 ## 3. State derivation (the one table)
 
@@ -49,7 +49,9 @@ No stored field. `quietMin` is an optional number in the resource file (default 
 |---|---|---|---|---|
 | absent | any | any | `gone` | directive may close as done (observed-gone); lease of a dead holder may end by owner/M8 request |
 | unreadable | any | any | `unknown` | nobody ends anything; trace `liveness.unknown` |
-| present | false and no heartbeat in window | n/a | `unknown` | nobody ends anything |
+| present | false and no heartbeat in window | n/a | `unknown`, or `idle` when the holder is expected to keep the grant alive (R11: heartbeat is the keepalive channel, silence past the window is evidence) | nobody ends anything on `unknown` |
+| absent | any | fresh keepalive (inside the window) | `unknown` | the process check and the holder disagree (for example a wrong match in a resource file): nothing ends |
+| present | a signal listed unreadable | no fresh use | `unknown` | a signal that could not be read might have shown use |
 | present | true or heartbeat | within `quietMin` | `alive` | nothing |
 | present | true or heartbeat | older than `quietMin` | `idle` | R11 reclaim may proceed (still needs overdue, not critical, no job open, not user lease) |
 
@@ -117,6 +119,11 @@ Folded in on the lead's direction. The independent review is `reports/2000/m8-re
 So the same four words drive both paths: the sweep acts on `idle` only, the owner path ends on `gone` or on the owner's own confirmation, and `unknown` is never ended by code. Prerequisites stay as the review says: M4 (`unknown` run exit), M5 and M6 (done in U3). New lease event `owner-reclaim` and end reason `owner-reclaimed` are the one explicit exception to "no new enum" (R8); the chair approved owner reclaim on 12-15, the exception itself still needs the chair's word before code.
 
 Order of units: L1 liveness types and table, then U5a (owner-reclaim request and stage 1 with the directive, no new lease event yet), L2, U5b (stage 2 and the new lease event, after the chair accepts the exception).
+
+## 7c. L2 as built
+
+`tryReclaim` (R11) takes the reading from the plugin's `liveness`, or from `observe` through `livenessFromObservation` (D6 kept: without a process record no activity counts), and `reclaimDecision` takes the derived `liveness` state instead of `lastEvidenceMs` and `inactiveMin`: `unknown` stops it (`unknown`), a protection stops it (`protected`), `alive` stops it (`active`), `idle` and `gone` reclaim. The module calls `livenessState` with `keepaliveExpected: true`, so a plugin that reads nothing (the machine plugin) behaves as before: the holder's heartbeat and the grant time are the evidence. The directive close already uses `confirmedAbsent` (U3).
+Behaviour changes, both toward "do not end on a guess": (1) a resource that answers `present: false, busyReason: unreachable` is `unknown`, so its overdue lease is no longer reclaimed (before: reclaimed as silent); (2) a process check that finds nothing while the holder's keepalive is fresh is `unknown` (before: the keepalive kept the lease, the same result). `plugin.liveness` has the same time limit as `observe` (G7); a timeout or error is `unreadable`. No `warn` switch was needed because a resource with no `quietMin` and no `liveness` method decides as before.
 
 ## 8. Open questions for the chair
 

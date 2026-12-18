@@ -707,6 +707,23 @@ describe('R11 reclaim', () => {
     expect(await b.c.sweep({})).toMatchObject({ reclaimed: 0, reclaimUnknown: 1 });
   });
 
+  it('liveness (#2089 L2): an unreachable machine is unknown, not gone; a confirmed absence with no keepalive is reclaimed; a keepalive against an absence is unknown', async () => {
+    const b = await setup();
+    const l = await one(b, { key: 'a', resource: 'm', etaMin: 10 });
+    b.clock.advance(min(100));
+    b.world.obs.set('m', { present: false, available: false, busyReason: 'unreachable' });
+    expect(await b.c.sweep({})).toMatchObject({ reclaimed: 0, reclaimUnknown: 1 });
+    expect((await get(b, l.id)).state).toBe('granted');
+    // a recent keepalive against a process that is not there: the two disagree, nothing ends
+    await b.c.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder } });
+    b.world.obs.set('m', { present: false });
+    expect(await b.c.sweep({})).toMatchObject({ reclaimed: 0, reclaimUnknown: 1 });
+    // confirmed absent and silent past the window: reclaimed
+    b.clock.advance(min(45));
+    expect(await b.c.sweep({})).toMatchObject({ reclaimed: 1 });
+    expect((await get(b, l.id)).state).toBe('released');
+  });
+
   it('activity of the lease\'s own processes counts as evidence; the activity of another lease\'s process does not (D6)', async () => {
     const b = await make({ options: { inactiveMin: 30 } });
     await sync(b, def('m', { reclaimable: true, capacity: 2 }));

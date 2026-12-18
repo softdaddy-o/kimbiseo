@@ -320,8 +320,7 @@ describe('R11 reclaim', () => {
     nowMs: now,
     grantedAtMs: now - 120 * MIN,
     etaMin: 60,
-    lastEvidenceMs: now - 40 * MIN,
-    inactiveMin: 30,
+    liveness: 'idle',
     kind: 'normal',
     reclaimable: true,
     phase: 'idle',
@@ -332,10 +331,10 @@ describe('R11 reclaim', () => {
     expect(reclaimDecision(base)).toEqual({ action: 'reclaim', endReason: 'inactive' });
   });
   it('R11-b: past eta, heartbeat 10 minutes ago: not reclaimed', () => {
-    expect(reclaimDecision({ ...base, lastEvidenceMs: now - 10 * MIN })).toEqual({ action: 'none', why: 'active' });
+    expect(reclaimDecision({ ...base, liveness: 'alive' })).toEqual({ action: 'none', why: 'active' });
   });
   it('R11-c: before the eta nothing happens, however quiet', () => {
-    expect(reclaimDecision({ ...base, etaMin: 300, lastEvidenceMs: now - 600 * MIN })).toEqual({ action: 'none', why: 'not-overdue' });
+    expect(reclaimDecision({ ...base, etaMin: 300 })).toEqual({ action: 'none', why: 'not-overdue' });
   });
   it('R11-d: phase critical protects the lease', () => {
     expect(reclaimDecision({ ...base, phase: 'critical' })).toEqual({ action: 'none', why: 'protected' });
@@ -344,7 +343,10 @@ describe('R11 reclaim', () => {
     expect(reclaimDecision({ ...base, jobOpen: true })).toEqual({ action: 'none', why: 'protected' });
   });
   it('R11-f: evidence that cannot be read: no reclaim, round unknown', () => {
-    expect(reclaimDecision({ ...base, lastEvidenceMs: null })).toEqual({ action: 'none', why: 'unknown' });
+    expect(reclaimDecision({ ...base, liveness: 'unknown' })).toEqual({ action: 'none', why: 'unknown' });
+  });
+  it('R11-h: a holder confirmed gone is reclaimed like an idle one (the keepalive rule is in livenessState)', () => {
+    expect(reclaimDecision({ ...base, liveness: 'gone' })).toEqual({ action: 'reclaim', endReason: 'inactive' });
   });
   it('R11-g: fasttrack, user, service leases and resources that are not reclaimable are never reclaimed', () => {
     for (const kind of ['fasttrack', 'user', 'service'] as const) expect(reclaimDecision({ ...base, kind }), kind).toEqual({ action: 'none', why: 'exempt' });
@@ -400,8 +402,15 @@ describe('liveness (resource-liveness.md, #2089 L1)', () => {
   const reading = (o: Partial<LivenessReading>): LivenessReading => ({ process: 'present', useReadable: true, lastUseAt: null, signals: [], ...o });
   const st = (r: LivenessReading, o: Partial<Parameters<typeof livenessState>[1]> = {}) => livenessState(r, { nowMs: NOW, quietMin: 5, heartbeatMs: null, grantedAtMs: NOW - 60 * 60_000, ...o });
 
-  it('the table: absent is gone, unreadable is unknown, present is alive or idle by the newest use', () => {
+  it('absent is gone, but gone against a fresh keepalive is unknown (the two disagree, nothing ends)', () => {
     expect(st(reading({ process: 'absent' }))).toBe('gone');
+    expect(st(reading({ process: 'absent' }), { heartbeatMs: NOW - 60_000 })).toBe('unknown');
+  });
+  it('a holder expected to keep the grant alive: silence with nothing unreadable is idle; a signal that could not be read is unknown', () => {
+    expect(st(reading({ useReadable: false }), { keepaliveExpected: true })).toBe('idle');
+    expect(st(reading({ useReadable: false, signals: [{ name: 'p', readable: false, at: null, kind: 'proxy' }] }), { keepaliveExpected: true })).toBe('unknown');
+  });
+  it('the table: unreadable is unknown, present is alive or idle by the newest use', () => {
     expect(st(reading({ process: 'unreadable' }))).toBe('unknown');
     expect(st(reading({ lastUseAt: ago(2) }))).toBe('alive');
     expect(st(reading({ lastUseAt: ago(30) }))).toBe('idle');
