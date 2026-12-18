@@ -1,5 +1,5 @@
-import { compareTaskIds, formatTaskId, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
-import type { dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, ownerBuckets, todoOf, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
+import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
 export type * from './overview.js';
@@ -464,41 +464,37 @@ function warnings(data: BaseData): Warning[] {
   return [...data.failures, ...data.notes];
 }
 
-/** The owner turn of 2.2. `isNew` marks the rows that appeared in the away window. */
-function buildOwner(data: BaseData, limit: number, isNew: ((time: string) => boolean) | null): OwnerTurn {
+/**
+ * The owner turn of 2.2. `isNew` marks the rows that appeared in the away window. The lists are the items of `todoOf` for the owner, grouped by the
+ * bucket of their kind (`ACTION_KINDS`): the rule of which question is listed where is written there, not here.
+ */
+export function buildOwner(data: BaseData, limit: number, isNew: ((time: string) => boolean) | null): OwnerTurn {
   const out: OwnerTurn = {};
   const tasks = data.tasks;
-  const titleOf = new Map((tasks ?? []).map((t) => [t.id, t.title]));
-  const priorityOf = new Map((tasks ?? []).map((t) => [t.id, t.priority]));
+  if (!tasks) return out;
   const mark = <R extends { new?: boolean }>(row: R, time: string): R => (isNew ? { ...row, new: isNew(time) } : row);
-
-  if (data.submits && tasks) {
-    const rows = [...data.submits].sort((a, b) => (priorityOf.get(b.taskId) ?? 0) - (priorityOf.get(a.taskId) ?? 0) || a.registeredAt.localeCompare(b.registeredAt) || a.ref.localeCompare(b.ref));
-    out.submit = list(rows.map((s) => mark<SubmitRow>({ ref: s.ref, description: s.description, taskId: s.taskId, title: titleOf.get(s.taskId) ?? formatTaskId(s.taskId), registeredAt: s.registeredAt }, s.registeredAt)), limit);
+  const items = todoOf({
+    actor: DEFAULT_OWNERS[0] as string,
+    tasks,
+    ...(data.milestones ? { milestones: data.milestones } : {}),
+    ...(data.asks ? { asks: data.asks } : {}),
+    ...(data.submits ? { submits: data.submits } : {}),
+  });
+  const buckets = ownerBuckets(items);
+  const askRow = (i: ActionItem): AskRow => {
+    const o = i.origin as Extract<ActionItem['origin'], { source: 'ask' }>;
+    return mark<AskRow>({ askId: o.askId, taskId: i.taskId, ownerKind: o.ownerKind, ownerId: o.ownerId, title: i.title, kind: o.askKind, question: o.question, options: o.options, createdAt: i.since }, i.since);
+  };
+  if (data.submits) {
+    out.submit = list(buckets.submit.map((i) => {
+      const o = i.origin as Extract<ActionItem['origin'], { source: 'change' }>;
+      return mark<SubmitRow>({ ref: o.ref, description: o.description, taskId: i.taskId as string, title: i.title, registeredAt: o.registeredAt }, o.registeredAt);
+    }), limit);
   }
-  if (data.asks && tasks) {
-    // Without the milestones (their source failed) a milestone question shows its owner id and has priority 0.
-    const ms_ = new Map((data.milestones ?? []).map((m) => [m.id, m]));
-    // A question of a milestone takes the highest priority of the milestone's tasks.
-    const milestonePriority = (id: string): number => !data.milestones ? 0 : tasks.filter((t) => t.milestone === id).reduce((m, t) => Math.max(m, t.priority), 0);
-    const prepared = data.asks
-      .filter((a) => a.status === 'open')
-      .map((a) => {
-        const own = a.ownerKind === 'milestone' && a.ownerId !== null;
-        const title = own ? goalTitle(ms_.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? formatTaskId(a.taskId)) : a.subject;
-        const priority = own ? milestonePriority(a.ownerId as string) : a.taskId ? (priorityOf.get(a.taskId) ?? 0) : 0;
-        const row = mark<AskRow>({ askId: a.id, taskId: a.taskId, ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, title, kind: a.kind, question: a.question, options: a.options, createdAt: a.createdAt }, a.createdAt);
-        return { row, priority };
-      })
-      .sort((a, b) => b.priority - a.priority || a.row.createdAt.localeCompare(b.row.createdAt) || a.row.askId.localeCompare(b.row.askId));
-    const of = (kinds: string[]): List<AskRow> =>
-      list(
-        prepared.filter((p) => kinds.includes(p.row.kind)).map((p) => p.row),
-        limit,
-      );
-    out.decide = of(['direction', 'decision', 'spec_gap']);
-    out.act = of(['user_action']);
-    out.review = of(['result_review']);
+  if (data.asks) {
+    out.decide = list(buckets.decide.map(askRow), limit);
+    out.act = list(buckets.act.map(askRow), limit);
+    out.review = list(buckets.review.map(askRow), limit);
   }
   return out;
 }

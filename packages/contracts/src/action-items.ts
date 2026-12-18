@@ -1,0 +1,189 @@
+import { formatTaskId } from './task-id.js';
+import { actorMatches } from './actors.js';
+import type { ActorRef } from './actors.js';
+import type { AskView } from './modules/ledger.js';
+
+/**
+ * Action items (docs/architecture/action-items.md): what an actor must do, as one derived read model. Nothing here is stored and nothing reads
+ * a clock or a store: `todoOf` is a pure function over rows the caller has already read (unit AI-1; read only, no schema change).
+ */
+
+/** The owner report lists an item under one of these; a kind with no bucket is not listed there. */
+export type OwnerBucket = 'submit' | 'review' | 'decide' | 'act';
+
+export interface ActionKindRow {
+  /** Translation key of the label. */
+  readonly labelKey: string;
+  /** How completion is known: an answer write, a fact code observes, or an acknowledgement. */
+  readonly completion: 'answered' | 'observed' | 'acked';
+  /** What the actor gives: pick an option, give values, or nothing. */
+  readonly input: 'choice' | 'value' | 'none';
+  /** The list of the owner report this kind is shown in, or null. The one place this rule is written. */
+  readonly bucket: OwnerBucket | null;
+}
+
+/** One row per kind. A new kind is one row. */
+export const ACTION_KINDS = {
+  decide: { labelKey: 'todo.kind.decide', completion: 'answered', input: 'choice', bucket: 'decide' },
+  answer: { labelKey: 'todo.kind.answer', completion: 'answered', input: 'value', bucket: 'decide' },
+  review: { labelKey: 'todo.kind.review', completion: 'answered', input: 'choice', bucket: 'review' },
+  submit: { labelKey: 'todo.kind.submit', completion: 'observed', input: 'none', bucket: 'submit' },
+  act: { labelKey: 'todo.kind.act', completion: 'answered', input: 'choice', bucket: 'act' },
+  read: { labelKey: 'todo.kind.read', completion: 'acked', input: 'none', bucket: null },
+  work: { labelKey: 'todo.kind.work', completion: 'observed', input: 'none', bucket: null },
+} as const satisfies Record<string, ActionKindRow>;
+export type ActionKind = keyof typeof ACTION_KINDS;
+
+/** The one mapping from the stored kind of a question to the kind of act it asks for. */
+export function actionKindOfAsk(askKind: AskView['kind']): ActionKind {
+  switch (askKind) {
+    case 'direction':
+    case 'decision':
+      return 'decide';
+    case 'spec_gap':
+      return 'answer';
+    case 'result_review':
+      return 'review';
+    case 'user_action':
+      return 'act';
+  }
+}
+
+/** The owners of the installation. Until a setting says otherwise, the owner is one person. */
+export const DEFAULT_OWNERS: readonly ActorRef[] = ['person:owner'];
+
+/** The facts `actorsOf` reads. */
+export interface ActorSettings {
+  /** Who the owner-class audience resolves to. Default `DEFAULT_OWNERS`. */
+  owners?: readonly ActorRef[];
+  /** Who submits change lists. Default: the owners. */
+  submitters?: readonly ActorRef[];
+}
+
+/**
+ * Who an item is for. A stored actor wins; else the audience class resolves through the settings. Never empty (AI1).
+ * Only the classes this unit needs are resolved; the `assignee` and `reviewer` classes arrive with the unit that reads assignees.
+ */
+export function actorsOf(item: { storedActor?: ActorRef | null; audience: 'owner' | 'submit' }, settings: ActorSettings = {}): readonly ActorRef[] {
+  if (item.storedActor) return [item.storedActor];
+  const owners = settings.owners && settings.owners.length > 0 ? settings.owners : DEFAULT_OWNERS;
+  if (item.audience === 'submit') return settings.submitters && settings.submitters.length > 0 ? settings.submitters : owners;
+  return owners;
+}
+
+export interface TargetRef {
+  type: 'change' | 'report' | 'artifact' | 'ask' | 'task' | 'link';
+  ref: string;
+  label?: string;
+}
+
+export interface ActionOption {
+  id: string;
+  recommended: boolean;
+}
+
+/** Where an item comes from: the row it is derived from, with the facts a surface needs to show it. */
+export type ActionOrigin =
+  | { source: 'ask'; askId: string; askKind: AskView['kind']; ownerKind: 'task' | 'milestone' | null; ownerId: string | null; question: string; options: string[] }
+  | { source: 'change'; ref: string; description: string; registeredAt: string };
+
+export interface ActionItem {
+  /** `ask:<askId>` or `change:<ref>`. */
+  id: string;
+  kind: ActionKind;
+  actors: readonly ActorRef[];
+  taskId: string | null;
+  /** The task title, the milestone title for a milestone question, else the subject of the question. */
+  title: string;
+  targets: TargetRef[];
+  input: { type: 'choice'; options: ActionOption[] } | { type: 'value' } | { type: 'none' };
+  /** When the item appeared: the question's creation time, or the registration time of the change list. */
+  since: string;
+  /** The priority of the task, or of the best task of the milestone; 0 when unknown. */
+  priority: number;
+  origin: ActionOrigin;
+}
+
+/** What `todoOf` reads. A missing source is left out: the items of that source are absent, never "none". */
+export interface TodoInput {
+  actor: ActorRef;
+  settings?: ActorSettings;
+  tasks: ReadonlyArray<{ id: string; title: string; priority: number; milestone?: string | null }>;
+  /** Without the milestones (their source failed) a milestone question shows its owner id and has priority 0. */
+  milestones?: ReadonlyArray<{ id: string; goal: Record<string, unknown> }>;
+  asks?: readonly AskView[];
+  submits?: ReadonlyArray<{ ref: string; taskId: string; description: string; registeredAt: string }>;
+}
+
+const goalTitle = (goal: Record<string, unknown>, fallback: string): string => (typeof goal.title === 'string' && goal.title !== '' ? goal.title : fallback);
+
+/**
+ * The open items of `actor`. Questions come first, most urgent first (priority of the task, a milestone question by its best task, then oldest first,
+ * then id); change lists after them, by priority, then oldest first, then ref. Each source keeps its own order, so a list per kind is a filter.
+ */
+export function todoOf(input: TodoInput): ActionItem[] {
+  const { tasks } = input;
+  const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
+  const priorityOf = new Map(tasks.map((t) => [t.id, t.priority]));
+  const mine = (actors: readonly ActorRef[]): boolean => actors.some((e) => actorMatches(e, input.actor));
+  const out: ActionItem[] = [];
+
+  if (input.asks) {
+    const ms = new Map((input.milestones ?? []).map((m) => [m.id, m]));
+    const milestonePriority = (id: string): number => (!input.milestones ? 0 : tasks.filter((t) => t.milestone === id).reduce((m, t) => Math.max(m, t.priority), 0));
+    const asks: ActionItem[] = [];
+    for (const a of input.asks) {
+      if (a.status !== 'open') continue;
+      const actors = actorsOf({ audience: 'owner' }, input.settings);
+      if (!mine(actors)) continue;
+      const own = a.ownerKind === 'milestone' && a.ownerId !== null;
+      const kind = actionKindOfAsk(a.kind);
+      asks.push({
+        id: `ask:${a.id}`,
+        kind,
+        actors,
+        taskId: a.taskId,
+        title: own ? goalTitle(ms.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? formatTaskId(a.taskId)) : a.subject,
+        targets: [],
+        input: ACTION_KINDS[kind].input === 'choice' ? { type: 'choice', options: a.options.map((id) => ({ id, recommended: a.recommend === id })) } : ACTION_KINDS[kind].input === 'value' ? { type: 'value' } : { type: 'none' },
+        since: a.createdAt,
+        priority: own ? milestonePriority(a.ownerId as string) : a.taskId ? (priorityOf.get(a.taskId) ?? 0) : 0,
+        origin: { source: 'ask', askId: a.id, askKind: a.kind, ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, question: a.question, options: a.options },
+      });
+    }
+    asks.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+    out.push(...asks);
+  }
+
+  if (input.submits) {
+    const actors = actorsOf({ audience: 'submit' }, input.settings);
+    if (mine(actors)) {
+      const rows = input.submits
+        .map((s): ActionItem => ({
+          id: `change:${s.ref}`,
+          kind: 'submit',
+          actors,
+          taskId: s.taskId,
+          title: titleOf.get(s.taskId) ?? formatTaskId(s.taskId),
+          targets: [{ type: 'change', ref: s.ref }],
+          input: { type: 'none' },
+          since: s.registeredAt,
+          priority: priorityOf.get(s.taskId) ?? 0,
+          origin: { source: 'change', ref: s.ref, description: s.description, registeredAt: s.registeredAt },
+        }))
+        .sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || (a.origin as { ref: string }).ref.localeCompare((b.origin as { ref: string }).ref));
+      out.push(...rows);
+    }
+  }
+  return out;
+}
+
+/** The lists of the owner report: the items whose kind has that bucket, in the order `todoOf` returned them. */
+export function ownerBuckets(items: readonly ActionItem[]): Record<OwnerBucket, ActionItem[]> {
+  const out: Record<OwnerBucket, ActionItem[]> = { submit: [], review: [], decide: [], act: [] };
+  for (const i of items) {
+    const b = ACTION_KINDS[i.kind].bucket;
+    if (b) out[b].push(i);
+  }
+  return out;
+}

@@ -31,7 +31,7 @@ Status: design proposal for task #2131 (owner request, 2026-12-18). Nothing here
 | 2 | Open question per task: I2, I3, I5, I10, I11. "Owner (a derived value, not stored)" is `user` when a question is open | `docs/architecture/core-schema.md:45-49` | **C** (invariants) |
 | 3 | Workflow `asks`: per status, `of` (actor class or `none`), `need` in `decide, read, work, review, wait, none`, guards, decision spec with option consequences | `packages/contracts/src/workflow.ts:12`, `:55-67` (schema), `:459-469` (`AttentionItem`), `:485` (`attentionOf`) | **C** for the rule, items are **D** |
 | 4 | `ledger.attention({taskId \| milestoneId})`: one task, owner view, calls `attentionOf` with `assignees: []` (a placeholder, so `of: assignee` can never match) | `packages/core/ledger/src/index.ts:1635`; text in `packages/contracts/src/attention-text.ts:178-198` | **D**, incomplete |
-| 5 | Away and progress report: buckets `submit`, `review`, `decide`, `act` | `packages/core/reports/src/index.ts:477` (submit), `:499-501` (kind to bucket), `packages/core/reports/src/overview.ts:140-149` (`OwnerSection`), `:261-273` (second build of the same buckets), `:379-382` (rendering) | **D**, **X** (the kind to bucket rule is coded in two files) |
+| 5 | Away and progress report: buckets `submit`, `review`, `decide`, `act` | `packages/core/reports/src/index.ts:477` (submit), `:499-501` (kind to bucket), `packages/core/reports/src/overview.ts:140-149` (`OwnerSection`), `:261-273` (reshapes the same lists for the progress report), `:379-382` (rendering) | **D** (the kind to bucket rule is written once, in `buildOwner`; AI-1 moves it into `ACTION_KINDS`) |
 | 6 | Change lists the owner must submit: `ledger.submitRequests`, link from the workspace plugin option `submitLink` | `packages/core/ledger/src/index.ts:1715`, `packages/contracts/src/workspace.ts:43-53`, `packages/contracts/src/modules/dispatcher.ts:167` | **C** (artifact) and **D** (list) |
 | 7 | `kim ls --asked` and the `review` label of a running task | `apps/cli/src/main.ts:245-252`, `:349` | **D**, **X** |
 | 8 | Chat page card label per ask kind | `apps/server/src/chat-page.ts:248` (`KIND_LABEL`), `:268` | **D**, **X** |
@@ -39,7 +39,7 @@ Status: design proposal for task #2131 (owner request, 2026-12-18). Nothing here
 
 Findings:
 
-- **Verified duplication.** The rule "which ask kind belongs to which owner bucket" exists in `reports/src/index.ts:499-501` and again in `overview.ts:261-273`; `kim ls --asked` and the chat page count and label asks a third and fourth way.
+- **Verified duplication.** The rule "which ask kind belongs to which owner bucket" is written once, in `reports/src/index.ts:499-501` (correction: an earlier draft of this document said it was also in `overview.ts`; `overview.ts` only reshapes the lists it is given). `kim ls --asked` and the chat page count and label asks their own ways, and the workflow `attentionOf` is a separate classification by audience and need.
 - **Verified gap.** `attentionOf` has the audience class and the need, but is called for one task, with no assignees, and only the owner reads it. Nothing answers "what does `session:abc` have to do" or "what is overdue".
 - **Verified gap.** There is no `dueAt`, no target reference list (the change ref lives in artifact meta; a question's targets are only in its prose), and no completion rule besides "answered".
 - **Verified gap.** A submit request is not an ask, so a task with an open question and a change ready for submit shows two unrelated lists with different vocabularies.
@@ -65,6 +65,8 @@ Findings:
 ActionItem = {
   id: string,                      // `<source>:<key>`: ask:<askId> | change:<ref> | task:<taskId> | read:<taskId>:<seq>
   source: 'ask' | 'change' | 'task' | 'workflow',
+  origin: ...,                     // the row it came from and what a surface needs of it: `{ source:'ask', askId, askKind, ownerKind, ownerId, question, options }` | `{ source:'change', ref, description, registeredAt }`
+  title: string,                   // task title, milestone title for a milestone question, else the subject
   kind: ActionKind,                // 2.3
   actors: ActorRef[],              // resolved, never empty (AI1)
   taskId: string | null,
@@ -80,7 +82,8 @@ ActionItem = {
   reversible: boolean,
   priority: number,                // of the task, or the best task of the milestone (as buildOwner does today)
 }
-Option = { id: string, label?: string, consequence: { toStatus: string | null, stay: boolean, assignees?: ActorRef[] }, recommended: boolean, reasonKey?: string, own?: boolean }
+Option = { id: string, label?: string, consequence?: {   // consequence is present once the workflow can derive it (AI-2); AI-1 gives `{ id, recommended }` only
+   toStatus: string | null, stay: boolean, assignees?: ActorRef[] }, recommended: boolean, reasonKey?: string, own?: boolean }
 Fact  = { name: 'change-state', args: { ref: string, equals: 'submitted' } } | { name: 'task-state', args: { taskId: string, in: string[] } }
 ```
 
@@ -141,7 +144,7 @@ Failure rows (fail open, as the account rule asks): an observation that cannot r
 | Existing | Becomes | Removed or changed | Behaviour risk |
 |---|---|---|---|
 | `asks` rows | same rows plus five nullable columns | nothing removed; `kind` stays | none: nullable |
-| `OwnerTurn` buckets (`reports/index.ts:477, 499-501`) and `OwnerSection` (`overview.ts:140-149, 261-273`) | `groupBy(todoOf(owners), kind)`: `submit`, `review`, `decide` (+`answer`), `act` | the two copies of the kind to bucket rule | equality test on the existing report fixtures (unit AI-2) |
+| `OwnerTurn` buckets (`reports/index.ts:477, 499-501`) | `ownerBuckets(todoOf(owners))`: `submit`, `review`, `decide` (+`answer`), `act`; the bucket is a column of `ACTION_KINDS` | the inline kind to bucket rule (done in AI-1) | equality test against a frozen copy of the old builder (AI-1, done) |
 | `ledger.attention` | `todoOf({ taskId })` filtered by actor `owners`; keeps `attentionText` | the `assignees: []` placeholder; the separate milestone branch becomes `source: ask` with `milestoneId` | text snapshot test |
 | `ledger.submitRequests` | stays the source function of `submit` items | none | none |
 | `kim ls --asked` / `--unasked` and the `review` label (`main.ts:245-252`) | count of `todoOf(owners)` items per task | its own ask query | list tests |
@@ -207,7 +210,7 @@ Recommendation: A, delivered in the order D first, then the columns. The decidin
 
 | Unit | Content | Done when | Est. |
 |---|---|---|---|
-| AI-1 | `contracts`: `ACTION_KINDS`, `TargetRef`, `ActionItem`, `Fact`, `actorsOf`, `actionKindOf`, pure `todoOf` over existing data | unit tests; the buckets of `todoOf(owners)` equal `OwnerTurn` for every existing report fixture | 1.5 d |
+| AI-1 | `contracts`: `ACTION_KINDS`, `TargetRef`, `ActionItem`, `actorsOf`, `actionKindOfAsk`, pure `todoOf` over existing data; the owner report builder uses it (built; `Fact` and the workflow audiences wait for later units) | unit tests; `todoOf(owner)` buckets equal the old `OwnerTurn` on 60 generated fixtures in every source-missing variant | 1.5 d |
 | AI-2 | `ledger.todo` query; reports (`index.ts`, `overview.ts`), `kim ls --asked`, chat page labels use it; delete the duplicated rule | report, list and DOM tests unchanged and passing | 1 d |
 | AI-3 | `asks` columns (`assignee`, `targets`, `dueAt`, `onDue`, `defaultOption`), `AskSpec` fields, AI1, AI2, schema version bump, the due sweep T7 in the dispatcher round | invariant tests, fault tests (due action fails, observation fails) | 1.5 d |
 | AI-4 | `ledger.answerTodo`, `kim todo` (list, show, answer, ack, assign), T3, T4, T5, T8 | CLI tests on every transition row | 1 d |

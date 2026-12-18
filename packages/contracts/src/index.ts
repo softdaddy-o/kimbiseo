@@ -43,5 +43,6 @@ export * from './bind-address.js';
 export * from './command-guard.js';
 export * from './workflow.js';
 export * from './actors.js';
+export * from './action-items.js';
 export * from './attention-text.js';
 export * from './doc.js';
