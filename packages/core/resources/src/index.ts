@@ -1688,7 +1688,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         const withLiveness = (l: LeaseView): LeaseView => {
           if (l.state !== 'granted') return l;
           const d = defOfId.get(l.resourceId);
-          const reading = livenessFromObservation(d && d.present !== null ? { present: d.present, ...(d.available !== null ? { available: d.available } : {}), ...(d.busyReason !== null ? { busyReason: d.busyReason } : {}) } : null);
+          const reading = livenessFromObservation(d && d.present !== null ? { present: d.present, ...(d.available !== null ? { available: d.available } : {}), ...(d.busyReason !== null ? { busyReason: d.busyReason } : {}) } : null, [], l.grantedAt ?? undefined, d?.observedAt ?? null);
           const grantedAtMs = l.grantedAt ? Date.parse(l.grantedAt) : nowMs;
           return { ...l, liveness: livenessState(reading, { nowMs, quietMin: inactiveMin, heartbeatMs: l.heartbeatAt ? Date.parse(l.heartbeatAt) : null, grantedAtMs, keepaliveExpected: false }) };
         };

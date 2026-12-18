@@ -491,6 +491,21 @@ describe('release directives (4.6)', () => {
     expect((await of()).get('up')).toBe('alive');
   });
 
+  it('an observation made before the grant says nothing about the holder: unknown, not gone (#2089 L3)', async () => {
+    const b = await make();
+    await sync(b, def('r'));
+    b.world.obs.set('r', { present: false });
+    await b.c.sweep({});
+    b.clock.advance(60_000);
+    b.world.failing.add('r');
+    await ask(b, 'a', 'r', { kind: 'external', etaMin: 600 });
+    const of = async () => (await b.c.machines({})).flatMap((m) => m.held).find((l) => l.resourceId === 'r')?.liveness;
+    expect(await of()).toBe('unknown');
+    b.world.failing.delete('r');
+    await b.c.sweep({});
+    expect(await of()).toBe('gone');
+  });
+
   it('M6: a resource that answers present=false because it is unreachable is not confirmed gone; its directive stays open', async () => {
     const b = await make();
     await sync(b, def('up'));

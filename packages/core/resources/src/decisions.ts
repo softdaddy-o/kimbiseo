@@ -340,9 +340,10 @@ export function sameBirth(recorded: string, observed: string | undefined): boole
  * `unreadable` (M6: could not observe is not confirmed absent); `present: false` otherwise is `absent`. The use evidence is the activity of the lease's own processes
  * (same pid and start time, D6). With no process record no activity counts: the activity of the resource as a whole, which other leases make, says nothing about this
  * lease. Activity older than `since` (the grant time) is not the holder's either; the entry still counts as read, it only adds no use.
+ * `observedAt`: when the observation was made (a stored one, read without observing again). One made before `since` says nothing about this holder, so it is `unreadable`.
  */
-export function livenessFromObservation(obs: ResourceObservation | null | undefined, own: ReadonlyArray<{ pid: number; bornAt: string }> = [], since?: string): LivenessReading {
-  if (obs === null || obs === undefined) return { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
+export function livenessFromObservation(obs: ResourceObservation | null | undefined, own: ReadonlyArray<{ pid: number; bornAt: string }> = [], since?: string, observedAt?: string | null): LivenessReading {
+  if (obs === null || obs === undefined || (since !== undefined && observedAt !== undefined && (observedAt === null || Date.parse(observedAt) < Date.parse(since)))) return { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
   if (!obs.present) return { process: obs.busyReason === 'unreachable' ? 'unreadable' : 'absent', useReadable: false, lastUseAt: null, signals: [] };
   const sinceMs = since === undefined ? Number.NEGATIVE_INFINITY : Date.parse(since);
   const mine = (obs.activity ?? []).filter((a) => own.some((p) => p.pid === a.pid && sameBirth(p.bornAt, a.bornAt)));
