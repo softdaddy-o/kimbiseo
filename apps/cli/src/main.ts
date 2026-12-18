@@ -1307,19 +1307,20 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   const todoActor = (a: string | undefined): string | null => (a === undefined || a === 'me' ? actorOfCaller(callerName(), { declared: true }) : a);
   const todoItems = async (b: Backend, actor: string) => b.ledger.todo({ actor, limit: 1000 });
   todoCmd
-    .option('--actor <ref>', 'an actor reference (person:owner, session:<id>) or me', 'me')
+    .option('--actor <ref>', 'an actor reference (person:owner, session:<id>), me, or all (every actor: the owner and a coordinator only)', 'me')
+    .option('--project <id>', 'only the items of one project')
     .option('--kind <list>', `only these kinds, comma separated (${ACTION_KIND_NAMES.join(', ')})`)
     .option('--task <n>', 'only the items of one task')
     .option('--overdue', 'only the items whose due time has passed')
     .option('--first', 'only the first item')
     .option('--json', 'print ActionItem[] as JSON and nothing else')
     .description('list the open items of an actor')
-    .action(async (o: { actor: string; kind?: string; task?: string; overdue?: boolean; first?: boolean; json?: boolean }) => {
+    .action(async (o: { actor: string; project?: string; kind?: string; task?: string; overdue?: boolean; first?: boolean; json?: boolean }) => {
       const actor = todoActor(o.actor);
       const kinds = o.kind === undefined ? undefined : o.kind.split(',').map((x) => x.trim()).filter(Boolean);
       const badKind = kinds?.find((k) => !(ACTION_KIND_NAMES as readonly string[]).includes(k));
-      if (actor === null || o.actor === 'all' || badKind !== undefined) {
-        io.err(actor === null ? 'error: you are not an actor of any item' : o.actor === 'all' ? 'error: --actor all is not supported; name an actor' : `error: unknown kind ${badKind} (use ${ACTION_KIND_NAMES.join(', ')})`);
+      if (actor === null || badKind !== undefined) {
+        io.err(actor === null ? 'error: you are not an actor of any item' : `error: unknown kind ${badKind} (use ${ACTION_KIND_NAMES.join(', ')})`);
         process.exitCode = 2;
         return;
       }
@@ -1328,7 +1329,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         async (b) => {
           const id = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
           const now = Date.now();
-          let items = (await todoItems(b, actor)).filter((i) => (kinds === undefined || kinds.includes(i.kind)) && (id === undefined || i.taskId === id) && (!o.overdue || isOverdue(i, now)));
+          let items = (await todoItems(b, actor)).filter((i) => (kinds === undefined || kinds.includes(i.kind)) && (id === undefined || i.taskId === id) && (o.project === undefined || i.projectId === o.project) && (!o.overdue || isOverdue(i, now)));
           if (o.first) items = items.slice(0, 1);
           emit(io, o.json, items, () => {
             for (const line of renderTodo(items, actor, now)) io.out(line);

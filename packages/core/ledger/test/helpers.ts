@@ -1,4 +1,4 @@
-import type { ContractClient, Storage } from '@kimbiseo/contracts';
+import type { ContractClient, Principal, Storage } from '@kimbiseo/contracts';
 import { conflictKey, ledgerContract, nullLogger, systemClock } from '@kimbiseo/contracts';
 import type { HolderKind, StoredConflict } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
@@ -12,6 +12,8 @@ export const HOUR = 60 * MIN;
 export type C = ContractClient<typeof ledgerContract>;
 export interface H {
   c: C;
+  /** The same ledger as another caller (a principal the transport binds). */
+  as(p: Principal): C;
   storage: Storage;
   clock: ReturnType<typeof fixedClock>;
   now(): number;
@@ -28,6 +30,7 @@ export async function boot(opts: Partial<LedgerOptions> = {}): Promise<H> {
   let n = 0;
   return {
     c: client(ledgerContract, t),
+    as: (p: Principal) => client(ledgerContract, { call: (m, op, req) => t.call(m, op, req, { principal: p }) }),
     storage,
     clock,
     now: () => clock.now().getTime(),

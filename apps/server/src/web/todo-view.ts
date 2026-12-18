@@ -108,6 +108,19 @@ export const TODO_VIEW_SCRIPT = `
     }
   }
 
+  /** Whose items are listed: the owner's, or everyone's (the actor all; the server allows it to the owner and a coordinator). A change reads the list again. */
+  function todoPicker() {
+    var box = el('div', 'kw-todo-actions');
+    box.appendChild(el('span', 'meta', T('For')));
+    [['me', T('Me')], ['all', T('Everyone')]].forEach(function (o) {
+      var on = (todoData.actor || 'me') === o[0];
+      var b = UI.button({ variant: on ? 'primary' : 'ghost', label: o[1], onClick: function () { if (!on) { PG.setTodoActor(o[0]); todoLeave(); refresh(); } } });
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      box.appendChild(b);
+    });
+    return box;
+  }
+
   /** The page of the last data and the current state; the same state and data draw nothing again (focus and scroll stay). */
   function drawTodoNow() {
     if (!todoData || !todoOnPage()) return; // a late answer or timer never draws into another page
@@ -122,7 +135,8 @@ export const TODO_VIEW_SCRIPT = `
     head.appendChild(el('h2', '', T('To do')));
     var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated'; head.appendChild(upd);
     page.appendChild(head);
-    page.appendChild(UI.cliLine(T('Same in the CLI:'), TD.cli({ itemId: todoData.arg || null })));
+    page.appendChild(UI.cliLine(T('Same in the CLI:'), TD.cli({ itemId: todoData.arg || null, actor: todoData.actor })));
+    if (!todoData.arg) page.appendChild(todoPicker());
     if (todoState.name === 'failed') page.appendChild(el('p', 'bad', T('The list could not be read: {reason}', { reason: todoState.reason || '' })));
     if (!todoData.items) { if (todoState.name !== 'failed') page.appendChild(el('p', 'meta', T('Loading'))); box.appendChild(page); return; }
     if (todoData.arg) todoDetail(page, todoItemById(todoData.arg), todoData.arg);
@@ -140,8 +154,8 @@ export const TODO_VIEW_SCRIPT = `
   /** Called at each refresh with what KimPages.load gave: the items, or { pageError }. */
   function renderTodo(data, arg) {
     if (todoData && todoData.arg !== (arg || '')) todoLeave(); // another item: the arm of the last one ends
-    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '' }; drawTodoNow(); return; }
-    todoData = { items: data.items, arg: arg || '' };
+    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor }; drawTodoNow(); return; }
+    todoData = { items: data.items, arg: arg || '', actor: data.actor };
     todoEvent({ type: 'response' });
     drawTodoNow();
   }

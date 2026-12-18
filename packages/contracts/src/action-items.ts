@@ -58,8 +58,16 @@ export function actionKindOfAsk(askKind: string): ActionKind | null {
   return Object.hasOwn(ACTION_OF_ASK, askKind) ? ACTION_OF_ASK[askKind as AskView['kind']] : null;
 }
 
+/** The actor of `todoOf` that means "everyone": every item of every actor (a read for the owner and a coordinator; the ledger refuses it to others). */
+export const ALL_ACTORS = 'all';
+
 /** The owners of the installation. Until a setting says otherwise, the owner is one person. */
 export const DEFAULT_OWNERS: readonly ActorRef[] = ['person:owner'];
+
+/** One list of actors in the settings: valid references, never empty, at most as many as an assignee set (a list that is absent means the default). */
+const ActorRefList = z.array(ActorRef).min(1).max(8);
+/** `ProjectSettings.actors` (AI-6a): structure and defaults only. Nothing is written by the code; a project names its own actors. */
+export const ActorSettingsInput = z.object({ owners: ActorRefList, submitters: ActorRefList, escalation: ActorRefList }).partial().strict();
 
 /** The facts `actorsOf` reads. */
 export interface ActorSettings {
@@ -67,6 +75,8 @@ export interface ActorSettings {
   owners?: readonly ActorRef[];
   /** Who submits change lists. Default: the owners. */
   submitters?: readonly ActorRef[];
+  /** The chain a due `escalate` walks. Read and shown; acting on it waits for the decision of who may answer an unaddressed question (action-items-ai6.md, open 1). */
+  escalation?: readonly ActorRef[];
 }
 
 /**
@@ -115,6 +125,8 @@ export const ActionItem = z.object({
   defaultOption: z.string().nullable().default(null),
   /** False when the answer cannot be taken back: a surface asks for a second confirmation (AI-5). A derived item (`submit`, `work`) has no answer, so it is true. */
   reversible: z.boolean().default(true),
+  /** The project of the task (or of the milestone) the item belongs to; null when it has none (AI-6a). */
+  projectId: z.string().nullable().default(null),
 });
 export type ActionItem = z.infer<typeof ActionItem>;
 
@@ -122,9 +134,11 @@ export type ActionItem = z.infer<typeof ActionItem>;
 export interface TodoInput {
   actor: ActorRef;
   settings?: ActorSettings;
-  tasks: ReadonlyArray<{ id: string; title: string; priority: number; milestone?: string | null }>;
+  tasks: ReadonlyArray<{ id: string; title: string; priority: number; milestone?: string | null; project?: string | null }>;
   /** Without the milestones (their source failed) a milestone question shows its owner id and has priority 0. */
-  milestones?: ReadonlyArray<{ id: string; goal: Record<string, unknown> }>;
+  milestones?: ReadonlyArray<{ id: string; goal: Record<string, unknown>; projectId?: string | null }>;
+  /** `settings.actors` of each project by project id (AI-6a). An item resolves its actors through the project of its task, or of its milestone; none given means `settings`. */
+  projectSettings?: Readonly<Record<string, ActorSettings>>;
   asks?: readonly AskView[];
   submits?: ReadonlyArray<{ ref: string; taskId: string; description: string; registeredAt: string }>;
 }
@@ -140,20 +154,22 @@ export function todoOf(input: TodoInput): ActionItem[] {
   const { tasks } = input;
   const titleOf = new Map(tasks.map((t) => [t.id, t.title]));
   const priorityOf = new Map(tasks.map((t) => [t.id, t.priority]));
-  const mine = (actors: readonly ActorRef[]): boolean => actors.some((e) => actorMatches(e, input.actor));
+  const mine = (actors: readonly ActorRef[]): boolean => input.actor === ALL_ACTORS || actors.some((e) => actorMatches(e, input.actor));
+  const projectOfTask = new Map(tasks.map((t) => [t.id, t.project ?? null]));
+  const settingsOf = (projectId: string | null): ActorSettings | undefined => (projectId !== null ? input.projectSettings?.[projectId] : undefined) ?? input.settings;
   const out: ActionItem[] = [];
 
   if (input.asks) {
     const ms = new Map((input.milestones ?? []).map((m) => [m.id, m]));
     const milestonePriority = (id: string): number => (!input.milestones ? 0 : tasks.filter((t) => t.milestone === id).reduce((m, t) => Math.max(m, t.priority), 0));
     const asks: ActionItem[] = [];
-    const askActors = actorsOf({ audience: 'owner' }, input.settings);
     for (const a of input.asks) {
       if (a.status !== 'open') continue;
       const kind = actionKindOfAsk(a.kind);
-      const actors: readonly ActorRef[] = a.assignee ? [a.assignee] : askActors;
-      if (kind === null || !mine(actors)) continue;
       const own = a.ownerKind === 'milestone' && a.ownerId !== null;
+      const projectId = own ? (ms.get(a.ownerId as string)?.projectId ?? null) : a.taskId ? (projectOfTask.get(a.taskId) ?? null) : null;
+      const actors: readonly ActorRef[] = a.assignee ? [a.assignee] : actorsOf({ audience: 'owner' }, settingsOf(projectId));
+      if (kind === null || !mine(actors)) continue;
       asks.push({
         id: `ask:${a.id}`,
         kind,
@@ -169,6 +185,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         onDue: a.onDue ?? null,
         defaultOption: a.defaultOption ?? null,
         reversible: a.reversible !== false,
+        projectId,
       });
     }
     asks.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
@@ -176,10 +193,12 @@ export function todoOf(input: TodoInput): ActionItem[] {
   }
 
   if (input.submits) {
-    const actors = actorsOf({ audience: 'submit' }, input.settings);
-    if (mine(actors)) {
+    {
       const rows = input.submits
-        .map((s): ActionItem => ({
+        .filter((s) => mine(actorsOf({ audience: 'submit' }, settingsOf(projectOfTask.get(s.taskId) ?? null))))
+        .map((s): ActionItem => {
+          const actors = actorsOf({ audience: 'submit' }, settingsOf(projectOfTask.get(s.taskId) ?? null));
+          return {
           id: `change:${s.ref}`,
           kind: 'submit',
           actors: [...actors],
@@ -194,7 +213,9 @@ export function todoOf(input: TodoInput): ActionItem[] {
           onDue: null,
           defaultOption: null,
           reversible: true,
-        }))
+          projectId: projectOfTask.get(s.taskId) ?? null,
+          };
+        })
         .sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || (a.origin as { ref: string }).ref.localeCompare((b.origin as { ref: string }).ref));
       out.push(...rows);
     }

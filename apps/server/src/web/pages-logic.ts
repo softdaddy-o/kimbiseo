@@ -143,6 +143,10 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   /** Percent as text: one decimal, or a dash. */
   function pct(x) { return x === null || x === undefined ? '-' : (Math.round(x * 10) / 10) + '%'; }
 
+  /** Whose items the todo page lists: me (the owner) or all (every actor; the owner and a coordinator may). */
+  var todoActor = 'me';
+  function setTodoActor(a) { todoActor = a === 'all' ? 'all' : 'me'; }
+
   /** Reads what a page shows. call(module, op, request) answers like a contract query. A part that cannot be read is null, so one failing query does not blank the page. */
   async function load(key, call, arg) {
     var gen = cacheGen;
@@ -191,7 +195,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       if (gen === cacheGen) reportCache = { key: rk, at: Date.now(), doc: doc };
       return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
     }
-    if (key === 'todo') return { items: await call('ledger', 'todo', { limit: 1000 }) };
+    if (key === 'todo') return { items: await call('ledger', 'todo', { actor: todoActor, limit: 1000 }), actor: todoActor };
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };
     if (key === 'health') return { report: await call('health', 'report', {}) };
     if (key === 'tokens') return { accounts: await call('tokens', 'status', {}) };
@@ -219,6 +223,6 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (gen === cacheGen) reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
     return doc;
   }
-  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
+  root.KimPages = { setTodoActor: setTodoActor, PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

@@ -3,7 +3,7 @@ import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
 import { Assignees, autonomousOf } from '../actors.js';
-import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem } from '../action-items.js';
+import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem, ActorSettingsInput } from '../action-items.js';
 import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -231,6 +231,8 @@ export const ProjectSettings = z
     specGate: SpecGateMode,
     /** SV20: a `spec_gap` question open longer than this many days is reported as stale (default 3). */
     specGapStaleDays: z.number().int().min(1).max(365),
+    /** AI-6a: who the project's items are for (owners, submitters, an escalation chain). Absent keys mean the defaults of `actorsOf`. */
+    actors: ActorSettingsInput,
   })
   .partial()
   .strict();
@@ -629,7 +631,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.19.0',
+  version: '2.20.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },

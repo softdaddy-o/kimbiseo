@@ -682,6 +682,23 @@ describe('the todo page in a DOM', () => {
     expect(d.getElementById('status')!.textContent).not.toBe('Connected');
   });
 
+  it('the actor picker: Everyone reads the list of every actor and the CLI line says so; Me goes back', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1')];
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(fake.calls.filter((c) => c.op === 'todo' && c.req.actor === 'me').length).toBeGreaterThan(0);
+    byText(d, 'Everyone').click();
+    await tick(80);
+    expect(fake.calls.filter((c) => c.op === 'todo').pop()!.req).toMatchObject({ actor: 'all' });
+    expect(d.getElementById('page')!.textContent).toContain('kim todo --actor all');
+    expect(byText(d, 'Everyone').getAttribute('aria-pressed')).toBe('true');
+    byText(d, 'Me').click();
+    await tick(80);
+    expect(fake.calls.filter((c) => c.op === 'todo').pop()!.req).toMatchObject({ actor: 'me' });
+  });
+
   it('the disarm timer belongs to the page: leaving the page or opening another item removes it and the arm', async () => {
     const fake = fresh();
     fake.todoItems = [item('ask:q1', { reversible: false }), item('ask:q2', { reversible: false })];

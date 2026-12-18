@@ -1,7 +1,7 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
-import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
+import { ALL_ACTORS, ActorSettingsInput, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
@@ -1925,6 +1925,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       // `me` is the caller as an actor; a caller that stands for no actor has no items.
       const actor = asked === 'me' ? actorOfCaller(ctx ? principalString(ctx.principal) : 'user', { declared: true }) : asked;
       if (actor === null) return [];
+      // `all` is every actor's items: a read for the owner and a coordinator only.
+      if (actor === ALL_ACTORS && ctx && ctx.principal.kind !== 'system' && !isOwnerActor(principalString(ctx.principal))) throw new ContractError('ledger.todo: the actor all is for the owner and a coordinator');
       // Everything is read in one transaction, then `todoOf` (contracts) derives the items. Only the tasks and milestones the items refer to are read.
       const data = await storage.transaction(async (tx) => {
         const asks = (await tx.find('asks', { where: { status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 1000 })).map(askView);
@@ -1933,24 +1935,32 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         for (const a of asks) if (a.taskId) ownTasks.add(a.taskId as string);
         for (const s of submits) ownTasks.add(String(s.taskId));
         const milestoneIds = [...new Set(asks.filter((a) => a.ownerKind === 'milestone' && a.ownerId).map((a) => a.ownerId as string))];
-        const tasks = new Map<string, { id: string; title: string; priority: number; milestone: string | null }>();
-        const keep = (r: Rec): void => void tasks.set(r.id as string, { id: r.id as string, title: r.title as string, priority: r.priority as number, milestone: (r.milestone as string | null) ?? null });
+        const tasks = new Map<string, { id: string; title: string; priority: number; milestone: string | null; project: string | null }>();
+        const keep = (r: Rec): void => void tasks.set(r.id as string, { id: r.id as string, title: r.title as string, priority: r.priority as number, milestone: (r.milestone as string | null) ?? null, project: (r.project as string | null) ?? null });
         for (const id of ownTasks) {
           const r = await tx.get('tasks', id);
           if (r) keep(r);
         }
-        const milestones: Array<{ id: string; goal: Record<string, unknown> }> = [];
+        const milestones: Array<{ id: string; goal: Record<string, unknown>; projectId: string | null }> = [];
         for (const id of milestoneIds) {
           const m = await tx.get('milestones', id);
-          if (m) milestones.push({ id, goal: (m.goal as Record<string, unknown>) ?? {} });
+          if (m) milestones.push({ id, goal: (m.goal as Record<string, unknown>) ?? {}, projectId: (m.projectId as string | null) ?? null });
           for (const r of await tx.find('tasks', { where: { milestone: id } })) keep(r);
         }
-        return { asks, submits, tasks: [...tasks.values()], milestones };
+        // `settings.actors` of the projects the items belong to (only those: one read per project).
+        const projectSettings: Record<string, ActorSettings> = {};
+        for (const id of new Set([...tasks.values()].map((t) => t.project).concat(milestones.map((m) => m.projectId)))) {
+          if (id === null) continue;
+          const parsed = ActorSettingsInput.safeParse(((await tx.get('projects', id))?.settings as Rec | undefined)?.actors ?? {});
+          if (parsed.success) projectSettings[id] = parsed.data;
+        }
+        return { asks, submits, tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({
         actor,
         tasks: data.tasks,
         milestones: data.milestones,
+        projectSettings: data.projectSettings,
         asks: data.asks as never,
         submits: data.submits.map((s) => ({ ref: String(s.ref), taskId: String(s.taskId), description: String(s.description), registeredAt: String(s.registeredAt) })),
       });

@@ -43,7 +43,10 @@ export const TODO_LOGIC_SCRIPT = String.raw`
   }
 
   /** The "Same in the CLI" commands of what is on screen. */
-  function cli(view) { return view && view.itemId ? ['kim todo show ' + view.itemId] : ['kim todo']; }
+  function cli(view) {
+    if (view && view.itemId) return ['kim todo show ' + view.itemId + (view.actor === 'all' ? ' --actor all' : '')];
+    return [view && view.actor === 'all' ? 'kim todo --actor all' : 'kim todo'];
+  }
 
   /** The address of the page: the list, or one item. */
   function parseRoute(hash) {

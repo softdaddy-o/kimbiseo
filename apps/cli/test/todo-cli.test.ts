@@ -39,6 +39,10 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
     expect(json.map((i) => i.id)).toEqual([`ask:${askId}`]);
     expect((await kim(h, ['todo', '--kind', 'submit', '--json'])).stdout.trim()).toBe('[]');
     expect((await kim(h, ['todo', '--task', taskId, '--first', '--json'])).stdout).toContain(askId);
+    const all = await kim(h, ['todo', '--actor', 'all', '--json']);
+    expect(all.stderr).toBe('');
+    expect(JSON.parse(all.stdout)).toHaveLength(1); // the owner may read every actor's items
+    expect((await kim(h, ['todo', '--project', 'no-such-project', '--json'])).stdout.trim()).toBe('[]'); // this item belongs to no project
     expect((await kim(h, ['todo', '--kind', 'nonsense'])).code).toBe(2);
     expect((await kim(h, ['todo', 'show', `ask:${askId}`])).stdout).toContain('options: [a] [b*]');
     const bad = await kim(h, ['todo', 'answer', `ask:${askId}`, 'z']);
