@@ -51,7 +51,7 @@ Page state is one of five values. It is derived from the last read and the pendi
 
 | Event | From | To | Effect (all decidable from the item and the response) |
 |---|---|---|---|
-| open / refresh | any | `loading` if no list else `ready` | read `todo`; keep focus and scroll if the list is unchanged (web.md 8) |
+| read (open / refresh) | `loading`, `ready`, `answering`, `refused`, `failed` | the same state; `loading` only while there is no list yet | read `todo`; keep focus and scroll if the list is unchanged (web.md 8) |
 | response | `loading`, `ready`, `refused`, `failed` | `ready` | draw groups; drop items no longer returned; a refusal ends here |
 | response (while `answering`) | `answering` | `answering` | the list is kept; the call is not interrupted |
 | press option (reversible) | `ready`, `refused` | `answering` | `answerTodo({ choice })` |
@@ -59,10 +59,11 @@ Page state is one of five values. It is derived from the last read and the pendi
 | disarm | `ready`, `refused` | same | the 5 s window ended: the arm is dropped (event `disarm`; the view fires it from a timer) |
 | accept recommended | `ready`, `refused` | `answering` | `answerTodo({ acceptRecommended: true })`; hidden when the item has no recommendation |
 | submit values | `ready`, `refused` | `answering` | one field per `item.path` (spec question); `answerTodo({ values })` |
+| leave | `loading`, `ready`, `answering`, `refused`, `failed` | the same state, except `refused` becomes `ready` | the page is left or another item is opened: the arm and a shown refusal end; a call in flight is not interrupted (event `leave`; the view fires it on a route change, and the one disarm timer is dropped with the arm) |
 | call returns ok | `answering` | `ready` | read `todo` again; the item is gone from the response |
 | call returns refused | `answering` | `refused` | show the reason next to the item; keep the item; no automatic retry |
 | read throws | `ready`, `loading`, `refused`, `failed` | `failed` | message with page name and reason |
-| item id in the address not in the list | any | `ready` | detail says "not open any more" and links back |
+| item id in the address not in the list (a drawing rule, not an event) | any | unchanged | detail says "not open any more" and links back |
 
 Any event not listed for a state changes nothing and makes no call: the table is the code (`LEGAL` in `todo-logic.ts`), so a button press in `loading`, `failed` or `answering` is ignored.
 
