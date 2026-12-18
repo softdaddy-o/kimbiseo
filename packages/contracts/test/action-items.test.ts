@@ -77,7 +77,7 @@ describe('todoOf: the work source (W1, W2)', () => {
 });
 
 describe('one classification of the kinds of question', () => {
-  it('no reader outside the contracts and the ledger tests a stored kind or decision of a question itself: they ask ACTION_OF_ASK or ledger.todo', async () => {
+  it('no reader outside the contracts and the ledger names a stored kind or decision of a question (in code, a string, a comment or a log text, quoted or not): they ask ACTION_OF_ASK or ledger.todo', async () => {
     const { readdirSync, readFileSync, statSync } = await import('node:fs');
     const { join } = await import('node:path');
     const root = join(process.cwd());
@@ -87,12 +87,12 @@ describe('one classification of the kinds of question', () => {
         if (name === 'node_modules' || name === 'dist' || name === 'test' || name.startsWith('.')) continue;
         const p = join(dir, name);
         if (statSync(p).isDirectory()) walk(p);
-        else if (/\.(ts|js)$/.test(name) && /'(result_review|accept-result|spec_gap|user_action)'/.test(readFileSync(p, 'utf8'))) found.add(p.slice(root.length + 1).replace(/\\/g, '/'));
+        else if (/\.(ts|js|mjs|cjs)$/.test(name) && /(^|[^A-Za-z0-9_-])(result_review|accept-result|spec_gap|user_action|spec-gap)([^A-Za-z0-9_-]|$)/.test(readFileSync(p, 'utf8'))) found.add(p.slice(root.length + 1).replace(/\\/g, '/'));
       }
     };
     walk(join(root, 'apps'));
     walk(join(root, 'packages'));
-    const allowed = (f: string): boolean => f.startsWith('packages/core/ledger/src/') || f === 'packages/contracts/src/action-items.ts' || f === 'packages/contracts/src/attention-text.ts';
+    const allowed = (f: string): boolean => f.startsWith('packages/core/ledger/src/') || f.startsWith('packages/contracts/src/');
     expect([...found].filter((f) => !allowed(f))).toEqual([]);
   });
 });

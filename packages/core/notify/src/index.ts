@@ -61,7 +61,7 @@ export const notifySchema: CollectionSchema[] = [
  * The event a person hears about, from a `task.transitioned` row (core-schema 5.3), or null. A transition the user made is never told
  * back (their own answer, close or hold).
  * - `done`: the task reached `done` (V6, a run finished by itself; V14 approval is the user's own act).
- * - `result`: a result waits for review (V5 opens a `result_review` question).
+ * - `result`: a result waits for review (V5 opens a result question).
  * - `question`: a question was opened (V9 run question, V13e escalation of an expired wait).
  * - `failed`: the runs failed and the task waits for a judgment (V11), or the dispatcher held it (V15 by `dispatcher`).
  */

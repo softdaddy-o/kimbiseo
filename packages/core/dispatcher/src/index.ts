@@ -1279,7 +1279,7 @@ ${history.text}` : basePrompt;
         try {
           await ledger.markStaleSpecGaps({});
         } catch (e) {
-          opts.logger?.warn?.('spec_gap stale marking failed', { reason: e instanceof Error ? e.message : String(e) });
+          opts.logger?.warn?.('specification question stale marking failed', { reason: e instanceof Error ? e.message : String(e) });
         }
         // AI-3 (T7): the due action of overdue questions. Like the step above, a failure here never stops the round.
         try {

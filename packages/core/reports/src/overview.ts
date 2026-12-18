@@ -140,7 +140,7 @@ export interface DecisionRow {
 export interface OwnerSection {
   /** Change lists the ledger holds as ready to hand in. */
   submit?: List<ChangeRow>;
-  /** Questions of kind `result_review`: a task whose result waits for the owner. The report names the state, not an action. */
+  /** Questions of the kind of act `review`: a task whose result waits for the owner. The report names the state, not an action. */
   review?: List<ReviewRow>;
   /** Other questions that wait on the owner (direction, decision, specification gap). */
   decide?: List<DecisionRow>;
