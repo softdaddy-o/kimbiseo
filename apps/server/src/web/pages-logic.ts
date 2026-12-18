@@ -134,8 +134,15 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var FIND_LIMIT = 1000;
   var roadmapCache = { key: '', at: 0, rows: null };
 
-  /** True when a lease is past its expiry at the given time (ms). */
-  function overdue(lease, nowMs) { var t = Date.parse(lease.expiresAt); return lease.expiresAt !== null && lease.expiresAt !== undefined && isFinite(t) && t < nowMs; }
+  /** The end of a lease's time: its expiresAt, else grantedAt + etaMin, else null. This page script cannot import the TypeScript leaseDueAt (@kimbiseo/reports); a test pins the two to the same answers (#2089 U1). */
+  function leaseDueAt(l) {
+    if (l.expiresAt) return l.expiresAt;
+    if (l.etaMin !== null && l.etaMin !== undefined && l.grantedAt && isFinite(Date.parse(l.grantedAt))) return new Date(Date.parse(l.grantedAt) + l.etaMin * 60000).toISOString();
+    return null;
+  }
+
+  /** True when a lease is past its end (leaseDueAt) at the given time (ms). */
+  function overdue(lease, nowMs) { var d = leaseDueAt(lease); var t = d === null ? NaN : Date.parse(d); return isFinite(t) && t < nowMs; }
 
   /** The tone of a health level (the widgets' badge tones). */
   function levelTone(level) { return level === 'green' ? 'ok' : level === 'yellow' ? 'warn' : level === 'red' ? 'bad' : 'muted'; }
@@ -219,6 +226,6 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
     if (gen === cacheGen) reportCache = { key: 'progress:' + reportSince, at: Date.now(), doc: doc };
     return doc;
   }
-  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
+  root.KimPages = { PAGES: PAGES, pageOf: pageOf, overdue: overdue, leaseDueAt: leaseDueAt, TASK_STATES: TASK_STATES, buildRoadmap: buildRoadmap, buildList: buildList, arrangeList: arrangeList, roadmapCli: roadmapCli, reportCli: reportCli, setReportSince: setReportSince, ROADMAP_DEFAULTS: ROADMAP_DEFAULTS, ROADMAP_GROUP_BY: ROADMAP_GROUP_BY, ROADMAP_SORT: ROADMAP_SORT, ROADMAP_STATUS: ROADMAP_STATUS, statesText: statesText, FIND_LIMIT: FIND_LIMIT, resetRoadmapCache: resetRoadmapCache, levelTone: levelTone, pct: pct, load: load, progressDoc: progressDoc };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

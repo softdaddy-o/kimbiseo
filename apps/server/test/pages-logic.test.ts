@@ -1,5 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
+import { leaseDueAt } from '@kimbiseo/reports';
 import { PAGES_LOGIC_SCRIPT } from '../src/web/pages-logic.js';
 import { PAGES_VIEW_SCRIPT } from '../src/web/pages-view.js';
 
@@ -166,6 +167,21 @@ describe('module pages: leases', () => {
     expect(P.overdue({ expiresAt: '2026-12-11T00:00:00Z' }, now)).toBe(false);
     expect(P.overdue({ expiresAt: null }, now)).toBe(false);
     expect(P.overdue({ expiresAt: 'garbage' }, now)).toBe(false);
+  });
+
+  it('a session grant (no expiresAt) is overdue past grantedAt + etaMin, and the page agrees with @kimbiseo/reports leaseDueAt on every case (#2089 U1)', () => {
+    const now = Date.parse('2026-12-10T00:00:00Z');
+    expect(P.overdue({ expiresAt: null, grantedAt: '2026-12-09T00:00:00Z', etaMin: 60 }, now)).toBe(true);
+    expect(P.overdue({ expiresAt: null, grantedAt: '2026-12-09T23:30:00Z', etaMin: 60 }, now)).toBe(false);
+    expect(P.overdue({ expiresAt: null, grantedAt: '2026-12-09T00:00:00Z', etaMin: null }, now)).toBe(false);
+    const cases = [
+      { expiresAt: '2026-12-09T00:00:00Z', grantedAt: '2026-12-01T00:00:00Z', etaMin: 5 },
+      { expiresAt: null, grantedAt: '2026-12-09T00:00:00Z', etaMin: 60 },
+      { expiresAt: null, grantedAt: '2026-12-09T00:00:00Z', etaMin: null },
+      { expiresAt: null, grantedAt: null, etaMin: 60 },
+      { expiresAt: null, grantedAt: 'garbage', etaMin: 60 },
+    ];
+    for (const c of cases) expect(P.leaseDueAt(c)).toBe(leaseDueAt(c as never));
   });
 });
 
