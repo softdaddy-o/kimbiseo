@@ -122,6 +122,7 @@ export const WaitView = z.object({
 });
 export type WaitView = z.infer<typeof WaitView>;
 
+export const AskTarget = z.object({ type: z.enum(['change', 'report', 'artifact', 'ask', 'task', 'link']), ref: z.string(), label: z.string().optional() });
 export const AskKind = z.enum(['direction', 'decision', 'user_action', 'result_review', 'spec_gap']);
 export const AskView = z.object({
   id: z.string(),
@@ -147,6 +148,15 @@ export const AskView = z.object({
   decision: z.string().nullable().default(null),
   /** What the producer concluded (a normalized kind, e.g. the result kind of a run that finished); null when it has no conclusion. */
   conclusion: z.object({ resultKind: z.enum(['done', 'progress', 'blocked']) }).nullable().default(null),
+  /** AI-3 (action-items.md 2.1): the one actor the question is for; null means the audience the workflow gives (the owners). */
+  assignee: z.string().nullable().default(null),
+  /** What the question is about besides its task (a change list, a report, an artifact). */
+  targets: z.array(AskTarget).nullable().default(null),
+  /** When the question falls due; null means it never does. `onDue` is then set (AI2). */
+  dueAt: ts.nullable().default(null),
+  onDue: z.enum(['escalate', 'default', 'cancel']).nullable().default(null),
+  /** The option answered when `onDue` is `default`; one of `options`, and the question is `reversible` (AI2). */
+  defaultOption: z.string().nullable().default(null),
 });
 export type AskView = z.infer<typeof AskView>;
 
@@ -799,6 +809,11 @@ export const ledgerContract = defineContract({
      * What `actor` must do (action-items.md): the open questions and the change lists ready to submit that are for that actor, as normalized items, most urgent first.
      * `actor` is an actor reference (default the owner, `person:owner`). `taskId` and `kinds` narrow the list. Derived on every call; nothing is stored.
      */
+    /** AI-3 (T7): the due sweep of the dispatcher round. Each open question whose `dueAt` has passed gets its `onDue` action: `escalate` hands it to the next actor of the chain, `default` answers the `defaultOption` (reversible questions only), `cancel` cancels a question that holds no task. One failing question never stops the others; it is counted and retried next round. */
+    dueActions: {
+      req: z.object({}),
+      res: z.object({ overdue: z.number().int(), escalated: z.number().int(), answered: z.number().int(), cancelled: z.number().int(), failed: z.number().int() }),
+    },
     todo: {
       req: z.object({ actor: z.string().default('person:owner'), taskId: z.string().optional(), kinds: z.array(z.enum(ACTION_KIND_NAMES)).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }),
       res: z.array(ActionItem),

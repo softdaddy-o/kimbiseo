@@ -143,6 +143,12 @@ export const ledgerSchema: CollectionSchema[] = [
       fromWait: { type: 'json', nullable: true },
       decision: { type: 'string', nullable: true },
       conclusion: { type: 'json', nullable: true },
+      // AI-3 (action-items.md 2.1). All nullable: null is "for the owners", "no targets", "never due".
+      assignee: { type: 'string', nullable: true },
+      targets: { type: 'json', nullable: true },
+      dueAt: { type: 'timestamp', nullable: true },
+      onDue: { type: 'string', enum: ['escalate', 'default', 'cancel'], nullable: true },
+      defaultOption: { type: 'string', nullable: true },
     },
     indexes: [['taskId']],
   },
@@ -438,7 +444,8 @@ export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   'wait-expired': ['dispatcher'],
   'resolve-judgment': ['judgment', 'dispatcher'],
   // A judgment run relays a user's answer as actor `user` (`via` names the post), so it never sends `answer` as itself.
-  answer: ['user'],
+  // AI-3 (T7): the dispatcher may send it for one case only, the `defaultOption` of a due, reversible question; `answer` in decide.ts checks that.
+  answer: ['user', 'dispatcher'],
   // Code never holds a task (held-and-waiting.md): the dispatcher's start failures go to V11 (`start-failed`), and its first-slice hold is gone.
   hold: ['user', 'judgment', 'tracker'],
   // The classes that map to `user` pass here; `decide` then applies the V16 caller rule (owner, coordinator or the decider session).
@@ -537,6 +544,12 @@ export const AskSpec = z.object({
   options: z.array(z.string()).default([]),
   recommend: z.string().nullable().default(null),
   reversible: z.boolean().default(true),
+  // AI-3. A run may set `targets` and `dueAt`; `assignee` is refused for a run (`ask-assignee-not-allowed`), see `runEndAsk`.
+  assignee: z.string().nullable().optional(),
+  targets: z.array(z.object({ type: z.enum(['change', 'report', 'artifact', 'ask', 'task', 'link']), ref: z.string().min(1), label: z.string().optional() })).max(20).optional(),
+  dueAt: z.string().nullable().optional(),
+  onDue: z.enum(['escalate', 'default', 'cancel']).nullable().optional(),
+  defaultOption: z.string().nullable().optional(),
 });
 
 export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {

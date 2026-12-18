@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { askActionFlaw, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -768,6 +768,9 @@ async function runEndAsk(env: Env, task: TaskView, actor: string, ev: Rec, o: { 
     const parsed = AskSpec.safeParse(ev.ask);
     if (!parsed.success) return reject('evidence-invalid:ask');
     spec = parsed.data;
+    // AI-3: a run may set `targets` and `dueAt`; naming an `assignee` is for the owner, a coordinator and code (AI1, AI2).
+    const flaw = askActionFlaw(spec as never, false);
+    if (flaw) return reject(flaw);
   }
   const prior = (await tx.find('asks', { where: { taskId: task.id, subject: spec.subject as string }, orderBy: [{ field: 'createdAt', dir: 'desc' }], limit: 5 })).find((a) => a.status !== 'cancelled');
   if (prior && prior.status === 'answered') {
@@ -1113,6 +1116,11 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   if (!ask) return reject('no-open-ask');
   if (ask.id !== ev.askId) return reject('ask-mismatch');
   const ans = ev.answer as Rec;
+  // AI-3 (T7): the dispatcher answers only the `defaultOption` of a question that is due and reversible; anything else is for a person.
+  if (actorClass(actor) === 'dispatcher') {
+    const due = typeof ask.dueAt === 'string' && Date.parse(ask.dueAt) <= env.now;
+    if (!(ask.onDue === 'default' && due && ask.reversible && typeof ask.defaultOption === 'string' && ans.choice === ask.defaultOption)) return reject('actor-not-allowed');
+  }
   const answered = { id: ask.id, patch: { status: 'answered', answeredAt: iso(now), answer: ans, answeredBy: typeof ev.answeredBy === 'string' ? ev.answeredBy : actor } };
   const done = (to: TaskState, branch: string, patch: Rec = {}, extra: Partial<Plan> = {}): Plan => plan('V14', branch, to, { runId: null, ...patch }, { askUpdates: [answered], ...extra });
 

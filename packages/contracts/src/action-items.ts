@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { formatTaskId } from './task-id.js';
-import { actorMatches } from './actors.js';
-import type { ActorRef } from './actors.js';
+import { ActorRef, actorMatches, kindOf } from './actors.js';
 import type { AskView } from './modules/ledger.js';
 
 /**
@@ -107,6 +106,10 @@ export const ActionItem = z.object({
   /** The priority of the task, or of the best task of the milestone; 0 when unknown. */
   priority: z.number(),
   origin: ActionOrigin,
+  /** When the item falls due and what the dispatcher then does; null when it never does (AI-3). */
+  dueAt: z.string().nullable().default(null),
+  onDue: z.enum(['escalate', 'default', 'cancel']).nullable().default(null),
+  defaultOption: z.string().nullable().default(null),
 });
 export type ActionItem = z.infer<typeof ActionItem>;
 
@@ -143,8 +146,8 @@ export function todoOf(input: TodoInput): ActionItem[] {
     for (const a of input.asks) {
       if (a.status !== 'open') continue;
       const kind = actionKindOfAsk(a.kind);
-      if (kind === null || !mine(askActors)) continue;
-      const actors = askActors;
+      const actors: readonly ActorRef[] = a.assignee ? [a.assignee] : askActors;
+      if (kind === null || !mine(actors)) continue;
       const own = a.ownerKind === 'milestone' && a.ownerId !== null;
       asks.push({
         id: `ask:${a.id}`,
@@ -152,11 +155,14 @@ export function todoOf(input: TodoInput): ActionItem[] {
         actors: [...actors],
         taskId: a.taskId,
         title: own ? goalTitle(ms.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? formatTaskId(a.taskId)) : a.subject,
-        targets: [],
+        targets: (a.targets ?? []).map((t) => ({ ...t })),
         input: ACTION_KINDS[kind].input === 'choice' ? { type: 'choice', options: a.options.map((id) => ({ id, recommended: a.recommend === id })) } : ACTION_KINDS[kind].input === 'value' ? { type: 'value' } : { type: 'none' },
         since: a.createdAt,
         priority: own ? milestonePriority(a.ownerId as string) : a.taskId ? (priorityOf.get(a.taskId) ?? 0) : 0,
         origin: { source: 'ask', askId: a.id, askKind: a.kind, ownerKind: a.ownerKind ?? null, ownerId: a.ownerId ?? null, question: a.question, options: a.options },
+        dueAt: a.dueAt ?? null,
+        onDue: a.onDue ?? null,
+        defaultOption: a.defaultOption ?? null,
       });
     }
     asks.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
@@ -178,6 +184,9 @@ export function todoOf(input: TodoInput): ActionItem[] {
           since: s.registeredAt,
           priority: priorityOf.get(s.taskId) ?? 0,
           origin: { source: 'change', ref: s.ref, description: s.description, registeredAt: s.registeredAt },
+          dueAt: null,
+          onDue: null,
+          defaultOption: null,
         }))
         .sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || (a.origin as { ref: string }).ref.localeCompare((b.origin as { ref: string }).ref));
       out.push(...rows);
@@ -194,4 +203,53 @@ export function ownerBuckets(items: readonly ActionItem[]): Record<OwnerBucket, 
     if (b) out[b].push(i);
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// AI-3: what an opened question may carry, and what the due sweep does
+
+/** The fields of a question that AI-3 adds. All optional: a question without them behaves as before. */
+export interface AskActionFields {
+  assignee?: string | null;
+  dueAt?: string | null;
+  onDue?: 'escalate' | 'default' | 'cancel' | null;
+  defaultOption?: string | null;
+  options?: readonly string[];
+  reversible?: boolean;
+}
+
+export type AskActionFlaw = 'ask-assignee-not-allowed' | 'ask-assignee-invalid' | 'ask-due-needs-action' | 'ask-default-needs-option' | 'ask-default-not-reversible' | 'ask-due-invalid';
+
+/**
+ * AI1 and AI2 for one question, as one pure function. `mayAssign` is false for a run (a run may set `targets` and `dueAt` only); the owner, a coordinator
+ * and code pass true. Returns the first flaw, else null.
+ */
+export function askActionFlaw(f: AskActionFields, mayAssign: boolean): AskActionFlaw | null {
+  if (f.assignee !== undefined && f.assignee !== null) {
+    if (!mayAssign) return 'ask-assignee-not-allowed';
+    if (!ActorRef.safeParse(f.assignee).success || kindOf(f.assignee) === undefined) return 'ask-assignee-invalid';
+  }
+  if (f.dueAt !== undefined && f.dueAt !== null) {
+    if (Number.isNaN(Date.parse(f.dueAt))) return 'ask-due-invalid';
+    if (!f.onDue) return 'ask-due-needs-action';
+  }
+  if (f.onDue === 'default') {
+    if (!f.defaultOption || !(f.options ?? []).includes(f.defaultOption)) return 'ask-default-needs-option';
+    if (f.reversible === false) return 'ask-default-not-reversible';
+  }
+  return null;
+}
+
+/** What the due sweep does with one overdue question (T7). Pure: `chain` is `settings.actors.escalation`, empty when none is configured. */
+export type DueAction = { do: 'none' } | { do: 'escalate'; to: ActorRef; dueAt: string } | { do: 'default'; option: string } | { do: 'cancel' };
+
+export function dueActionOf(ask: { assignee: string | null; createdAt: string; dueAt: string | null; onDue: 'escalate' | 'default' | 'cancel' | null; defaultOption: string | null; reversible: boolean }, chain: readonly ActorRef[], nowMs: number): DueAction {
+  if (!ask.dueAt || !ask.onDue || Date.parse(ask.dueAt) > nowMs) return { do: 'none' };
+  if (ask.onDue === 'cancel') return { do: 'cancel' };
+  if (ask.onDue === 'default') return ask.defaultOption && ask.reversible ? { do: 'default', option: ask.defaultOption } : { do: 'none' };
+  const at = chain.indexOf(ask.assignee ?? DEFAULT_OWNERS[0]!);
+  const next = at >= 0 ? chain[at + 1] : undefined;
+  if (!next) return { do: 'none' };
+  const span = Math.max(1000, Date.parse(ask.dueAt) - Date.parse(ask.createdAt));
+  return { do: 'escalate', to: next, dueAt: new Date(nowMs + span).toISOString() };
 }

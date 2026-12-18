@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ContractError, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -185,6 +185,14 @@ const MIGRATIONS = [
         await tx.update('projects', p.id as string, { settings: executor !== 'kim' && set !== null ? { ...bare, assignees: set } : bare });
       }
     },
+  },
+  {
+    // AI-3 (action-items.md 2.1): `asks` gets `assignee`, `targets`, `dueAt`, `onDue`, `defaultOption`, all nullable and added by `define`. An old question has none of them
+    // and keeps its meaning (for the owners, never due), so there is no row to rewrite.
+    from: 14,
+    to: 15,
+    name: 'asks carry assignee, targets and due action',
+    run: async () => {},
   },
 ];
 /** What migration 13 does with each named question (ask id): the task `continue`s as ready, or is `superseded` and held. */
@@ -1730,6 +1738,53 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     async submitRequests({ limit }) {
       if (unreadable) return [];
       return (submitRowsOf(await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } })))).slice(0, limit) as never;
+    },
+
+    async dueActions() {
+      const now = clock.now().getTime();
+      const at = iso(new Date(now));
+      const out = { overdue: 0, escalated: 0, answered: 0, cancelled: 0, failed: 0 };
+      // One read of the open questions that have a due action; each is then handled in its own transaction so one failure never stops the rest.
+      const due = (await storage.transaction((tx) => tx.find('asks', { where: { status: 'open' }, limit: 1000 }))).filter((a) => typeof a.dueAt === 'string' && Date.parse(a.dueAt) <= now && a.onDue);
+      for (const row of due) {
+        out.overdue += 1;
+        try {
+          const outcome = await storage.transaction(async (tx): Promise<'escalated' | 'answered' | 'cancelled' | 'none' | { retry: string; rev: number }> => {
+            const ask = await tx.get('asks', row.id as string);
+            if (!ask || ask.status !== 'open') return 'none';
+            const task = ask.taskId ? await tx.get('tasks', ask.taskId as string) : null;
+            const project = task?.project ? await tx.get('projects', task.project as string) : null;
+            const chain = (((project?.settings ?? {}) as { actors?: { escalation?: unknown } }).actors?.escalation ?? []) as string[];
+            const act = dueActionOf({ assignee: (ask.assignee as string | null) ?? null, createdAt: ask.createdAt as string, dueAt: ask.dueAt as string, onDue: ask.onDue as 'escalate' | 'default' | 'cancel', defaultOption: (ask.defaultOption as string | null) ?? null, reversible: ask.reversible === true }, Array.isArray(chain) ? chain : [], now);
+            const key = String(ask.taskId ?? ask.ownerId);
+            if (act.do === 'escalate') {
+              await tx.update('asks', ask.id as string, { assignee: act.to, dueAt: act.dueAt });
+              await tx.append('events', { v: ROW_V, type: 'todo.reassigned', taskId: key, actor: 'dispatcher', payload: { askId: ask.id, from: ask.assignee ?? null, to: act.to, why: 'due' }, at });
+              return 'escalated';
+            }
+            if (act.do === 'cancel') {
+              // A question that holds a task is withdrawn by the paths that also move the task; only one that holds nothing is cancelled here.
+              if (ask.kind !== 'spec_gap' && ask.ownerKind !== 'milestone') return 'none';
+              await tx.update('asks', ask.id as string, { status: 'cancelled', answeredAt: at, answeredBy: 'dispatcher' });
+              await tx.append('events', { v: ROW_V, type: 'todo.cancelled', taskId: key, actor: 'dispatcher', payload: { askId: ask.id, why: 'due' }, at });
+              return 'cancelled';
+            }
+            if (act.do === 'default') return task ? { retry: act.option, rev: task.rev as number } : 'none';
+            return 'none';
+          });
+          if (outcome === 'escalated') out.escalated += 1;
+          else if (outcome === 'cancelled') out.cancelled += 1;
+          else if (typeof outcome === 'object') {
+            // The default answer goes through the one `answer` transition, so every guard of V14 holds; the dispatcher is allowed it for this case alone (decide.ts).
+            const r = await transitionCore({ commandId: `due:${String(row.id)}:default`, taskId: row.taskId as string, event: 'answer', rev: outcome.rev, actor: 'dispatcher', evidence: { askId: row.id, answer: { choice: outcome.retry }, answeredBy: 'dispatcher' } }, true);
+            if (r.ok) out.answered += 1;
+            else out.failed += 1;
+          }
+        } catch {
+          out.failed += 1;
+        }
+      }
+      return out;
     },
 
     async todo({ actor, taskId, kinds, limit }) {
