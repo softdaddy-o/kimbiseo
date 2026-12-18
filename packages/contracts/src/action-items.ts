@@ -113,6 +113,8 @@ export const ActionItem = z.object({
   dueAt: z.string().nullable().default(null),
   onDue: z.enum(['escalate', 'default', 'cancel']).nullable().default(null),
   defaultOption: z.string().nullable().default(null),
+  /** False when the answer cannot be taken back: a surface asks for a second confirmation (AI-5). A derived item (`submit`, `work`) has no answer, so it is true. */
+  reversible: z.boolean().default(true),
 });
 export type ActionItem = z.infer<typeof ActionItem>;
 
@@ -166,6 +168,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         dueAt: a.dueAt ?? null,
         onDue: a.onDue ?? null,
         defaultOption: a.defaultOption ?? null,
+        reversible: a.reversible !== false,
       });
     }
     asks.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
@@ -190,6 +193,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
           dueAt: null,
           onDue: null,
           defaultOption: null,
+          reversible: true,
         }))
         .sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || (a.origin as { ref: string }).ref.localeCompare((b.origin as { ref: string }).ref));
       out.push(...rows);

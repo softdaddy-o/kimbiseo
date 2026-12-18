@@ -1,0 +1,135 @@
+// The todo page of the web (action-items.md section 5.2, action-items-web.md): what `kim todo` shows, as a pure model. No DOM. The page reads one query,
+// `ledger.todo`, and answers with `ledger.answerTodo` (the call `kim todo answer` makes), so the web adds no state and no rule of its own:
+//
+//   kim todo, kim todo show <id>   ledger.todo, ledger.answerTodo, ledger.assignTodo
+//
+// Everything here is decided from the items and the state table of action-items-web.md section 3: the page state, the groups, the buttons an item has, the
+// second tap of an irreversible question, and the request an answer sends. The view draws what these functions return and decides nothing.
+
+import { ACTION_KIND_NAMES, ACTION_KINDS } from '@kimbiseo/contracts';
+
+const KIND_ORDER = JSON.stringify([...ACTION_KIND_NAMES]);
+const KIND_LABELS = JSON.stringify(Object.fromEntries(ACTION_KIND_NAMES.map((k) => [k, ACTION_KINDS[k].label])));
+
+/** The script of the page logic: defines `KimTodo` on the root object. */
+export const TODO_LOGIC_SCRIPT = String.raw`
+(function (root) {
+  'use strict';
+  var KIND_ORDER = ${KIND_ORDER};
+  var KIND_LABELS = ${KIND_LABELS};
+  /** The second tap of an irreversible answer must come within this time of the first. */
+  var ARM_MS = 5000;
+
+  function isOverdue(item, nowMs) { return typeof item.dueAt === 'string' && Date.parse(item.dueAt) <= nowMs; }
+
+  /** The items in groups: the order of the kind table, overdue first inside a kind, else the order the query gave (it is the order of todoOf). */
+  function groups(items, nowMs) {
+    var out = [];
+    KIND_ORDER.forEach(function (kind) {
+      var rows = (items || []).filter(function (i) { return i.kind === kind; });
+      if (rows.length === 0) return;
+      var late = rows.filter(function (i) { return isOverdue(i, nowMs); });
+      var rest = rows.filter(function (i) { return !isOverdue(i, nowMs); });
+      out.push({ kind: kind, label: KIND_LABELS[kind], rows: late.concat(rest) });
+    });
+    return out;
+  }
+
+  /** The header count: "<n> open, <m> overdue". */
+  function summary(items, nowMs) {
+    var n = (items || []).length;
+    var late = (items || []).filter(function (i) { return isOverdue(i, nowMs); }).length;
+    return { open: n, overdue: late };
+  }
+
+  /** The "Same in the CLI" commands of what is on screen. */
+  function cli(view) { return view && view.itemId ? ['kim todo show ' + view.itemId] : ['kim todo']; }
+
+  /** The address of the page: the list, or one item. */
+  function parseRoute(hash) {
+    var m = /^#\/todo(?:\/(.+))?$/.exec(hash || '');
+    if (!m) return null;
+    var id = m[1] ? decodeURIComponent(m[1]) : null;
+    return { itemId: id };
+  }
+  function routeOf(itemId) { return itemId ? '#/todo/' + encodeURIComponent(itemId) : '#/todo'; }
+
+  /**
+   * What an item lets the owner do, from its data alone: a choice has one button per option (the recommended one marked), a value question has one field per
+   * path and "accept recommended", a derived item (a change list, work) has none because its completion is observed, a read item has "seen".
+   */
+  function controls(item) {
+    if (item.origin && item.origin.source !== 'ask') return { kind: 'none', options: [], accept: false, ack: false };
+    if (item.kind === 'read') return { kind: 'none', options: [], accept: false, ack: true };
+    if (item.input && item.input.type === 'choice') {
+      var rec = item.input.options.some(function (o) { return o.recommended; });
+      return { kind: 'choice', options: item.input.options.map(function (o) { return { id: o.id, recommended: o.recommended === true }; }), accept: rec, ack: false };
+    }
+    if (item.input && item.input.type === 'value') return { kind: 'value', options: [], accept: true, ack: false };
+    return { kind: 'none', options: [], accept: false, ack: false };
+  }
+
+  /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, ack. The command id is made from the item, so a double tap is one answer. */
+  function answerRequest(item, input) {
+    var req = { commandId: 'todo-answer:' + item.id, itemId: item.id };
+    if (input.ack) { req.commandId = 'todo-ack:' + item.id; req.ack = true; }
+    else if (input.acceptRecommended) req.acceptRecommended = true;
+    else if (input.values) req.values = input.values;
+    else req.choice = input.choice;
+    return req;
+  }
+  function assignRequest(item, to) { return { commandId: 'todo-assign:' + item.id + ':' + to, itemId: item.id, to: to }; }
+
+  /** The reasons the ledger gives for a refusal, in words. A reason that is not known is shown as it is. */
+  var REASONS = {
+    'not-open': 'This item is not open any more.',
+    'not-your-item': 'This item is addressed to someone else.',
+    'principal-not-proven': 'A session without a credential cannot answer.',
+    'invalid-choice': 'That option is not one of the choices.',
+    'no-recommendation': 'This item has no recommended answer.',
+    'answer-shape': 'Give exactly one answer.',
+    'not-a-notice': 'This item cannot be acknowledged.',
+    'item-not-answerable': 'This item is completed by its own fact, not by an answer.',
+    'no-such-item': 'This item is not there any more.'
+  };
+  function reasonText(reason) { return REASONS[reason] || String(reason); }
+
+  /**
+   * The page state (action-items-web.md section 3). A state is { name, itemId, reason, armed }; "name" is loading, ready, answering, refused or failed.
+   * step(state, event) returns { state, effect }: the new state and the one call to make, or null. The events are read, response, read-failed, press, ok, refused.
+   */
+  function initial() { return { name: 'loading', itemId: null, reason: null, armed: null, hasList: false }; }
+  function copy(s, over) { var o = {}; Object.keys(s).forEach(function (k) { o[k] = s[k]; }); Object.keys(over || {}).forEach(function (k) { o[k] = over[k]; }); return o; }
+
+  function step(state, ev, nowMs) {
+    switch (ev.type) {
+      case 'read':
+        return { state: state.hasList ? state : copy(state, { name: 'loading' }), effect: { call: 'todo' } };
+      case 'response':
+        // A list arrives: a refusal shown on an item stays until the next press, an answer in flight is not interrupted.
+        return { state: state.name === 'answering' ? copy(state, { hasList: true }) : copy(state, { name: state.name === 'refused' ? 'refused' : 'ready', hasList: true }), effect: null };
+      case 'read-failed':
+        return { state: copy(state, { name: 'failed', reason: ev.reason || null }), effect: null };
+      case 'press': {
+        if (state.name === 'answering') return { state: state, effect: null };
+        var item = ev.item;
+        var reversible = item.reversible !== false;
+        if (!reversible) {
+          var armed = state.armed && state.armed.itemId === item.id && state.armed.what === ev.what && nowMs - state.armed.at <= ARM_MS;
+          if (!armed) return { state: copy(state, { name: state.name === 'refused' ? 'ready' : state.name, itemId: null, reason: null, armed: { itemId: item.id, what: ev.what, at: nowMs } }), effect: null };
+        }
+        var effect = ev.assign ? { call: 'assignTodo', req: assignRequest(item, ev.assign) } : { call: 'answerTodo', req: answerRequest(item, ev.input) };
+        return { state: copy(state, { name: 'answering', itemId: item.id, reason: null, armed: null }), effect: effect };
+      }
+      case 'ok':
+        return { state: copy(state, { name: 'ready', itemId: null, reason: null, armed: null }), effect: { call: 'todo' } };
+      case 'refused':
+        return { state: copy(state, { name: 'refused', itemId: ev.itemId, reason: ev.reason, armed: null }), effect: null };
+      default:
+        return { state: state, effect: null };
+    }
+  }
+
+  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, answerRequest: answerRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
+})(typeof window !== 'undefined' ? window : globalThis);
+`;

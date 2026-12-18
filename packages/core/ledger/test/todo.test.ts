@@ -19,6 +19,16 @@ async function world() {
 }
 
 describe('ledger.todo', () => {
+  it('carries reversible, so a surface can ask for a second confirmation of one that cannot be taken back', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'hard' });
+    const runId = await start(h, t.id);
+    await ok(tr(h, t.id, 'run-end:ask', 'dispatcher', { runId, ask: { kind: 'decision', subject: 's', question: 'q', options: ['a'], reversible: false } }));
+    expect((await h.c.todo({}))[0]).toMatchObject({ reversible: false });
+    const { h: h2 } = await world();
+    expect((await h2.c.todo({})).every((i) => i.reversible)).toBe(true);
+  });
+
   it('is empty for an empty ledger, for the owner and for a session', async () => {
     const h = await boot();
     expect(await h.c.todo({})).toEqual([]);
