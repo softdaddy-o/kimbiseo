@@ -111,6 +111,7 @@ describe('the chat page', () => {
     const ask = { id: 'A1', taskId: 'T1', kind: 'result_review', decision: 'accept-result', subject: 'result-review:R1', question: 'A run finished with a result. Do you accept it?', options: ['approve', 'changes'], recommend: 'approve', status: 'open', createdAt: '2026-12-10T00:00:00Z' };
     const answers: Record<string, unknown> = {
       'ledger/asks': [ask],
+      'ledger/todo': [{ taskId: 'T1', kind: 'review' }],
       'ledger/inbox': [],
       'ledger/recentExchanges': [],
       'ledger/find': [task, { id: 'T2', title: 'Other', project: null, state: 'ready', rev: 1, updatedAt: '2026-12-09T00:00:00Z' }],

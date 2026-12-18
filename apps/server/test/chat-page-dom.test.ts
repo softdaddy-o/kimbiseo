@@ -51,6 +51,7 @@ function boot(fake: Fake, hash = '') {
         if (fake.failOps.has(op)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom' } }) };
         let res: unknown = [];
         if (op === 'asks') res = req.taskId ? fake.asks.filter((a) => a.taskId === req.taskId) : fake.asks;
+        else if (op === 'todo') res = fake.asks.filter((a) => a.taskId).map((a) => ({ taskId: a.taskId, kind: a.kind === 'result_review' ? 'review' : 'decide' }));
         else if (op === 'find') res = req.states.includes('done') ? [] : Object.values(fake.tasks);
         else if (op === 'get') {
           if (fake.delay[req.id]) await fake.delay[req.id];

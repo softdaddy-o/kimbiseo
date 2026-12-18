@@ -1,6 +1,6 @@
 import { noPackCommands } from './helpers.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
+import { todoOf, dispatcherContract, healthContract, ledgerContract, resourcesContract } from '@kimbiseo/contracts';
 import { buildAway, buildProgress, collectAway, collectProgress, parseReportSince, renderAway, machineLines, machineLinesOf, renderProgress, reportExitCode } from '@kimbiseo/reports';
 import type { AwayDoc, ProgressDoc, ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from '../src/report.js';
@@ -60,6 +60,7 @@ function fake(w: Partial<World> = {}): ReportSource {
       find: async ({ states, limit }: Any) => q('find', () => world.tasks.filter((t) => states.includes(t.state)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit))(),
       asks: async ({ status }: Any) => q(status === 'answered' ? 'asksAnswered' : 'asks', () => world.asks.filter((a) => a.status === status))(),
       submitRequests: q('submitRequests', () => world.submits),
+      todo: async ({ actor }: Any) => q('todo', () => todoOf({ actor, tasks: world.tasks, milestones: world.milestones, asks: world.asks.filter((a) => a.status === 'open'), submits: world.submits }))(),
       waits: q('waits', () => world.waits),
       transitions: async ({ taskId }: Any) => q('transitions', () => world.transitions[taskId] ?? [])(),
       thread: async ({ taskId, limit }: Any) => q('thread', () => world.thread.filter((e) => e.taskId === taskId).sort((a, b) => b.seq - a.seq).slice(0, limit))(),
@@ -585,7 +586,7 @@ describe('away: paging and full pages', () => {
     const waits = await progress({ waits: many(1000, (i) => wait(`w${i}`, 't1')) });
     expect(waits.warnings.map((w) => w.source)).toEqual(['ledger.waits']);
     const asks = await progress({ asks: many(1000, (i) => ask(`a${i}`)) });
-    expect(asks.warnings.map((w) => w.source)).toEqual(['ledger.asks']);
+    expect(asks.warnings.map((w) => w.source)).toEqual(['ledger.asks', 'ledger.todo']); // the owner items are the same rows, cut at the same size
     expect('decide' in asks.owner).toBe(false);
     const submits = await progress({ submits: many(500, (i) => ({ ref: `CL${i}`, taskId: 't1', artifactId: 'a', description: 'd', checks: {}, by: 'w', registeredAt: h(1) })) });
     expect(submits.warnings.map((w) => w.source)).toEqual(['ledger.submit']);
@@ -651,13 +652,17 @@ describe('a failing source', () => {
     expect(ok.partial).toBe(false);
     expect(reportExitCode(ok)).toBe(0);
 
-    const noAsks = await progress({ ...world, fail: ['asks'] });
+    const noAsks = await progress({ ...world, fail: ['todo'] });
     expect(noAsks.partial).toBe(true);
     expect(reportExitCode(noAsks)).toBe(2);
-    expect(noAsks.warnings).toEqual([{ source: 'ledger.asks', message: 'asks is down' }]);
+    expect(noAsks.warnings).toEqual([{ source: 'ledger.todo', message: 'todo is down' }]);
     expect('decide' in noAsks.owner).toBe(false);
-    expect(noAsks.owner.submit).toEqual({ total: 0, rows: [] }); // a source that was read and is empty is empty
-    expect(noAsks.projects?.rows[0] && 'blocked' in noAsks.projects.rows[0]).toBe(false);
+    expect(noAsks.owner.submit).toEqual({ total: 0, rows: [] }); // the change lists are their own source and were read
+
+    const asksDown = await progress({ ...world, fail: ['asks'] });
+    expect(asksDown.warnings).toEqual([{ source: 'ledger.asks', message: 'asks is down' }]);
+    expect(asksDown.projects?.rows[0] && 'blocked' in asksDown.projects.rows[0]).toBe(false);
+    expect(asksDown.owner.decide?.total).toBe(1); // the owner lists do not depend on it
 
     const noLeases = await progress({ ...world, fail: ['machines'] });
     expect(noLeases.partial).toBe(true);
@@ -670,7 +675,7 @@ describe('a failing source', () => {
     const noTasks = await progress({ ...world, fail: ['find'] });
     expect(noTasks.partial).toBe(true);
     expect('projects' in noTasks).toBe(false);
-    expect('decide' in noTasks.owner).toBe(false);
+    expect('decide' in noTasks.owner).toBe(true); // the owner lists come from ledger.todo, not from the task list
     expect(JSON.parse(JSON.stringify(noTasks))).not.toHaveProperty('projects');
   });
 
@@ -737,10 +742,10 @@ describe('sources', () => {
 
 describe('text and --json', () => {
   it('the text is a rendering of the document: warnings first when partial, "not read" for an absent list', async () => {
-    const doc = await progress({ projects: [project('p1')], tasks: [task('t1')], fail: ['asks'] });
+    const doc = await progress({ projects: [project('p1')], tasks: [task('t1')], fail: ['todo'] });
     const text = renderProgress(doc).join('\n');
     expect(text).toContain('PARTIAL');
-    expect(text).toContain('warning: ledger.asks: asks is down');
+    expect(text).toContain('warning: ledger.todo: todo is down');
     expect(text).toContain('questions waiting for the owner: not read');
     const a = renderAway(await away({}, h(24))).join('\n');
     expect(a).toContain('Window starts');

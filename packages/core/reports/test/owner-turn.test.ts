@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AskView, MilestoneView, TaskView } from '@kimbiseo/contracts';
-import { formatTaskId } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, formatTaskId, todoOf } from '@kimbiseo/contracts';
 import { buildOwner } from '@kimbiseo/reports';
 import type { AskRow, OwnerTurn, SubmitRow } from '@kimbiseo/reports';
 
@@ -53,6 +53,9 @@ function legacyBuildOwner(data: Data, limit: number, isNew: ((time: string) => b
   return out;
 }
 
+
+/** What the ledger answers to `todo` for the owner: the same `todoOf` over the same rows (the server runs it; this fake stands for the server). */
+const todoFor = (d: Data) => todoOf({ actor: DEFAULT_OWNERS[0] as string, tasks: d.tasks ?? [], ...(d.milestones ? { milestones: d.milestones } : {}), ...(d.asks ? { asks: d.asks } : {}), ...(d.submits ? { submits: d.submits } : {}) });
 
 // ---- fixtures -------------------------------------------------------------------------------------------------------------
 
@@ -119,10 +122,8 @@ describe('owner turn from todoOf equals the owner turn written before it', () =>
   const variants: Array<[string, (d: Data) => Data]> = [
     ['complete', (d) => d],
     ['no milestones', ({ milestones, ...d }) => d],
-    ['no asks', ({ asks, ...d }) => d],
-    ['no submits', ({ submits, ...d }) => d],
-    ['no tasks', ({ tasks, ...d }) => d],
-    ['nothing', () => ({})],
+    ['no asks', ({ asks, ...d }) => ({ ...d, asks: [] })],
+    ['no submits', ({ submits, ...d }) => ({ ...d, submits: [] })],
   ];
   for (const [name, cut] of variants) {
     for (const limit of [1, 3, 50]) {
@@ -130,27 +131,30 @@ describe('owner turn from todoOf equals the owner turn written before it', () =>
         it(`${name}, limit ${limit}, ${isNew ? 'with' : 'without'} new marks`, () => {
           for (const d of sample) {
             const data = cut(d);
-            expect(buildOwner({ failures: [], notes: [], ...data } as never, limit, isNew)).toStrictEqual(legacyBuildOwner(data, limit, isNew));
+            expect(buildOwner({ failures: [], notes: [], todo: todoFor(data) } as never, limit, isNew)).toStrictEqual(legacyBuildOwner(data, limit, isNew));
           }
         });
       }
     }
   }
+  it('shows no owner lists when the todo source failed', () => {
+    expect(buildOwner({ failures: [], notes: [], tasks: [task('1', 1, null)] } as never, 5, null)).toEqual({});
+  });
   it('leaves out a question whose kind this build does not know', () => {
     const d: Data = { tasks: [task('1', 1, null)], asks: [ask('known', { taskId: '1' }), ask('newer', { taskId: '1', kind: 'future_kind' as never })] };
-    const o = buildOwner({ failures: [], notes: [], ...d } as never, 10, null);
+    const o = buildOwner({ failures: [], notes: [], todo: todoFor(d) } as never, 10, null);
     expect(o.decide?.rows.map((r) => r.askId)).toEqual(['known']);
     expect([o.act, o.review].map((l) => l?.total)).toEqual([0, 0]);
   });
   it('lists a question by the bucket of its kind', () => {
     const d: Data = { tasks: [task('1', 1, null)], asks: KINDS.map((k, i) => ask(`k${i}`, { kind: k, taskId: '1', createdAt: `2026-12-14T0${i}:00:00.000Z` })) };
-    const o = buildOwner({ failures: [], notes: [], ...d } as never, 10, null);
+    const o = buildOwner({ failures: [], notes: [], todo: todoFor(d) } as never, 10, null);
     expect(o.decide?.rows.map((r) => r.kind)).toEqual(['direction', 'decision', 'spec_gap']);
     expect(o.act?.rows.map((r) => r.kind)).toEqual(['user_action']);
     expect(o.review?.rows.map((r) => r.kind)).toEqual(['result_review']);
   });
   it('names the title of a task that is not in the list by its number', () => {
-    const o = buildOwner({ failures: [], notes: [], tasks: [], asks: [ask('x', { taskId: '55' })] } as never, 5, null);
+    const o = buildOwner({ failures: [], notes: [], todo: todoFor({ tasks: [], asks: [ask('x', { taskId: '55' })] }) } as never, 5, null);
     expect(o.decide?.rows[0]?.title).toBe(formatTaskId('55'));
   });
 });

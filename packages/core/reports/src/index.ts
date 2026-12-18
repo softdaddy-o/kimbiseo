@@ -1,4 +1,4 @@
-import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, todoOf, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
@@ -24,7 +24,7 @@ import type { AskView, ContractClient, HealthReport, LabelVal, StateLabel, Healt
 type LedgerClient = ContractClient<typeof ledgerContract>;
 
 export interface ReportSource {
-  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList' | 'counts'>;
+  ledger: Pick<LedgerClient, 'projects' | 'milestones' | 'find' | 'asks' | 'submitRequests' | 'todo' | 'waits' | 'transitions' | 'thread' | 'threadSince' | 'inbox' | 'holds' | 'artifactsList' | 'counts'>;
   sessions: Pick<ContractClient<typeof sessionsContract>, 'active'>;
   resources: Pick<ContractClient<typeof resourcesContract>, 'machines'>;
   dispatcher: Pick<ContractClient<typeof dispatcherContract>, 'status' | 'queue' | 'changeLink' | 'placement'>;
@@ -222,6 +222,8 @@ interface BaseData {
   waits?: WaitView[];
   asks?: AskView[];
   submits?: SubmitView[];
+  /** What the owner must do, as the ledger derives it (`ledger.todo`): the one source of the owner turn; absent when that source failed. */
+  todo?: ActionItem[];
   /** Resources, granted and waiting leases by machine: the one grouping the resource module makes (`resources.machines`). */
   machines?: MachineView[];
   /** The signals of module `machines` of the health report (the measured disks); absent when no report could be read. */
@@ -317,6 +319,7 @@ async function collectBase(src: ReportSource, failures: Warning[]): Promise<Omit
   const waits = await attempt(failures, 'ledger.waits', async () => full(await src.ledger.waits({ open: true, limit: PAGE }), PAGE, 'open waits'));
   const asks = await attempt(failures, 'ledger.asks', async () => full(await src.ledger.asks({ status: 'open', limit: PAGE }), PAGE, 'open questions'));
   const submits = await attempt(failures, 'ledger.submit', async () => full(await src.ledger.submitRequests({ limit: 500 }), 500, 'change lists'));
+  const todo = await attempt(failures, 'ledger.todo', async () => full(await src.ledger.todo({ actor: DEFAULT_OWNERS[0] as string, limit: 1000 }), 1000, 'action items'));
   const machines = await attempt(failures, 'resources.machines', () => src.resources.machines({}));
   return {
     ...(t ? { tasks: t.tasks } : {}),
@@ -324,6 +327,7 @@ async function collectBase(src: ReportSource, failures: Warning[]): Promise<Omit
     ...(waits ? { waits } : {}),
     ...(asks ? { asks } : {}),
     ...(submits ? { submits } : {}),
+    ...(todo ? { todo } : {}),
     ...(machines ? { machines } : {}),
     doneCutAt: t?.doneCutAt ?? null,
   };
@@ -464,37 +468,26 @@ function warnings(data: BaseData): Warning[] {
 }
 
 /**
- * The owner turn of 2.2. `isNew` marks the rows that appeared in the away window. The lists are the items of `todoOf` for the owner, grouped by the
+ * The owner turn of 2.2. `isNew` marks the rows that appeared in the away window. The lists are the items of `ledger.todo` for the owner, grouped by the
  * bucket of their kind (`ACTION_KINDS`): the rule of which question is listed where is written there, not here.
  */
 export function buildOwner(data: BaseData, limit: number, isNew: ((time: string) => boolean) | null): OwnerTurn {
   const out: OwnerTurn = {};
-  const tasks = data.tasks;
-  if (!tasks) return out;
   const mark = <R extends { new?: boolean }>(row: R, time: string): R => (isNew ? { ...row, new: isNew(time) } : row);
-  const items = todoOf({
-    actor: DEFAULT_OWNERS[0] as string,
-    tasks,
-    ...(data.milestones ? { milestones: data.milestones } : {}),
-    ...(data.asks ? { asks: data.asks } : {}),
-    ...(data.submits ? { submits: data.submits } : {}),
-  });
+  if (!data.todo) return out;
+  const items = data.todo;
   const buckets = ownerBuckets(items);
   const askRow = (i: ActionItem): AskRow => {
     const o = i.origin as Extract<ActionItem['origin'], { source: 'ask' }>;
     return mark<AskRow>({ askId: o.askId, taskId: i.taskId, ownerKind: o.ownerKind, ownerId: o.ownerId, title: i.title, kind: o.askKind, question: o.question, options: o.options, createdAt: i.since }, i.since);
   };
-  if (data.submits) {
-    out.submit = list(buckets.submit.map((i) => {
-      const o = i.origin as Extract<ActionItem['origin'], { source: 'change' }>;
-      return mark<SubmitRow>({ ref: o.ref, description: o.description, taskId: i.taskId as string, title: i.title, registeredAt: o.registeredAt }, o.registeredAt);
-    }), limit);
-  }
-  if (data.asks) {
-    out.decide = list(buckets.decide.map(askRow), limit);
-    out.act = list(buckets.act.map(askRow), limit);
-    out.review = list(buckets.review.map(askRow), limit);
-  }
+  out.submit = list(buckets.submit.map((i) => {
+    const o = i.origin as Extract<ActionItem['origin'], { source: 'change' }>;
+    return mark<SubmitRow>({ ref: o.ref, description: o.description, taskId: i.taskId as string, title: i.title, registeredAt: o.registeredAt }, o.registeredAt);
+  }), limit);
+  out.decide = list(buckets.decide.map(askRow), limit);
+  out.act = list(buckets.act.map(askRow), limit);
+  out.review = list(buckets.review.map(askRow), limit);
   return out;
 }
 

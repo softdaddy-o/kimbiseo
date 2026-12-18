@@ -10,6 +10,7 @@ const empty: ReportSource = {
     find: async () => [],
     asks: async () => [],
     submitRequests: async () => [],
+    todo: async () => [],
     waits: async () => [],
     transitions: async () => [],
     thread: async () => [],

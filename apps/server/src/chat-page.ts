@@ -179,6 +179,7 @@ export const CHAT_SCRIPT = `
         call('submitRequests', { limit: 50 }).catch(function () { return []; }), // a server without the query shows none
         activeRuns().catch(function () { return []; }), // who works each running task (the page works without it)
         call('stateLabels', {}).catch(function () { return []; }), // what each waiting or held task waits for (a server without the query shows none)
+        call('todo', { limit: 1000 }), // what the owner must do: the one source of which task sits in the review or asked group
       ]);
       var labels = {};
       (Array.isArray(results[7]) ? results[7] : []).forEach(function (l) { if (l && l.taskId) labels[l.taskId] = { key: l.key, vals: l.vals || {} }; });
@@ -187,7 +188,11 @@ export const CHAT_SCRIPT = `
       var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
       var open = results[0].filter(function (a) { return a.taskId !== null; });
       var review = {}; var asked = {};
-      open.forEach(function (a) { if (a.decision === 'accept-result') review[a.taskId] = true; else asked[a.taskId] = true; });
+      // the group of a task is the kind of the owner's action item (action-items.md): a result to review, or a question to answer
+      (Array.isArray(results[8]) ? results[8] : []).forEach(function (i) {
+        if (!i.taskId) return;
+        if (i.kind === 'review') review[i.taskId] = true; else if (i.kind !== 'submit') asked[i.taskId] = true;
+      });
       var groups = {};
       GROUPS.forEach(function (g) { groups[g] = []; });
       var list = [];
