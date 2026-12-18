@@ -45,6 +45,7 @@ import {
   pathsOverlap,
   modesCompatible,
   confirmedAbsent,
+  sameBirth,
   reclaimDecision,
   requestReply,
   startByMs,
@@ -698,15 +699,6 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   }
 
   // ---- reclaim, deny, release -------------------------------------------------------------------
-
-  /** Two start times name the same process when they are within the tolerance. An entry without a start time cannot be told apart, so it is taken as the same (it only delays a reclaim). */
-  function sameBirth(recorded: string, observed: string | undefined): boolean {
-    if (observed === undefined) return true;
-    const a = Date.parse(recorded);
-    const b = Date.parse(observed);
-    if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
-    return Math.abs(a - b) <= START_TOLERANCE_MS;
-  }
 
   type ReclaimWhy = 'reclaimed' | 'unknown-lease' | 'not-granted' | 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active';
 

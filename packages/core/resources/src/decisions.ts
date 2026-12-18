@@ -8,7 +8,8 @@
 export type AccessMode = 'read' | 'write' | 'exclusive';
 
 // The one overlap rule lives in `contracts` (the report shows a held parent on its children by the same rule); re-exported here for the decisions and their tests.
-import { pathsOverlap } from '@kimbiseo/contracts';
+import { START_TOLERANCE_MS, pathsOverlap } from '@kimbiseo/contracts';
+import type { LivenessReading, ResourceObservation } from '@kimbiseo/contracts';
 export { pathsOverlap };
 
 /** `exclusive` conflicts with every overlapping lease; `read` and `write` never conflict with each other. Counts are limited in `decideAccess`. */
@@ -322,12 +323,67 @@ export function reclaimDecision(i: ReclaimInput): ReclaimDecision {
   return { action: 'reclaim', endReason: 'inactive' };
 }
 
+// ---- Liveness: does a holder still use the resource (docs/architecture/resource-liveness.md, #2089) ------------------------------------------
+
+export type LivenessState = 'alive' | 'idle' | 'gone' | 'unknown';
+
+/** Two start times name the same process when they are within the tolerance. An entry without a start time cannot be told apart, so it is taken as the same (it only delays a reclaim). */
+export function sameBirth(recorded: string, observed: string | undefined): boolean {
+  if (observed === undefined) return true;
+  const a = Date.parse(recorded);
+  const b = Date.parse(observed);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return true;
+  return Math.abs(a - b) <= START_TOLERANCE_MS;
+}
+
 /**
- * M6 (#2089 U3): "could not observe" is not "confirmed absent". A resource plugin that answers `present: false` because it cannot reach the machine
- * (`busyReason: 'unreachable'`) has seen nothing, so it never closes a release directive or skips one. A failed read (no observation) is not absence either.
+ * The default reading for a plugin without `liveness`, from its observation. `process`: a failed read (null) or `present: false` with `busyReason: 'unreachable'` is
+ * `unreadable` (M6: could not observe is not confirmed absent); `present: false` otherwise is `absent`. The use evidence is the activity of the lease's own processes
+ * (same pid and start time, D6); with no process record every activity entry of the resource counts.
  */
-export function confirmedAbsent(obs: { present: boolean; busyReason?: string } | null | undefined): boolean {
-  return obs !== null && obs !== undefined && obs.present === false && obs.busyReason !== 'unreachable';
+export function livenessFromObservation(obs: ResourceObservation | null | undefined, own: ReadonlyArray<{ pid: number; bornAt: string }> = []): LivenessReading {
+  if (obs === null || obs === undefined) return { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
+  if (!obs.present) return { process: obs.busyReason === 'unreachable' ? 'unreadable' : 'absent', useReadable: false, lastUseAt: null, signals: [] };
+  const mine = (obs.activity ?? []).filter((a) => own.length === 0 || own.some((p) => p.pid === a.pid && sameBirth(p.bornAt, a.bornAt)));
+  const readable = mine.filter((a) => a.lastAt !== null);
+  const newest = readable.reduce<number | null>((m, a) => Math.max(m ?? 0, Date.parse(a.lastAt as string)), null);
+  return {
+    process: 'present',
+    useReadable: readable.length > 0,
+    lastUseAt: newest === null || !Number.isFinite(newest) ? null : new Date(newest).toISOString(),
+    signals: mine.map((a) => ({ name: `process:${a.pid}`, readable: a.lastAt !== null, at: a.lastAt, kind: 'proxy' as const })),
+  };
+}
+
+export interface LivenessInput {
+  nowMs: number;
+  /** Minutes without evidence after which a present holder is idle (resource `quietMin`, default 5). */
+  quietMin: number;
+  /** The holder's own newest keepalive; null for none. */
+  heartbeatMs: number | null;
+  grantedAtMs: number;
+}
+
+/**
+ * The one table that turns facts into a state. gone: the process check ran and found nothing. unknown: the check could not run, or the process is there but no use
+ * can be read (cannot tell busy from idle), so nothing ends. alive: use or a keepalive inside the quiet window (a lease granted inside the window counts as just started).
+ * idle: the process is there, use is readable and older than the window.
+ */
+export function livenessState(r: LivenessReading, i: LivenessInput): LivenessState {
+  if (r.process === 'absent') return 'gone';
+  if (r.process === 'unreadable') return 'unknown';
+  const quietMs = i.quietMin * 60_000;
+  const use = r.lastUseAt === null ? null : Date.parse(r.lastUseAt);
+  const newest = Math.max(use !== null && Number.isFinite(use) ? use : -Infinity, i.heartbeatMs ?? -Infinity);
+  if (Number.isFinite(newest) && i.nowMs - newest <= quietMs) return 'alive';
+  if (!r.useReadable) return 'unknown';
+  if (i.nowMs - i.grantedAtMs <= quietMs) return 'alive';
+  return 'idle';
+}
+
+/** M6 (#2089 U3) as one row of the liveness table: only a check that ran and found nothing is a confirmed absence. */
+export function confirmedAbsent(obs: ResourceObservation | null | undefined): boolean {
+  return livenessFromObservation(obs).process === 'absent';
 }
 
 // ---- R12: release ---------------------------------------------------------------------------------------------------

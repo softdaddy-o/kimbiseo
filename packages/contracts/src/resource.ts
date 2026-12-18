@@ -36,6 +36,8 @@ export const ResourceDefSchema = z
     minimum: z.object({ memGiB: z.number().min(0), diskGiB: z.number().min(0) }).strict().optional(),
     /** True for a resource whose overdue, silent leases may be reclaimed (R11). Absent means false: never reclaimed. */
     reclaimable: z.boolean().optional(),
+    /** Minutes without evidence of use after which a present holder reads `idle` (resource-liveness.md). Absent: 5. */
+    quietMin: z.number().int().min(1).optional(),
     options: z.record(z.string(), z.unknown()).default({}),
   })
   .strict();
@@ -76,10 +78,35 @@ export interface DirectiveRef {
   reason: string;
 }
 
+/** The lease a liveness reading is about. */
+export interface LivenessSubject {
+  /** The lease's own process record (pid and start time); empty: any process that matches the resource. */
+  processes: Array<{ pid: number; bornAt: string }>;
+  /** The grant time: evidence older than this is not the holder's. */
+  since: string;
+}
+
+/**
+ * Facts a plugin reports about the use of a resource (docs/architecture/resource-liveness.md). The plugin never says "idle" or "gone": the module derives that
+ * state from these facts with one table (`livenessState`), so two plugins cannot disagree on what a word means.
+ * `process`: `present` and `absent` only when the check ran (an unreachable machine or a failed read is `unreadable`, never `absent`).
+ */
+export interface LivenessReading {
+  process: 'present' | 'absent' | 'unreadable';
+  /** At least one use signal could be read. */
+  useReadable: boolean;
+  /** Newest use evidence (ISO UTC) among the readable signals; null: none seen. */
+  lastUseAt: string | null;
+  /** Each signal read, for the trace and for the owner. `direct`: the holder's own action; `proxy`: a load or file time that only suggests use. */
+  signals: Array<{ name: string; readable: boolean; at: string | null; kind: 'direct' | 'proxy' }>;
+}
+
 export interface ResourcePlugin {
   /** Kind this plugin serves (`process`, `app-editor`, ...). */
   kind: string;
   observe(def: ResourceDef): Promise<ResourceObservation>;
+  /** Optional: the facts of use of one lease. Without it the module reads the plugin's `observe` (`livenessFromObservation`). */
+  liveness?(def: ResourceDef, subject: LivenessSubject): Promise<LivenessReading>;
   /** Optional: connection details a run needs (an editor tool port, ...). Carried as `RunSpec.binding`. */
   bind?(def: ResourceDef, lease: LeaseRef): Promise<{ env: Record<string, string>; contextLines: string[] }>;
   /** Optional: brings the resource down itself. Never called for a `userProtected` resource. */

@@ -9,6 +9,9 @@ import {
   approvalWaitOver,
   decideAccess,
   decideRelease,
+  confirmedAbsent,
+  livenessFromObservation,
+  livenessState,
   decideRepeat,
   evaluateRequest,
   headBlocksFollower,
@@ -28,6 +31,7 @@ import {
   yieldIgnored,
 } from '@kimbiseo/resources';
 import type { AccessMode, EvaluationInput, HoldReason, ReclaimInput, RequestFields } from '@kimbiseo/resources';
+import type { LivenessReading } from '@kimbiseo/contracts';
 
 const MIN = 60_000;
 const access = (path: string, mode: AccessMode, held: Array<{ path: string; mode: AccessMode }>, capacity = 1, readCapacity = 8) => decideAccess({ path, mode, held, capacity, readCapacity });
@@ -387,5 +391,51 @@ describe('R13 and R14', () => {
     expect(holdEventNeeded('capacity-disk', 'resource-lock')).toBe(true);
     expect(holdEventNeeded(null, 'queue')).toBe(true);
     expect(holdEventNeeded('queue', null)).toBe(true);
+  });
+});
+
+describe('liveness (resource-liveness.md, #2089 L1)', () => {
+  const NOW = Date.parse('2026-12-18T12:00:00.000Z');
+  const ago = (min: number) => new Date(NOW - min * 60_000).toISOString();
+  const reading = (o: Partial<LivenessReading>): LivenessReading => ({ process: 'present', useReadable: true, lastUseAt: null, signals: [], ...o });
+  const st = (r: LivenessReading, o: Partial<Parameters<typeof livenessState>[1]> = {}) => livenessState(r, { nowMs: NOW, quietMin: 5, heartbeatMs: null, grantedAtMs: NOW - 60 * 60_000, ...o });
+
+  it('the table: absent is gone, unreadable is unknown, present is alive or idle by the newest use', () => {
+    expect(st(reading({ process: 'absent' }))).toBe('gone');
+    expect(st(reading({ process: 'unreadable' }))).toBe('unknown');
+    expect(st(reading({ lastUseAt: ago(2) }))).toBe('alive');
+    expect(st(reading({ lastUseAt: ago(30) }))).toBe('idle');
+  });
+  it('present with no readable use is unknown, never idle; a keepalive in the window makes it alive', () => {
+    expect(st(reading({ useReadable: false }))).toBe('unknown');
+    expect(st(reading({ useReadable: false, lastUseAt: null }), { heartbeatMs: NOW - 60_000 })).toBe('alive');
+    expect(st(reading({ useReadable: false }), { heartbeatMs: NOW - 30 * 60_000 })).toBe('unknown');
+  });
+  it('a lease granted inside the quiet window is alive (just started); a keepalive newer than old use wins', () => {
+    expect(st(reading({ lastUseAt: ago(30) }), { grantedAtMs: NOW - 60_000 })).toBe('alive');
+    expect(st(reading({ lastUseAt: ago(30) }), { heartbeatMs: NOW - 60_000 })).toBe('alive');
+  });
+  it('the window is the resource quietMin', () => {
+    expect(st(reading({ lastUseAt: ago(8) }), { quietMin: 10 })).toBe('alive');
+    expect(st(reading({ lastUseAt: ago(8) }), { quietMin: 5 })).toBe('idle');
+  });
+  it('livenessFromObservation: a failed read and an unreachable machine are unreadable, a plain present=false is absent', () => {
+    expect(livenessFromObservation(null).process).toBe('unreadable');
+    expect(livenessFromObservation({ present: false, busyReason: 'unreachable' }).process).toBe('unreadable');
+    expect(livenessFromObservation({ present: false }).process).toBe('absent');
+    expect(confirmedAbsent({ present: false })).toBe(true);
+    expect(confirmedAbsent({ present: false, busyReason: 'unreachable' })).toBe(false);
+    expect(confirmedAbsent(null)).toBe(false);
+    expect(confirmedAbsent({ present: true })).toBe(false);
+  });
+  it('livenessFromObservation reads only the activity of the lease own processes (same pid and start time); no record means all', () => {
+    const born = '2026-12-18T09:00:00.000Z';
+    const obs = { present: true, activity: [{ pid: 1, bornAt: born, lastAt: ago(1) }, { pid: 2, bornAt: born, lastAt: ago(40) }, { pid: 3, bornAt: born, lastAt: null }] };
+    expect(livenessFromObservation(obs, [{ pid: 2, bornAt: born }])).toMatchObject({ process: 'present', useReadable: true, lastUseAt: ago(40) });
+    // a recycled pid (later start time) is not the lease's process
+    expect(livenessFromObservation(obs, [{ pid: 2, bornAt: '2026-12-18T11:00:00.000Z' }]).useReadable).toBe(false);
+    expect(livenessFromObservation(obs, [{ pid: 3, bornAt: born }])).toMatchObject({ useReadable: false, lastUseAt: null });
+    expect(livenessFromObservation(obs).lastUseAt).toBe(ago(1));
+    expect(livenessFromObservation({ present: true }).useReadable).toBe(false);
   });
 });
