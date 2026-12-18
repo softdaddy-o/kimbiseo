@@ -72,6 +72,48 @@ export async function checkMilestone(tx: Tx, milestoneId: string): Promise<strin
   return n > 1 || (n > 0 && closed) ? ['I11'] : [];
 }
 
+/**
+ * I13: the `order` of a milestone is unique inside its project. Returns the violated ids. With `only`, just that milestone is compared with the others, so a
+ * duplicate that is already stored does not block an unrelated write.
+ * Storage facts this rests on (verified, #2089): one PGlite instance per data directory, held by an exclusive lock file (packages/plugins/storage/pglite/src/index.ts
+ * acquireLock, create); `db.transaction` runs under PGlite's own transaction mutex (@electric-sql/pglite 0.6.1 `_runExclusiveTransaction`), so two ledger
+ * transactions never interleave; the ledger is written only by the server process. The check is the in-transaction guarantee; the schema has no unique index
+ * because an existing duplicate would fail the migration.
+ */
+export async function milestoneOrderViolations(tx: Tx, projectId: string, only?: string): Promise<string[]> {
+  const rows = (await tx.find('milestones', { where: { projectId }, limit: 100000 })) as Array<Record<string, unknown>>;
+  const byOrder = new Map<unknown, string[]>();
+  for (const m of rows) byOrder.set(m.order, [...(byOrder.get(m.order) ?? []), m.id as string]);
+  const dup = [...byOrder.values()].filter((ids) => ids.length > 1 && (only === undefined || ids.includes(only)));
+  return dup.length ? ['I13'] : [];
+}
+
+/** Throws InvariantError (rollback) when two milestones of the project share an order (I13). */
+export async function assertMilestoneOrder(tx: Tx, projectId: string, only?: string): Promise<void> {
+  const v = await milestoneOrderViolations(tx, projectId, only);
+  if (v.length) throw new InvariantError(only ?? projectId, v);
+}
+
+/** The dependency check of a milestone write, one definition for `putMilestone` and `insertMilestone`: every dependency is a milestone of the project, and none leads back to `id`. Returns the refusal reason or null. */
+export async function dependsOnProblem(tx: Tx, projectId: string, id: string, deps: readonly string[]): Promise<'dependsOn-unknown' | 'dependsOn-cycle' | null> {
+  for (const d of deps) {
+    const m = await tx.get('milestones', d);
+    if (!m || m.projectId !== projectId) return 'dependsOn-unknown';
+  }
+  if (deps.includes(id)) return 'dependsOn-cycle';
+  const seen = new Set<string>();
+  const stack = [...deps];
+  while (stack.length) {
+    const cur = stack.pop() as string;
+    if (cur === id) return 'dependsOn-cycle';
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    const m = await tx.get('milestones', cur);
+    if (m) stack.push(...((m.dependsOn as string[]) ?? []));
+  }
+  return null;
+}
+
 /** Throws InvariantError (which rolls the transaction back) when the milestone breaks I11. */
 export async function assertMilestone(tx: Tx, milestoneId: string): Promise<void> {
   const v = await checkMilestone(tx, milestoneId);

@@ -8,7 +8,7 @@ import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
-import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
+import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertMilestoneOrder, dependsOnProblem, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
 import { DEFAULT_CONFIG, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
@@ -1528,22 +1528,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
         if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
         const deps = [...new Set(req.dependsOn)];
-        for (const d of deps) {
-          const m = await tx.get('milestones', d);
-          if (!m || m.projectId !== req.projectId) return bad('dependsOn-unknown');
-        }
-        if (deps.includes(req.id)) return bad('dependsOn-cycle');
-        // dependsOn must not lead back to this milestone.
-        const seen = new Set<string>();
-        const stack = [...deps];
-        while (stack.length) {
-          const id = stack.pop() as string;
-          if (id === req.id) return bad('dependsOn-cycle');
-          if (seen.has(id)) continue;
-          seen.add(id);
-          const m = await tx.get('milestones', id);
-          if (m) stack.push(...((m.dependsOn as string[]) ?? []));
-        }
+        const problem = await dependsOnProblem(tx, req.projectId, req.id, deps);
+        if (problem) return bad(problem);
         // Only an import keeps the mark; every other write clears it (an edit or a status change ends the import's hold on J4).
         const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: req.origin ?? null };
         const existing = await tx.get('milestones', req.id);
@@ -1554,6 +1540,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         // A change of status has an author and a record, whoever wrote it (the roadmap import, a person's `kim roadmap status`, a session).
         if (existing && existing.status !== req.status) await tx.append('events', { v: ROW_V, type: 'milestone.status_changed', taskId: `milestone:${req.id}`, actor: req.origin ?? req.actor, payload: { from: existing.status, to: req.status }, at: stamp(mkEnv(tx)) });
         await assertMilestone(tx, req.id);
+        await assertMilestoneOrder(tx, req.projectId, req.id);
         const result = { ok: true as const, id: req.id };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
         return result;
@@ -1570,7 +1557,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (!req.id.startsWith(`${req.projectId}/`) || !/^[A-Za-z0-9._-]+$/.test(req.id.slice(req.projectId.length + 1))) return bad('bad-id');
         const mine = (await tx.find('milestones', { where: { projectId: req.projectId }, limit: 100000 })) as Array<Record<string, unknown>>;
         const deps = [...new Set(req.dependsOn)];
-        for (const d of deps) if (!mine.some((m) => m.id === d)) return bad('dependsOn-unknown');
+        const problem = await dependsOnProblem(tx, req.projectId, req.id, deps);
+        if (problem) return bad(problem);
         const same = mine.find((m) => m.id === req.id);
         if (same) {
           // The same content is "already done" whatever the order of the dependencies; any other content is a different milestone.
@@ -1596,6 +1584,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         for (const m of later) await tx.update('milestones', m.id as string, { order: (m.order as number) + 1 });
         await tx.insert('milestones', { id: req.id, projectId: req.projectId, order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: null, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
         await assertMilestone(tx, req.id);
+        await assertMilestoneOrder(tx, req.projectId);
         const result = { ok: true as const, id: req.id, order, moved: later.length, unchanged: false };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
         return result;

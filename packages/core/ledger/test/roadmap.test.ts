@@ -223,4 +223,19 @@ describe('insertMilestone: one transaction (#2089)', () => {
     expect(b).toEqual(a);
     expect(await seq(h)).toEqual(['A:1', 'N:2', 'B:3', 'C:4']);
   });
+  it('I13: a write that would give two milestones of a project the same order is refused and rolled back', async () => {
+    const h = await boot();
+    await seed(h);
+    await expect(h.c.putMilestone({ commandId: h.cid(), id: 'p/D', projectId: 'p', order: 2, goal: { title: 'D' } })).rejects.toMatchObject({ ids: ['I13'] });
+    expect(await h.c.get('milestones', 'p/D').catch(() => null)).toBeFalsy();
+    expect(await seq(h)).toEqual(['A:1', 'B:2', 'C:3']);
+    await expect(h.c.putMilestone({ commandId: h.cid(), id: 'p/C', projectId: 'p', order: 1, goal: { title: 'C' } })).rejects.toMatchObject({ ids: ['I13'] });
+    expect(await seq(h)).toEqual(['A:1', 'B:2', 'C:3']);
+  });
+  it('insertMilestone refuses a dependency that is not in the project, with the same check as putMilestone', async () => {
+    const h = await boot();
+    await seed(h);
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/N', projectId: 'p', dependsOn: ['p/N'], goal })).toMatchObject({ ok: false, reason: 'dependsOn-unknown' });
+    expect(await seq(h)).toEqual(['A:1', 'B:2', 'C:3']);
+  });
 });

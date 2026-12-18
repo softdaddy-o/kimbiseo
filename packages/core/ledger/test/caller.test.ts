@@ -105,8 +105,8 @@ describe('caller identity in the ledger', () => {
       expect(await h.as(p).putMilestone({ commandId: h.cid(), id: 'm', projectId: 'p', order: 1, origin: 'import:roadmap' })).toMatchObject({ ok: false, reason: 'origin-not-allowed' });
     }
     expect(await h.as(worker).registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'report', path: '/a.md' })).toMatchObject({ ok: true });
-    for (const p of [USER, coordinator]) {
-      expect(await h.as(p).putMilestone({ commandId: h.cid(), id: `m-${p.kind}`, projectId: 'p', order: 1, origin: 'import:roadmap' })).toMatchObject({ ok: true });
+    for (const [n, p] of [USER, coordinator].entries()) {
+      expect(await h.as(p).putMilestone({ commandId: h.cid(), id: `m-${p.kind}`, projectId: 'p', order: n + 1, origin: 'import:roadmap' })).toMatchObject({ ok: true });
       expect(await h.as(p).registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'report', path: `/${p.kind}.md`, origin: 'import:roadmap' })).toMatchObject({ ok: true });
     }
     expect(await h.host.registerArtifact({ commandId: h.cid(), projectId: 'p', kind: 'report', path: '/host.md', origin: 'import:roadmap' })).toMatchObject({ ok: true });

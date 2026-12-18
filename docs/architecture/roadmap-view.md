@@ -62,3 +62,11 @@ The first values for the existing projects are proposed to the owner outside thi
 - Drag and drop ordering in the web; the order is set by `kim project set --rank`.
 - Grouping by workspace.
 - Writes from the web.
+
+## insertMilestone: why one transaction is enough, and the order invariant (I13)
+
+- Serialization (verified, not assumed): one PGlite instance per data directory, held by an exclusive lock file (`packages/plugins/storage/pglite/src/index.ts` `acquireLock`, `create`); `db.transaction` runs under PGlite's transaction mutex (`@electric-sql/pglite` 0.6.1 `_runExclusiveTransaction`), so two ledger transactions never interleave; ledger writes happen only in the server process (the CLI calls the server).
+- Invariant I13: the `order` of a milestone is unique inside its project. `putMilestone` checks the written milestone against the others; `insertMilestone` checks the whole project after the shift. A violation throws `InvariantError`, which rolls the transaction back. There is no unique index: an existing duplicate would fail the migration (read-only scan of the live ledger on 2026-12-18: no duplicate in the 49 listed projects; the 12 hidden ones were not listed).
+- One dependency check (`dependsOnProblem`, `invariants.ts`) serves both ops: every dependency is a milestone of the project, and none leads back to the written milestone.
+- Old server: the CLI ends with `error: ledger.insertMilestone is not in the contract`, exit code 1 (observed against the running pre-restart server with a nonexistent project, nothing written).
+- Known effect: an import that reorders an existing project writes milestones one by one, so a step that takes an order another milestone still holds is refused until the project is written in an order that never collides.
