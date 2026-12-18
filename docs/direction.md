@@ -65,7 +65,7 @@ Milestone names here are `P-song-architecture/M<n>` of the owner's roadmap in th
 |---|---|
 | S1 stateless runs | `P-song-architecture/M1` (resume identity in one place), M2 (delivery by a new run) and M21 (the checkpoint starts a fresh run) |
 | S2 command gate owned by KimBiseo | M4 (contracts) and M15 (work environment) |
-| S3 neutral run contract | M12 (A3, smaller default context) and M4 |
+| S3 neutral run contract | M4 (related: M12, whose A3 is a smaller default context, not this contract) |
 | S4 credentialed identity, usage from runs | M1 (grants) and M18 (quota alerts and usage) |
 | S5 KimBiseo-owned tool loop | M13 (API provider) and M15; needs the owner's decision |
 

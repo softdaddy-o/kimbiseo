@@ -84,7 +84,7 @@ function random(): Data {
       createdAt: `2026-12-1${rnd(4)}T0${rnd(9)}:00:00.000Z`,
       recommend: rnd(2) ? 'yes' : null,
     };
-    if (shape === 0) Object.assign(base, { taskId: null, ownerKind: 'milestone', ownerId: rnd(2) ? 'P/M1' : 'P/M9' });
+    if (shape === 0) Object.assign(base, { taskId: null, ownerKind: 'milestone', ownerId: ['P/M1', 'P/M2', 'P/M9'][rnd(3)] });
     else if (shape === 1) Object.assign(base, { taskId: null, ownerKind: 'milestone', ownerId: null });
     else if (shape === 2) Object.assign(base, { taskId: null, ownerKind: 'task', ownerId: null });
     else {
@@ -106,6 +106,7 @@ describe('owner turn from todoOf equals the owner turn written before it', () =>
     expect(count((a) => a.taskId !== null && known.has(a.taskId))).toBeGreaterThan(20);
     expect(count((a) => a.taskId === '999')).toBeGreaterThan(5);
     expect(count((a) => a.ownerId === 'P/M1')).toBeGreaterThan(5);
+    expect(count((a) => a.ownerId === 'P/M2')).toBeGreaterThan(5);
     expect(count((a) => a.ownerId === 'P/M9')).toBeGreaterThan(5);
     expect(count((a) => a.ownerKind === 'milestone' && a.ownerId === null)).toBeGreaterThan(5);
     expect(count((a) => a.taskId === null && a.ownerKind === 'task')).toBeGreaterThan(5);
