@@ -109,3 +109,17 @@ describe('machines view reads occupancyOf (#2089 U2)', () => {
     expect(lines).not.toContain('ORPHANED');
   });
 });
+
+describe('lostClaim (#2089 U4)', () => {
+  const ext = (o: Partial<RunView> & { id: string }) => run({ kind: 'external', status: 'lost', taskId: 't2', reservedAt: '2026-12-14T10:00:00.000Z', ...o } as never);
+  it('a lost external claim of a ready task that no later run took is a lostClaim', () => {
+    const rows = occupancyOf({ tasks, runs: [ext({ id: 'r1' })], leases: [], waits: [], at: AT });
+    expect(rows.find((r) => r.runId === 'r1')).toMatchObject({ liveness: 'dead', lostClaim: true });
+  });
+  it('not when a later run exists, when the task is not ready, or when the run was not external', () => {
+    const later = run({ id: 'r2', taskId: 't2', reservedAt: '2026-12-14T11:00:00.000Z' } as never);
+    expect(occupancyOf({ tasks, runs: [ext({ id: 'r1' }), later], leases: [], waits: [], at: AT }).find((r) => r.runId === 'r1')!.lostClaim).toBe(false);
+    expect(occupancyOf({ tasks: [{ id: 't2', state: 'running' }], runs: [ext({ id: 'r1' })], leases: [], waits: [], at: AT })[0]!.lostClaim).toBe(false);
+    expect(occupancyOf({ tasks, runs: [run({ id: 'r3', taskId: 't2', status: 'lost' } as never)], leases: [], waits: [], at: AT })[0]!.lostClaim).toBe(false);
+  });
+});

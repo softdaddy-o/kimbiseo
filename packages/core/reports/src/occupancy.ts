@@ -38,6 +38,11 @@ export interface OccupancyRow {
   orphaned: boolean;
   /** An external run past its `due`, or a granted lease past its `etaMin`. */
   overdue: boolean;
+  /**
+   * An external claim ended as `lost` (its lease ran out) and nothing took the task since: the task is `ready` with no owner and the dispatcher does not start it
+   * (its executor is external), so nobody will. Derived from the run and the task, never stored (#2089 U4).
+   */
+  lostClaim: boolean;
 }
 
 /**
@@ -112,6 +117,9 @@ export function occupancyOf(input: OccupancyInput): OccupancyRow[] {
       return due !== null && Date.parse(due) < atMs;
     });
     const overdueRun = run?.kind === 'external' && run.due !== null && Date.parse(run.due) < atMs && !TERMINAL_RUN.includes(run.status);
+    // The newest run of the task decides: a later run (any kind, live or ended) means somebody took the task after the claim was lost.
+    const newestOfTask = r.taskId === null ? undefined : input.runs.filter((x) => x.taskId === r.taskId).sort((a, b) => Date.parse(b.reservedAt) - Date.parse(a.reservedAt) || (a.id < b.id ? 1 : -1))[0];
+    const lostClaim = run?.kind === 'external' && run.status === 'lost' && task !== undefined && task.state === 'ready' && newestOfTask?.id === run.id;
     out.push({
       key,
       taskId: r.taskId,
@@ -123,6 +131,7 @@ export function occupancyOf(input: OccupancyInput): OccupancyRow[] {
       liveness,
       orphaned: heldByDeadRun || liveRunOfIdleTask,
       overdue: overdueLease || overdueRun,
+      lostClaim,
     });
   }
   return out.sort((a, b) => a.key.localeCompare(b.key));
