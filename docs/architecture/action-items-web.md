@@ -52,15 +52,19 @@ Page state is one of five values. It is derived from the last read and the pendi
 | Event | From | To | Effect (all decidable from the item and the response) |
 |---|---|---|---|
 | open / refresh | any | `loading` if no list else `ready` | read `todo`; keep focus and scroll if the list is unchanged (web.md 8) |
-| response | `loading`, `ready`, `failed` | `ready` | draw groups; drop items no longer returned |
-| press option (reversible) | `ready` | `answering` | `answerTodo({ choice })` |
-| press option (irreversible) | `ready` | `ready`, button shows "tap again" | first tap arms; second tap within 5 s sends; arming is a view detail, not stored |
-| accept recommended | `ready` | `answering` | `answerTodo({ acceptRecommended: true })`; hidden when the item has no recommendation |
-| submit values | `ready` | `answering` | one field per `item.path` (spec question); `answerTodo({ values })` |
+| response | `loading`, `ready`, `refused`, `failed` | `ready` | draw groups; drop items no longer returned; a refusal ends here |
+| response (while `answering`) | `answering` | `answering` | the list is kept; the call is not interrupted |
+| press option (reversible) | `ready`, `refused` | `answering` | `answerTodo({ choice })` |
+| press option (irreversible) | `ready`, `refused` | `ready`, button shows "tap again" | first tap arms; second tap within 5 s sends |
+| disarm | `ready`, `refused` | same | the 5 s window ended: the arm is dropped (event `disarm`; the view fires it from a timer) |
+| accept recommended | `ready`, `refused` | `answering` | `answerTodo({ acceptRecommended: true })`; hidden when the item has no recommendation |
+| submit values | `ready`, `refused` | `answering` | one field per `item.path` (spec question); `answerTodo({ values })` |
 | call returns ok | `answering` | `ready` | read `todo` again; the item is gone from the response |
 | call returns refused | `answering` | `refused` | show the reason next to the item; keep the item; no automatic retry |
-| read throws | `ready`, `loading` | `failed` | message with page name and reason |
+| read throws | `ready`, `loading`, `refused`, `failed` | `failed` | message with page name and reason |
 | item id in the address not in the list | any | `ready` | detail says "not open any more" and links back |
+
+Any event not listed for a state changes nothing and makes no call: the table is the code (`LEGAL` in `todo-logic.ts`), so a button press in `loading`, `failed` or `answering` is ignored.
 
 Rules decided by data, not by the page: a button exists only when the item's `input` says so (`choice` gives option buttons, `value` gives fields, `none` gives none); an item of kind `submit` or `work` has no answer button (its completion is observed); the "second tap" exists exactly when the question is irreversible.
 

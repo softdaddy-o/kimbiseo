@@ -107,14 +107,34 @@ describe('the state table, row by row', () => {
     expect(T.step(busy, { type: 'ok' }, NOW)).toMatchObject({ state: { name: 'ready', itemId: null }, effect: { call: 'todo' } });
     const refused = T.step(busy, { type: 'refused', itemId: 'ask:1', reason: 'not-open' }, NOW);
     expect(refused).toMatchObject({ state: { name: 'refused', itemId: 'ask:1', reason: 'not-open' }, effect: null });
-    // a list that arrives keeps the refusal shown; the next press clears it
-    expect(T.step(refused.state, { type: 'response' }, NOW).state.name).toBe('refused');
+    // the next read ends the refusal (section 3); another press also leaves it
+    expect(T.step(refused.state, { type: 'response' }, NOW).state).toMatchObject({ name: 'ready', itemId: null, reason: null });
     expect(T.step(refused.state, { type: 'press', item: item(), what: 'a', input: { choice: 'a' } }, NOW).state).toMatchObject({ name: 'answering', reason: null });
   });
   it('a failed read: failed with the reason; the next response is ready again', () => {
     const failed = T.step(ready(), { type: 'read-failed', reason: 'down' }, NOW).state;
     expect(failed).toMatchObject({ name: 'failed', reason: 'down', hasList: true });
     expect(T.step(failed, { type: 'response' }, NOW).state.name).toBe('ready');
+  });
+  it('press is legal only in ready and refused: in loading, failed and answering it changes nothing and calls nothing', () => {
+    const press = { type: 'press', item: item(), what: 'a', input: { choice: 'a' } };
+    const loading = T.step(T.initial(), { type: 'read' }, NOW).state;
+    const failed = T.step(ready(), { type: 'read-failed', reason: 'down' }, NOW).state;
+    const busy = T.step(ready(), press, NOW).state;
+    for (const s of [loading, failed, busy]) expect(T.step(s, press, NOW)).toEqual({ state: s, effect: null });
+    const first = loading; // an initial read failing leaves a failed page with no list
+    expect(T.step(T.step(first, { type: 'read-failed' }, NOW).state, press, NOW).effect).toBeNull();
+  });
+  it('ok and refused are legal only while an answer is in flight', () => {
+    const s = ready();
+    expect(T.step(s, { type: 'ok' }, NOW)).toEqual({ state: s, effect: null });
+    expect(T.step(s, { type: 'refused', itemId: 'ask:1', reason: 'x' }, NOW)).toEqual({ state: s, effect: null });
+  });
+  it('disarm: the second-tap window ending drops the arm; inside the window it stays', () => {
+    const armed = T.step(ready(), { type: 'press', item: item({ reversible: false }), what: 'a', input: { choice: 'a' } }, NOW).state;
+    expect(armed.armed).not.toBeNull();
+    expect(T.step(armed, { type: 'disarm' }, NOW + 1000).state.armed).not.toBeNull();
+    expect(T.step(armed, { type: 'disarm' }, NOW + T.ARM_MS + 1).state.armed).toBeNull();
   });
   it('an event the table does not know changes nothing', () => {
     const s = ready();

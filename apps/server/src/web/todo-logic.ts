@@ -96,27 +96,41 @@ export const TODO_LOGIC_SCRIPT = String.raw`
 
   /**
    * The page state (action-items-web.md section 3). A state is { name, itemId, reason, armed }; "name" is loading, ready, answering, refused or failed.
-   * step(state, event) returns { state, effect }: the new state and the one call to make, or null. The events are read, response, read-failed, press, ok, refused.
+   * step(state, event) returns { state, effect }: the new state and the one call to make, or null. The events are read, response, read-failed, press, disarm, ok, refused; LEGAL says in which states each is allowed.
    */
   function initial() { return { name: 'loading', itemId: null, reason: null, armed: null, hasList: false }; }
   function copy(s, over) { var o = {}; Object.keys(s).forEach(function (k) { o[k] = s[k]; }); Object.keys(over || {}).forEach(function (k) { o[k] = over[k]; }); return o; }
 
+  /** The one table of which event is legal in which state (action-items-web.md section 3); an event outside it changes nothing and calls nothing. */
+  var LEGAL = {
+    read: ['loading', 'ready', 'answering', 'refused', 'failed'],
+    response: ['loading', 'ready', 'answering', 'refused', 'failed'],
+    'read-failed': ['loading', 'ready', 'refused', 'failed'],
+    press: ['ready', 'refused'],
+    disarm: ['ready', 'refused'],
+    ok: ['answering'],
+    refused: ['answering']
+  };
   function step(state, ev, nowMs) {
+    var from = LEGAL[ev.type];
+    if (!from || from.indexOf(state.name) < 0) return { state: state, effect: null };
     switch (ev.type) {
       case 'read':
         return { state: state.hasList ? state : copy(state, { name: 'loading' }), effect: { call: 'todo' } };
       case 'response':
-        // A list arrives: a refusal shown on an item stays until the next press, an answer in flight is not interrupted.
-        return { state: state.name === 'answering' ? copy(state, { hasList: true }) : copy(state, { name: state.name === 'refused' ? 'refused' : 'ready', hasList: true }), effect: null };
+        // A list arrives: the page is ready again (a refusal ends with the next read); an answer in flight is not interrupted.
+        return { state: state.name === 'answering' ? copy(state, { hasList: true }) : copy(state, { name: 'ready', itemId: null, reason: null, hasList: true }), effect: null };
+      case 'disarm':
+        // The second-tap window ended: the arm is dropped by this event, not left to be noticed at the next tap.
+        return { state: state.armed && nowMs - state.armed.at > ARM_MS ? copy(state, { armed: null }) : state, effect: null };
       case 'read-failed':
         return { state: copy(state, { name: 'failed', reason: ev.reason || null }), effect: null };
       case 'press': {
-        if (state.name === 'answering') return { state: state, effect: null };
         var item = ev.item;
         var reversible = item.reversible !== false;
         if (!reversible) {
           var armed = state.armed && state.armed.itemId === item.id && state.armed.what === ev.what && nowMs - state.armed.at <= ARM_MS;
-          if (!armed) return { state: copy(state, { name: state.name === 'refused' ? 'ready' : state.name, itemId: null, reason: null, armed: { itemId: item.id, what: ev.what, at: nowMs } }), effect: null };
+          if (!armed) return { state: copy(state, { name: 'ready', itemId: null, reason: null, armed: { itemId: item.id, what: ev.what, at: nowMs } }), effect: null };
         }
         var effect = ev.assign ? { call: 'assignTodo', req: assignRequest(item, ev.assign) } : { call: 'answerTodo', req: answerRequest(item, ev.input) };
         return { state: copy(state, { name: 'answering', itemId: item.id, reason: null, armed: null }), effect: effect };
