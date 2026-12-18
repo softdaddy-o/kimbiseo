@@ -201,6 +201,16 @@ function matchesSearch(t: { id: string; title: string; project: string | null },
   return words.every((w) => hay.includes(w));
 }
 
+/** The items `kim ls` counts: `ledger.todo`, or on a server that does not know the query, the open questions as the same shape (only the fields `listTasks` reads). */
+async function todoOrAsks(b: Backend): Promise<Array<{ taskId: string | null; kind: string; origin: { source: string } }>> {
+  try {
+    return await b.ledger.todo({ limit: 1000 });
+  } catch {
+    const asks = await b.ledger.asks({ status: 'open', limit: 1000 });
+    return asks.filter((a) => a.kind !== 'spec_gap' || a.taskId !== null).map((a) => ({ taskId: a.taskId, kind: a.decision === 'accept-result' ? 'review' : 'decide', origin: { source: 'ask' } }));
+  }
+}
+
 /** The tasks `kim list` prints: by state (default the open ones), optionally one project, with the number of open questions each. A running task that only waits for the user's word on its result shows as `review`. */
 export async function listTasks(b: Backend, o: { state?: string; project?: string; limit: number; search?: string; minPriority?: number; sort?: (typeof LIST_SORTS)[number]; asc?: boolean; asked?: boolean; unasked?: boolean; withoutProject?: boolean; recent?: number }) {
   const wanted = o.state === undefined ? [...OPEN_STATES] : o.state === 'all' ? [...LIST_STATES] : o.state.split(',').map((x) => x.trim()).filter(Boolean);
@@ -213,7 +223,8 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
   const [found, asks] = await Promise.all([
     Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], summary: true, order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined && o.recent === undefined ? { project: o.project } : {}) }))),
     // The questions that wait for the owner (`ledger.todo`): the one list `--asked`, the `review` label and the board count, not a second classification here.
-    b.ledger.todo({ limit: 1000 }),
+    // A server of an older build has no `todo`: the open questions are read the way they were before (`asks`), so `kim ls` keeps working across a rebuild.
+    todoOrAsks(b),
   ]);
   const tasks = found.flat();
   // a state that returned a full page may hold more tasks than were read: the caller says so

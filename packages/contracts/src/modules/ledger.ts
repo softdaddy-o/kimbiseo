@@ -3,7 +3,7 @@ import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
 import { Assignees, autonomousOf } from '../actors.js';
-import { ACTION_KIND_NAMES, ActionItem } from '../action-items.js';
+import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem } from '../action-items.js';
 import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -123,7 +123,7 @@ export const WaitView = z.object({
 export type WaitView = z.infer<typeof WaitView>;
 
 export const AskTarget = z.object({ type: z.enum(['change', 'report', 'artifact', 'ask', 'task', 'link']), ref: z.string(), label: z.string().optional() });
-export const AskKind = z.enum(['direction', 'decision', 'user_action', 'result_review', 'spec_gap']);
+export const AskKind = z.enum(ASK_KIND_NAMES);
 export const AskView = z.object({
   id: z.string(),
   /** Null for a question owned by a milestone (`ownerKind` is then `milestone`). */
@@ -627,7 +627,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.16.0',
+  version: '2.17.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },

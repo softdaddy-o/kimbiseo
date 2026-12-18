@@ -33,8 +33,8 @@ Status: design proposal for task #2131 (owner request, 2026-12-18). Only unit AI
 | 4 | `ledger.attention({taskId \| milestoneId})`: one task, owner view, calls `attentionOf` with `assignees: []` (a placeholder, so `of: assignee` can never match) | `packages/core/ledger/src/index.ts:1635`; text in `packages/contracts/src/attention-text.ts:178-198` | **D**, incomplete |
 | 5 | Away and progress report: buckets `submit`, `review`, `decide`, `act` | `packages/core/reports/src/index.ts:477` (submit), `:499-501` (kind to bucket), `packages/core/reports/src/overview.ts:140-149` (`OwnerSection`), `:261-273` (reshapes the same lists for the progress report), `:379-382` (rendering) | **D** (the kind to bucket rule is written once, in `buildOwner`; AI-1 moves it into `ACTION_KINDS`) |
 | 6 | Change lists the owner must submit: `ledger.submitRequests`, link from the workspace plugin option `submitLink` | `packages/core/ledger/src/index.ts:1715`, `packages/contracts/src/workspace.ts:43-53`, `packages/contracts/src/modules/dispatcher.ts:167` | **C** (artifact) and **D** (list) |
-| 7 | `kim ls --asked` and the `review` label of a running task | `apps/cli/src/main.ts:245-252`, `:349` | **D**, **X** |
-| 8 | Chat page card label per ask kind | `apps/server/src/chat-page.ts:248` (`KIND_LABEL`), `:268` | **D**, **X** |
+| 7 | `kim ls --asked` and the `review` label of a running task | `apps/cli/src/main.ts:245-252`, `:349` at `edd3542` (now `listTasks` and `todoOrAsks`, `apps/cli/src/main.ts:203-225`) | **D**, **X** |
+| 8 | Chat page card label per ask kind | `apps/server/src/chat-page.ts:248` (`KIND_LABEL`), `:268` at `edd3542` (now `:17-18` and `:252`) | **D**, **X** |
 | 9 | Who performs a task: `tasks.assignees` as `ActorRef[]`, `kim task assign` | `docs/architecture/assignee-model.md` section 1.2, `apps/cli/src/main.ts` (`task assign`) | **C** |
 
 Findings:
@@ -146,8 +146,8 @@ Failure rows (fail open, as the account rule asks): an observation that cannot r
 | `OwnerTurn` buckets (`reports/index.ts:477, 499-501`) | `ownerBuckets(todoOf(owners))`: `submit`, `review`, `decide` (+`answer`), `act`; the bucket is a column of `ACTION_KINDS` | the inline kind to bucket rule (done in AI-1) | equality test against a frozen copy of the old builder (AI-1, done) |
 | `ledger.attention` | `todoOf({ taskId })` filtered by actor `owners`; keeps `attentionText` | the `assignees: []` placeholder; the separate milestone branch becomes `source: ask` with `milestoneId` | text snapshot test |
 | `ledger.submitRequests` | stays the source function of `submit` items | none | none |
-| `kim ls --asked` / `--unasked` and the `review` label (`main.ts:245-252`) | count of the owner's `ask` items per task from `ledger.todo` (built in AI-2); `review` is the item kind `review` | its own ask query | list tests |
-| chat page `KIND_LABEL` (`chat-page.ts:248`) | label of the kind of act from the `ACTION_KINDS` row (built in AI-2; the page text of `direction` and `decision` is now one label, "Decision") | the map | page test |
+| `kim ls --asked` / `--unasked` and the `review` label (`main.ts:245-252` at `edd3542`) | count of the owner's `ask` items per task from `ledger.todo` (built in AI-2); `review` is the item kind `review` | its own ask query | list tests |
+| chat page `KIND_LABEL` (`chat-page.ts:248` at `edd3542`) | label of the kind of act from the `ACTION_KINDS` row (built in AI-2; the page text of `direction` and `decision` is now one label, "Decision") | the map | page test |
 | workflow `need` (`workflow.ts:55`) | maps to `ActionKind`: `decide` to `decide`/`answer`, `review` to `review`, `read` to `read`, `work` to `work`; `wait` and `none` give no item | none; the workflow schema is unchanged | definition check unchanged |
 | core-schema "Owner (a derived value)" line (`core-schema.md:49`) | one sentence pointing at `todoOf` | the rule text | doc only |
 | #2037 (assignee and owner model) | covered by `actorsOf` and `asks.assignee`; remains as the unit that adds `settings.actors` | none | none |

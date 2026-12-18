@@ -20,6 +20,23 @@ const ids = async (o: Record<string, unknown>, tasks?: typeof TASKS) => {
   return r.rows.map((x) => x.id).sort();
 };
 
+describe('kim ls against a server that has no `todo` yet', () => {
+  it('counts the open questions from `asks`, with the review label from accept-result', async () => {
+    const old = {
+      ledger: {
+        find: async (q: { states: string[] }) => TASKS.filter((t) => q.states.includes(t.state)),
+        todo: async () => {
+          throw new Error('unknown op ledger.todo');
+        },
+        asks: async () => [{ taskId: '2', kind: 'direction', decision: 'run-question' }, { taskId: '5', kind: 'result_review', decision: 'accept-result' }],
+      },
+    } as never;
+    const r = await listTasks(old, { state: 'running,ready,waiting', limit: 100, asked: true });
+    if ('error' in r) throw new Error(r.error);
+    expect(r.rows.map((x) => x.id).sort()).toEqual(['2', '5']);
+  });
+});
+
 describe('kim ls filters of the board line', () => {
   it('--unasked drops the tasks with an open question or a result to check; --asked keeps only them', async () => {
     expect(await ids({ state: 'running,ready,waiting' })).toEqual(['1', '2', '3', '5']);

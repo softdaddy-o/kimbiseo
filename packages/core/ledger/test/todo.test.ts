@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boot, mk, ok, toAsking } from './helpers.js';
+import { artifact, boot, mk, ok, start, toAsking, tr } from './helpers.js';
 
 // `ledger.todo` (action-items.md, unit AI-2): the items of an actor, derived from the open questions and the change lists ready to submit.
 
@@ -19,6 +19,26 @@ async function world() {
 }
 
 describe('ledger.todo', () => {
+  it('is empty for an empty ledger, for the owner and for a session', async () => {
+    const h = await boot();
+    expect(await h.c.todo({})).toEqual([]);
+    expect(await h.c.todo({ actor: 'session:abc' })).toEqual([]);
+    expect(await h.c.todo({ actor: 'me' })).toEqual([]);
+  });
+
+  it('gives a result to check as a review item through the real ledger; the actor of a session caller is kept as asked', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'to check', ack: 'user' } as never);
+    const runId = await start(h, t.id);
+    const art = await artifact(h, t.id, 'result');
+    await ok(tr(h, t.id, 'run-end:result', 'dispatcher', { runId, artifactId: art }));
+    const items = await h.c.todo({});
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: 'review', taskId: t.id, origin: { source: 'ask', askKind: 'result_review' }, input: { type: 'choice' } });
+    // A kind of question this build does not know cannot be stored (the column has an enum check), so that case is the pure test in contracts; here a session asks for its own list and gets only what is addressed to it.
+    expect(await h.c.todo({ actor: 'session:abc' })).toEqual([]);
+  });
+
   it('lists the questions and the change lists of the owner, with titles and the kind of act', async () => {
     const { h, asking, shipped } = await world();
     const items = await h.c.todo({});

@@ -14,6 +14,9 @@ export type OwnerBucket = 'submit' | 'review' | 'decide' | 'act';
 export const ACTION_KIND_NAMES = ['decide', 'answer', 'review', 'submit', 'act', 'read', 'work'] as const;
 export type ActionKind = (typeof ACTION_KIND_NAMES)[number];
 
+/** The stored kinds of a question. Here, not in the ledger module, so the response schema of `todo` can name them without a circular value import; `AskKind` there is built from it. */
+export const ASK_KIND_NAMES = ['direction', 'decision', 'user_action', 'result_review', 'spec_gap'] as const;
+
 export interface ActionKindRow {
   /** Translation key of the label. */
   readonly labelKey: string;
@@ -85,7 +88,7 @@ export type ActionOption = z.infer<typeof ActionOption>;
 
 /** Where an item comes from: the row it is derived from, with the facts a surface needs to show it. */
 export const ActionOrigin = z.discriminatedUnion('source', [
-  z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.string(), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
+  z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.enum(ASK_KIND_NAMES), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
   z.object({ source: z.literal('change'), ref: z.string(), description: z.string(), registeredAt: z.string() }),
 ]);
 export type ActionOrigin = z.infer<typeof ActionOrigin>;
@@ -95,7 +98,7 @@ export const ActionItem = z.object({
   /** `ask:<askId>` or `change:<ref>`. */
   id: z.string(),
   kind: z.enum(ACTION_KIND_NAMES),
-  actors: z.array(z.string()),
+  actors: z.array(ActorRef),
   taskId: z.string().nullable(),
   /** The task title, the milestone title for a milestone question, else the subject of the question. */
   title: z.string(),
