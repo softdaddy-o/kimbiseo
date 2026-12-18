@@ -459,9 +459,25 @@ describe('release directives (4.6)', () => {
     b.clock.advance(101_000);
     await b.c.sweep({});
     const ds = await b.c.directives({});
-    expect(ds).toHaveLength(1);
-    expect(ds[0]).toMatchObject({ resourceId: 'up', reason: 'lease-expired', leaseId: a.id });
+    // M5: both expiries opened a directive in the same step as the expiry; the one whose resource is confirmed gone was closed as done.
+    expect(ds).toHaveLength(2);
+    expect(ds.find((d) => d.resourceId === 'up')).toMatchObject({ reason: 'lease-expired', leaseId: a.id, state: 'requested' });
+    expect(ds.find((d) => d.resourceId === 'gone')).toMatchObject({ leaseId: g.id, state: 'done' });
     expect((await b.c.lease({ leaseId: a.id }))?.reclaim).toBe('none');
+  });
+
+  it('M6: a resource that answers present=false because it is unreachable is not confirmed gone; its directive stays open', async () => {
+    const b = await make();
+    await sync(b, def('up'));
+    const a = await ask(b, 'a', 'up', { kind: 'external', ttlSec: 100 });
+    await b.c.heartbeat({ leaseId: a.id, caller: { sessionId: a.holder } });
+    b.world.obs.set('up', { present: false, available: false, busyReason: 'unreachable' });
+    b.clock.advance(101_000);
+    await b.c.sweep({});
+    expect((await b.c.directives({}))[0]).toMatchObject({ resourceId: 'up', leaseId: a.id, state: 'requested' });
+    // and a later round does not close it either
+    await b.c.sweep({});
+    expect((await b.c.directives({}))[0]?.state).toBe('requested');
   });
 
   it('never stops a process by any path, including for a protected resource', async () => {

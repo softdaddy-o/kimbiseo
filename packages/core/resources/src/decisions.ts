@@ -322,6 +322,14 @@ export function reclaimDecision(i: ReclaimInput): ReclaimDecision {
   return { action: 'reclaim', endReason: 'inactive' };
 }
 
+/**
+ * M6 (#2089 U3): "could not observe" is not "confirmed absent". A resource plugin that answers `present: false` because it cannot reach the machine
+ * (`busyReason: 'unreachable'`) has seen nothing, so it never closes a release directive or skips one. A failed read (no observation) is not absence either.
+ */
+export function confirmedAbsent(obs: { present: boolean; busyReason?: string } | null | undefined): boolean {
+  return obs !== null && obs !== undefined && obs.present === false && obs.busyReason !== 'unreachable';
+}
+
 // ---- R12: release ---------------------------------------------------------------------------------------------------
 
 export interface ReleaseInput {

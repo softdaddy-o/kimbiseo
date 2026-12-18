@@ -44,6 +44,7 @@ import {
   notStarted,
   pathsOverlap,
   modesCompatible,
+  confirmedAbsent,
   reclaimDecision,
   requestReply,
   startByMs,
@@ -833,7 +834,12 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           } else {
             report.expired++;
             await record(tx, 'resources.lease.expired', { kind: 'decision', leaseId: l.id as string, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, reason: 'expired', inputs: { resourceId: l.resourceId, expiresAt: l.expiresAt, reclaim }, outcome: 'expired' });
-            if (l.holderKind === 'external') out.push({ leaseId: l.id as string, resourceId: l.resourceId as string });
+            // M5 (#2089 U3): the end of the right and the block against the next holder are one step. The directive is opened in this transaction, so a crash
+            // after it can never leave an ended lease of an outside holder without the directive that holds the resource until its end is confirmed.
+            if (l.holderKind === 'external') {
+              await openDirective(tx, { resourceId: l.resourceId as string, leaseId: l.id as string, reason: 'lease-expired', at: now });
+              out.push({ leaseId: l.id as string, resourceId: l.resourceId as string });
+            }
           }
         }
         return out;
@@ -875,9 +881,11 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           report.observeFailures++;
           await traceObserveFailure(e.resourceId, failure);
         }
-        if (obs && !obs.present) continue;
+        // Only a confirmed absence (M6) closes the directive; an unreadable or unreachable resource keeps it open.
+        if (!confirmedAbsent(obs)) continue;
         await storage.transaction(async (tx) => {
-          await openDirective(tx, { resourceId: e.resourceId, leaseId: e.leaseId, reason: 'lease-expired', at: now });
+          const own = (await tx.find('directives', { where: { leaseId: e.leaseId, state: 'requested' }, limit: 1 }))[0];
+          if (own) await moveDirective(tx, own, 'observed-gone', now);
         });
       }
 
@@ -891,7 +899,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           if (failure) {
             report.observeFailures++;
             await traceObserveFailure(d.resourceId as string, failure);
-          } else if (obs && !obs.present) gone = true;
+          } else if (confirmedAbsent(obs)) gone = true;
         }
         await storage.transaction(async (tx) => {
           const row = await tx.get('directives', d.id as string);
