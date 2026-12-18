@@ -293,7 +293,7 @@ export interface MilestonePut {
 
 /**
  * The writes that insert one milestone. The orders are plain integers, so a place in the middle moves every later milestone down by one: those writes come first, from
- * the last to the first (a stop in the middle leaves a repeated order, never a lost milestone), then the new one. A milestone that exists with the same content is not
+ * the last to the first (every prefix of the writes is a valid roadmap: the existing milestones keep their relative order and no order is used twice, at worst with a gap; repeating the command finishes the insert. Tested by stopping after every write), then the new one. A milestone that exists with the same content is not
  * written again (`unchanged`). Pure: it reads the milestones it is given.
  */
 export function planMilestoneAdd(existing: readonly MilestoneView[], n: NewMilestone): { error: string } | { unchanged: true } | { puts: MilestonePut[] } {
