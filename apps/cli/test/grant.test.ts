@@ -191,6 +191,21 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       const started = json((await kim(home, ['grant', 'status', 'kb', '--json'])).stdout);
       expect(started.leases[0]).toMatchObject({ state: 'granted', startedAt: expect.any(String), heartbeatAt: expect.any(String) });
 
+      // A wait that runs out of time says "still waiting" with its own exit code (4), never a result that reads as done (#2089).
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-d', '--key', 'kd']);
+      const slow = await kim(home, ['grant', 'wait', 'kd', '--timeout', '2', '--json']);
+      expect(slow.code, slow.stderr).toBe(4);
+      expect(json(slow.stdout)).toMatchObject({ waitOutcome: 'still-waiting', timedOut: true, state: 'open' });
+      const slowText = await kim(home, ['grant', 'wait', 'kd', '--timeout', '1']);
+      expect(slowText.code, slowText.stderr).toBe(4);
+      expect(slowText.stderr).toMatch(/NOT GRANTED YET/);
+
+      // A grant that arrived in the queue says it is not started until the holder starts it (so R8 does not revoke it unseen).
+      await kim(home, ['grant', 'release', 'kb', '--session', 'sess-b', '--contract-protection', 'free']);
+      const arrived = await kim(home, ['grant', 'status', 'kd']);
+      expect(arrived.stdout).toMatch(/GRANTED BUT NOT STARTED/);
+      await kim(home, ['grant', 'heartbeat', 'kd', '--session', 'sess-d']);
+      expect((await kim(home, ['grant', 'status', 'kd'])).stdout).not.toMatch(/NOT STARTED/);
       // A wait on a request that its own retry supersedes ends at once with the reason (exit 1), so no waiter hangs.
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--task', 'w1', '--key', 'k7-x-1']);
       const waitOld = kimProcess(home, ['grant', 'wait', 'k7-x-1', '--timeout', '60', '--json']);

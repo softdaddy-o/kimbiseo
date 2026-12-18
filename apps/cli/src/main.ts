@@ -2778,6 +2778,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   };
   const showGrant = (status: RequestStatus): void => {
     for (const l of status.leases) io.out(`${l.resourceId} ${l.mode}: ${l.state}${l.blockedReason ? ` (waits: ${l.blockedReason})` : ''}${l.endReason ? ` (${l.endReason})` : ''}`);
+    // A grant that arrived while the holder was not watching (it was queued) has not started until the holder says so: the holder must see that, or R8 revokes it unseen (#2089).
+    for (const l of status.leases) {
+      if (l.state !== 'granted' || l.startedAt || l.heartbeatAt) continue;
+      const warned = (l.notices ?? []).some((n) => n.kind === 'unstarted');
+      io.out(`${l.resourceId}: GRANTED BUT NOT STARTED${l.startBy ? `; start by ${l.startBy}${warned ? ' (warning sent: it is revoked if you do not start)' : ''}` : ''}. Start it with: kim grant heartbeat ${l.requestKey} --session <id>`);
+    }
     if (status.reply) io.out(`place in the queue: ${status.reply.rank}${status.reply.conflicts.length > 0 ? `; waits for ${status.reply.conflicts.join(', ')}` : ''}`);
     if (status.event) io.out(`event: ${status.event}${status.reason ? ` (${status.reason})` : ''}`);
   };
@@ -2913,7 +2919,23 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const key = await keyFor(b, given, o.json);
           if (key === null) return;
           for (;;) {
-            const status = await b.resources.requestStatus({ requestKey: key });
+            // A failed read (the server answered late, restarted or the link broke) is not an answer about the request: keep waiting until the deadline, then say "still waiting" (exit 4), never "done" (#2089).
+            let status: Awaited<ReturnType<typeof b.resources.requestStatus>> | null = null;
+            let readError = '';
+            try {
+              status = await b.resources.requestStatus({ requestKey: key });
+            } catch (e) {
+              readError = (e as Error).message;
+            }
+            if (status === null) {
+              if (Date.now() >= until) {
+                process.exitCode = 4;
+                emit(io, o.json, { requestKey: key, waitOutcome: 'still-waiting', timedOut: true, readError }, () => io.err(`NOT GRANTED: the status could not be read (${readError}). The request may still be open: run \`kim grant wait ${key}\` again or \`kim grant status ${key}\``));
+                return;
+              }
+              await sleep(1000);
+              continue;
+            }
             if (status.refusal) {
               process.exitCode = 2;
               emit(io, o.json, { requestKey: key, ...status }, () => io.err(`no such request: ${key} (${status.refusal})`));
@@ -2944,9 +2966,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             }
             if (Date.now() >= until) {
               process.exitCode = 4;
-              emit(io, o.json, { requestKey: key, ...status, timedOut: true }, () => {
+              emit(io, o.json, { requestKey: key, ...status, waitOutcome: 'still-waiting', timedOut: true }, () => {
                 showGrant(status);
-                io.err('timed out; the request is still open (give it up with: kim grant release <key> --session <id>)');
+                io.err(`NOT GRANTED YET: the wait timed out (exit 4) and the request is still queued. Run \`kim grant wait ${key}\` again to keep waiting, or give it up with: kim grant release ${key} --session <id>`);
               });
               return;
             }
