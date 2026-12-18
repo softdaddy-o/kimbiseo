@@ -175,7 +175,7 @@ describe('kim backup and kim restore', () => {
       writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, schemas: { ledger: 17 } }));
       const a = await restoreInto(home, copy);
       expect(a.r.code).toBe(1);
-      expect(a.r.stderr).toMatch(/ledger data of version 16/);
+      expect(a.r.stderr).toMatch(/ledger data of version 17/);
       expect(existsSync(join(a.empty, 'config'))).toBe(false);
 
       writeFileSync(join(copy, 'manifest.json'), JSON.stringify({ ...manifest, engine: { name: 'pglite', format: 'postgres-1' } }));
