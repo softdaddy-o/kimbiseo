@@ -1768,20 +1768,22 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async readyQueue({ limit }) {
       return await storage.transaction(async (tx) => {
-        // Every ready task is read and filtered first; the limit cuts the answer (oldest first), never the tasks looked at.
+        // Every ready task is read and filtered first; the limit cuts only the answer (oldest first), never the tasks looked at.
         const rows = await tx.find('tasks', { where: { state: 'ready' }, limit: 1000000 });
         const projectAssignees = new Map<string, readonly string[] | null>();
-        const out: Array<{ taskId: string; since: string }> = [];
-        for (const r of rows) {
-          if (!servedByDispatcher(await assigneesOfRow(tx, r, projectAssignees))) continue;
-          // The latest transition INTO ready: a write that leaves the task ready (a priority, a title) is recorded as a transition to the same state and is not one. Three exact queries (from is null, below `ready`, above `ready`), newest one each, so the number of such writes cannot push the real entry out of the range.
-          const into = async (from: Record<string, unknown>): Promise<string | null> => {
-            const t = (await tx.find('transitions', { where: { taskId: r.id as string, to: 'ready', ...from }, orderBy: [{ field: 'at', dir: 'desc' }], limit: 1 }))[0];
-            return t ? String(t.at) : null;
-          };
-          const times = (await Promise.all([into({ from: { isNull: true } }), into({ from: { lt: 'ready' } }), into({ from: { gt: 'ready' } })])).filter((x): x is string => x !== null).sort();
-          out.push({ taskId: r.id as string, since: times.length > 0 ? (times[times.length - 1] as string) : String(r.updatedAt) });
+        const served: Rec[] = [];
+        for (const r of rows) if (servedByDispatcher(await assigneesOfRow(tx, r, projectAssignees))) served.push(r);
+        // The entry into ready of each served task, from the one source (`transitions`) by a fixed number of queries whatever the number of tasks: every transition INTO ready from another state
+        // (from is null, below `ready`, above `ready`; a write that leaves the task ready has `from = ready` and never matches), the ids in chunks, the newest per task kept here.
+        const entered = new Map<string, string>();
+        const ids = served.map((r) => r.id as string);
+        for (let k = 0; k < ids.length; k += 5000) {
+          const taskId = { in: ids.slice(k, k + 5000) };
+          for (const from of [{ isNull: true }, { lt: 'ready' }, { gt: 'ready' }]) {
+            for (const t of await tx.find('transitions', { where: { taskId, to: 'ready', from }, orderBy: [{ field: 'at', dir: 'asc' }], limit: 1000000 })) entered.set(t.taskId as string, [entered.get(t.taskId as string) ?? '', String(t.at)].sort()[1] as string);
+          }
         }
+        const out = served.map((r) => ({ taskId: r.id as string, since: entered.get(r.id as string) ?? String(r.updatedAt) }));
         return out.sort((a, b) => a.since.localeCompare(b.since) || a.taskId.localeCompare(b.taskId)).slice(0, limit);
       }) as never;
     },

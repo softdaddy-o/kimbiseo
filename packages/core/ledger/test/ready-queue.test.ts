@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { nullLogger, systemClock } from '@kimbiseo/contracts';
+import { createTestStorage } from '@kimbiseo/sdk/testing';
 import { MIN, boot, mk, ok, start, tr } from './helpers.js';
 
 // `ledger.readyQueue`: the tasks the dispatcher serves that wait to start, and since when.
@@ -62,5 +64,22 @@ describe('ledger.readyQueue', () => {
     h.clock.advance(MIN);
     for (let i = 1; i <= 205; i++) await ok(h.c.setPriority({ commandId: h.cid(), taskId: t.id, actor: 'user', priority: i, reason: 'bump' }));
     expect((await h.c.readyQueue({}))[0]!.since).toBe(entered);
+  });
+
+  it('the number of reads does not depend on the number of tasks', async () => {
+    const reads = async (n: number): Promise<number> => {
+      const storage = await createTestStorage({ id: `q${n}`, options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+      const base = storage.namespace('ledger');
+      let count = 0;
+      const counted = Object.create(base) as typeof base;
+      counted.transaction = (fn) => base.transaction((tx) => fn(new Proxy(tx, { get: (t, k, r) => (k === 'find' || k === 'get' ? (...a: unknown[]) => { count += 1; return (t as never as Record<string, (...x: unknown[]) => unknown>)[k as string]!(...a); } : Reflect.get(t, k, r)) })));
+      const h = await boot({ storage: counted });
+      for (let i = 0; i < n; i++) await mk(h, { title: `t${i}` });
+      count = 0;
+      expect(await h.c.readyQueue({})).toHaveLength(n);
+      return count;
+    };
+    const few = await reads(3);
+    expect(await reads(40)).toBe(few);
   });
 });
