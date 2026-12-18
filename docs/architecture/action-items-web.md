@@ -101,7 +101,7 @@ Estimate: 1.5 days as in the plan (a, b about half a day each, c half a day plus
 ## 7. Deploy receipt of AI-5c (web.md section 2)
 
 - Tests: page logic (`todo-logic.test.ts`, 19 tests), DOM (`chat-page-dom.test.ts`, 5 todo tests, including the timer that belongs to the page), unit suite 178 files / 2701 tests, integration 101 files / 821 tests (2 skipped), `npm run check`.
-- Screenshots, looked at: list at 375 px and detail at 1200 px, light and dark (dark through the emulated colour scheme). 375 px: no sideways scroll, one column, buttons 44 px high, the field is 16 px. The list at 1200 px and the detail at 375 px were taken in light only.
+- Screenshots, looked at. Light: the list at 375 px (in a 375 px frame), the list and the detail at 1200 px. Dark (emulated colour scheme): the list at 375 px and the detail at 1200 px. Not captured validly: the detail at 375 px (the one light shot was taken in a window wider than the layout and is clipped, so it proves nothing) and the list at 1200 px in dark. At 375 px (list): no sideways scroll, one column, buttons 44 px high; the detail at 375 px is knowingly open.
 - Cost: the page reads `ledger.todo` once per refresh (the board's refresh already does; the page adds no call of its own). An unchanged refresh draws nothing again; a field being typed in is not redrawn.
 - Knowingly open: a question that takes a written answer (`value` input) has no field on the page; the page names the CLI command (`kim todo answer <id>`). Reason: the answer shape per path needs the producer's path list, which `ActionItem` does not carry yet. A failed `todo` read fails the whole refresh, as a failed `asks` read did.
 
