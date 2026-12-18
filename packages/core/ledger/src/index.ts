@@ -8,7 +8,7 @@ import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
-import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertMilestoneOrder, dependsOnProblem, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
+import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertMilestoneOrder, MilestoneOrderError, dependsOnProblem, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
 import { DEFAULT_CONFIG, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
@@ -1572,7 +1572,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return out as never;
       } catch (e) {
         if (e instanceof MilestoneWriteRefused) return { ok: false as const, reason: e.reason, state: null, rev: null, id: e.id } as never;
-        if (e instanceof InvariantError && e.ids.includes('I13')) return { ok: false as const, reason: 'order-not-unique', state: null, rev: null, id: e.taskId } as never;
+        if (e instanceof MilestoneOrderError) return { ok: false as const, reason: 'order-not-unique', state: null, rev: null, id: e.milestoneIds[0], ids: e.milestoneIds } as never;
         throw e;
       }
     },

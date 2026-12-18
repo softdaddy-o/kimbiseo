@@ -338,7 +338,7 @@ describe('runRoadmapImport', () => {
     const dup = doc();
     for (const m of dup.milestones) if (m.projectLegacyId === 'alpha') m.order = 5;
     const bad = await runRoadmapImport(c, parsed(dup), opts({}, { allowUnresolved: true }));
-    expect(bad.failed).toMatchObject([{ kind: 'milestone', reason: 'order-not-unique' }]);
+    expect(bad.failed).toMatchObject([{ kind: 'milestone', reason: expect.stringContaining('order-not-unique: alpha/M1, alpha/M2') }]);
     expect(await order()).toEqual(['alpha/M1:2', 'alpha/M2:1']);
   });
 

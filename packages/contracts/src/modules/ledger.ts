@@ -782,7 +782,7 @@ export const ledgerContract = defineContract({
           .min(1)
           .max(2000),
       }),
-      res: z.union([z.object({ ok: z.literal(true), written: z.number().int() }), Rejected.extend({ id: z.string().optional() })]),
+      res: z.union([z.object({ ok: z.literal(true), written: z.number().int() }), Rejected.extend({ id: z.string().optional(), ids: z.array(z.string()).optional() })]),
     },
     /**
      * Adds one milestone at a place in the roadmap in one transaction: the place is computed inside it (right after `after`, or at the end when `after` is null), the

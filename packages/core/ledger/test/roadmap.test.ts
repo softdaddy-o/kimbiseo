@@ -244,9 +244,21 @@ describe('insertMilestone: one transaction (#2089)', () => {
     const w = (id: string, order: number, extra: Record<string, unknown> = {}) => ({ commandId: h.cid(), id: `p/${id}`, projectId: 'p', order, goal: { title: id }, origin: 'import:roadmap', ...extra });
     expect(await h.c.putMilestones({ commandId: h.cid(), writes: [w('A', 2), w('B', 1)] } as never)).toMatchObject({ ok: true, written: 2 });
     expect(await seq(h)).toEqual(['B:1', 'A:2', 'C:3']);
-    expect(await h.c.putMilestones({ commandId: h.cid(), writes: [w('A', 3), w('B', 3)] } as never)).toMatchObject({ ok: false, reason: 'order-not-unique' });
+    expect(await h.c.putMilestones({ commandId: h.cid(), writes: [w('A', 3), w('B', 3)] } as never)).toMatchObject({ ok: false, reason: 'order-not-unique', id: 'p/A', ids: ['p/A', 'p/B', 'p/C'] });
     expect(await seq(h)).toEqual(['B:1', 'A:2', 'C:3']);
     expect(await h.c.putMilestones({ commandId: h.cid(), writes: [w('A', 1), w('Z', 9, { dependsOn: ['p/NOPE'] })] } as never)).toMatchObject({ ok: false, reason: 'dependsOn-unknown', id: 'p/Z' });
     expect(await seq(h)).toEqual(['B:1', 'A:2', 'C:3']);
+  });
+  it('two concurrent putMilestones batches that want the same order on one project: one wins, the final state is unique', async () => {
+    const h = await boot();
+    await seed(h);
+    const w = (id: string, order: number) => ({ commandId: h.cid(), id: `p/${id}`, projectId: 'p', order, goal: { title: id } });
+    const [a, b] = await Promise.all([h.c.putMilestones({ commandId: h.cid(), writes: [w('X', 7)] } as never), h.c.putMilestones({ commandId: h.cid(), writes: [w('Y', 7)] } as never)]);
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    const loser = [a, b].find((r) => !r.ok);
+    expect(loser).toMatchObject({ reason: 'order-not-unique' });
+    const orders = (await h.c.milestones({ projectId: 'p' })).map((m) => m.order);
+    expect(new Set(orders).size).toBe(orders.length);
+    expect(orders).toHaveLength(4);
   });
 });

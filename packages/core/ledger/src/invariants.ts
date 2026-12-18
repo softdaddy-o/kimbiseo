@@ -80,18 +80,27 @@ export async function checkMilestone(tx: Tx, milestoneId: string): Promise<strin
  * transactions never interleave; the ledger is written only by the server process. The check is the in-transaction guarantee; the schema has no unique index
  * because an existing duplicate would fail the migration.
  */
-export async function milestoneOrderViolations(tx: Tx, projectId: string, only?: string): Promise<string[]> {
+export async function milestoneOrderDuplicates(tx: Tx, projectId: string, only?: string): Promise<string[]> {
   const rows = (await tx.find('milestones', { where: { projectId }, limit: 100000 })) as Array<Record<string, unknown>>;
   const byOrder = new Map<unknown, string[]>();
   for (const m of rows) byOrder.set(m.order, [...(byOrder.get(m.order) ?? []), m.id as string]);
-  const dup = [...byOrder.values()].filter((ids) => ids.length > 1 && (only === undefined || ids.includes(only)));
-  return dup.length ? ['I13'] : [];
+  return [...byOrder.values()].filter((ids) => ids.length > 1 && (only === undefined || ids.includes(only))).flat().sort();
+}
+
+/** The I13 violation: `milestoneIds` are the milestones that share an order. */
+export class MilestoneOrderError extends InvariantError {
+  constructor(
+    projectId: string,
+    readonly milestoneIds: string[],
+  ) {
+    super(projectId, ['I13']);
+  }
 }
 
 /** Throws InvariantError (rollback) when two milestones of the project share an order (I13). */
 export async function assertMilestoneOrder(tx: Tx, projectId: string, only?: string): Promise<void> {
-  const v = await milestoneOrderViolations(tx, projectId, only);
-  if (v.length) throw new InvariantError(only ?? projectId, v);
+  const dup = await milestoneOrderDuplicates(tx, projectId, only);
+  if (dup.length) throw new MilestoneOrderError(projectId, dup);
 }
 
 /** The dependency check of a milestone write, one definition for `putMilestone` and `insertMilestone`: every dependency is a milestone of the project, and none leads back to `id`. Returns the refusal reason or null. */

@@ -502,7 +502,7 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
   if (milestoneWrites.length > 0) {
     const r = await ledger.putMilestones({ commandId: `import-roadmap:milestones:${createHash('sha1').update(milestoneWrites.map((w) => w.commandId).join('|')).digest('hex').slice(0, 16)}`, writes: milestoneWrites.map((w) => ({ commandId: w.commandId, id: w.m.id, projectId: w.m.projectId, order: w.m.order, status: w.m.status, goal: w.m.goal, dependsOn: w.m.dependsOn, origin: IMPORT_ORIGIN, actor: 'user' })) });
     if (!r.ok) {
-      result.failed.push({ kind: 'milestone', id: (r as { id?: string }).id ?? milestoneWrites[0]!.m.id, reason: r.reason });
+      result.failed.push({ kind: 'milestone', id: (r as { id?: string }).id ?? milestoneWrites[0]!.m.id, reason: (r as { ids?: string[] }).ids ? `${r.reason}: ${(r as { ids: string[] }).ids.join(', ')}` : r.reason });
       return result;
     }
   }
