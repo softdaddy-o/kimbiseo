@@ -1,4 +1,4 @@
-import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, ownerBuckets, todoOf, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
+import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, todoOf, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
@@ -456,7 +456,6 @@ export interface AwayOpts {
 const list = <T>(all: T[], limit: number): List<T> => ({ total: all.length, rows: all.slice(0, limit) });
 const taskRow = (t: TaskView): TaskRow => ({ id: t.id, title: t.title, state: t.state, priority: t.priority });
 const byPriorityThenId = (a: TaskView, b: TaskView): number => b.priority - a.priority || a.createdAt.localeCompare(b.createdAt) || compareTaskIds(a.id, b.id);
-const goalTitle = (goal: Record<string, unknown>, fallback: string): string => (typeof goal.title === 'string' && goal.title !== '' ? goal.title : fallback);
 const milestoneRef = (m: MilestoneView): MilestoneRef => ({ id: m.id, order: m.order, title: goalTitle(m.goal, m.id), status: m.status });
 const threadRow = (e: ThreadView, titles: Map<string, string>): ThreadRow => ({ taskId: e.taskId, title: titles.get(e.taskId) ?? formatTaskId(e.taskId), at: e.at, by: e.by, kind: e.kind, text: oneLine(e.text, 160) });
 

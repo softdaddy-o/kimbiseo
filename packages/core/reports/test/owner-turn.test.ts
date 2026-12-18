@@ -70,18 +70,24 @@ const ms = (id: string, title: string | null): MilestoneView => ({ id, goal: tit
 function random(): Data {
   const tasks = Array.from({ length: 6 }, (_, i) => task(String(100 + i), rnd(5), i % 2 === 0 ? 'P/M1' : i % 3 === 0 ? 'P/M2' : null));
   const asks: AskView[] = [];
-  for (let i = 0; i < 14; i++) {
-    const own = rnd(4) === 0;
-    asks.push(
-      ask(`a${i}`, {
-        kind: KINDS[rnd(5)] as AskView['kind'],
-        taskId: own ? null : rnd(8) === 0 ? '999' : (tasks[rnd(6)] as TaskView).id,
-        ...(own ? { ownerKind: 'milestone' as const, ownerId: rnd(2) ? 'P/M1' : 'P/M9' } : {}),
-        status: rnd(5) === 0 ? 'answered' : 'open',
-        createdAt: `2026-12-1${rnd(4)}T0${rnd(9)}:00:00.000Z`,
-        recommend: rnd(2) ? 'yes' : null,
-      }),
-    );
+  for (let i = 0; i < 18; i++) {
+    const shape = rnd(7);
+    // 0: a question of a milestone; 1: a milestone question without an owner id; 2: no task and no milestone (the subject is its title);
+    // 3: `ownerKind` absent from the row; otherwise a question of a task, sometimes of a task that is not in the list.
+    const base: Partial<AskView> = {
+      kind: KINDS[rnd(5)] as AskView['kind'],
+      status: rnd(5) === 0 ? 'answered' : 'open',
+      createdAt: `2026-12-1${rnd(4)}T0${rnd(9)}:00:00.000Z`,
+      recommend: rnd(2) ? 'yes' : null,
+    };
+    if (shape === 0) Object.assign(base, { taskId: null, ownerKind: 'milestone', ownerId: rnd(2) ? 'P/M1' : 'P/M9' });
+    else if (shape === 1) Object.assign(base, { taskId: null, ownerKind: 'milestone', ownerId: null });
+    else if (shape === 2) Object.assign(base, { taskId: null, ownerKind: 'task', ownerId: null });
+    else {
+      Object.assign(base, { taskId: rnd(8) === 0 ? '999' : (tasks[rnd(6)] as TaskView).id });
+      if (shape === 3) Object.assign(base, { ownerKind: undefined, ownerId: undefined });
+    }
+    asks.push(ask(`a${i}`, base));
   }
   const submits = Array.from({ length: 5 }, (_, i) => ({ ref: `7${rnd(9)}${i}`, taskId: rnd(6) === 0 ? '998' : (tasks[rnd(6)] as TaskView).id, description: `change ${i}`, registeredAt: `2026-12-1${rnd(4)}T1${rnd(9)}:00:00.000Z` }));
   return { tasks, milestones: [ms('P/M1', 'first milestone'), ms('P/M2', null)], asks, submits };
@@ -103,12 +109,18 @@ describe('owner turn from todoOf equals the owner turn written before it', () =>
         it(`${name}, limit ${limit}, ${isNew ? 'with' : 'without'} new marks`, () => {
           for (const d of sample) {
             const data = cut(d);
-            expect(buildOwner({ failures: [], notes: [], ...data } as never, limit, isNew)).toEqual(legacyBuildOwner(data, limit, isNew));
+            expect(buildOwner({ failures: [], notes: [], ...data } as never, limit, isNew)).toStrictEqual(legacyBuildOwner(data, limit, isNew));
           }
         });
       }
     }
   }
+  it('leaves out a question whose kind this build does not know', () => {
+    const d: Data = { tasks: [task('1', 1, null)], asks: [ask('known', { taskId: '1' }), ask('newer', { taskId: '1', kind: 'future_kind' as never })] };
+    const o = buildOwner({ failures: [], notes: [], ...d } as never, 10, null);
+    expect(o.decide?.rows.map((r) => r.askId)).toEqual(['known']);
+    expect([o.act, o.review].map((l) => l?.total)).toEqual([0, 0]);
+  });
   it('lists a question by the bucket of its kind', () => {
     const d: Data = { tasks: [task('1', 1, null)], asks: KINDS.map((k, i) => ask(`k${i}`, { kind: k, taskId: '1', createdAt: `2026-12-14T0${i}:00:00.000Z` })) };
     const o = buildOwner({ failures: [], notes: [], ...d } as never, 10, null);

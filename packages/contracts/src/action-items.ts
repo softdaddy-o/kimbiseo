@@ -34,8 +34,11 @@ export const ACTION_KINDS = {
 } as const satisfies Record<string, ActionKindRow>;
 export type ActionKind = keyof typeof ACTION_KINDS;
 
-/** The one mapping from the stored kind of a question to the kind of act it asks for. */
-export function actionKindOfAsk(askKind: AskView['kind']): ActionKind {
+/**
+ * The one mapping from the stored kind of a question to the kind of act it asks for. A kind this build does not know (a newer row read by an older
+ * build) is null: `todoOf` leaves such a row out, as the owner report always did.
+ */
+export function actionKindOfAsk(askKind: string): ActionKind | null {
   switch (askKind) {
     case 'direction':
     case 'decision':
@@ -46,6 +49,8 @@ export function actionKindOfAsk(askKind: AskView['kind']): ActionKind {
       return 'review';
     case 'user_action':
       return 'act';
+    default:
+      return null;
   }
 }
 
@@ -115,7 +120,8 @@ export interface TodoInput {
   submits?: ReadonlyArray<{ ref: string; taskId: string; description: string; registeredAt: string }>;
 }
 
-const goalTitle = (goal: Record<string, unknown>, fallback: string): string => (typeof goal.title === 'string' && goal.title !== '' ? goal.title : fallback);
+/** The title a goal object carries, else `fallback`. The one copy; reports use it too. */
+export const goalTitle = (goal: Record<string, unknown>, fallback: string): string => (typeof goal.title === 'string' && goal.title !== '' ? goal.title : fallback);
 
 /**
  * The open items of `actor`. Questions come first, most urgent first (priority of the task, a milestone question by its best task, then oldest first,
@@ -132,12 +138,13 @@ export function todoOf(input: TodoInput): ActionItem[] {
     const ms = new Map((input.milestones ?? []).map((m) => [m.id, m]));
     const milestonePriority = (id: string): number => (!input.milestones ? 0 : tasks.filter((t) => t.milestone === id).reduce((m, t) => Math.max(m, t.priority), 0));
     const asks: ActionItem[] = [];
+    const askActors = actorsOf({ audience: 'owner' }, input.settings);
     for (const a of input.asks) {
       if (a.status !== 'open') continue;
-      const actors = actorsOf({ audience: 'owner' }, input.settings);
-      if (!mine(actors)) continue;
-      const own = a.ownerKind === 'milestone' && a.ownerId !== null;
       const kind = actionKindOfAsk(a.kind);
+      if (kind === null || !mine(askActors)) continue;
+      const actors = askActors;
+      const own = a.ownerKind === 'milestone' && a.ownerId !== null;
       asks.push({
         id: `ask:${a.id}`,
         kind,

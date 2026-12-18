@@ -14,6 +14,10 @@ describe('action kinds', () => {
     expect(actionKindOfAsk('result_review')).toBe('review');
     expect(actionKindOfAsk('user_action')).toBe('act');
   });
+  it('gives no kind to a question kind it does not know, and todoOf leaves it out', () => {
+    expect(actionKindOfAsk('future_kind')).toBeNull();
+    expect(todoOf({ actor: 'person:owner', tasks: [{ id: '1', title: 't', priority: 0 }], asks: [{ ...ask('z'), kind: 'future_kind' as never }] })).toEqual([]);
+  });
   it('has a bucket only for the kinds the owner report lists', () => {
     expect(Object.entries(ACTION_KINDS).filter(([, r]) => r.bucket === null).map(([k]) => k)).toEqual(['read', 'work']);
   });
