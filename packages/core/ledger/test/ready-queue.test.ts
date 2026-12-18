@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { nullLogger, systemClock } from '@kimbiseo/contracts';
 import { createTestStorage } from '@kimbiseo/sdk/testing';
-import { MIN, boot, mk, ok, start, tr } from './helpers.js';
+import { HOUR, MIN, boot, mk, ok, start, tr } from './helpers.js';
 
 // `ledger.readyQueue`: the tasks the dispatcher serves that wait to start, and since when.
 
@@ -81,5 +81,43 @@ describe('ledger.readyQueue', () => {
     };
     const few = await reads(3);
     expect(await reads(40)).toBe(few);
+  });
+
+  // The entry into ready from a state whose name sorts below or above `ready` is found alike (the storage has no not-equal operator: a value below and a value above are joined).
+  const addEntry = async (h: Awaited<ReturnType<typeof boot>>, taskId: string, from: string | null, at: string) => {
+    await h.storage.namespace('ledger').transaction((tx) => tx.append('transitions', { v: 1, taskId, from, to: 'ready', rule: 'test', event: 'test', actor: 'user', rev: 1, evidence: {}, commandId: `entry-${taskId}-${at}`, at }) as never);
+  };
+
+  it('finds the entry into ready from a state below and from a state above the name ready, and keeps the newest', async () => {
+    const h = await boot();
+    const lo = await mk(h, { title: 'from below' });
+    const hi = await mk(h, { title: 'from above' });
+    const both = await mk(h, { title: 'both' });
+    await addEntry(h, lo.id, 'aaa-new', h.iso(HOUR));
+    await addEntry(h, hi.id, 'zzz-new', h.iso(2 * HOUR));
+    await addEntry(h, both.id, 'zzz-new', h.iso(3 * HOUR));
+    await addEntry(h, both.id, 'aaa-new', h.iso(4 * HOUR));
+    await addEntry(h, both.id, null, h.iso(HOUR));
+    const since = new Map((await h.c.readyQueue({})).map((r) => [r.taskId, r.since]));
+    expect(since.get(lo.id)).toBe(h.iso(HOUR));
+    expect(since.get(hi.id)).toBe(h.iso(2 * HOUR));
+    expect(since.get(both.id)).toBe(h.iso(4 * HOUR));
+  });
+
+  it('a chunk boundary and a task whose entries come from different queries and chunks: five tasks, two ids per query', async () => {
+    const h = await boot({ readyQueueChunk: 2 });
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) ids.push((await mk(h, { title: `t${i}` })).id);
+    await addEntry(h, ids[0]!, 'zzz-new', h.iso(HOUR));
+    await addEntry(h, ids[2]!, 'aaa-new', h.iso(2 * HOUR));
+    await addEntry(h, ids[2]!, 'zzz-new', h.iso(HOUR));
+    await addEntry(h, ids[4]!, 'aaa-new', h.iso(3 * HOUR));
+    const since = new Map((await h.c.readyQueue({})).map((r) => [r.taskId, r.since]));
+    expect(since.size).toBe(5);
+    expect(since.get(ids[0]!)).toBe(h.iso(HOUR));
+    expect(since.get(ids[2]!)).toBe(h.iso(2 * HOUR));
+    expect(since.get(ids[4]!)).toBe(h.iso(3 * HOUR));
+    expect(since.get(ids[1]!)! < h.iso(HOUR)).toBe(true); // the others keep the time of their creation
+    expect(since.get(ids[3]!)! < h.iso(HOUR)).toBe(true);
   });
 });

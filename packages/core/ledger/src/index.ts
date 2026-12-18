@@ -266,6 +266,8 @@ export interface LedgerOptions {
   exhaustion?: Exhaustion;
   /** Stage 3a (occupancy-v2.md 3.0): V4 of a dispatcher start refuses an effective executor other than `kim`. On unless `false` (the rollback switch). */
   executorGuard?: boolean;
+  /** How many task ids one query of `readyQueue` carries (default 5000; a test sets a small value to reach the chunk boundary). */
+  readyQueueChunk?: number;
   /** Phrases (case-insensitive) that keep a change list out of the hand-in requests when its description has one; the host reads them from its settings. */
   submitExclude?: string[] | 'unreadable';
   /** The specification templates (`spec-templates.json`, core-schema 5.3b); the shipped ones when absent. */
@@ -377,6 +379,12 @@ async function assigneesOfRow(tx: Tx, r: Rec, cache: Map<string, readonly string
   if (pid !== null && !cache.has(pid)) cache.set(pid, (((await tx.get('projects', pid))?.settings as { assignees?: readonly string[] | null } | undefined)?.assignees) ?? null);
   return effectiveAssignees({ assignees: r.assignees as readonly string[] | null }, pid !== null ? { settings: { assignees: cache.get(pid) ?? null } } : null);
 }
+
+/**
+ * The conditions that together mean "the field is not `value`": the storage has no not-equal operator, so a value below and a value above are two queries whose rows are joined.
+ * Nothing here is about the order of states: any string other than `value` is below or above it.
+ */
+const notEqualConds = (value: string): Array<{ lt: string } | { gt: string }> => [{ lt: value }, { gt: value }];
 
 /** True when every assignee is an autonomous actor: the dispatcher serves the task and nobody else is asked to work on it. */
 const servedByDispatcher = (set: readonly string[]): boolean => set.every((e) => kindOf(e)?.autonomous === true);
@@ -1774,12 +1782,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const served: Rec[] = [];
         for (const r of rows) if (servedByDispatcher(await assigneesOfRow(tx, r, projectAssignees))) served.push(r);
         // The entry into ready of each served task, from the one source (`transitions`) by a fixed number of queries whatever the number of tasks: every transition INTO ready from another state
-        // (from is null, below `ready`, above `ready`; a write that leaves the task ready has `from = ready` and never matches), the ids in chunks, the newest per task kept here.
+        // (`from` is null or not `ready`: a write that leaves the task ready has `from = ready` and never matches), the ids in chunks, the newest per task kept here.
         const entered = new Map<string, string>();
         const ids = served.map((r) => r.id as string);
-        for (let k = 0; k < ids.length; k += 5000) {
-          const taskId = { in: ids.slice(k, k + 5000) };
-          for (const from of [{ isNull: true }, { lt: 'ready' }, { gt: 'ready' }]) {
+        const chunk = Math.max(1, opts.readyQueueChunk ?? 5000);
+        for (let k = 0; k < ids.length; k += chunk) {
+          const taskId = { in: ids.slice(k, k + chunk) };
+          for (const from of [{ isNull: true }, ...notEqualConds('ready')]) {
             for (const t of await tx.find('transitions', { where: { taskId, to: 'ready', from }, orderBy: [{ field: 'at', dir: 'asc' }], limit: 1000000 })) entered.set(t.taskId as string, [entered.get(t.taskId as string) ?? '', String(t.at)].sort()[1] as string);
           }
         }
