@@ -100,7 +100,23 @@ Result by availability: with the stamp, `useReadable` is true and `idle` follows
 | L3 | `occupancyOf` lease rows carry `resourceLiveness`; machines view shows `idle`/`gone` | L1, U2 |
 | L4 | Editor plugin `liveness`: process birth match, cpu threshold (measured first), stamp reader | L1; the stamp needs ElpisClient |
 | L5 | Config: `quietMin` 5 and `reclaimable` for the editor resource, only after `warn` traces; absorb IE1 | L2, L4 |
-U5 (owner reclaim of a dead holder) uses `gone` as its evidence, so L1 comes before U5. Placement in the roadmap: a new milestone after M8, depending on the U1 to U3 results and before U5.
+U5 (owner reclaim) is section 7b and uses `gone` as evidence, so L1 comes before it. Placement in the roadmap: a new milestone after M8, depending on the U1 to U3 results and before U5.
+
+## 7b. Owner reclaim (M8, former U5) decided by the liveness result
+
+Folded in on the lead's direction. The independent review is `reports/2000/m8-reclaim-review.md` (R1 to R15); its minimal transition spec stands. This section only says where liveness enters.
+
+| Step | Rule | Liveness role |
+|---|---|---|
+| Ask | the owner (a coordinator only on a quoted owner command id) asks to reclaim a request key; reason and evidence required | the reading is shown to the owner first: `alive` warns "this looks in use" and needs the owner to confirm the request again (a reclaim stays an owner decision, never automatic on `unknown`) |
+| Stage 1 | one transaction: directive `request` (reason `owner-reclaim`, all leases of the key) opens; lease stays `granted`; the directive blocks the next grant | none |
+| Stage 2 end | directive `done` and lease `owner-reclaim` to released in one transaction | evidence for `done`, in this order: derived state `gone` (observed absence of the lease's own process); the holder's `report-done`; the run's confirmed end; else the owner's `owner-confirm-gone` with evidence. A person or service holder has no plugin, so its state is `unknown` for ever and only the owner's confirmation ends it (R7) |
+| Automatic path | unchanged R11 sweep | only state `idle` may reclaim; `unknown` and `alive` never do |
+| Fence | the lease id is the generation; commands on an ended lease are refused `reclaimed` (R2) | none |
+
+So the same four words drive both paths: the sweep acts on `idle` only, the owner path ends on `gone` or on the owner's own confirmation, and `unknown` is never ended by code. Prerequisites stay as the review says: M4 (`unknown` run exit), M5 and M6 (done in U3). New lease event `owner-reclaim` and end reason `owner-reclaimed` are the one explicit exception to "no new enum" (R8); the chair approved owner reclaim on 12-15, the exception itself still needs the chair's word before code.
+
+Order of units: L1 liveness types and table, then U5a (owner-reclaim request and stage 1 with the directive, no new lease event yet), L2, U5b (stage 2 and the new lease event, after the chair accepts the exception).
 
 ## 8. Open questions for the chair
 
