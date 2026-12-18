@@ -20,6 +20,8 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [action-items.md](action-items.md) | Design proposal (#2131): who must do what as one derived read model (`ActionItem`, `todoOf(actor)`): kinds, actors, targets, due and completion rules, `kim todo`, the web `#/todo` page, and how the existing owner buckets, `attention`, submit requests and asks map onto it |
 | [placement.md](placement.md) | Placement (#1968): session limits per provider and per machine, workspace keys with prefix patterns for groups of projects (company projects on the local PC), `kim placement`, the query `dispatcher.placement` |
 
+Product direction (KimBiseo is the harness; a session is a replaceable executor): [../direction.md](../direction.md).
+
 Section numbers (for example 4.13 or 5.3) are continuous across the three core files.
 
 ## Principles (owner decisions)
