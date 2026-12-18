@@ -38,9 +38,12 @@ describe('settings.actors', () => {
     expect((await h.as(USER).todo({ actor: 'all' })).map((i) => i.taskId).sort()).toEqual([a, b].sort());
   });
 
-  it('`all` is for the owner and a coordinator: a session is refused', async () => {
+  it('`all` is for the owner, a coordinator and the system principal: a session and a call with no caller are refused', async () => {
     const h = await boot();
     await expect(h.as({ kind: 'session', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c1' }).todo({ actor: 'all' })).rejects.toThrow(/owner and a coordinator/);
+    // a call that carries no caller at all is not the host: it is refused too (a permission is never granted by the absence of a caller)
+    await expect(h.handlers.todo!({ actor: 'all', limit: 10 } as never)).rejects.toThrow(/owner and a coordinator/);
+    await expect(h.as({ kind: 'system', id: 'cli' } as never).todo({ actor: 'all' })).resolves.toEqual([]); // the in-process backend of the CLI carries the system principal
     await expect(h.as({ kind: 'coordinator', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c2' }).todo({ actor: 'all' })).resolves.toEqual([]);
   });
 });

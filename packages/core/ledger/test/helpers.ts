@@ -14,6 +14,8 @@ export interface H {
   c: C;
   /** The same ledger as another caller (a principal the transport binds). */
   as(p: Principal): C;
+  /** The handlers themselves, to call one with no caller context. */
+  handlers: Record<string, (req: never, ctx?: never) => Promise<unknown>>;
   storage: Storage;
   clock: ReturnType<typeof fixedClock>;
   now(): number;
@@ -31,6 +33,7 @@ export async function boot(opts: Partial<LedgerOptions> = {}): Promise<H> {
   return {
     c: client(ledgerContract, t),
     as: (p: Principal) => client(ledgerContract, { call: (m, op, req) => t.call(m, op, req, { principal: p }) }),
+    handlers: ledger.handlers as never,
     storage,
     clock,
     now: () => clock.now().getTime(),

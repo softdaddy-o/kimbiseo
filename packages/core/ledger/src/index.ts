@@ -1926,7 +1926,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const actor = asked === 'me' ? actorOfCaller(ctx ? principalString(ctx.principal) : 'user', { declared: true }) : asked;
       if (actor === null) return [];
       // `all` is every actor's items: a read for the owner and a coordinator only.
-      if (actor === ALL_ACTORS && ctx && ctx.principal.kind !== 'system' && !isOwnerActor(principalString(ctx.principal))) throw new ContractError('ledger.todo: the actor all is for the owner and a coordinator');
+      if (actor === ALL_ACTORS && !(ctx && (ctx.principal.kind === 'system' || isOwnerActor(principalString(ctx.principal))))) throw new ContractError('ledger.todo: the actor all is for the owner and a coordinator');
       // Everything is read in one transaction, then `todoOf` (contracts) derives the items. Only the tasks and milestones the items refer to are read.
       const data = await storage.transaction(async (tx) => {
         const asks = (await tx.find('asks', { where: { status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 1000 })).map(askView);
