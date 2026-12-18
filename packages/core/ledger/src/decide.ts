@@ -2,7 +2,7 @@
 // caller's transaction and returns a plan; it writes nothing. index.ts applies the plan and checks the invariants.
 import type { IdFactory, Rec, SpecTemplates, Tx } from '@kimbiseo/contracts';
 import type { AskView, TaskState, TaskView, WaitView } from '@kimbiseo/contracts';
-import { askActionFlaw, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
+import { askActionFlaw, blocksTask, defaultAnswerable, assigneesFlaw, buildConflictQuestion, effectiveExecutor, questionText, stepText, canonicalJson, conflictSetKey, disposeConflicts, oneLine, stateLabel } from '@kimbiseo/contracts';
 import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
@@ -40,6 +40,8 @@ export interface Plan {
   newWait?: Rec;
   askUpdates: Array<{ id: string; patch: Rec }>;
   newAsk?: Rec;
+  /** AI-6 N1a: a notice that the same transition opens (V6 with `noticeOnDone`). It does not block the task and the cancel of N3 leaves it alone. */
+  newNotice?: Rec;
   /** `change` registrations written with the transition (V30, V31), in the same transaction. */
   newArtifacts?: Rec[];
   thread: Array<{ by: string; kind: 'comment' | 'note' | 'system'; text: string; runId?: string | null }>;
@@ -68,7 +70,7 @@ export async function openWaitOf(tx: Tx, taskId: string): Promise<WaitView | nul
 }
 
 export async function openAskOf(tx: Tx, taskId: string): Promise<AskView | null> {
-  const rows = (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 5 })).filter((a) => a.kind !== 'spec_gap');
+  const rows = (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 5 })).filter((a) => blocksTask(a.kind as string));
   return (rows[0] as unknown as AskView | undefined) ?? null;
 }
 
@@ -693,9 +695,10 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
   // (V7r); the owner is asked, and the question carries the kind and no recommendation.
   if (ev.resultKind === 'blocked' && workResult) return finish(env, task, ev, {}, true);
 
+  const notice = (project?.settings as Rec | undefined)?.noticeOnDone === true ? await noticeOnDone(env, task, ev) : null;
   if (!requireReview) {
     if (step === 'review' || art.kind === 'review') return reject('review-not-required');
-    return finish(env, task, ev, {});
+    return finish(env, task, ev, {}, false, notice);
   }
   if (step !== expected) return reject('step-mismatch');
 
@@ -721,12 +724,26 @@ async function runEndResult(env: Env, task: TaskView, actor: string, ev: Rec): P
     const text = typeof meta.notes === 'string' && meta.notes ? meta.notes : typeof ev.summary === 'string' && ev.summary ? ev.summary : stepText('review-changes');
     return plan('V7c', 'V7c', 'ready', { runId: null, nextRunAt: null, nextStep: { kind: 'work', text, reviewArtifact: art.id, by: actor, at } });
   }
-  return finish(env, task, ev, { resultArtifact: reviewed, reviewArtifact: art.id });
+  return finish(env, task, ev, { resultArtifact: reviewed, reviewArtifact: art.id }, false, notice);
+}
+
+/** The notice a finished task leaves for the owners (N1a): none when the run has no summary or when its key is spent already (any status). */
+async function noticeOnDone(env: Env, task: TaskView, ev: Rec): Promise<Rec | null> {
+  const summary = typeof ev.summary === 'string' ? ev.summary.trim() : '';
+  if (summary === '') return null;
+  const key = `done:${String(ev.runId)}`;
+  if ((await env.tx.find('asks', { where: { taskId: task.id, noticeKey: key }, limit: 1 })).length > 0) return null;
+  const told = `${task.title}: ${summary}`.slice(0, 4000); // the owner's own data, not a sentence of ours
+  return {
+    id: env.ids(), taskId: task.id, kind: 'notice', decision: null, subject: `notice:${key}`, noticeKey: key,
+    question: told, options: ['seen'], recommend: null, reversible: true, status: 'open',
+    createdAt: iso(env.now), answeredAt: null, answer: null, answeredBy: null, fromWait: null,
+  };
 }
 
 /** V6 (ack=auto) or V5 (ack=user): the result is accepted. */
-function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec, ask = false): Plan {
-  if (task.ack === 'auto' && !ask) return plan('V6', 'V6', 'done', { runId: null, nextRunAt: null, nextStep: null }, { logEvidence });
+function finish(env: Env, task: TaskView, ev: Rec, logEvidence: Rec, ask = false, notice: Rec | null = null): Plan {
+  if (task.ack === 'auto' && !ask) return plan('V6', 'V6', 'done', { runId: null, nextRunAt: null, nextStep: null }, { logEvidence, ...(notice ? { newNotice: notice, events: [{ type: 'notice.opened', payload: { askId: notice.id, noticeKey: notice.noticeKey } }] } : {}) });
   const askId = env.ids();
   return plan('V5', 'V5', 'running', { runId: null, nextRunAt: null, nextStep: null }, {
     logEvidence,

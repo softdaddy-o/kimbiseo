@@ -157,6 +157,8 @@ export const AskView = z.object({
   onDue: z.enum(['escalate', 'default', 'cancel']).nullable().default(null),
   /** The option answered when `onDue` is `default`; one of `options`, and the question is `reversible` (AI2). */
   defaultOption: z.string().nullable().default(null),
+  /** AI-6: the key of a `notice` (null for every other kind). A key is spent once any question of the task carries it, in any status; unique with the task. */
+  noticeKey: z.string().nullable().default(null),
 });
 export type AskView = z.infer<typeof AskView>;
 
@@ -233,6 +235,8 @@ export const ProjectSettings = z
     specGapStaleDays: z.number().int().min(1).max(365),
     /** AI-6a: who the project's items are for (owners, submitters, an escalation chain). Absent keys mean the defaults of `actorsOf`. */
     actors: ActorSettingsInput,
+    /** AI-6: a result that is accepted automatically (`ack` auto) opens a notice "task finished" for the owners. Default false. */
+    noticeOnDone: z.boolean(),
   })
   .partial()
   .strict();
@@ -473,10 +477,13 @@ export const AnswerTodoReq = z.object({
   values: z.record(z.string(), z.unknown()).optional(),
   acceptRecommended: z.boolean().optional(),
   text: z.string().min(1).optional(),
-  /** T5: the acknowledgement of a `read` item (a `notice` question). Until the `notice` kind exists (AI-6) every question refuses it with `not-a-notice`. */
+  /** T5: the acknowledgement of a `read` item (a `notice` question). Every other kind of question refuses it with `not-a-notice`. */
   ack: z.boolean().optional(),
 });
 export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string() }), Rejected]);
+/** AI-6 N1: opens a `notice` for a task. A repeat of the key (any status) answers `outcome: 'exists'` with the same ask and writes nothing. */
+export const OpenNoticeReq = z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), key: z.string().min(1).max(200), text: z.string().min(1).max(4000), assignee: z.string().optional() });
+export const OpenNoticeRes = z.union([z.object({ ok: z.literal(true), askId: z.string(), outcome: z.enum(['opened', 'exists']) }), Rejected]);
 /** AI-4 T8: hands a stored question to another actor. The owner, a coordinator or the current actor may. */
 export const AssignTodoReq = z.object({ commandId: z.string(), itemId: z.string().min(1), actor: z.string(), to: z.string().min(1) });
 export const AssignTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), assignee: z.string() }), Rejected]);
@@ -631,7 +638,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.20.0',
+  version: '2.21.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -644,6 +651,8 @@ export const ledgerContract = defineContract({
     answerSpecGap: { req: AnswerSpecGapReq, res: AnswerSpecGapRes },
     /** AI-4: answers an item of `todo` (T3): a question goes through the one answer path it always had (`transition` `answer`, or `answerSpecGap`), after the check that the caller is an actor of the item (AI4, `not-your-item`). */
     answerTodo: { req: AnswerTodoReq, res: AnswerTodoRes },
+    /** AI-6 N1: opens a notice (a question that only asks to be seen) for a task; owner, coordinator and the host only. */
+    openNotice: { req: OpenNoticeReq, res: OpenNoticeRes },
     /** AI-4: T8. */
     assignTodo: { req: AssignTodoReq, res: AssignTodoRes },
     /** Sets or clears the milestone of a task (`rev` +1). */

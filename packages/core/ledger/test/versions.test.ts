@@ -7,7 +7,7 @@ import { boot, mk } from './helpers.js';
 describe('ledger data versions', () => {
   it('a fresh ledger is stamped with the current version', async () => {
     const h = await boot();
-    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(15);
+    expect(await readSchemaVersion(h.storage.namespace('ledger'), 'ledger')).toBe(16);
   });
 
   it('a ledger without a _schema row (data from before versions) is adopted and brought to the current version and keeps its rows', async () => {
@@ -18,7 +18,7 @@ describe('ledger data versions', () => {
       await tx.update('_schema', 'ledger', { version: 0 });
     });
     await createLedger({ storage: ns, clock: h.clock });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(15);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(16);
     const rows = await ns.transaction((tx) => tx.read('thread', 0, 10));
     expect(rows).toHaveLength(1);
     expect(rows[0]?.v ?? null).toBeNull();
@@ -27,9 +27,9 @@ describe('ledger data versions', () => {
   it('a ledger from a newer program refuses to start and changes nothing', async () => {
     const h = await boot();
     const ns = h.storage.namespace('ledger');
-    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 16 }));
+    await ns.transaction((tx) => tx.update('_schema', 'ledger', { version: 17 }));
     await expect(createLedger({ storage: ns, clock: h.clock })).rejects.toBeInstanceOf(VersionError);
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(16);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(17);
   });
 
   it('migration 8 to 9 rewrites executor session to external on tasks and project settings', async () => {
@@ -48,7 +48,7 @@ describe('ledger data versions', () => {
     expect(rows.a?.assignees).toEqual(['session:*', 'llm:*', 'person:*']);
     expect(rows.b?.assignees ?? null).toBeNull();
     expect(rows.p?.settings).toEqual({ assignees: ['session:*', 'llm:*', 'person:*'], requireReview: true });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(15);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(16);
   });
 
   it('migration 9 to 10 gives a question written before its decision', async () => {

@@ -228,6 +228,6 @@ describe('the chat page', () => {
   });
 
   it('labels a question by the kind of act it asks for, from the one table of action kinds', () => {
-    expect(CHAT_SCRIPT).toContain('{"direction":"Decision","decision":"Decision","spec_gap":"Specification gap","result_review":"Result check","user_action":"Your action"}');
+    expect(CHAT_SCRIPT).toContain('{"direction":"Decision","decision":"Decision","spec_gap":"Specification gap","result_review":"Result check","user_action":"Your action","notice":"To read"}');
   });
 });

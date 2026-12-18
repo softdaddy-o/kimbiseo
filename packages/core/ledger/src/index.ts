@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ALL_ACTORS, ActorSettingsInput, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ALL_ACTORS, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -194,6 +194,14 @@ const MIGRATIONS = [
     name: 'asks carry assignee, targets and due action',
     run: async () => {},
   },
+  {
+    // AI-6: `asks.kind` takes `notice` and `asks.noticeKey` (nullable) is added, with the unique index on (taskId, noticeKey). `define` replaces the enum CHECK, adds the column
+    // and creates the unique index (a null never collides); an old row has no key and keeps its meaning, so there is no row to rewrite.
+    from: 15,
+    to: 16,
+    name: 'notice kind and notice key',
+    run: async () => {},
+  },
 ];
 /** What migration 13 does with each named question (ask id): the task `continue`s as ready, or is `superseded` and held. */
 const ONE_TIME_WITHDRAWALS: Record<string, 'continue' | 'superseded'> = {
@@ -215,7 +223,7 @@ async function withdrawAcceptQuestions(tx: Tx, pick: (ask: Rec, art: Rec | null,
     if (!picked) continue;
     const task = await tx.get('tasks', a.taskId as string);
     if (!task || task.state !== 'running' || task.runId) continue;
-    if ((await tx.find('asks', { where: { taskId: task.id as string, status: 'open' }, limit: 20 })).some((x) => x.id !== a.id && x.kind !== 'spec_gap')) continue;
+    if ((await tx.find('asks', { where: { taskId: task.id as string, status: 'open' }, limit: 20 })).some((x) => x.id !== a.id && blocksTask(x.kind as string))) continue;
     const at = iso(new Date());
     const { rule, event } = picked;
     // A repair that hands a task to `ready` hands it to the dispatcher when the task's executor is `kim` (the #1966 incident, 2026-12-14: it started a run in the owner's workspace
@@ -291,7 +299,7 @@ const external = ({ v: _v, ...rest }: Rec): Rec => rest;
 const view = (r: Rec): TaskView =>
   ({ ...r, importOutcome: r.importOutcome ?? null, executor: cacheOf((r.assignees ?? null) as string[] | null), assignees: r.assignees ?? null, wakeAt: r.wakeAt ?? null, wakeEverySec: r.wakeEverySec ?? null, wakeNote: r.wakeNote ?? null, props: r.props ?? {}, kind: r.kind ?? 'default', milestone: r.milestone ?? null, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null }) as unknown as TaskView;
 /** Rows written before SP1 have no specification columns; a question has an owner only when it is a `spec_gap`. */
-const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null });
+const askView = (r: Rec): Rec => ({ ...r, ownerKind: r.ownerKind ?? null, ownerId: r.ownerId ?? null, items: r.items ?? null, decision: r.decision ?? null, conclusion: r.conclusion ?? null, noticeKey: r.noticeKey ?? null });
 /** A row written before the roadmap import has no `projectId`: it reads as null (and has a task). */
 const artifactView = (r: Rec): Rec => ({ ...r, taskId: r.taskId ?? null, projectId: r.projectId ?? null });
 const milestoneView = (r: Rec): Rec => ({ ...r, spec: r.spec ?? null, specRev: r.specRev ?? 0, specState: r.specState ?? 'draft', pin: r.pin ?? null, importedBy: r.importedBy ?? null });
@@ -588,6 +596,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     if (p.newWait) await tx.insert('waits', p.newWait);
     for (const u of p.askUpdates) await tx.update('asks', u.id, u.patch);
     if (p.newAsk) await tx.insert('asks', p.newAsk);
+    if (p.newNotice) await tx.insert('asks', p.newNotice);
     for (const a of p.newArtifacts ?? []) {
       const m = a.meta as Rec;
       // I13, checked again where the row is written: a unit another task owns is never taken over by a registration.
@@ -613,8 +622,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       at,
       events: p.events,
     });
-    // A task that is done has no open `spec_gap` question (I10): it is cancelled in the same transaction.
-    if (p.to === 'done') for (const a of await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 20 })) if (a.kind === 'spec_gap') await tx.update('asks', a.id as string, { status: 'cancelled' });
+    // A task that is done has no open `spec_gap` question (I10) and no notice that was open before the move (N3): they are cancelled in the same transaction. The notice that this very transition opened (N1a) stays.
+    if (p.to === 'done') for (const a of await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 20 })) if (!blocksTask(a.kind as string) && a.id !== p.newNotice?.id) await tx.update('asks', a.id as string, { status: 'cancelled' });
     if (opts.unsafeTestAfterApply) await opts.unsafeTestAfterApply(tx, task.id);
     await assertTask(tx, task.id);
     const out: Applied = { ok: true, taskId: task.id, state: p.to, rev, transitionSeq: seq };
@@ -689,7 +698,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   /** What route guards read, from the task row and its open ask and wait in this transaction. A guard over anything else holds (GuardFacts). */
   async function guardFactsOf(tx: Tx, env: Env, task: TaskView): Promise<GuardFacts> {
-    const openAsk = (await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 5 })).find((x) => x.kind !== 'spec_gap');
+    const openAsk = (await tx.find('asks', { where: { taskId: task.id, status: 'open' }, limit: 5 })).find((x) => blocksTask(x.kind as string));
     const openWait = (await tx.find('waits', { where: { taskId: task.id, resolvedAt: { isNull: true } }, limit: 1 }))[0];
     return {
       props: { ack: task.ack, project: task.project ?? null, priority: (task as unknown as { priority?: number }).priority ?? null, ...Object.fromEntries(workflow.properties.map((p) => [p.name, null] as const)), ...(task.props ?? {}) },
@@ -1805,10 +1814,24 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const id = askIdOfItem(req.itemId);
       if (id === null) return rej('item-not-answerable') as never;
       if (req.ack === true) {
-        const row = await storage.transaction((tx) => tx.get('asks', id));
-        if (!row) return rej('no-such-item') as never;
-        // T5 is for the `notice` kind of AI-6; no other question is closed by a mere acknowledgement.
-        return rej('not-a-notice') as never;
+        // T5 / N2: only a `notice` is closed by a mere acknowledgement; every other question refuses it.
+        return (await storage.transaction(async (tx) => {
+          const prev = await replayed(tx, req.commandId);
+          if (prev) return prev;
+          const row = await tx.get('asks', id);
+          if (!row) return rej('no-such-item');
+          if (row.kind !== 'notice') return rej('not-a-notice');
+          if (row.status !== 'open') return rej('not-open');
+          if (req.actor.startsWith('declared:')) return rej('principal-not-proven');
+          const me = actorOfCaller(req.actor);
+          if (!isOwnerActor(req.actor) && !(me !== null && typeof row.assignee === 'string' && actorMatches(row.assignee, me))) return rej('not-your-item');
+          const env = mkEnv(tx);
+          await tx.update('asks', id, { status: 'answered', answeredAt: stamp(env), answer: { acked: true }, answeredBy: req.actor });
+          await tx.append('events', { v: ROW_V, type: 'notice.acked', taskId: String(row.taskId ?? row.ownerId), actor: req.actor, payload: { askId: id }, at: stamp(env) });
+          const result = { ok: true as const, itemId: req.itemId, taskId: (row.taskId as string | null) ?? null, state: null, outcome: 'acked' };
+          await remember(tx, req.commandId, result, stamp(env));
+          return result;
+        })) as never;
       }
       const modes = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true, req.text !== undefined].filter(Boolean).length;
       if (modes !== 1) return rej('answer-shape') as never;
@@ -1842,6 +1865,44 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (!task) return rej('no-such-task') as never;
       const r = await transitionCore({ commandId: req.commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } });
       return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered' } : rej(r.reason, r.state ?? null, r.rev ?? null)) as never;
+    },
+
+    async openNotice(req) {
+      const rej = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+      if (req.actor.startsWith('declared:') || (!isOwnerActor(req.actor) && req.actor !== 'dispatcher')) return rej('not-allowed') as never;
+      const flaw = req.assignee === undefined ? null : askActionFlaw({ assignee: req.assignee }, true);
+      if (flaw) return rej(flaw) as never;
+      const run = async (): Promise<unknown> =>
+        storage.transaction(async (tx) => {
+          const prev = await replayed(tx, req.commandId);
+          if (prev) return prev;
+          const task = await tx.get('tasks', req.taskId);
+          if (!task) return rej('no-such-task');
+          // N1: a key is spent once any question of the task carries it, whatever its status.
+          const held = (await tx.find('asks', { where: { taskId: req.taskId, noticeKey: req.key }, limit: 1 }))[0];
+          const env = mkEnv(tx);
+          if (held) {
+            const result = { ok: true as const, askId: held.id as string, outcome: 'exists' as const };
+            await remember(tx, req.commandId, result, stamp(env));
+            return result;
+          }
+          if (task.state === 'done') return rej('task-done');
+          const id = env.ids();
+          await tx.insert('asks', { id, taskId: req.taskId, kind: 'notice', decision: null, subject: `notice:${req.key}`, noticeKey: req.key, question: req.text, options: ['seen'], recommend: null, reversible: true, status: 'open', createdAt: stamp(env), answeredAt: null, answer: null, answeredBy: null, fromWait: null, ...(req.assignee !== undefined ? { assignee: req.assignee } : {}) });
+          await tx.append('events', { v: ROW_V, type: 'notice.opened', taskId: req.taskId, actor: req.actor, payload: { askId: id, noticeKey: req.key }, at: stamp(env) });
+          const result = { ok: true as const, askId: id, outcome: 'opened' as const };
+          await remember(tx, req.commandId, result, stamp(env));
+          return result;
+        });
+      try {
+        return (await run()) as never;
+      } catch (e) {
+        // Two callers with the same key and different command ids: the unique index on (taskId, noticeKey) refused the second insert and rolled it back. It answers as a repeat.
+        if (!(e instanceof ConflictError)) throw e;
+        const winner = (await storage.transaction((tx) => tx.find('asks', { where: { taskId: req.taskId, noticeKey: req.key }, limit: 1 })))[0];
+        if (!winner) throw e;
+        return { ok: true, askId: winner.id as string, outcome: 'exists' } as never;
+      }
     },
 
     async assignTodo(req) {

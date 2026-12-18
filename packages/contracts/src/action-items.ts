@@ -15,7 +15,11 @@ export const ACTION_KIND_NAMES = ['decide', 'answer', 'review', 'submit', 'act',
 export type ActionKind = (typeof ACTION_KIND_NAMES)[number];
 
 /** The stored kinds of a question. Here, not in the ledger module, so the response schema of `todo` can name them without a circular value import; `AskKind` there is built from it. */
-export const ASK_KIND_NAMES = ['direction', 'decision', 'user_action', 'result_review', 'spec_gap'] as const;
+export const ASK_KIND_NAMES = ['direction', 'decision', 'user_action', 'result_review', 'spec_gap', 'notice'] as const;
+
+/** The stored kinds of question that do not block a task: they belong to an owner or to a person, not to the task's state (I2 counts none of them). The one list; a new kind that must not block is one entry here. */
+export const NON_BLOCKING_ASK_KINDS: readonly string[] = ['spec_gap', 'notice'];
+export const blocksTask = (askKind: string): boolean => !NON_BLOCKING_ASK_KINDS.includes(askKind);
 
 export interface ActionKindRow {
   /** Translation key of the label. */
@@ -48,6 +52,7 @@ export const ACTION_OF_ASK: Record<AskView['kind'], ActionKind> = {
   spec_gap: 'answer',
   result_review: 'review',
   user_action: 'act',
+  notice: 'read',
 };
 
 /**

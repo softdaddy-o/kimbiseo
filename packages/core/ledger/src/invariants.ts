@@ -1,11 +1,12 @@
 // The nine invariants of 09 5.1. The ledger checks them at the end of every write transaction; a violation rolls the write back.
 import type { Rec, Tx } from '@kimbiseo/contracts';
 import type { TaskView } from '@kimbiseo/contracts';
+import { blocksTask } from '@kimbiseo/contracts';
 
 export interface Counts {
   /** Open waits (no `resolvedAt`). */
   waits: number;
-  /** Open questions (`status='open'`, not `spec_gap`: a `spec_gap` question belongs to an owner, not to a task state; 5.3b). */
+  /** Open questions that block the task (`status='open'`; not a kind of `NON_BLOCKING_ASK_KINDS`: a `spec_gap` question belongs to an owner, a `notice` to nobody's state; 5.3b). */
   asks: number;
   /** Open `spec_gap` questions of the task (I10). */
   gaps?: number;
@@ -56,10 +57,10 @@ export async function checkTask(tx: Tx, taskId: string): Promise<string[]> {
   const task = row as unknown as TaskView;
   const waits = await tx.find('waits', { where: { taskId, resolvedAt: { isNull: true } }, limit: 10 });
   const open = await tx.find('asks', { where: { taskId, status: 'open' }, limit: 20 });
-  const asks = open.filter((a) => a.kind !== 'spec_gap');
+  const asks = open.filter((a) => blocksTask(a.kind as string));
   let known = true;
   for (const id of task.blockedBy) if (!(await tx.get('tasks', id))) known = false;
-  return violations(task, { waits: waits.length, asks: asks.length, gaps: open.length - asks.length }, known);
+  return violations(task, { waits: waits.length, asks: asks.length, gaps: open.filter((a) => a.kind === 'spec_gap').length }, known);
 }
 
 /** I11: a milestone has 0 or 1 open questions, and none when it is `done` or `dropped`. Returns the violated ids. */

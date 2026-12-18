@@ -125,7 +125,7 @@ export const ledgerSchema: CollectionSchema[] = [
     fields: {
       // Null for a question owned by a milestone (`ownerKind='milestone'`).
       taskId: { type: 'intid', nullable: true },
-      kind: { type: 'string', enum: ['direction', 'decision', 'user_action', 'result_review', 'spec_gap'] },
+      kind: { type: 'string', enum: ['direction', 'decision', 'user_action', 'result_review', 'spec_gap', 'notice'] },
       ownerKind: { type: 'string', enum: ['task', 'milestone'], nullable: true },
       ownerId: { type: 'string', nullable: true },
       // The paths of a `spec_gap` question with the value each recommends (SP1b).
@@ -149,8 +149,11 @@ export const ledgerSchema: CollectionSchema[] = [
       dueAt: { type: 'timestamp', nullable: true },
       onDue: { type: 'string', enum: ['escalate', 'default', 'cancel'], nullable: true },
       defaultOption: { type: 'string', nullable: true },
+      // AI-6: the key of a `notice`. A key is spent once any question of the task carries it (unique with the task; a null never collides).
+      noticeKey: { type: 'string', nullable: true },
     },
     indexes: [['taskId']],
+    unique: [['taskId', 'noticeKey']],
   },
   {
     name: 'inbox',

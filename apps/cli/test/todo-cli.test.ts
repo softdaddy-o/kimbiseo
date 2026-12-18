@@ -70,4 +70,26 @@ describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
     expect((await kim(h, ['todo', '--json'])).stdout.trim()).toBe('[]');
     expect(JSON.parse((await kim(h, ['todo', '--actor', to, '--json'])).stdout)).toHaveLength(1);
   });
+
+  it('ack closes a notice, and a repeat of the same command is the same answer', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const taskId = await seedTask(h, 'finished work');
+    const opened = await openBackend({ home: h.home, env: h.env, graceMs: 3000 });
+    if (!opened.ok) throw new Error(opened.reason);
+    let noticeId = '';
+    try {
+      const r = await opened.backend.ledger.openNotice({ commandId: 'seed-notice', taskId, actor: 'user', key: 'k1', text: 'The report is ready' });
+      if (!r.ok) throw new Error(r.reason);
+      noticeId = r.askId;
+    } finally {
+      await opened.backend.close();
+    }
+    const listed = JSON.parse((await kim(h, ['todo', '--json'])).stdout) as Array<{ id: string; kind: string }>;
+    expect(listed.map((i) => [i.id, i.kind])).toEqual([[`ask:${noticeId}`, 'read']]);
+    const ack = await kim(h, ['todo', 'ack', `ask:${noticeId}`]);
+    expect(ack.code, ack.stderr).toBe(0);
+    expect((await kim(h, ['todo', '--json'])).stdout.trim()).toBe('[]');
+    expect((await kim(h, ['todo', 'ack', `ask:${noticeId}`])).code).toBe(0); // the stable command id makes a repeat the same answer
+  });
 });
