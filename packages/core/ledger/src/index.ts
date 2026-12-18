@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ContractError, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -1740,6 +1740,67 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (submitRowsOf(await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } })))).slice(0, limit) as never;
     },
 
+    async answerTodo(req) {
+      const rej = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
+      const id = askIdOfItem(req.itemId);
+      if (id === null) return rej('item-not-answerable') as never;
+      const modes = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true, req.text !== undefined].filter(Boolean).length;
+      if (modes !== 1) return rej('answer-shape') as never;
+      // A repeat of the same command is answered from what the first one stored (the answer paths remember their result under the command id), before the question is looked at: it is not open any more.
+      const prev = (await storage.transaction((tx) => replayed(tx, req.commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
+      if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered' } as never;
+      const ask = await storage.transaction((tx) => tx.get('asks', id));
+      if (!ask) return rej('no-such-item') as never;
+      if (ask.status !== 'open') return rej('not-open') as never;
+      // AI4: the owner and a coordinator may answer any item; another caller only an item that is addressed to it.
+      const me = actorOfCaller(req.actor);
+      if (!isOwnerActor(req.actor) && !(me !== null && typeof ask.assignee === 'string' && actorMatches(ask.assignee, me))) return rej('not-your-item') as never;
+      const options = (ask.options as string[] | undefined) ?? [];
+      if (ask.kind === 'spec_gap') {
+        const answer: Rec = req.values !== undefined ? { values: req.values } : req.acceptRecommended ? { choice: 'accept-recommended' } : req.choice !== undefined ? { choice: req.choice } : { text: req.text };
+        const r = (await handlers.answerSpecGap({ commandId: req.commandId, askId: id, answer: answer as never, actor: req.actor } as never, undefined as never)) as { ok: boolean; reason?: string; outcome?: string };
+        return (r.ok ? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: r.outcome ?? 'answered' } : rej(r.reason ?? 'refused')) as never;
+      }
+      if (ask.taskId === null || ask.taskId === undefined) return rej('item-not-answerable') as never;
+      if (req.values !== undefined) return rej('answer-shape') as never;
+      let answer: Rec;
+      if (req.acceptRecommended) {
+        if (typeof ask.recommend !== 'string' || ask.recommend === '') return rej('no-recommendation') as never;
+        answer = { choice: ask.recommend };
+      } else if (req.choice !== undefined) {
+        if (options.length > 0 && !options.includes(req.choice)) return rej('invalid-choice') as never;
+        answer = { choice: req.choice };
+      } else answer = { text: req.text };
+      const task = await storage.transaction((tx) => tx.get('tasks', ask.taskId as string));
+      if (!task) return rej('no-such-task') as never;
+      const r = await transitionCore({ commandId: req.commandId, taskId: ask.taskId as string, event: 'answer', rev: task.rev as number, actor: req.actor, evidence: { askId: id, answer, answeredBy: req.actor } });
+      return (r.ok ? { ok: true, itemId: req.itemId, taskId: r.taskId, state: r.state, outcome: 'answered' } : rej(r.reason, r.state ?? null, r.rev ?? null)) as never;
+    },
+
+    async assignTodo(req) {
+      const rej = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+      const id = askIdOfItem(req.itemId);
+      if (id === null) return rej('item-not-assignable') as never;
+      const flaw = askActionFlaw({ assignee: req.to }, true);
+      if (flaw) return rej(flaw) as never;
+      return (await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const ask = await tx.get('asks', id);
+        if (!ask) return rej('no-such-item');
+        if (ask.status !== 'open') return rej('not-open');
+        const me = actorOfCaller(req.actor);
+        const current = typeof ask.assignee === 'string' ? ask.assignee : null;
+        if (!isOwnerActor(req.actor) && !(me !== null && current !== null && actorMatches(current, me))) return rej('not-your-item');
+        const env = mkEnv(tx);
+        await tx.update('asks', id, { assignee: req.to });
+        await tx.append('events', { v: ROW_V, type: 'todo.reassigned', taskId: String(ask.taskId ?? ask.ownerId), actor: req.actor, payload: { askId: id, from: current, to: req.to, why: 'assign' }, at: stamp(env) });
+        const result = { ok: true as const, itemId: req.itemId, assignee: req.to };
+        await remember(tx, req.commandId, result, stamp(env));
+        return result;
+      })) as never;
+    },
+
     async dueActions() {
       const now = clock.now().getTime();
       const at = iso(new Date(now));
@@ -1787,7 +1848,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out;
     },
 
-    async todo({ actor, taskId, kinds, limit }) {
+    async todo({ actor: asked, taskId, kinds, limit }, ctx) {
+      // `me` is the caller as an actor; a caller that stands for no actor has no items.
+      const actor = asked === 'me' ? actorOfCaller(ctx ? principalString(ctx.principal) : 'user') : asked;
+      if (actor === null) return [];
       // Everything is read in one transaction, then `todoOf` (contracts) derives the items. Only the tasks and milestones the items refer to are read.
       const data = await storage.transaction(async (tx) => {
         const asks = (await tx.find('asks', { where: { status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 1000 })).map(askView);

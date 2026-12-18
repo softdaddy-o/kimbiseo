@@ -1,0 +1,65 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { openBackend } from '../src/backend.js';
+import { kim, makeHome, seedTask } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+// `kim todo` on a real ledger (action-items.md 5.1, unit AI-4): list, show, answer, assign.
+
+const homes: TestHome[] = [];
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
+});
+
+async function seedAsk(h: TestHome): Promise<{ taskId: string; askId: string }> {
+  const taskId = await seedTask(h, 'say hello');
+  const opened = await openBackend({ home: h.home, env: h.env, graceMs: 3000 });
+  if (!opened.ok) throw new Error(opened.reason);
+  const be = opened.backend;
+  try {
+    await be.ledger.transition({ commandId: 'seed-start', taskId, event: 'run-start', rev: 1, actor: 'dispatcher', evidence: { runId: 'run-seed' } });
+    const t = await be.ledger.get({ id: taskId });
+    const r = await be.ledger.transition({ commandId: 'seed-ask', taskId, event: 'run-end:ask', rev: t!.rev, actor: 'dispatcher', evidence: { runId: 'run-seed', ask: { kind: 'direction', subject: 'which-way', question: 'Which way?', options: ['a', 'b'], recommend: 'b' } } });
+    if (!r.ok) throw new Error(r.reason);
+    return { taskId, askId: r.askId as string };
+  } finally {
+    await be.close();
+  }
+}
+
+describe('kim todo on a real ledger', { timeout: 150_000 }, () => {
+  it('lists, shows, answers and then shows nothing', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const { taskId, askId } = await seedAsk(h);
+    const listed = await kim(h, ['todo']);
+    expect(listed.code).toBe(0);
+    expect(listed.stdout).toMatch(/person:owner - 1 open/);
+    expect(listed.stdout).toContain(`ask:${askId}`);
+    const json = JSON.parse((await kim(h, ['todo', '--json'])).stdout) as Array<{ id: string; kind: string }>;
+    expect(json.map((i) => i.id)).toEqual([`ask:${askId}`]);
+    expect((await kim(h, ['todo', '--kind', 'submit', '--json'])).stdout.trim()).toBe('[]');
+    expect((await kim(h, ['todo', '--task', taskId, '--first', '--json'])).stdout).toContain(askId);
+    expect((await kim(h, ['todo', '--kind', 'nonsense'])).code).toBe(2);
+    expect((await kim(h, ['todo', 'show', `ask:${askId}`])).stdout).toContain('options: [a] [b*]');
+    const bad = await kim(h, ['todo', 'answer', `ask:${askId}`, 'z']);
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toMatch(/invalid-choice/);
+    const done = await kim(h, ['todo', 'answer', `ask:${askId}`, '--accept-recommended']);
+    expect(done.code).toBe(0);
+    expect(done.stdout).toMatch(/answered ask:/);
+    expect((await kim(h, ['todo', '--json'])).stdout.trim()).toBe('[]');
+    expect((await kim(h, ['todo', 'answer', `ask:${askId}`, 'a'])).stderr).toMatch(/not-open/);
+  });
+
+  it('assign hands the question to a session, which then lists it and the owner no longer does', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const { askId } = await seedAsk(h);
+    const to = 'session:7ffa0cb1-0000-4000-8000-000000000001';
+    expect((await kim(h, ['todo', 'assign', `ask:${askId}`, 'nonsense'])).code).toBe(2);
+    const r = await kim(h, ['todo', 'assign', `ask:${askId}`, to]);
+    expect(r.code).toBe(0);
+    expect((await kim(h, ['todo', '--json'])).stdout.trim()).toBe('[]');
+    expect(JSON.parse((await kim(h, ['todo', '--actor', to, '--json'])).stdout)).toHaveLength(1);
+  });
+});

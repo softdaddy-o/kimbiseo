@@ -3,7 +3,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -17,6 +17,7 @@ import { verifyFiles } from './import-verify.js';
 import { countPlan, missingProjects, parseProjectsFile, planProjects } from './import-projects.js';
 import { parseRoadmap, parseTaskMap, releaseProjects, renderResult, runRoadmapImport } from './import-roadmap.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
+import { isOverdue, parseValues, renderItem, renderTodo } from './todo.js';
 import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
@@ -1286,6 +1287,128 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--json', 'print one JSON document')
     .description('give a claimed task back (the same as handback without --to)')
     .action(handbackAction);
+  // ---- kim todo (action-items.md 5.1): what an actor must do, from the one read model `ledger.todo` --------------------------------------
+  const todoCmd = program.command('todo').description('what an actor has to do: questions, results to check, change lists to submit (default: you)');
+  /** `me` is the caller as an actor (the owner unless KIM_SESSION_ID names a session). */
+  const todoActor = (a: string | undefined): string | null => (a === undefined || a === 'me' ? actorOfCaller(callerName()) : a);
+  const todoItems = async (b: Backend, actor: string) => b.ledger.todo({ actor, limit: 1000 });
+  todoCmd
+    .option('--actor <ref>', 'an actor reference (person:owner, session:<id>) or me', 'me')
+    .option('--kind <list>', `only these kinds, comma separated (${ACTION_KIND_NAMES.join(', ')})`)
+    .option('--task <n>', 'only the items of one task')
+    .option('--overdue', 'only the items whose due time has passed')
+    .option('--first', 'only the first item')
+    .option('--json', 'print ActionItem[] as JSON and nothing else')
+    .description('list the open items of an actor')
+    .action(async (o: { actor: string; kind?: string; task?: string; overdue?: boolean; first?: boolean; json?: boolean }) => {
+      const actor = todoActor(o.actor);
+      const kinds = o.kind === undefined ? undefined : o.kind.split(',').map((x) => x.trim()).filter(Boolean);
+      const badKind = kinds?.find((k) => !(ACTION_KIND_NAMES as readonly string[]).includes(k));
+      if (actor === null || o.actor === 'all' || badKind !== undefined) {
+        io.err(actor === null ? 'error: you are not an actor of any item' : o.actor === 'all' ? 'error: --actor all is not supported; name an actor' : `error: unknown kind ${badKind} (use ${ACTION_KIND_NAMES.join(', ')})`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
+          const now = Date.now();
+          let items = (await todoItems(b, actor)).filter((i) => (kinds === undefined || kinds.includes(i.kind)) && (id === undefined || i.taskId === id) && (!o.overdue || isOverdue(i, now)));
+          if (o.first) items = items.slice(0, 1);
+          emit(io, o.json, items, () => {
+            for (const line of renderTodo(items, actor, now)) io.out(line);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  todoCmd
+    .command('show')
+    .argument('<itemId>', 'ask:<id> or change:<ref>')
+    .option('--actor <ref>', 'an actor reference or me', 'me')
+    .option('--json', 'print the item as JSON')
+    .description('show one item')
+    .action(async (itemId: string, o: { actor: string; json?: boolean }) => {
+      const actor = todoActor(o.actor);
+      if (actor === null) {
+        io.err('error: you are not an actor of any item');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const item = (await todoItems(b, actor)).find((i) => i.id === itemId);
+          if (!item) {
+            io.err(`no open item ${itemId} for ${actor}`);
+            process.exitCode = 2;
+            return;
+          }
+          emit(io, o.json, item, () => {
+            for (const line of renderItem(item, Date.now())) io.out(line);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  todoCmd
+    .command('answer')
+    .argument('<itemId>', 'ask:<id>')
+    .argument('[option]', 'the option to choose')
+    .option('--value <path=value...>', 'a value of a specification question (repeat for each path)', (v: string, prev: string[] = []) => [...prev, v])
+    .option('--accept-recommended', 'choose the recommended option or accept the recommended values')
+    .option('--text <text>', 'a free-text answer, for a question without options')
+    .option('--json', 'print one JSON document')
+    .description('answer an item that is a question')
+    .action(async (itemId: string, option: string | undefined, o: { value?: string[]; acceptRecommended?: boolean; text?: string; json?: boolean }) => {
+      const parsed = o.value === undefined ? null : parseValues(o.value);
+      if (parsed && !parsed.ok) {
+        io.err(`error: ${parsed.reason}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.answerTodo({
+            commandId: newCommandId('todo-answer'),
+            itemId,
+            actor: callerName(),
+            ...(option !== undefined ? { choice: option } : {}),
+            ...(parsed && parsed.ok ? { values: parsed.values } : {}),
+            ...(o.acceptRecommended ? { acceptRecommended: true } : {}),
+            ...(o.text !== undefined ? { text: o.text } : {}),
+          });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`answered ${itemId}${r.taskId !== null ? `: task ${formatTaskId(r.taskId)} is now ${r.state}` : ` (${r.outcome})`}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  todoCmd
+    .command('assign')
+    .argument('<itemId>', 'ask:<id>')
+    .argument('<actor>', 'an actor reference (person:<name>, session:<id>, llm:<label>)')
+    .option('--json', 'print one JSON document')
+    .description('hand a question to another actor (the owner, a coordinator or its current actor)')
+    .action(async (itemId: string, to: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.assignTodo({ commandId: newCommandId('todo-assign'), itemId, actor: callerName(), to });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`${itemId} is now for ${r.assignee}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   defineList(program.command('ls'));
   defineList(program.command('list', { hidden: true }));
 

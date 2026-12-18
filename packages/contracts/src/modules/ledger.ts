@@ -462,6 +462,20 @@ export const AnswerSpecGapRes = z.union([
   z.object({ ok: z.literal(true), ownerKind: z.literal('milestone'), ownerId: z.string(), specRev: z.number().int(), specState: SpecState, outcome: z.string() }),
   Rejected,
 ]);
+/** AI-4 T3: the answer to an item. Exactly one of `choice`, `values`, `acceptRecommended`, `text`. Only an item that is a stored question can be answered; the others are observed. */
+export const AnswerTodoReq = z.object({
+  commandId: z.string(),
+  itemId: z.string().min(1),
+  actor: z.string(),
+  choice: z.string().min(1).optional(),
+  values: z.record(z.string(), z.unknown()).optional(),
+  acceptRecommended: z.boolean().optional(),
+  text: z.string().min(1).optional(),
+});
+export const AnswerTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), taskId: z.string().nullable(), state: z.string().nullable(), outcome: z.string() }), Rejected]);
+/** AI-4 T8: hands a stored question to another actor. The owner, a coordinator or the current actor may. */
+export const AssignTodoReq = z.object({ commandId: z.string(), itemId: z.string().min(1), actor: z.string(), to: z.string().min(1) });
+export const AssignTodoRes = z.union([z.object({ ok: z.literal(true), itemId: z.string(), assignee: z.string() }), Rejected]);
 export const SetMilestoneReq = z.object({ commandId: z.string(), taskId: z.string(), rev: z.number().int(), actor: z.string(), milestone: z.string().nullable() });
 export const SetMilestoneRes = z.union([z.object({ ok: z.literal(true), taskId: z.string(), rev: z.number().int(), specTier: SpecTier }), Rejected]);
 
@@ -624,6 +638,10 @@ export const ledgerContract = defineContract({
     setSpec: { req: SetSpecReq, res: SetSpecRes },
     /** SV5: the person's answer to a `spec_gap` question, matched by `askId`, not by the task's `rev`. */
     answerSpecGap: { req: AnswerSpecGapReq, res: AnswerSpecGapRes },
+    /** AI-4: answers an item of `todo` (T3): a question goes through the one answer path it always had (`transition` `answer`, or `answerSpecGap`), after the check that the caller is an actor of the item (AI4, `not-your-item`). */
+    answerTodo: { req: AnswerTodoReq, res: AnswerTodoRes },
+    /** AI-4: T8. */
+    assignTodo: { req: AssignTodoReq, res: AssignTodoRes },
     /** Sets or clears the milestone of a task (`rev` +1). */
     setMilestone: { req: SetMilestoneReq, res: SetMilestoneRes },
     syncUpdate: { req: SyncUpdateReq, res: TransitionRes },

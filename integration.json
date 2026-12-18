@@ -25,6 +25,7 @@
     "apps/cli/test/task-priority.test.ts",
     "apps/cli/test/task-title.test.ts",
     "apps/cli/test/third-party-provider.test.ts",
+    "apps/cli/test/todo-cli.test.ts",
     "apps/cli/test/tokens.test.ts",
     "apps/cli/test/views.test.ts",
     "apps/cli/test/wake.test.ts",

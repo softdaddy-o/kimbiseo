@@ -253,3 +253,19 @@ export function dueActionOf(ask: { assignee: string | null; createdAt: string; d
   const span = Math.max(1000, Date.parse(ask.dueAt) - Date.parse(ask.createdAt));
   return { do: 'escalate', to: next, dueAt: new Date(nowMs + span).toISOString() };
 }
+
+// ---------------------------------------------------------------------------------------------
+// AI-4: who a caller is as an actor
+
+/**
+ * The actor a caller stands for, from the caller name the ledger binds (caller-identity.md): the owner and a coordinator stand for `person:owner`,
+ * a session (proven or declared) for `session:<guid>`. Anything else is no actor of any item.
+ */
+export function actorOfCaller(caller: string): ActorRef | null {
+  if (caller === 'user' || /^coordinator:./.test(caller)) return DEFAULT_OWNERS[0]!;
+  const m = /^(?:session|declared):(.+)$/.exec(caller);
+  return m ? `session:${m[1]}` : null;
+}
+
+/** The id of the stored question behind an item id (`ask:<id>`), else null: `change:` and other derived items have no row to answer. */
+export const askIdOfItem = (itemId: string): string | null => (itemId.startsWith('ask:') && itemId.length > 4 ? itemId.slice(4) : null);
