@@ -80,16 +80,16 @@ No stored field. `quietMin` is an optional number in the resource file. Absent: 
 
 ## 6. Unreal Editor plugin (`app-editor`): signals, from evidence on this machine
 
-Checked 2026-12-18 on the chair's PC (ElpisClient `Saved/Logs`).
+Checked 2026-12-18 on the chair's PC (the game client's `Saved/Logs`).
 
 | Signal | Reads | Kind | Evidence and limit |
 |---|---|---|---|
 | process | `UnrealEditor.exe` with `-project` / path matching the def, pid + birth time | direct | exists in the editor plugin (`listEditorProcesses`); birth time tells a relaunch from the old process |
 | cpu series | CPU time delta per process | proxy | exists (`activity.lastAt`); an idle editor still uses some CPU (render, EOS), so a small delta must not count as use: threshold needed, to be measured |
-| editor log mtime | `Saved/Logs/<Project>.log` | proxy, weak | measured: `Elpis.log` was touched at 14:02:39 by `LogEOSSDK ... ScheduleNextSDKConfigDataUpdate` (every about 340 s) while nothing else ran. mtime alone is noise; only lines outside noise categories (`LogEOSSDK`, `LogStreamline*`, `LogConfig`) may count, or do not use the log |
+| editor log mtime | `Saved/Logs/<Project>.log` | proxy, weak | measured: the editor log was touched at 14:02:39 by `LogEOSSDK ... ScheduleNextSDKConfigDataUpdate` (every about 340 s) while nothing else ran. mtime alone is noise; only lines outside noise categories (`LogEOSSDK`, `LogStreamline*`, `LogConfig`) may count, or do not use the log |
 | MCP activity | per-call time of the editor MCP server | direct | measured: the log shows `LogModelContextProtocol` lines only at start (port 8000, tool registration), none per call. No readable per-call signal exists today. Needs an editor-side stamp |
 | user input | `FSlateApplication::GetLastUserInteractionTime` (editor) or Windows `GetLastInputInfo` (machine-wide) | direct (editor) / proxy (OS) | the OS value says the chair is at the PC, not that the editor is used; the editor value is the real one |
-| editor-side stamp | `ElpisAgentTools` writes `Saved/Elpis/activity.json` `{ lastMcpCallAt, lastUserInteractionAt, pid, bornAt }` every N seconds when it changes | direct | proposed; needs an ElpisClient change (not in this repo); until then the plugin reads only process + cpu |
+| editor-side stamp | an editor-side agent-tools plugin writes `<project>/Saved/<plugin>/activity.json` (the editor's own activity stamp file) `{ lastMcpCallAt, lastUserInteractionAt, pid, bornAt }` every N seconds when it changes | direct | proposed; needs a change in the game client repository (not in this repo); until then the plugin reads only process + cpu |
 
 Result by availability: with the stamp, `useReadable` is true and `idle` follows the 5-minute rule of the chair's example. Without it, the plugin reports `process` plus the CPU proxy; if no signal passes the quality bar, `useReadable=false`, so the lease reads `unknown` (nothing is reclaimed) but `gone` still works. That already fixes the relaunch case: a closed or relaunched editor reads `gone` at once.
 
@@ -100,7 +100,7 @@ Result by availability: with the stamp, `useReadable` is true and `idle` follows
 | L1 | Contract types, `livenessState`, `livenessFromObservation`; `confirmedAbsent` re-expressed with it; tests of the table | U3 (done) |
 | L2 | R11 reclaim and directive close read the derived state; warn mode trace `would-end` | L1 |
 | L3 | `occupancyOf` lease rows carry `resourceLiveness`; machines view shows `idle`/`gone` | L1, U2 |
-| L4 | Editor plugin `liveness`: process birth match, cpu threshold (measured first), stamp reader | L1; the stamp needs ElpisClient |
+| L4 | Editor plugin `liveness`: process birth match, cpu threshold (measured first), stamp reader | L1; the stamp needs the change in the game client repository |
 | L5 | Config: `quietMin` 5 and `reclaimable` for the editor resource, only after `warn` traces; absorb IE1 | L2, L4 |
 U5 (owner reclaim) is section 7b and uses `gone` as evidence, so L1 comes before it. Placement in the roadmap: a new milestone after M8, depending on the U1 to U3 results and before U5.
 
@@ -127,7 +127,7 @@ Behaviour changes, both toward "do not end on a guess": (1) a resource that answ
 
 ## 8. Open questions for the chair
 
-1. May ElpisAgentTools write the activity stamp (an ElpisClient change)? Without it the 5-minute "real action" rule cannot be met for the editor; only `gone` is.
+1. May the editor-side agent-tools plugin write the activity stamp (a change in the game client repository)? Without it the 5-minute "real action" rule cannot be met for the editor; only `gone` is.
 2. Is the OS-wide input idle acceptable as a weak signal for the editor resource (the PC's user may use another app)? Proposal: no, use it only to protect (`alive`), never to reclaim.
 
 ## 7d. L3 as built: liveness on the lease view
