@@ -985,6 +985,30 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   // -------------------------------------------------------------------------------------------
 
+    /** One milestone write inside the caller's transaction: the refusal or the result. The order check (I13) is the caller's, at the end of its transaction. */
+    const writeMilestone = async (tx: Tx, req: { commandId: string; id: string; projectId: string; order: number; status: string; goal: unknown; dependsOn: string[]; origin?: string; actor: string }): Promise<Record<string, unknown>> => {
+      const prev = await replayed(tx, req.commandId);
+      if (prev) return prev as Record<string, unknown>;
+      const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+      if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
+      const deps = [...new Set(req.dependsOn)];
+      const problem = await dependsOnProblem(tx, req.projectId, req.id, deps);
+      if (problem) return bad(problem);
+      // Only an import keeps the mark; every other write clears it (an edit or a status change ends the import's hold on J4).
+      const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: req.origin ?? null };
+      const existing = await tx.get('milestones', req.id);
+      if (existing) await tx.update('milestones', req.id, row);
+      else await tx.insert('milestones', { id: req.id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
+      // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
+      if (req.status === 'done' || req.status === 'dropped') for (const a of await tx.find('asks', { where: { ownerId: req.id, status: 'open' }, limit: 20 })) if (a.ownerKind === 'milestone') await tx.update('asks', a.id as string, { status: 'cancelled' });
+      // A change of status has an author and a record, whoever wrote it (the roadmap import, a person's `kim roadmap status`, a session).
+      if (existing && existing.status !== req.status) await tx.append('events', { v: ROW_V, type: 'milestone.status_changed', taskId: `milestone:${req.id}`, actor: req.origin ?? req.actor, payload: { from: existing.status, to: req.status }, at: stamp(mkEnv(tx)) });
+      await assertMilestone(tx, req.id);
+      const result = { ok: true as const, id: req.id };
+      await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+      return result;
+    };
+
   const handlers: Ledger['handlers'] = {
     async create(req) {
       type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
@@ -1523,29 +1547,34 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async putMilestone(req) {
       const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev;
-        const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
-        if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
-        const deps = [...new Set(req.dependsOn)];
-        const problem = await dependsOnProblem(tx, req.projectId, req.id, deps);
-        if (problem) return bad(problem);
-        // Only an import keeps the mark; every other write clears it (an edit or a status change ends the import's hold on J4).
-        const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: req.origin ?? null };
-        const existing = await tx.get('milestones', req.id);
-        if (existing) await tx.update('milestones', req.id, row);
-        else await tx.insert('milestones', { id: req.id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
-        // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
-        if (req.status === 'done' || req.status === 'dropped') for (const a of await tx.find('asks', { where: { ownerId: req.id, status: 'open' }, limit: 20 })) if (a.ownerKind === 'milestone') await tx.update('asks', a.id as string, { status: 'cancelled' });
-        // A change of status has an author and a record, whoever wrote it (the roadmap import, a person's `kim roadmap status`, a session).
-        if (existing && existing.status !== req.status) await tx.append('events', { v: ROW_V, type: 'milestone.status_changed', taskId: `milestone:${req.id}`, actor: req.origin ?? req.actor, payload: { from: existing.status, to: req.status }, at: stamp(mkEnv(tx)) });
-        await assertMilestone(tx, req.id);
-        await assertMilestoneOrder(tx, req.projectId, req.id);
-        const result = { ok: true as const, id: req.id };
-        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
-        return result;
+        const r = await writeMilestone(tx, req as never);
+        if (r.ok === true) await assertMilestoneOrder(tx, req.projectId);
+        return r;
       });
       return out as never;
+    },
+
+    async putMilestones(req) {
+      // All writes and the order check of every project they touch are one transaction: a reordering is judged by its final result, never by a step in between (I13).
+      try {
+        const out = await storage.transaction(async (tx) => {
+          const prev = await replayed(tx, req.commandId);
+          if (prev) return prev;
+          for (const w of req.writes) {
+            const r = await writeMilestone(tx, w as never);
+            if (r.ok !== true) throw new MilestoneWriteRefused(w.id, String(r.reason));
+          }
+          for (const projectId of new Set(req.writes.map((w) => w.projectId))) await assertMilestoneOrder(tx, projectId);
+          const result = { ok: true as const, written: req.writes.length };
+          await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+          return result;
+        });
+        return out as never;
+      } catch (e) {
+        if (e instanceof MilestoneWriteRefused) return { ok: false as const, reason: e.reason, state: null, rev: null, id: e.id } as never;
+        if (e instanceof InvariantError && e.ids.includes('I13')) return { ok: false as const, reason: 'order-not-unique', state: null, rev: null, id: e.taskId } as never;
+        throw e;
+      }
     },
 
     async insertMilestone(req) {
@@ -2016,7 +2045,7 @@ export const module: ModulePlugin<typeof ledgerContract> = {
 /** Request fields that name the caller. A caller that is not the host itself cannot set them: they become its principal. */
 const CALLER_FIELDS = ['actor', 'by', 'answeredBy'] as const;
 /** The ops whose `origin` names an import (on `create` and `importTask` the same word is the origin of the task, which is another thing). */
-const ORIGIN_OPS: ReadonlySet<string> = new Set(['registerArtifact', 'putMilestone']);
+const ORIGIN_OPS: ReadonlySet<string> = new Set(['registerArtifact', 'putMilestone', 'putMilestones']);
 const COMMAND_OPS: ReadonlySet<string> = new Set(Object.keys(ledgerContract.commands));
 
 /**
@@ -2034,7 +2063,8 @@ export function bindCaller<H extends Record<string, (req: never, ctx: CallContex
       const me = principalString(ctx.principal);
       const r = { ...(req as Rec) };
       // `origin` names an import as the cause of a write (it hides the write's event from the tracker and `export --since`, and keeps an imported mark on a milestone): only the host, a person or a coordinator may say it.
-      if (ORIGIN_OPS.has(op) && r.origin !== undefined && r.origin !== null && ctx.principal.kind !== 'user' && ctx.principal.kind !== 'coordinator') {
+      const originOf = (t: Rec): unknown => (op === 'putMilestones' ? ((t.writes as Rec[] | undefined) ?? []).find((w) => w.origin !== undefined && w.origin !== null)?.origin : t.origin);
+      if (ORIGIN_OPS.has(op) && originOf(r) !== undefined && originOf(r) !== null && ctx.principal.kind !== 'user' && ctx.principal.kind !== 'coordinator') {
         logger?.info('origin refused for the principal', { event: 'identity.origin.refused', op: 'ledger.' + op, principal: me });
         return Promise.resolve({ ok: false, reason: 'origin-not-allowed', state: null, rev: null });
       }
@@ -2044,6 +2074,7 @@ export function bindCaller<H extends Record<string, (req: never, ctx: CallContex
         target[field] = me;
       };
       for (const field of CALLER_FIELDS) replace(r, field, field);
+      if (op === 'putMilestones' && Array.isArray(r.writes)) r.writes = (r.writes as Rec[]).map((w) => { const t = { ...w }; for (const field of CALLER_FIELDS) replace(t, field, field); return t; });
       // The answer of a question names who answered in its evidence (stored as `asks.answeredBy`).
       if (r.evidence !== null && typeof r.evidence === 'object' && !Array.isArray(r.evidence)) {
         const evidence = { ...(r.evidence as Rec) };
@@ -2055,4 +2086,14 @@ export function bindCaller<H extends Record<string, (req: never, ctx: CallContex
     };
   }
   return out as H;
+}
+
+/** A write of `putMilestones` that was refused: the whole batch is rolled back and the refusal is the answer. */
+class MilestoneWriteRefused extends Error {
+  constructor(
+    readonly id: string,
+    readonly reason: string,
+  ) {
+    super(`milestone ${id} refused: ${reason}`);
+  }
 }

@@ -336,7 +336,7 @@ export interface RoadmapResult {
   idMap: { projects: Record<string, string>; milestones: Record<string, string>; tasks: Record<string, number>; reports: Record<string, string> };
 }
 
-type L = Pick<Backend['ledger'], 'projects' | 'milestones' | 'get' | 'artifactsList' | 'putProject' | 'putMilestone' | 'registerArtifact' | 'releaseImported'>;
+type L = Pick<Backend['ledger'], 'projects' | 'milestones' | 'get' | 'artifactsList' | 'putProject' | 'putMilestone' | 'putMilestones' | 'registerArtifact' | 'releaseImported'>;
 
 interface ReportJob {
   row: RoadmapReportRow;
@@ -498,11 +498,11 @@ export async function runRoadmapImport(ledger: L, file: RoadmapFile, o: RoadmapO
       return result;
     }
   }
-  for (const w of milestoneWrites) {
-    const m = w.m;
-    const r = await ledger.putMilestone({ commandId: w.commandId, id: m.id, projectId: m.projectId, order: m.order, status: m.status, goal: m.goal, dependsOn: m.dependsOn, origin: IMPORT_ORIGIN });
+  // All milestones are one transaction: a reordering is judged by its final order (I13), and a refusal leaves none of them written.
+  if (milestoneWrites.length > 0) {
+    const r = await ledger.putMilestones({ commandId: `import-roadmap:milestones:${createHash('sha1').update(milestoneWrites.map((w) => w.commandId).join('|')).digest('hex').slice(0, 16)}`, writes: milestoneWrites.map((w) => ({ commandId: w.commandId, id: w.m.id, projectId: w.m.projectId, order: w.m.order, status: w.m.status, goal: w.m.goal, dependsOn: w.m.dependsOn, origin: IMPORT_ORIGIN, actor: 'user' })) });
     if (!r.ok) {
-      result.failed.push({ kind: 'milestone', id: m.id, reason: r.reason });
+      result.failed.push({ kind: 'milestone', id: (r as { id?: string }).id ?? milestoneWrites[0]!.m.id, reason: r.reason });
       return result;
     }
   }

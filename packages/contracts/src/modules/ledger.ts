@@ -758,6 +758,33 @@ export const ledgerContract = defineContract({
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
     },
     /**
+     * Writes several milestones in one transaction (the roadmap import). Each write is a `putMilestone`; the order of every touched project is checked once at the end (I13),
+     * so a reordering is judged by its final result. The first refusal rolls the whole batch back and is the answer (`id` names the milestone).
+     */
+    putMilestones: {
+      req: z.object({
+        /** The batch's own id: the same call again answers the same result. */
+        commandId: z.string(),
+        writes: z
+          .array(
+            z.object({
+              commandId: z.string(),
+              id: z.string().min(1),
+              projectId: z.string().min(1),
+              order: z.number().int(),
+              status: MilestoneView.shape.status.default('pending'),
+              goal: json.default({}),
+              dependsOn: z.array(z.string()).default([]),
+              origin: z.string().regex(/^import:[A-Za-z0-9._-]+$/).optional(),
+              actor: z.string().default('user'),
+            }),
+          )
+          .min(1)
+          .max(2000),
+      }),
+      res: z.union([z.object({ ok: z.literal(true), written: z.number().int() }), Rejected.extend({ id: z.string().optional() })]),
+    },
+    /**
      * Adds one milestone at a place in the roadmap in one transaction: the place is computed inside it (right after `after`, or at the end when `after` is null), the
      * later milestones of the project move down by one place and the new row is written, so two writers cannot take the same place and a stop cannot leave a half-moved
      * order. The same call again with the same content answers `unchanged`; with other content for an existing id it is refused (`exists-other-content`).

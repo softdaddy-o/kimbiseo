@@ -238,4 +238,15 @@ describe('insertMilestone: one transaction (#2089)', () => {
     expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/N', projectId: 'p', dependsOn: ['p/N'], goal })).toMatchObject({ ok: false, reason: 'dependsOn-unknown' });
     expect(await seq(h)).toEqual(['A:1', 'B:2', 'C:3']);
   });
+  it('putMilestones: a swap of two orders is judged by its final result and succeeds; a batch that ends with a duplicate or a refusal writes nothing (I13)', async () => {
+    const h = await boot();
+    await seed(h);
+    const w = (id: string, order: number, extra: Record<string, unknown> = {}) => ({ commandId: h.cid(), id: `p/${id}`, projectId: 'p', order, goal: { title: id }, origin: 'import:roadmap', ...extra });
+    expect(await h.c.putMilestones({ commandId: h.cid(), writes: [w('A', 2), w('B', 1)] } as never)).toMatchObject({ ok: true, written: 2 });
+    expect(await seq(h)).toEqual(['B:1', 'A:2', 'C:3']);
+    expect(await h.c.putMilestones({ commandId: h.cid(), writes: [w('A', 3), w('B', 3)] } as never)).toMatchObject({ ok: false, reason: 'order-not-unique' });
+    expect(await seq(h)).toEqual(['B:1', 'A:2', 'C:3']);
+    expect(await h.c.putMilestones({ commandId: h.cid(), writes: [w('A', 1), w('Z', 9, { dependsOn: ['p/NOPE'] })] } as never)).toMatchObject({ ok: false, reason: 'dependsOn-unknown', id: 'p/Z' });
+    expect(await seq(h)).toEqual(['B:1', 'A:2', 'C:3']);
+  });
 });

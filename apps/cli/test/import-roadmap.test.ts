@@ -325,6 +325,23 @@ describe('runRoadmapImport', () => {
     expect((await c.milestones({ projectId: 'alpha' })).map((m) => m.importedBy)).toEqual([null, null]);
   });
 
+  it('a reordering import succeeds by its final order; one that ends with a duplicate order is refused and writes nothing (I13)', async () => {
+    const c = await boot();
+    await runRoadmapImport(c, parsed(doc()), opts({}, { allowUnresolved: true }));
+    const order = () => c.milestones({ projectId: 'alpha' }).then((ms) => ms.map((m) => `${m.id}:${m.order}`).sort());
+    expect(await order()).toEqual(['alpha/M1:1', 'alpha/M2:2']);
+    const swap = doc();
+    for (const m of swap.milestones) if (m.projectLegacyId === 'alpha') m.order = 3 - m.order;
+    const r = await runRoadmapImport(c, parsed(swap), opts({}, { allowUnresolved: true }));
+    expect(r.failed).toEqual([]);
+    expect(await order()).toEqual(['alpha/M1:2', 'alpha/M2:1']);
+    const dup = doc();
+    for (const m of dup.milestones) if (m.projectLegacyId === 'alpha') m.order = 5;
+    const bad = await runRoadmapImport(c, parsed(dup), opts({}, { allowUnresolved: true }));
+    expect(bad.failed).toMatchObject([{ kind: 'milestone', reason: 'order-not-unique' }]);
+    expect(await order()).toEqual(['alpha/M1:2', 'alpha/M2:1']);
+  });
+
   it('writes the report events with the import as actor', async () => {
     const c = await boot();
     const t = await newTask(c);
