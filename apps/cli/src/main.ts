@@ -1301,7 +1301,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   // ---- kim todo (action-items.md 5.1): what an actor must do, from the one read model `ledger.todo` --------------------------------------
   const todoCmd = program.command('todo').description('what an actor has to do: questions, results to check, change lists to submit (default: you)');
   /** `me` is the caller as an actor (the owner unless KIM_SESSION_ID names a session). */
-  const todoActor = (a: string | undefined): string | null => (a === undefined || a === 'me' ? actorOfCaller(callerName()) : a);
+  const todoActor = (a: string | undefined): string | null => (a === undefined || a === 'me' ? actorOfCaller(callerName(), { declared: true }) : a);
   const todoItems = async (b: Backend, actor: string) => b.ledger.todo({ actor, limit: 1000 });
   todoCmd
     .option('--actor <ref>', 'an actor reference (person:owner, session:<id>) or me', 'me')

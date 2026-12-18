@@ -220,7 +220,10 @@ Landing follows the repository rules: one review unit per commit, a gate receipt
 
 ## 8. Open points (defaults taken; the owner may change them)
 
-1. `settings.actors.owners` defaults to `[person:owner]`. A second owner is one value.
+1. `settings.actors.owners` defaults to `[person:owner]`. A second owner is one value. **One definition of the owner:** who may act as the owner is the code of `isOwnerActor` (the user and a coordinator, caller-identity.md) and nothing else; `owners` only names the actor reference the read model shows for it (`actorOfCaller` maps an owner caller to `owners[0]`). Setting `owners` never gives anyone the right to answer as the owner.
+5. **Occupancy boundary (occupancy-v2.md, #2089).** An action item says who must act on a question or a deliverable; occupancy says who holds a resource, a run or a task. This design adds no occupancy state and reads none. A lost external run that needs the owner is one `act` item (a stored question opened by code), and a later `occupancyOf` flag can be one more source of `todoOf`, not a second list.
+6. **The dispatcher answers for the owner in one case (T7, `onDue = default`).** It is limited to a question that is due, `reversible`, whose answer equals its `defaultOption` (checked in `decide.ts`, not only in the sweep). The decision is recorded as made in place of the owner: `answeredBy = dispatcher` and `answer.byDefault = true`.
+7. **Acting needs a proven principal (direction.md S4).** A declared session (a GUID the caller names without a credential) can read its list (`todo`, `me`) but `answerTodo` and `assignTodo` refuse it with `principal-not-proven`; a session with a credential answers the questions addressed to it.
 2. A held task that waits for the owner to resume (`held-by-owner` in the report) is **not** an item in v1. It is the next derived source (`kind: act`, fact `task-state`), added when the report needs it.
 3. Snooze (hide an item until a time) is not designed: it would be a stored fact per actor and item. Not needed while `dueAt` and `onDue` exist.
 4. The `submit` item's actor comes from the project setting, not from the author of the change list in the version-control system. Mapping an author to an actor is a later change (the actor kind `person` needs a user directory).

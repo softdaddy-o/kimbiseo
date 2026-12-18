@@ -262,11 +262,13 @@ export function dueActionOf(ask: { assignee: string | null; createdAt: string; d
 
 /**
  * The actor a caller stands for, from the caller name the ledger binds (caller-identity.md): the owner and a coordinator stand for `person:owner`,
- * a session (proven or declared) for `session:<guid>`. Anything else is no actor of any item.
+ * a session for `session:<guid>`. A declared session (a GUID the caller names, not proven by a credential) stands for an actor only when `declared` is true, which
+ * is for reading a list: acting (answering, handing over) needs a proven principal (direction.md S4). The owner is not defined here: who is the owner is the code
+ * of `isOwnerActor` (user and coordinator), and `owners` only names the actor the read model shows for it.
  */
-export function actorOfCaller(caller: string): ActorRef | null {
-  if (caller === 'user' || /^coordinator:./.test(caller)) return DEFAULT_OWNERS[0]!;
-  const m = /^(?:session|declared):(.+)$/.exec(caller);
+export function actorOfCaller(caller: string, o: { declared?: boolean; owners?: readonly ActorRef[] } = {}): ActorRef | null {
+  if (caller === 'user' || /^coordinator:./.test(caller)) return (o.owners && o.owners.length > 0 ? o.owners : DEFAULT_OWNERS)[0]!;
+  const m = (o.declared ? /^(?:session|declared):(.+)$/ : /^session:(.+)$/).exec(caller);
   return m ? `session:${m[1]}` : null;
 }
 

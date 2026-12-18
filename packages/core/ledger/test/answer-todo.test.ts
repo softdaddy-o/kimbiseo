@@ -11,7 +11,9 @@ describe('caller as actor', () => {
     expect(actorOfCaller('user')).toBe('person:owner');
     expect(actorOfCaller('coordinator:abc')).toBe('person:owner');
     expect(actorOfCaller('session:abc')).toBe('session:abc');
-    expect(actorOfCaller('declared:abc')).toBe('session:abc');
+    expect(actorOfCaller('declared:abc')).toBeNull();
+    expect(actorOfCaller('declared:abc', { declared: true })).toBe('session:abc');
+    expect(actorOfCaller('user', { owners: ['person:boss'] })).toBe('person:boss');
     expect(actorOfCaller('unknown')).toBeNull();
     expect(actorOfCaller('dispatcher')).toBeNull();
     expect(askIdOfItem('ask:x1')).toBe('x1');
@@ -61,6 +63,16 @@ describe('ledger.answerTodo', () => {
     await ok(h.c.assignTodo({ commandId: h.cid(), itemId: id, actor: 'user', to: SESSION }));
     expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: 'session:other', choice: 'a' })).toMatchObject({ ok: false, reason: 'not-your-item' });
     expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: SESSION, choice: 'a' })).toMatchObject({ ok: true });
+  });
+
+  it('S4: a declared session (no credential) can read its list but neither answer nor hand over', async () => {
+    const h = await boot();
+    const a = await toAsking(h, { title: 'asks' });
+    const id = `ask:${a.askId}`;
+    const declared = 'declared:7ffa0cb1-0000-4000-8000-000000000001';
+    await ok(h.c.assignTodo({ commandId: h.cid(), itemId: id, actor: 'user', to: SESSION }));
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: id, actor: declared, choice: 'a' })).toMatchObject({ ok: false, reason: 'principal-not-proven' });
+    expect(await h.c.assignTodo({ commandId: h.cid(), itemId: id, actor: declared, to: 'person:lead' })).toMatchObject({ ok: false, reason: 'principal-not-proven' });
   });
 
   it('a repeat with the same command id gives the first result and writes nothing more', async () => {

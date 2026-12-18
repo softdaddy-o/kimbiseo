@@ -83,7 +83,7 @@ describe('ledger.dueActions (T7)', () => {
     h.clock.advance(2 * HOUR);
     expect(await h.c.dueActions({})).toMatchObject({ overdue: 1, answered: 1, failed: 0 });
     const row = await askRow(h, a.askId);
-    expect(row).toMatchObject({ status: 'answered', answeredBy: 'dispatcher', answer: { choice: 'a' } });
+    expect(row).toMatchObject({ status: 'answered', answeredBy: 'dispatcher', answer: { choice: 'a', byDefault: true } });
     expect((await get(h, a.id)).state).not.toBe('running');
     expect(await h.c.dueActions({})).toMatchObject({ overdue: 0 });
   });

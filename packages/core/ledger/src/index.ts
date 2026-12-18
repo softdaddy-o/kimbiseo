@@ -1754,6 +1754,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (ask.status !== 'open') return rej('not-open') as never;
       // AI4: the owner and a coordinator may answer any item; another caller only an item that is addressed to it.
       const me = actorOfCaller(req.actor);
+      if (req.actor.startsWith('declared:')) return rej('principal-not-proven') as never;
       if (!isOwnerActor(req.actor) && !(me !== null && typeof ask.assignee === 'string' && actorMatches(ask.assignee, me))) return rej('not-your-item') as never;
       const options = (ask.options as string[] | undefined) ?? [];
       if (ask.kind === 'spec_gap') {
@@ -1790,6 +1791,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (!ask) return rej('no-such-item');
         if (ask.status !== 'open') return rej('not-open');
         const me = actorOfCaller(req.actor);
+        if (req.actor.startsWith('declared:')) return rej('principal-not-proven');
         const current = typeof ask.assignee === 'string' ? ask.assignee : null;
         if (!isOwnerActor(req.actor) && !(me !== null && current !== null && actorMatches(current, me))) return rej('not-your-item');
         const env = mkEnv(tx);
@@ -1837,7 +1839,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           else if (outcome === 'cancelled') out.cancelled += 1;
           else if (typeof outcome === 'object') {
             // The default answer goes through the one `answer` transition, so every guard of V14 holds; the dispatcher is allowed it for this case alone (decide.ts).
-            const r = await transitionCore({ commandId: `due:${String(row.id)}:default`, taskId: row.taskId as string, event: 'answer', rev: outcome.rev, actor: 'dispatcher', evidence: { askId: row.id, answer: { choice: outcome.retry }, answeredBy: 'dispatcher' } }, true);
+            const r = await transitionCore({ commandId: `due:${String(row.id)}:default`, taskId: row.taskId as string, event: 'answer', rev: outcome.rev, actor: 'dispatcher', evidence: { askId: row.id, answer: { choice: outcome.retry, byDefault: true }, answeredBy: 'dispatcher' } }, true);
             if (r.ok) out.answered += 1;
             else out.failed += 1;
           }
@@ -1850,7 +1852,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async todo({ actor: asked, taskId, kinds, limit }, ctx) {
       // `me` is the caller as an actor; a caller that stands for no actor has no items.
-      const actor = asked === 'me' ? actorOfCaller(ctx ? principalString(ctx.principal) : 'user') : asked;
+      const actor = asked === 'me' ? actorOfCaller(ctx ? principalString(ctx.principal) : 'user', { declared: true }) : asked;
       if (actor === null) return [];
       // Everything is read in one transaction, then `todoOf` (contracts) derives the items. Only the tasks and milestones the items refer to are read.
       const data = await storage.transaction(async (tx) => {
