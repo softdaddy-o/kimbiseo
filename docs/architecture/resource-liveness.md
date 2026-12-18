@@ -1,0 +1,108 @@
+# Resource liveness: one protocol to decide whether a holder still uses a resource
+
+Status: design for review, no code yet. Task #2089 (chair direction, thread entry 17443). Related: [occupancy-v2.md](occupancy-v2.md), [grant-idle-evidence.md](grant-idle-evidence.md) (IE1, never implemented; this design absorbs it), [grant-decisions.md](grant-decisions.md) R5, R8, R11.
+
+## Executive Summary
+
+- Goal: the resource manager decides "is this lease still in use" from one interface that every resource plugin implements, instead of scattered rules (`present`, `activity`, `heartbeatAt`, `busyReason: unreachable`).
+- Scope: one optional plugin method `liveness`, one pure derivation of four states (`alive`, `idle`, `gone`, `unknown`), and the consumers that already exist (R11 reclaim, directive close, `occupancyOf`). A plugin that does not implement it is read through its existing `observe`, so nothing breaks.
+- Impact: contracts (`ResourcePlugin`, new types), resources module (reclaim and directive code read the derived state), editor plugin (new signals). No new stored field, state or enum.
+- Risk: a long job whose use is invisible to the plugin would read `idle` and be reclaimed. Mitigation: use that cannot be read is `unknown`, never `idle`; `unknown` never ends anything (fail-open, R5); the first rollout is `warn` (IE1 switch `KIM_ACTIVITY_EVIDENCE`).
+
+## Non-Obvious Decisions
+
+1. The plugin reports facts, the module derives the state. A plugin never says "idle" itself; it says whether the process exists and when use last happened. One table (section 3) turns facts into a state, so two plugins cannot disagree on what "idle" means.
+2. "Alive but use unreadable" is `unknown`, not `alive` and not `idle`. A reader that cannot tell busy from idle must not reclaim (R5) and must not claim use either.
+3. The holder's keepalive is not a plugin signal. The module combines it: `lastUse = max(plugin.lastUseAt, lease.heartbeatAt, lease.grantedAt)`. Plugins stay independent of the lease.
+4. `gone` is only a confirmed absence: the process check ran and found no matching process of this lease. An unreachable machine is `unknown`. This is M6 (`confirmedAbsent`) restated as one row of the table.
+5. A relaunched editor is a different process. A lease records the processes it works with as (pid, bornAt); a new editor with another pid or birth time does not make the old holder `alive`. An editor the chair closed reads `gone`.
+
+## 1. Interface
+
+```
+ResourcePlugin.liveness?(def: ResourceDef, subject: LivenessSubject): Promise<LivenessReading>
+
+LivenessSubject {
+  processes: Array<{ pid: number; bornAt: string }>   // the lease's own process record (D6); empty: any process matching the def
+  since: string                                         // lease grantedAt: evidence older than this is not the holder's
+}
+
+LivenessReading {                      // facts only
+  process: 'present' | 'absent' | 'unreadable'        // is a matching process there. 'absent' only when the check ran
+  useReadable: boolean                                  // at least one use signal could be read
+  lastUseAt: string | null                              // newest use evidence (ISO UTC) among readable signals, null: none seen since `since`
+  signals: Array<{ name: string; readable: boolean; at: string | null; kind: 'direct' | 'proxy' }>   // for trace and for the owner to read
+}
+
+livenessState(reading, now, quietMin, heartbeatAt): 'alive' | 'idle' | 'gone' | 'unknown'     // pure, in resources/decisions.ts
+```
+
+Default for a plugin without `liveness` (`livenessFromObservation`, pure): `process = obs.present ? present : (obs.busyReason === 'unreachable' ? unreadable : absent)`; `lastUseAt` from `obs.activity` entries of the lease's own pids (same-birth check as R11 uses now); `useReadable` = at least one entry with `lastAt` not null. A plugin with a failed or timed-out read gives `unreadable` (the existing observe-failure path).
+
+## 2. Schema
+
+No stored field. `quietMin` is an optional number in the resource file (default 5; the chair's example) next to the existing `reclaimable`, `startWithinMin`. IE1's `activityEvidence` is dropped as a separate config: its `processes` and `files` become the signals of the generic `process` plugin's `liveness`, and `quietAfterMin` is `quietMin`.
+
+## 3. State derivation (the one table)
+
+| process | useReadable | newest use vs now | state | who may act on it |
+|---|---|---|---|---|
+| absent | any | any | `gone` | directive may close as done (observed-gone); lease of a dead holder may end by owner/M8 request |
+| unreadable | any | any | `unknown` | nobody ends anything; trace `liveness.unknown` |
+| present | false and no heartbeat in window | n/a | `unknown` | nobody ends anything |
+| present | true or heartbeat | within `quietMin` | `alive` | nothing |
+| present | true or heartbeat | older than `quietMin` | `idle` | R11 reclaim may proceed (still needs overdue, not critical, no job open, not user lease) |
+
+`newest use` = `max(lastUseAt, heartbeatAt, grantedAt)`. A holder heartbeat inside the window makes the state `alive` even when the plugin reads nothing.
+
+## 4. How it plugs into what exists (one model)
+
+| Existing logic | Change |
+|---|---|
+| `confirmedAbsent(obs)` (U3, M6) | becomes `livenessState(...) === 'gone'`; the unreachable rule is the `unreadable` row. Same behaviour, one definition |
+| `reclaimDecision` input `lastEvidenceMs`, `readable` | `lastEvidenceMs` = newest use; `readable` = state not `unknown`; `active` = state `alive`; reclaim only for `idle` |
+| sweep step 2/3 (directive done on `present=false`) | close on `gone` only |
+| `occupancyOf` `Liveness` (`live/unknown/dead/none`) of a run | unchanged vocabulary; a lease row gains `resourceLiveness` = the state above. Mapping for display: alive, idle to live; gone to dead; unknown to unknown |
+| `lostClaim` (U4) | unchanged: it is about a session claim's own lease (the session heartbeat), not a resource process. It reads the same four words if a session ever gets a plugin |
+| IE1 `activityEvidence`, `startedBy: observed` | replaced by `liveness`; "started" = first `alive` reading at or after `grantedAt` (rollout under the same switch) |
+
+## 5. Transitions (read side, no stored state)
+
+| When | Who | Condition | Result |
+|---|---|---|---|
+| sweep, per granted lease of a resource | resources | plugin has `liveness` or default adapter | reading, derived state, trace on change only |
+| derived state `gone` | resources | directive requested exists | directive requested to done (observed-gone) |
+| derived state `idle` | resources | R11 conditions all hold | reclaim as today (warn mode first: trace `would-end`) |
+| derived state `unknown` | resources | any | nothing; counts in health signal `resources.liveness_unknown` |
+| derived state `gone` | read model | lease granted, holder kind external | `occupancyOf` row `orphaned`; owner sees it (U2); ending it is an owner request (M8, U5) |
+
+## 6. Unreal Editor plugin (`app-editor`): signals, from evidence on this machine
+
+Checked 2026-12-18 on the chair's PC (ElpisClient `Saved/Logs`).
+
+| Signal | Reads | Kind | Evidence and limit |
+|---|---|---|---|
+| process | `UnrealEditor.exe` with `-project` / path matching the def, pid + birth time | direct | exists in the editor plugin (`listEditorProcesses`); birth time tells a relaunch from the old process |
+| cpu series | CPU time delta per process | proxy | exists (`activity.lastAt`); an idle editor still uses some CPU (render, EOS), so a small delta must not count as use: threshold needed, to be measured |
+| editor log mtime | `Saved/Logs/<Project>.log` | proxy, weak | measured: `Elpis.log` was touched at 14:02:39 by `LogEOSSDK ... ScheduleNextSDKConfigDataUpdate` (every about 340 s) while nothing else ran. mtime alone is noise; only lines outside noise categories (`LogEOSSDK`, `LogStreamline*`, `LogConfig`) may count, or do not use the log |
+| MCP activity | per-call time of the editor MCP server | direct | measured: the log shows `LogModelContextProtocol` lines only at start (port 8000, tool registration), none per call. No readable per-call signal exists today. Needs an editor-side stamp |
+| user input | `FSlateApplication::GetLastUserInteractionTime` (editor) or Windows `GetLastInputInfo` (machine-wide) | direct (editor) / proxy (OS) | the OS value says the chair is at the PC, not that the editor is used; the editor value is the real one |
+| editor-side stamp | `ElpisAgentTools` writes `Saved/Elpis/activity.json` `{ lastMcpCallAt, lastUserInteractionAt, pid, bornAt }` every N seconds when it changes | direct | proposed; needs an ElpisClient change (not in this repo); until then the plugin reads only process + cpu |
+
+Result by availability: with the stamp, `useReadable` is true and `idle` follows the 5-minute rule of the chair's example. Without it, the plugin reports `process` plus the CPU proxy; if no signal passes the quality bar, `useReadable=false`, so the lease reads `unknown` (nothing is reclaimed) but `gone` still works. That already fixes the relaunch case: a closed or relaunched editor reads `gone` at once.
+
+## 7. Units and order
+
+| Unit | Content | Depends |
+|---|---|---|
+| L1 | Contract types, `livenessState`, `livenessFromObservation`; `confirmedAbsent` re-expressed with it; tests of the table | U3 (done) |
+| L2 | R11 reclaim and directive close read the derived state; warn mode trace `would-end` | L1 |
+| L3 | `occupancyOf` lease rows carry `resourceLiveness`; machines view shows `idle`/`gone` | L1, U2 |
+| L4 | Editor plugin `liveness`: process birth match, cpu threshold (measured first), stamp reader | L1; the stamp needs ElpisClient |
+| L5 | Config: `quietMin` 5 and `reclaimable` for the editor resource, only after `warn` traces; absorb IE1 | L2, L4 |
+U5 (owner reclaim of a dead holder) uses `gone` as its evidence, so L1 comes before U5. Placement in the roadmap: a new milestone after M8, depending on the U1 to U3 results and before U5.
+
+## 8. Open questions for the chair
+
+1. May ElpisAgentTools write the activity stamp (an ElpisClient change)? Without it the 5-minute "real action" rule cannot be met for the editor; only `gone` is.
+2. Is the OS-wide input idle acceptable as a weak signal for the editor resource (the PC's user may use another app)? Proposal: no, use it only to protect (`alive`), never to reclaim.
