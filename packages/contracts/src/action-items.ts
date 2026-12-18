@@ -34,24 +34,21 @@ export const ACTION_KINDS = {
 } as const satisfies Record<string, ActionKindRow>;
 export type ActionKind = keyof typeof ACTION_KINDS;
 
+/** The kind of act each stored kind of question asks for. A `Record` over `AskKind`: a new `AskKind` without a row here is a compile error. */
+const ACTION_OF_ASK: Record<AskView['kind'], ActionKind> = {
+  direction: 'decide',
+  decision: 'decide',
+  spec_gap: 'answer',
+  result_review: 'review',
+  user_action: 'act',
+};
+
 /**
  * The one mapping from the stored kind of a question to the kind of act it asks for. A kind this build does not know (a newer row read by an older
  * build) is null: `todoOf` leaves such a row out, as the owner report always did.
  */
 export function actionKindOfAsk(askKind: string): ActionKind | null {
-  switch (askKind) {
-    case 'direction':
-    case 'decision':
-      return 'decide';
-    case 'spec_gap':
-      return 'answer';
-    case 'result_review':
-      return 'review';
-    case 'user_action':
-      return 'act';
-    default:
-      return null;
-  }
+  return Object.hasOwn(ACTION_OF_ASK, askKind) ? ACTION_OF_ASK[askKind as AskView['kind']] : null;
 }
 
 /** The owners of the installation. Until a setting says otherwise, the owner is one person. */

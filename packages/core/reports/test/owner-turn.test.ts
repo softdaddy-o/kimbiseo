@@ -57,9 +57,13 @@ function legacyBuildOwner(data: Data, limit: number, isNew: ((time: string) => b
 // ---- fixtures -------------------------------------------------------------------------------------------------------------
 
 const KINDS = ['direction', 'decision', 'user_action', 'result_review', 'spec_gap'] as const;
-let seed = 7;
+// xorshift32: the earlier multiply-and-mask generator lost its low bits above 2^53 and returned 0 for almost every small range.
+let seed = 0x2545f491;
 const rnd = (n: number): number => {
-  seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+  seed ^= seed << 13;
+  seed ^= seed >>> 17;
+  seed ^= seed << 5;
+  seed >>>= 0;
   return seed % n;
 };
 const task = (id: string, priority: number, milestone: string | null): TaskView => ({ id, title: `task ${id}`, priority, milestone }) as unknown as TaskView;
@@ -95,6 +99,22 @@ function random(): Data {
 
 describe('owner turn from todoOf equals the owner turn written before it', () => {
   const sample = Array.from({ length: 60 }, () => random());
+  it('the fixtures reach every branch the comparison needs', () => {
+    const open = sample.flatMap((d) => (d.asks ?? []).filter((a) => a.status === 'open'));
+    const known = new Set(sample.flatMap((d) => (d.tasks ?? []).map((x) => x.id)));
+    const count = (f: (a: AskView) => boolean): number => open.filter(f).length;
+    expect(count((a) => a.taskId !== null && known.has(a.taskId))).toBeGreaterThan(20);
+    expect(count((a) => a.taskId === '999')).toBeGreaterThan(5);
+    expect(count((a) => a.ownerId === 'P/M1')).toBeGreaterThan(5);
+    expect(count((a) => a.ownerId === 'P/M9')).toBeGreaterThan(5);
+    expect(count((a) => a.ownerKind === 'milestone' && a.ownerId === null)).toBeGreaterThan(5);
+    expect(count((a) => a.taskId === null && a.ownerKind === 'task')).toBeGreaterThan(5);
+    expect(count((a) => a.ownerKind === undefined)).toBeGreaterThan(5);
+    expect(count((a) => a.recommend === 'yes')).toBeGreaterThan(20);
+    const priorities = new Set(sample.flatMap((d) => (d.tasks ?? []).map((x) => x.priority)));
+    expect(priorities.size).toBeGreaterThan(3);
+    for (const k of KINDS) expect(count((a) => a.kind === k)).toBeGreaterThan(10);
+  });
   const variants: Array<[string, (d: Data) => Data]> = [
     ['complete', (d) => d],
     ['no milestones', ({ milestones, ...d }) => d],

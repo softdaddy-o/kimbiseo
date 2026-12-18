@@ -63,32 +63,32 @@ Milestone names here are `P-song-architecture/M<n>` of the owner's roadmap in th
 
 | Step | Carried by |
 |---|---|
-| S1 stateless runs | `P-song-architecture/M1` (resume identity in one place) and M2 (delivery by a new run) |
+| S1 stateless runs | `P-song-architecture/M1` (resume identity in one place), M2 (delivery by a new run) and M21 (the checkpoint starts a fresh run) |
 | S2 command gate owned by KimBiseo | M4 (contracts) and M15 (work environment) |
 | S3 neutral run contract | M12 (A3, smaller default context) and M4 |
 | S4 credentialed identity, usage from runs | M1 (grants) and M18 (quota alerts and usage) |
 | S5 KimBiseo-owned tool loop | M13 (API provider) and M15; needs the owner's decision |
 
 
-| Milestone | How it relates to this direction |
+| Milestone | How it relates to this direction (the step table above is the only mapping to steps) |
 |---|---|
 | M8 stall-free structure (waits and occupancy as ledger primitives) | supports principle 2: occupancy and waiting are ledger facts, not what a session remembers |
-| M1 one authority for session liveness, task-session link, resume identity, GRANT | supports 1 and 2; its "resume identity" item should follow S1 (one place, not a feature of the CLI) |
+| M1 one authority for session liveness, task-session link, resume identity, GRANT | supports 1 and 2 |
 | M2 dispatcher cycle and delivery queue | **conflict to settle**: the milestone's own item "no receiving session means resume the same GUID (I10)" depends on session memory. Under this direction the delivery is a new run from the ledger, with the same task context. Revise before it is built |
 | M3 web speed, M7 tests and the landing gate, M9 report visibility, M10 operating signals | neutral |
 | M4 role and channel interfaces (a role is `code`, `llm` or `human`) | supports 3 and 4: a role is a contract, not a chat |
 | M5 persona roles and responsibilities | supports 4 if personas are roles in a table, not long conversations |
 | M6 LLM to code, M11 code-first operation | supports 4: code judges, an LLM reviews |
-| M12 token reduction (A1-A5 now, B1-B4 later) | A3 (smaller default context) is S3; B2 (a stronger model writes the plan to the ledger, a smaller one executes step by step) is the task-based way of working this direction asks for |
-| M13 HTTP API provider | first piece of S5: an executor with no CLI at all |
+| M12 token reduction (A1-A5 now, B1-B4 later) | A3 (smaller default context) is related to, not the same as, the run contract of the step table (A3 is about what an interactive session reads at start); B2 (a stronger model writes the plan to the ledger, a smaller one executes step by step) is the task-based way of working this direction asks for |
+| M13 HTTP API provider | an executor with no CLI at all |
 | M14 source-control units tied to tasks | the ledger owns the link between work and its workspace unit |
-| M15 work environment (git worktree, version control, editors, machine rights) | the tool side of the harness; S2 and S5 build on it |
+| M15 work environment (git worktree, version control, editors, machine rights) | the tool side of the harness |
 | M16 ledger semantics (assignee, result gate, question queue, wait kinds) and M25 action items | the turn and the result are ledger data (principle 2) |
 | M17 roadmap link, M18 alerts and channels, M19 web, M20 company work, M24 personal pipelines | use the ledger and channels; no CLI feature assumed |
-| M21 recurring work, idle-session cleanup, reboot checkpoint and resume | the checkpoint must be a ledger record that starts a fresh run, not a CLI resume (S1) |
+| M21 recurring work, idle-session cleanup, reboot checkpoint and resume | the checkpoint must be a ledger record that starts a fresh run, not a CLI resume |
 | M22 supervision, M23 knowledge and evaluation cycle | supervision reads the ledger and traces, not conversations |
 
-No new milestone is proposed. The steps are carried as the table above says and need their success definitions extended by one line each when the owner accepts this document. The M2 conflict is also written on the M2 milestone itself (an import file for the coordinator, `m2-note-import.json`).
+No new milestone is proposed. The steps are carried as the table above says and need their success definitions extended by one line each when the owner accepts this document. The decision about the M2 conflict belongs to the M2 milestone, not to this document. **Status: M2 update pending.** The milestone write was refused for a session principal (`origin-not-allowed`) and waits for the coordinator; until it lands, the interim statement is the M2 row above and open point 2. After it lands this document points to the milestone and drops its own copy.
 
 ## 5. Documents that change if this is accepted
 
@@ -100,5 +100,5 @@ No new milestone is proposed. The steps are carried as the table above says and 
 ## 6. Open points
 
 1. **S5 decision (owner).** Should KimBiseo own the agent loop (tools, budget, tracing) for API providers? Reason to say yes: it is the only way a task no longer needs any CLI. Reason to wait: it is about ten days and duplicates what the CLIs do well today. Default taken: S1 to S4 proceed; S5 waits for the owner.
-2. **M2's "resume the same GUID" item** conflicts with principle 1 (section 4). Default taken: it is not built until revised.
+2. **M2's "resume the same GUID" item (interim; see the M2 row in section 4)** conflicts with principle 1 (section 4). Default taken: it is not built until revised.
 3. Whether a plain CLI run still needs the shell guard hook after S2 is **inferred**: the workspace boundary may be enough for the CLIs that have no hook. Measure what the hook has refused in real runs before removing it.
