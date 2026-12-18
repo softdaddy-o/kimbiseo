@@ -638,7 +638,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.22.0',
+  version: '2.23.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -853,6 +853,14 @@ export const ledgerContract = defineContract({
     },
     transitions: { req: z.object({ taskId: z.string() }), res: z.array(TransitionRow) },
     events: { req: z.object({ afterSeq: z.number().int(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(LedgerEventRow) },
+    /**
+     * The tasks the dispatcher serves that wait to start: `ready`, and every effective assignee (the task's own, else the project's, else the default) is an autonomous actor.
+     * A ready task meant for a person, a session or a model is not in this queue. `since` is when the task last became ready (the time of that transition), not the time of its last write.
+     */
+    readyQueue: {
+      req: z.object({ limit: z.number().int().min(1).max(5000).default(1000) }),
+      res: z.array(z.object({ taskId: z.string(), since: z.string() })),
+    },
     waits: {
       req: z.object({
         taskId: z.string().optional(),

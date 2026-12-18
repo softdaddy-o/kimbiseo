@@ -52,6 +52,34 @@ describe('health in the server', { timeout: 120_000 }, () => {
   });
 });
 
+describe('dispatcher.queue_age counts only the tasks the dispatcher serves', { timeout: 120_000 }, () => {
+  it('a ready task meant for a person is not in the queue (green); the same task once its project names no one is in the dispatcher queue (yellow, with the task as reason)', async () => {
+    const home = makeHome();
+    homes.push(home);
+    writeFileSync(join(home.home, 'config', 'health.json'), JSON.stringify({ schemaVersion: 1, signals: { 'dispatcher.queue_age': { yellow: 0 } } }));
+    const s = await startServer({ home: home.home, env: home.env, idleTickMs: 60_000, minRoundGapMs: 20, healthIntervalMs: 3_600_000, backup: { everyMs: 0 } });
+    servers.push(s);
+    const c = await connect(home.home);
+    try {
+      const h = client(healthContract, c.remote);
+      await c.server.drain({ commandId: 'd1' });
+      const project = (settings: Record<string, unknown>) => c.ledger.putProject({ commandId: `q-p${Math.random()}`, id: 'alpha', title: 'Alpha', status: 'active', goal: {}, settings } as never);
+      expect((await project({ assignees: ['person:alice'] })).ok).toBe(true);
+      const made = (await c.ledger.create({ commandId: 'q1', title: 'for alice', body: { prompt: 'x' }, lane: 'fast', actor: 'user', ack: 'auto', project: 'alpha' })) as { ok: boolean; id: string };
+      expect(made.ok).toBe(true);
+      await new Promise((res) => setTimeout(res, 50));
+      expect((await h.signal({ id: 'dispatcher.queue_age' }))?.level).toBe('green');
+      expect((await project({})).ok).toBe(true);
+      await new Promise((res) => setTimeout(res, 50));
+      const sig = await h.signal({ id: 'dispatcher.queue_age' });
+      expect(sig?.level).toBe('yellow');
+      expect(sig?.reasons[0]).toMatchObject({ taskId: made.id });
+    } finally {
+      await c.remote.close();
+    }
+  });
+});
+
 describe('external disk values in the server (core-extensions 4.15.15)', { timeout: 120_000 }, () => {
   const D = 'machine.disk_free_gib:buildmachine:D';
   const start = async (home: TestHome) => {

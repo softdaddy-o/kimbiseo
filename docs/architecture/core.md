@@ -588,7 +588,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | Signal id | Module | Formula (default window) | Yellow | Red | Reason | Stage |
 |---|---|---|---|---|---|---|
 | `dispatcher.cycle_p95` | dispatcher | p95 of round `durationMs` (1 hour) | > 2 s (target) | > 5 s | slow round events | M4 |
-| `dispatcher.queue_age` | dispatcher | age of the oldest `ready` task | > 30 min | > 2 h | task ids | M4 |
+| `dispatcher.queue_age` | dispatcher | age of the oldest `ready` task the dispatcher serves (every effective assignee autonomous, `ledger.readyQueue`), counted from the time it became ready | > 30 min | > 2 h | task ids | M4 |
 | `ledger.stalled_waits` | ledger | number of unresolved waits past `escalateAfter` | ≥ 1 | ≥ 5 | wait and task ids | M4 |
 | `sessions.failure_rate` | sessions | (failures + timeouts) ÷ finished runs (24 hours, samples ≥ 5) | > 10% | > 25% | run ids | M4 |
 | `tokens.budget_blocked` | tokens | number of tasks that could not start for more than 30 min because of a budget refusal | ≥ 1 | oldest > 2 h | refusal events | M4 |

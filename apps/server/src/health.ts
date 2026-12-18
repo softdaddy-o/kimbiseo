@@ -67,7 +67,7 @@ async function safe<T>(fn: () => Promise<T>): Promise<T | null> {
 export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, string>): Promise<HealthInputs> {
   const { host } = d;
   const now = (d.now ?? (() => new Date()))();
-  const ready = await safe(() => host.ledger.find({ states: ['ready'], limit: 500 }));
+  const ready = await safe(() => host.ledger.readyQueue({ limit: 500 }));
   const inbox = await safe(() => host.ledger.inbox({ status: 'new', limit: 500 }));
   const waits = await safe(() => host.ledger.waits({ open: true, limit: 500 }));
   const status = await safe(() => host.dispatcher.status({}));
@@ -91,7 +91,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   return {
     now,
     rounds: rounds.length ? rounds : null,
-    readyTasks: ready ? ready.map((t) => ({ taskId: t.id, since: t.updatedAt })) : null,
+    readyTasks: ready ? ready.map((t) => ({ taskId: t.taskId, since: t.since })) : null,
     inbox: inbox ? inbox.map((e) => ({ entryId: e.id, since: e.at })) : null,
     openWaits: waits ? waits.map((w) => ({ waitId: w.id, taskId: w.taskId, escalateAfter: w.escalateAfter })) : null,
     inconsistencies: status ? status.inconsistencies.map((c) => ({ taskId: c.taskId, runId: c.runId, ageSec: c.ageSec, assignmentId: c.assignmentId })) : null,

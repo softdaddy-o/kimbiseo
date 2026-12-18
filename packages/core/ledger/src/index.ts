@@ -1756,6 +1756,24 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('waits', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'until' }], limit }))) as never;
     },
 
+    async readyQueue({ limit }) {
+      return await storage.transaction(async (tx) => {
+        const rows = await tx.find('tasks', { where: { state: 'ready' }, limit });
+        const projectAssignees = new Map<string, readonly string[] | null>();
+        const out: Array<{ taskId: string; since: string }> = [];
+        for (const r of rows) {
+          const pid = (r.project as string | null | undefined) ?? null;
+          if (pid !== null && !projectAssignees.has(pid)) projectAssignees.set(pid, (((await tx.get('projects', pid))?.settings as { assignees?: readonly string[] | null } | undefined)?.assignees) ?? null);
+          const set = effectiveAssignees({ assignees: r.assignees as readonly string[] | null }, pid !== null ? { settings: { assignees: projectAssignees.get(pid) ?? null } } : null);
+          if (!set.every((e) => kindOf(e)?.autonomous === true)) continue;
+          // The time of the latest transition INTO ready: a write that leaves the task ready (a priority, a title) is recorded as a transition to the same state and is skipped.
+          const entered = (await tx.find('transitions', { where: { taskId: r.id as string, to: 'ready' }, orderBy: [{ field: 'at', dir: 'desc' }], limit: 200 })).find((x) => x.from !== 'ready');
+          out.push({ taskId: r.id as string, since: String(entered?.at ?? r.updatedAt) });
+        }
+        return out.sort((a, b) => a.since.localeCompare(b.since) || a.taskId.localeCompare(b.taskId));
+      }) as never;
+    },
+
     async asks({ taskId, status, limit, includeNotices }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;

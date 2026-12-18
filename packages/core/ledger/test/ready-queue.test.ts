@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { MIN, boot, mk, ok, start, tr } from './helpers.js';
+
+// `ledger.readyQueue`: the tasks the dispatcher serves that wait to start, and since when.
+
+describe('ledger.readyQueue', () => {
+  it('lists a ready task with the default assignee, and leaves out a task meant for someone else', async () => {
+    const h = await boot();
+    const mine = await mk(h, { title: 'for the dispatcher' });
+    const theirs = await mk(h, { title: 'for alice' });
+    await ok(h.c.setAssignees({ commandId: h.cid(), taskId: theirs.id, actor: 'user', assignees: ['person:alice'], reason: '' }));
+    const q = await h.c.readyQueue({});
+    expect(q.map((r) => r.taskId)).toEqual([mine.id]);
+  });
+
+  it('follows the project assignees, and a task of its own set wins', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings: { assignees: ['person:carol'] } }));
+    const a = await mk(h, { title: 'inherits carol', project: 'alpha' });
+    const b = await mk(h, { title: 'own set', project: 'alpha' });
+    await ok(h.c.setAssignees({ commandId: h.cid(), taskId: b.id, actor: 'user', assignees: ['kimbiseo:auto'], reason: '' }));
+    expect(a.id).toBeTruthy();
+    expect((await h.c.readyQueue({})).map((r) => r.taskId)).toEqual([b.id]);
+  });
+
+  it('since is when the task became ready, not the time of its last write', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'waits' });
+    const first = (await h.c.readyQueue({}))[0]!.since;
+    h.clock.advance(10 * MIN);
+    await ok(h.c.setPriority({ commandId: h.cid(), taskId: t.id, actor: 'user', priority: 5, reason: 'bump' }));
+    expect((await h.c.get({ id: t.id }))?.updatedAt).not.toBe(first);
+    expect((await h.c.readyQueue({}))[0]!.since).toBe(first);
+  });
+
+  it('a task that left ready is gone, and one that came back ready is aged from its latest return', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'runs' });
+    const first = (await h.c.readyQueue({}))[0]!.since;
+    const runId = await start(h, t.id);
+    expect(await h.c.readyQueue({})).toEqual([]);
+    h.clock.advance(20 * MIN);
+    await ok(tr(h, t.id, 'run-end:fail', 'dispatcher', { runId, attempt: 1, retryable: true }));
+    const back = await h.c.readyQueue({});
+    expect(back).toHaveLength(1);
+    expect(back[0]!.since > first).toBe(true);
+  });
+});
