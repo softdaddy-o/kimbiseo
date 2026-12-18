@@ -3,6 +3,7 @@ import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
 import { Assignees, autonomousOf } from '../actors.js';
+import { ACTION_KIND_NAMES, ActionItem } from '../action-items.js';
 import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -793,6 +794,14 @@ export const ledgerContract = defineContract({
           }),
         ),
       }),
+    },
+    /**
+     * What `actor` must do (action-items.md): the open questions and the change lists ready to submit that are for that actor, as normalized items, most urgent first.
+     * `actor` is an actor reference (default the owner, `person:owner`). `taskId` and `kinds` narrow the list. Derived on every call; nothing is stored.
+     */
+    todo: {
+      req: z.object({ actor: z.string().default('person:owner'), taskId: z.string().optional(), kinds: z.array(z.enum(ACTION_KIND_NAMES)).min(1).optional(), limit: z.number().int().min(1).max(1000).default(200) }),
+      res: z.array(ActionItem),
     },
     asks: {
       req: z.object({ taskId: z.string().optional(), status: z.enum(['open', 'answered', 'cancelled']).optional(), limit: z.number().int().min(1).max(1000).default(200) }),

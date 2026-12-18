@@ -1,3 +1,4 @@
+import { ACTION_KINDS, ACTION_OF_ASK } from '@kimbiseo/contracts';
 import type { HttpPage } from '@kimbiseo/contracts';
 import { BOARD_LOGIC_SCRIPT } from './web/board-logic.js';
 import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
@@ -12,6 +13,9 @@ import { WIDGETS_SCRIPT } from './web/widgets.js';
 // CH3: the minimal chat page of the http entrance. One page with its style and script inline (no external script, font, image or request); it asks for the
 // token, keeps it in this browser only, and talks to the same ledger calls as `kim chat` (`addInbox`, `addThread`, `asks`, `transition`, `recentExchanges`,
 // `find`): there is no web-only function. Everything the user or the ledger wrote is put on the page with `textContent`, never as HTML.
+
+/** The label of a question by its stored kind, from the label of the kind of act it asks for (`ACTION_KINDS`): one table, not a copy in the page. */
+const ASK_KIND_LABELS = JSON.stringify(Object.fromEntries(Object.entries(ACTION_OF_ASK).map(([askKind, action]) => [askKind, ACTION_KINDS[action].label])));
 
 /** The script. `KimChat.makeCore` holds all the calls (no DOM), so a test can run it against a real server; the rest wires the page. */
 export const CHAT_SCRIPT = `
@@ -245,7 +249,7 @@ export const CHAT_SCRIPT = `
   function rich(text) { return root.KimMarkdown.render(text, document); }
   function note(text, bad) { var n = $('flash'); n.textContent = text; n.className = bad ? 'note bad' : 'note'; }
 
-  var KIND_LABEL = { result_review: T('Result check'), direction: T('Direction'), decision: T('Decision'), user_action: T('Your action'), spec_gap: T('Specification gap') };
+  var KIND_LABEL = {}; (function (labels) { Object.keys(labels).forEach(function (k) { KIND_LABEL[k] = T(labels[k]); }); })(${ASK_KIND_LABELS});
   var STATE_LABEL = { review: T('Result waiting for review'), asked: T('Waiting for your answer'), running: T('Running'), waiting: T('Waiting'), ready: T('Next'), backlog: T('Backlog'), held: T('Held'), done: T('Done') };
   var drafts = {}; // what the user typed (or opened) on a question card, kept across the refresh that redraws the cards
   function lines(text, n) { var l = String(text).split(/\\r?\\n/).filter(function (x) { return x.trim() !== ''; }); return l.slice(0, n).join('\\n') + (l.length > n ? '\\n...' : ''); }

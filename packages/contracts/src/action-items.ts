@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { formatTaskId } from './task-id.js';
 import { actorMatches } from './actors.js';
 import type { ActorRef } from './actors.js';
@@ -11,9 +12,14 @@ import type { AskView } from './modules/ledger.js';
 /** The owner report lists an item under one of these; a kind with no bucket is not listed there. */
 export type OwnerBucket = 'submit' | 'review' | 'decide' | 'act';
 
+export const ACTION_KIND_NAMES = ['decide', 'answer', 'review', 'submit', 'act', 'read', 'work'] as const;
+export type ActionKind = (typeof ACTION_KIND_NAMES)[number];
+
 export interface ActionKindRow {
   /** Translation key of the label. */
   readonly labelKey: string;
+  /** The label in English (the key of the translation). */
+  readonly label: string;
   /** How completion is known: an answer write, a fact code observes, or an acknowledgement. */
   readonly completion: 'answered' | 'observed' | 'acked';
   /** What the actor gives: pick an option, give values, or nothing. */
@@ -24,18 +30,17 @@ export interface ActionKindRow {
 
 /** One row per kind. A new kind is one row. */
 export const ACTION_KINDS = {
-  decide: { labelKey: 'todo.kind.decide', completion: 'answered', input: 'choice', bucket: 'decide' },
-  answer: { labelKey: 'todo.kind.answer', completion: 'answered', input: 'value', bucket: 'decide' },
-  review: { labelKey: 'todo.kind.review', completion: 'answered', input: 'choice', bucket: 'review' },
-  submit: { labelKey: 'todo.kind.submit', completion: 'observed', input: 'none', bucket: 'submit' },
-  act: { labelKey: 'todo.kind.act', completion: 'answered', input: 'choice', bucket: 'act' },
-  read: { labelKey: 'todo.kind.read', completion: 'acked', input: 'none', bucket: null },
-  work: { labelKey: 'todo.kind.work', completion: 'observed', input: 'none', bucket: null },
-} as const satisfies Record<string, ActionKindRow>;
-export type ActionKind = keyof typeof ACTION_KINDS;
+  decide: { labelKey: 'todo.kind.decide', label: 'Decision', completion: 'answered', input: 'choice', bucket: 'decide' },
+  answer: { labelKey: 'todo.kind.answer', label: 'Specification gap', completion: 'answered', input: 'value', bucket: 'decide' },
+  review: { labelKey: 'todo.kind.review', label: 'Result check', completion: 'answered', input: 'choice', bucket: 'review' },
+  submit: { labelKey: 'todo.kind.submit', label: 'To submit', completion: 'observed', input: 'none', bucket: 'submit' },
+  act: { labelKey: 'todo.kind.act', label: 'Your action', completion: 'answered', input: 'choice', bucket: 'act' },
+  read: { labelKey: 'todo.kind.read', label: 'To read', completion: 'acked', input: 'none', bucket: null },
+  work: { labelKey: 'todo.kind.work', label: 'To work on', completion: 'observed', input: 'none', bucket: null },
+} as const satisfies Record<ActionKind, ActionKindRow>;
 
 /** The kind of act each stored kind of question asks for. A `Record` over `AskKind`: a new `AskKind` without a row here is a compile error. */
-const ACTION_OF_ASK: Record<AskView['kind'], ActionKind> = {
+export const ACTION_OF_ASK: Record<AskView['kind'], ActionKind> = {
   direction: 'decide',
   decision: 'decide',
   spec_gap: 'answer',
@@ -73,38 +78,37 @@ export function actorsOf(item: { storedActor?: ActorRef | null; audience: 'owner
   return owners;
 }
 
-export interface TargetRef {
-  type: 'change' | 'report' | 'artifact' | 'ask' | 'task' | 'link';
-  ref: string;
-  label?: string;
-}
+export const TargetRef = z.object({ type: z.enum(['change', 'report', 'artifact', 'ask', 'task', 'link']), ref: z.string(), label: z.string().optional() });
+export type TargetRef = z.infer<typeof TargetRef>;
 
-export interface ActionOption {
-  id: string;
-  recommended: boolean;
-}
+export const ActionOption = z.object({ id: z.string(), recommended: z.boolean() });
+export type ActionOption = z.infer<typeof ActionOption>;
 
 /** Where an item comes from: the row it is derived from, with the facts a surface needs to show it. */
-export type ActionOrigin =
-  | { source: 'ask'; askId: string; askKind: AskView['kind']; ownerKind: 'task' | 'milestone' | null; ownerId: string | null; question: string; options: string[] }
-  | { source: 'change'; ref: string; description: string; registeredAt: string };
+export const ActionOrigin = z.discriminatedUnion('source', [
+  z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.string(), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
+  z.object({ source: z.literal('change'), ref: z.string(), description: z.string(), registeredAt: z.string() }),
+]);
+export type ActionOrigin = z.infer<typeof ActionOrigin>;
 
-export interface ActionItem {
+/** The derived item (action-items.md 2.2). This schema is the authority for its shape; the query `ledger.todo` returns it. */
+export const ActionItem = z.object({
   /** `ask:<askId>` or `change:<ref>`. */
-  id: string;
-  kind: ActionKind;
-  actors: readonly ActorRef[];
-  taskId: string | null;
+  id: z.string(),
+  kind: z.enum(ACTION_KIND_NAMES),
+  actors: z.array(z.string()),
+  taskId: z.string().nullable(),
   /** The task title, the milestone title for a milestone question, else the subject of the question. */
-  title: string;
-  targets: TargetRef[];
-  input: { type: 'choice'; options: ActionOption[] } | { type: 'value' } | { type: 'none' };
+  title: z.string(),
+  targets: z.array(TargetRef),
+  input: z.discriminatedUnion('type', [z.object({ type: z.literal('choice'), options: z.array(ActionOption) }), z.object({ type: z.literal('value') }), z.object({ type: z.literal('none') })]),
   /** When the item appeared: the question's creation time, or the registration time of the change list. */
-  since: string;
+  since: z.string(),
   /** The priority of the task, or of the best task of the milestone; 0 when unknown. */
-  priority: number;
-  origin: ActionOrigin;
-}
+  priority: z.number(),
+  origin: ActionOrigin,
+});
+export type ActionItem = z.infer<typeof ActionItem>;
 
 /** What `todoOf` reads. A missing source is left out: the items of that source are absent, never "none". */
 export interface TodoInput {
@@ -145,7 +149,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
       asks.push({
         id: `ask:${a.id}`,
         kind,
-        actors,
+        actors: [...actors],
         taskId: a.taskId,
         title: own ? goalTitle(ms.get(a.ownerId as string)?.goal ?? {}, a.ownerId as string) : a.taskId ? (titleOf.get(a.taskId) ?? formatTaskId(a.taskId)) : a.subject,
         targets: [],
@@ -166,7 +170,7 @@ export function todoOf(input: TodoInput): ActionItem[] {
         .map((s): ActionItem => ({
           id: `change:${s.ref}`,
           kind: 'submit',
-          actors,
+          actors: [...actors],
           taskId: s.taskId,
           title: titleOf.get(s.taskId) ?? formatTaskId(s.taskId),
           targets: [{ type: 'change', ref: s.ref }],

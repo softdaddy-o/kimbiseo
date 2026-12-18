@@ -211,16 +211,17 @@ export async function listTasks(b: Backend, o: { state?: string; project?: strin
   const wide = o.search !== undefined || o.minPriority !== undefined || o.asked === true || o.unasked === true || o.withoutProject === true || (o.sort !== undefined && o.sort !== 'updated');
   const [found, asks] = await Promise.all([
     Promise.all(wanted.map((state) => b.ledger.find({ states: [state as (typeof LIST_STATES)[number]], summary: true, order: 'updated_desc', limit: o.recent ?? (wide ? 1000 : Math.min(1000, o.limit)), ...(o.project !== undefined && o.recent === undefined ? { project: o.project } : {}) }))),
-    b.ledger.asks({ status: 'open', limit: 1000 }),
+    // The questions that wait for the owner (`ledger.todo`): the one list `--asked`, the `review` label and the board count, not a second classification here.
+    b.ledger.todo({ limit: 1000 }),
   ]);
   const tasks = found.flat();
   // a state that returned a full page may hold more tasks than were read: the caller says so
   const capped = wide && o.recent === undefined ? wanted.filter((_, i) => found[i]!.length >= 1000) : [];
   const open = new Map<string, { count: number; review: boolean }>();
-  for (const a of asks) {
-    if (a.taskId === null) continue;
-    const cur = open.get(a.taskId) ?? { count: 0, review: false };
-    open.set(a.taskId, { count: cur.count + 1, review: cur.review || a.decision === 'accept-result' });
+  for (const i of asks) {
+    if (i.origin.source !== 'ask' || i.taskId === null) continue;
+    const cur = open.get(i.taskId) ?? { count: 0, review: false };
+    open.set(i.taskId, { count: cur.count + 1, review: cur.review || i.kind === 'review' });
   }
   const sort = o.sort ?? 'updated';
   const sign = o.asc ? 1 : -1;

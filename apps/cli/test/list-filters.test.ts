@@ -5,12 +5,13 @@ import { listTasks } from '../src/main.js';
 
 const T = (id: string, state: string, project: string | null, over: Record<string, unknown> = {}) => ({ id, state, project, title: `task ${id}`, priority: 5, updatedAt: `2026-12-12T00:00:${id.padStart(2, '0')}Z`, ...over });
 const TASKS = [T('1', 'running', 'web'), T('2', 'running', 'web'), T('3', 'ready', null), T('4', 'done', 'web'), T('5', 'waiting', null)];
-const ASKS = [{ taskId: '2', kind: 'question' }, { taskId: '5', kind: 'result_review', decision: 'accept-result' }];
+// What `ledger.todo` returns for the owner: a question of task 2 and a result to check of task 5.
+const ITEMS = [{ taskId: '2', kind: 'decide', origin: { source: 'ask' } }, { taskId: '5', kind: 'review', origin: { source: 'ask' } }];
 const backend = (tasks = TASKS) =>
   ({
     ledger: {
       find: async (q: { states: string[]; project?: string; limit: number }) => tasks.filter((t) => q.states.includes(t.state) && (q.project === undefined || t.project === q.project)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, q.limit),
-      asks: async () => ASKS,
+      todo: async () => ITEMS,
     },
   }) as never;
 const ids = async (o: Record<string, unknown>, tasks?: typeof TASKS) => {

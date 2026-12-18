@@ -2,7 +2,7 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ContractError, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
@@ -359,6 +359,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
   const unreadable = opts.submitExclude === 'unreadable';
   const excluded = Array.isArray(opts.submitExclude) ? opts.submitExclude : [];
+  /** The change lists ready to submit (the latest artifact of each ref is `submit_ready` for a deliverable that is not excluded), in storage order. One reader for `submitRequests` and `todo`. */
+  const submitRowsOf = (rows: unknown): Array<Record<string, unknown>> => {
+    const latest = new Map<string, Rec>();
+    for (const r of changesOf(rows)) {
+      const m = r.meta as Rec;
+      if (typeof m.ref === 'string') latest.set(m.ref, r);
+    }
+    const out: Array<Record<string, unknown>> = [];
+    for (const r of latest.values()) {
+      const m = r.meta as Rec;
+      if (m.state !== 'submit_ready' || m.intent !== 'deliverable' || isExcluded(String(m.description ?? ''), excluded)) continue;
+      out.push({ ref: m.ref, taskId: r.taskId, artifactId: r.id, description: String(m.description ?? ''), checks: m.checks ?? {}, by: String(m.by ?? ''), registeredAt: r.registeredAt });
+    }
+    return out;
+  };
   const clock = opts.clock ?? systemClock;
   const ids = opts.ids ?? newId;
   const cfg: LedgerConfig = {
@@ -1714,19 +1729,40 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async submitRequests({ limit }) {
       if (unreadable) return [];
-      const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } }));
-      const latest = new Map<string, Rec>();
-      for (const r of changesOf(rows)) {
-        const m = r.meta as Rec;
-        if (typeof m.ref === 'string') latest.set(m.ref, r);
-      }
-      const out: Array<Record<string, unknown>> = [];
-      for (const r of latest.values()) {
-        const m = r.meta as Rec;
-        if (m.state !== 'submit_ready' || m.intent !== 'deliverable' || isExcluded(String(m.description ?? ''), excluded)) continue;
-        out.push({ ref: m.ref, taskId: r.taskId, artifactId: r.id, description: String(m.description ?? ''), checks: m.checks ?? {}, by: String(m.by ?? ''), registeredAt: r.registeredAt });
-      }
-      return out.slice(0, limit) as never;
+      return (submitRowsOf(await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } })))).slice(0, limit) as never;
+    },
+
+    async todo({ actor, taskId, kinds, limit }) {
+      // Everything is read in one transaction, then `todoOf` (contracts) derives the items. Only the tasks and milestones the items refer to are read.
+      const data = await storage.transaction(async (tx) => {
+        const asks = (await tx.find('asks', { where: { status: 'open' }, orderBy: [{ field: 'createdAt' }], limit: 1000 })).map(askView);
+        const submits = unreadable ? [] : submitRowsOf(await tx.find('artifacts', { where: { kind: 'change' } }));
+        const ownTasks = new Set<string>();
+        for (const a of asks) if (a.taskId) ownTasks.add(a.taskId as string);
+        for (const s of submits) ownTasks.add(String(s.taskId));
+        const milestoneIds = [...new Set(asks.filter((a) => a.ownerKind === 'milestone' && a.ownerId).map((a) => a.ownerId as string))];
+        const tasks = new Map<string, { id: string; title: string; priority: number; milestone: string | null }>();
+        const keep = (r: Rec): void => void tasks.set(r.id as string, { id: r.id as string, title: r.title as string, priority: r.priority as number, milestone: (r.milestone as string | null) ?? null });
+        for (const id of ownTasks) {
+          const r = await tx.get('tasks', id);
+          if (r) keep(r);
+        }
+        const milestones: Array<{ id: string; goal: Record<string, unknown> }> = [];
+        for (const id of milestoneIds) {
+          const m = await tx.get('milestones', id);
+          if (m) milestones.push({ id, goal: (m.goal as Record<string, unknown>) ?? {} });
+          for (const r of await tx.find('tasks', { where: { milestone: id } })) keep(r);
+        }
+        return { asks, submits, tasks: [...tasks.values()], milestones };
+      });
+      const items = todoOf({
+        actor,
+        tasks: data.tasks,
+        milestones: data.milestones,
+        asks: data.asks as never,
+        submits: data.submits.map((s) => ({ ref: String(s.ref), taskId: String(s.taskId), description: String(s.description), registeredAt: String(s.registeredAt) })),
+      });
+      return items.filter((i) => (taskId === undefined || i.taskId === taskId) && (kinds === undefined || kinds.includes(i.kind))).slice(0, limit) as never;
     },
 
     async artifactsGet({ id }) {

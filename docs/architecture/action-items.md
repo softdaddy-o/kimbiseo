@@ -146,8 +146,8 @@ Failure rows (fail open, as the account rule asks): an observation that cannot r
 | `OwnerTurn` buckets (`reports/index.ts:477, 499-501`) | `ownerBuckets(todoOf(owners))`: `submit`, `review`, `decide` (+`answer`), `act`; the bucket is a column of `ACTION_KINDS` | the inline kind to bucket rule (done in AI-1) | equality test against a frozen copy of the old builder (AI-1, done) |
 | `ledger.attention` | `todoOf({ taskId })` filtered by actor `owners`; keeps `attentionText` | the `assignees: []` placeholder; the separate milestone branch becomes `source: ask` with `milestoneId` | text snapshot test |
 | `ledger.submitRequests` | stays the source function of `submit` items | none | none |
-| `kim ls --asked` / `--unasked` and the `review` label (`main.ts:245-252`) | count of `todoOf(owners)` items per task | its own ask query | list tests |
-| chat page `KIND_LABEL` (`chat-page.ts:248`) | label from the `ACTION_KINDS` row | the map | DOM test |
+| `kim ls --asked` / `--unasked` and the `review` label (`main.ts:245-252`) | count of the owner's `ask` items per task from `ledger.todo` (built in AI-2); `review` is the item kind `review` | its own ask query | list tests |
+| chat page `KIND_LABEL` (`chat-page.ts:248`) | label of the kind of act from the `ACTION_KINDS` row (built in AI-2; the page text of `direction` and `decision` is now one label, "Decision") | the map | page test |
 | workflow `need` (`workflow.ts:55`) | maps to `ActionKind`: `decide` to `decide`/`answer`, `review` to `review`, `read` to `read`, `work` to `work`; `wait` and `none` give no item | none; the workflow schema is unchanged | definition check unchanged |
 | core-schema "Owner (a derived value)" line (`core-schema.md:49`) | one sentence pointing at `todoOf` | the rule text | doc only |
 | #2037 (assignee and owner model) | covered by `actorsOf` and `asks.assignee`; remains as the unit that adds `settings.actors` | none | none |
@@ -210,7 +210,7 @@ Recommendation: A, delivered in the order D first, then the columns. The decidin
 | Unit | Content | Done when | Est. |
 |---|---|---|---|
 | AI-1 | `contracts`: `ACTION_KINDS`, `TargetRef`, `ActionItem`, `actorsOf`, `actionKindOfAsk`, pure `todoOf` over existing data; the owner report builder uses it (built; `Fact` and the workflow audiences wait for later units) | unit tests; `todoOf(owner)` buckets equal the old `OwnerTurn` on 60 generated fixtures in every source-missing variant | 1.5 d |
-| AI-2 | `ledger.todo` query; reports (`index.ts`, `overview.ts`), `kim ls --asked`, chat page labels use it; delete the duplicated rule | report, list and DOM tests unchanged and passing | 1 d |
+| AI-2 | `ledger.todo` query (contract `ActionItem` is now a zod schema, the type is inferred from it); `kim ls --asked` and the chat page labels use it; `submitRequests` and `todo` share one reader of change lists. The report builder already uses `todoOf` (AI-1); moving its collection to `ledger.todo` and the web board's `accept-result` split (`chat-page.ts` board) wait for AI-5 | report, list and page tests unchanged and passing; ledger test of `todo` (built) | 1 d |
 | AI-3 | `asks` columns (`assignee`, `targets`, `dueAt`, `onDue`, `defaultOption`), `AskSpec` fields, AI1, AI2, schema version bump, the due sweep T7 in the dispatcher round | invariant tests, fault tests (due action fails, observation fails) | 1.5 d |
 | AI-4 | `ledger.answerTodo`, `kim todo` (list, show, answer, ack, assign), T3, T4, T5, T8 | CLI tests on every transition row | 1 d |
 | AI-5 | web `#/todo` with in-place answer, the 1:1 CLI line | DOM tests; web.md checklist | 1.5 d |
