@@ -83,7 +83,7 @@ export function occupancyOf(input: OccupancyInput): OccupancyRow[] {
   /** The run a lease belongs to: its own `runId`; else the run its `ws:<runId>` request key names; else the one live run of its task. Read-only aliases (occupancy-v2.md 1.2). */
   const joinRunOf = (lease: LeaseView): string | null => {
     if (lease.runId) return lease.runId;
-    if (lease.requestKey.startsWith('ws:') && runById.has(lease.requestKey.slice(3))) return lease.requestKey.slice(3);
+    if (lease.requestKey?.startsWith('ws:') && runById.has(lease.requestKey.slice(3))) return lease.requestKey.slice(3);
     const live = lease.taskId ? input.runs.filter((r) => r.taskId === lease.taskId && LIVE_RUN.includes(r.status)) : [];
     return live.length === 1 ? live[0]!.id : null;
   };
@@ -116,7 +116,7 @@ export function occupancyOf(input: OccupancyInput): OccupancyRow[] {
       key,
       taskId: r.taskId,
       runId: r.runId,
-      requestKeys: [...new Set(r.leases.map((l) => l.requestKey))].sort(),
+      requestKeys: [...new Set(r.leases.map((l) => l.requestKey))].filter((k) => typeof k === 'string').sort(),
       leaseIds: r.leases.map((l) => l.id).sort(),
       waitIds: [...r.waits].sort(),
       phase,

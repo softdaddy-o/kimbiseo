@@ -291,7 +291,7 @@ describe('machines', () => {
     expect(doc.machines?.map((m) => m.id)).toEqual(['rack1', 'solo', 'ue']);
     const ue = doc.machines?.find((m) => m.id === 'ue');
     expect(ue?.resources.rows.map((r) => r.id)).toEqual(['ue.a', 'ue.b']);
-    expect(ue?.held.rows).toEqual([{ leaseId: 'l1', resourceId: 'ue.a', holder: 'run:1', taskId: 't1', title: 'Bake the level', grantedAt: h(5), expiresAt: h(1), dueAt: h(1), overdue: true, worker: null }]);
+    expect(ue?.held.rows).toEqual([{ leaseId: 'l1', resourceId: 'ue.a', holder: 'run:1', taskId: 't1', title: 'Bake the level', grantedAt: h(5), expiresAt: h(1), dueAt: h(1), overdue: true, worker: null, orphaned: false }]);
     expect(ue?.queued.rows.map((q) => q.leaseId)).toEqual(['l4', 'l3']);
     expect(ue?.queued.rows[0]).toMatchObject({ etaMin: 30, blockedReason: null });
     expect(doc.machines?.find((m) => m.id === 'rack1')?.held.rows[0]?.overdue).toBe(false);

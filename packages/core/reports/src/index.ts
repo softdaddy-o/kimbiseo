@@ -1,7 +1,7 @@
 import { DEFAULT_OWNERS, compareTaskIds, formatTaskId, goalTitle, ownerBuckets, localTime, parseDiskKey, pathsOverlap, stateLabel, workerOf } from '@kimbiseo/contracts';
 import type { ActionItem, dispatcherContract, healthContract, ledgerContract, resourcesContract, sessionsContract } from '@kimbiseo/contracts';
 import { buildOverview, overviewLines } from './overview.js';
-import { leaseDueAt } from './occupancy.js';
+import { leaseDueAt, occupancyOf } from './occupancy.js';
 import type { HoldView, Overview, OverviewData, QueueView } from './overview.js';
 export type * from './overview.js';
 export { attachReport, readReport, reportNameInfo, reportTitleOf } from './attached.js';
@@ -147,7 +147,7 @@ export interface MachineState {
   /** The disks of this machine that the health report measured; absent when it measured none (the report then says "not measured"). */
   disks?: DiskRow[];
   resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null; /** Holders of the granted leases that overlap this resource (the same resource or an ancestor or descendant path, by the grant rule): a leased resource is in use whatever its probe says. */ heldBy: string[] }>;
-  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; dueAt: string | null; overdue: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
+  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; dueAt: string | null; overdue: boolean; /** A granted lease whose run is not live (occupancyOf `orphaned`); absent when the runs were not read. */ orphaned?: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
   queued: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; requestedAt: string; blockedReason: string | null; etaMin: number | null }>;
 }
 
@@ -493,8 +493,8 @@ export function buildOwner(data: BaseData, limit: number, isNew: ((time: string)
 }
 
 /** The machines of `resources.machines` as the report prints them (no task titles: `kim machines` does not read the ledger). */
-export function machineLinesOf(machines: MachineView[], at: string, disks?: HealthScoreSignal[]): string[] {
-  return machineLines(buildMachines({ machines, ...(disks ? { disks } : {}) } as BaseData, at, 1000));
+export function machineLinesOf(machines: MachineView[], at: string, disks?: HealthScoreSignal[], occupancy?: { runs: RunView[]; tasks?: TaskView[]; waits?: WaitView[] }): string[] {
+  return machineLines(buildMachines({ machines, ...(disks ? { disks } : {}), ...(occupancy ? { runs: occupancy.runs, tasks: occupancy.tasks, waits: occupancy.waits } : {}) } as BaseData, at, 1000));
 }
 
 function buildMachines(data: BaseData, at: string, limit: number): MachineState[] | undefined {
@@ -503,8 +503,13 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
   const atMs = ms(at);
   // Who holds a grant: the live run of the lease's task, by its worker (a lease has no run id; nothing new is stored). Absent when the runs were not read.
   const liveRuns = (data as { runs?: RunView[] }).runs;
-  const workerFor = (taskId: string | null): { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null => {
-    const run = taskId === null ? undefined : liveRuns?.find((x) => x.taskId === taskId);
+  // One read for who holds what: occupancyOf joins a lease to its run (by run id, by its ws:<run> key, else the one live run of its task), so the worker and the orphan flag come from the same row (#2089 U2).
+  const occRows = liveRuns
+    ? occupancyOf({ tasks: data.tasks ?? [], runs: liveRuns, leases: data.machines.flatMap((g) => g.held), waits: data.waits ?? [], at })
+    : undefined;
+  const rowOfLease = (leaseId: string) => occRows?.find((r) => r.leaseIds.includes(leaseId));
+  const workerOfRun = (runId: string | null): { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null => {
+    const run = runId === null ? undefined : liveRuns?.find((x) => x.id === runId);
     return run ? workerOf(run) : null;
   };
   const disksOf = (machine: string): DiskRow[] | undefined => {
@@ -534,7 +539,7 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
             expiresAt: l.expiresAt,
             dueAt: leaseDueAt(l),
             overdue: leaseDueAt(l) !== null && ms(leaseDueAt(l) as string) < atMs,
-            ...(liveRuns ? { worker: workerFor(l.taskId) } : {}),
+            ...(liveRuns ? { worker: workerOfRun(rowOfLease(l.id)?.runId ?? null), orphaned: rowOfLease(l.id)?.orphaned === true } : {}),
           })),
         limit,
       ),
@@ -902,7 +907,7 @@ export function machineLines(machines: MachineState[] | undefined): string[] {
       const state = by === '' ? probe : probe === 'free' || probe === 'unknown' || probe === 'not observed' ? by : `${by} (${probe})`;
       out.push(`    ${r.id} (${r.kind}): ${r.present === false && by === '' ? 'absent' : state}`);
     }
-    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.overdue ? ` OVERDUE since ${h.dueAt}` : h.dueAt ? ` until ${h.dueAt}` : ''}`, '    '));
+    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.orphaned ? ' ORPHANED (its run is not live)' : ''}${h.overdue ? ` OVERDUE since ${h.dueAt}` : h.dueAt ? ` until ${h.dueAt}` : ''}`, '    '));
     out.push(...listLines('queued', m.queued, (q) => `${q.leaseId} ${q.resourceId} by ${q.holder}${q.title ? ` - ${oneLine(q.title, 50)}` : ''}, asked ${q.requestedAt}${q.blockedReason ? `, ${q.blockedReason}` : ''}${q.etaMin !== null ? `, eta ${q.etaMin} min` : ''} (not approved)`, '    '));
   }
   return out;

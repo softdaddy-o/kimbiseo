@@ -1512,8 +1512,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               // no measured disks: the lines say "not measured"
             }
           }
+          // The live runs say whether a granted lease still has a run (occupancyOf, #2089 U2); a read that fails leaves the lines without that mark.
+          const runs = await b.sessions.active({}).catch(() => undefined);
           emit(io, o.json, machines, () => {
-            for (const line of machineLinesOf(machines, new Date().toISOString(), disks)) io.out(line);
+            for (const line of machineLinesOf(machines, new Date().toISOString(), disks, runs ? { runs } : undefined)) io.out(line);
           });
         },
         { quiet: true, json: o.json ?? false, readOnly: true },

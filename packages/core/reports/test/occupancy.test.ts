@@ -96,3 +96,16 @@ describe('leaseDueAt and the machines view (#2089 U1)', () => {
     expect(fresh).not.toContain('OVERDUE');
   });
 });
+
+describe('machines view reads occupancyOf (#2089 U2)', () => {
+  const m = (held: LeaseView[]) => [{ id: 'pc', resources: [{ id: 'pc.ubt', kind: 'machine', present: true, available: true, busyReason: null, observedAt: AT, held: held.length }], held, queued: [] }] as never;
+  it('a granted run lease whose run ended is ORPHANED; the worker comes from the joined run', () => {
+    const ended = run({ id: 'r1', status: 'ended', workerKind: 'session', workerId: 's-1' } as never);
+    const lines = machineLinesOf(m([lease({ id: 'l1', runId: 'r1' })]), AT, undefined, { runs: [], tasks }).join('\n');
+    expect(lines).toContain('ORPHANED');
+  });
+  it('a live run lease is not orphaned', () => {
+    const lines = machineLinesOf(m([lease({ id: 'l1', runId: 'r1' })]), AT, undefined, { runs: [run({ id: 'r1' })], tasks }).join('\n');
+    expect(lines).not.toContain('ORPHANED');
+  });
+});
