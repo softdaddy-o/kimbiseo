@@ -18,6 +18,7 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [dual-execution.md](dual-execution.md) | Design proposal (#1964): a task is worked by KimBiseo (dispatcher) or by a local session, a person or the owner (workers, section 13), with the ledger rules unchanged |
 | [workflow-config.md](workflow-config.md) | Design proposal (owner decision P1): the task workflow as a configurable state diagram over status and assignee, with what each status asks of whom derived from properties (absorbs #1998) |
 | [action-items.md](action-items.md) | Design proposal (#2131): who must do what as one derived read model (`ActionItem`, `todoOf(actor)`): kinds, actors, targets, due and completion rules, `kim todo`, the web `#/todo` page, and how the existing owner buckets, `attention`, submit requests and asks map onto it |
+| [action-items-web.md](action-items-web.md) | Design draft (#2131 AI-5): the web `#/todo` page (state table first), and moving the report collection and the board grouping onto `ledger.todo` |
 | [placement.md](placement.md) | Placement (#1968): session limits per provider and per machine, workspace keys with prefix patterns for groups of projects (company projects on the local PC), `kim placement`, the query `dispatcher.placement` |
 
 Product direction (KimBiseo is the harness; a session is a replaceable executor): [../direction.md](../direction.md).
