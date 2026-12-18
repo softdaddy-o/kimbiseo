@@ -8,6 +8,7 @@ import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
+import { waitForGrant } from './grant-wait.js';
 import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
@@ -2969,63 +2970,33 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           reached = true;
-          const key = await keyFor(b, given, o.json);
+          // A failed read of the key's candidates is not a refusal: the loop below asks for the request by the key as given and says what it finds.
+          let key: string | null = given;
+          try {
+            key = await keyFor(b, given, o.json);
+          } catch {
+            // keep the key as given
+          }
           if (key === null) return;
-          for (;;) {
-            // A failed read (the server answered late, restarted or the link broke) is not an answer about the request: keep waiting until the deadline, then say "still waiting" (exit 4), never "done" (#2089).
-            let status: Awaited<ReturnType<typeof b.resources.requestStatus>> | null = null;
-            let readError = '';
-            try {
-              status = await b.resources.requestStatus({ requestKey: key });
-            } catch (e) {
-              readError = (e as Error).message;
-            }
-            if (status === null) {
-              if (Date.now() >= until) {
-                process.exitCode = 4;
-                emit(io, o.json, { requestKey: key, waitOutcome: 'still-waiting', timedOut: true, readError }, () => io.err(`NOT GRANTED: the status could not be read (${readError}). The request may still be open: run \`kim grant wait ${key}\` again or \`kim grant status ${key}\``));
-                return;
-              }
-              await sleep(1000);
-              continue;
-            }
-            if (status.refusal) {
-              process.exitCode = 2;
-              emit(io, o.json, { requestKey: key, ...status }, () => io.err(`no such request: ${key} (${status.refusal})`));
-              return;
-            }
-            if (status.event) {
-              if (status.event !== 'granted') process.exitCode = 1;
-              // The holder that waits for its grant has it the moment this returns: that counts as its start (occupancy-v2.md, R8), like a first heartbeat.
-              const session = sessionOf(o);
-              const refusals: Array<{ leaseId: string; refusal: string }> = [];
-              let shown = status;
-              if (status.event === 'granted' && session) {
-                for (const l of status.leases.filter((x) => x.state === 'granted')) {
-                  try {
-                    const r = await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: session } });
-                    if (!r.ok) refusals.push({ leaseId: l.id, refusal: r.refusal ?? `not-${r.state ?? 'found'}` });
-                  } catch {
-                    // a failed sign of life never fails the wait: the grant is still the holder's
-                  }
-                }
-                shown = await b.resources.requestStatus({ requestKey: key });
-              }
-              emit(io, o.json, { requestKey: key, ...shown, ...(refusals.length > 0 ? { heartbeatRefusals: refusals } : {}) }, () => {
-                showGrant(shown);
-                for (const r of refusals) io.err(`note: the arrival of ${r.leaseId} did not count as a start (${r.refusal}); only the holder's own session counts`);
-              });
-              return;
-            }
-            if (Date.now() >= until) {
-              process.exitCode = 4;
-              emit(io, o.json, { requestKey: key, ...status, waitOutcome: 'still-waiting', timedOut: true }, () => {
-                showGrant(status);
-                io.err(`NOT GRANTED YET: the wait timed out (exit 4) and the request is still queued. Run \`kim grant wait ${key}\` again to keep waiting, or give it up with: kim grant release ${key} --session <id>`);
-              });
-              return;
-            }
-            await sleep(1000);
+          const r = await waitForGrant(b.resources, key, { session: sessionOf(o) ?? undefined, until, now: () => Date.now(), sleep });
+          if (r.kind === 'unreadable') {
+            process.exitCode = 4;
+            emit(io, o.json, { requestKey: key, waitOutcome: 'still-waiting', timedOut: true, readError: r.readError }, () => io.err(`NOT GRANTED: the status could not be read (${r.readError}). The request may still be open: run \`kim grant wait ${key}\` again or \`kim grant status ${key}\``));
+          } else if (r.kind === 'refused') {
+            process.exitCode = 2;
+            emit(io, o.json, { requestKey: key, ...r.status }, () => io.err(`no such request: ${key} (${r.status.refusal})`));
+          } else if (r.kind === 'event') {
+            if (r.status.event !== 'granted') process.exitCode = 1;
+            emit(io, o.json, { requestKey: key, ...r.shown, ...(r.refusals.length > 0 ? { heartbeatRefusals: r.refusals } : {}) }, () => {
+              showGrant(r.shown);
+              for (const x of r.refusals) io.err(`note: the arrival of ${x.leaseId} did not count as a start (${x.refusal}); only the holder's own session counts`);
+            });
+          } else {
+            process.exitCode = 4;
+            emit(io, o.json, { requestKey: key, ...r.status, waitOutcome: 'still-waiting', timedOut: true }, () => {
+              showGrant(r.status);
+              io.err(`NOT GRANTED YET: the wait timed out (exit 4) and the request is still queued. Run \`kim grant wait ${key}\` again to keep waiting, or give it up with: kim grant release ${key} --session <id>`);
+            });
           }
         },
         { quiet: true, json: o.json ?? false, serverOnly: true },
