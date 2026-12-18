@@ -45,4 +45,22 @@ describe('ledger.readyQueue', () => {
     expect(back).toHaveLength(1);
     expect(back[0]!.since > first).toBe(true);
   });
+
+  it('the limit cuts the answer, not the tasks looked at: an autonomous task behind more than 500 tasks of a person is still listed', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'people', title: 'People', status: 'active', settings: { assignees: ['person:alice'] } }));
+    for (let i = 0; i < 505; i++) await mk(h, { title: `for alice ${i}`, project: 'people' });
+    const mine = await mk(h, { title: 'for the dispatcher' });
+    const q = await h.c.readyQueue({ limit: 500 });
+    expect(q.map((r) => r.taskId)).toEqual([mine.id]);
+  });
+
+  it('more than 200 writes that leave the task ready do not push the real entry out: since stays the time it became ready', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'busy' });
+    const entered = (await h.c.readyQueue({}))[0]!.since;
+    h.clock.advance(MIN);
+    for (let i = 1; i <= 205; i++) await ok(h.c.setPriority({ commandId: h.cid(), taskId: t.id, actor: 'user', priority: i, reason: 'bump' }));
+    expect((await h.c.readyQueue({}))[0]!.since).toBe(entered);
+  });
 });

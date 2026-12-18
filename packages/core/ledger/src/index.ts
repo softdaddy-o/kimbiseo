@@ -371,6 +371,16 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
   return { ok: true, meta: { ...meta, intent, by, rev: before.length + 1, description: meta.description ?? prev?.description ?? '' } };
 }
 
+/** The effective assignees of a task row (its own set, else its project's, else the default), the one copy: `ledger.todo` (work items) and `ledger.readyQueue` both use it. `cache` holds the project sets already read in this transaction. */
+async function assigneesOfRow(tx: Tx, r: Rec, cache: Map<string, readonly string[] | null>): Promise<readonly string[]> {
+  const pid = (r.project as string | null | undefined) ?? null;
+  if (pid !== null && !cache.has(pid)) cache.set(pid, (((await tx.get('projects', pid))?.settings as { assignees?: readonly string[] | null } | undefined)?.assignees) ?? null);
+  return effectiveAssignees({ assignees: r.assignees as readonly string[] | null }, pid !== null ? { settings: { assignees: cache.get(pid) ?? null } } : null);
+}
+
+/** True when every assignee is an autonomous actor: the dispatcher serves the task and nobody else is asked to work on it. */
+const servedByDispatcher = (set: readonly string[]): boolean => set.every((e) => kindOf(e)?.autonomous === true);
+
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
   const unreadable = opts.submitExclude === 'unreadable';
@@ -1758,19 +1768,21 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async readyQueue({ limit }) {
       return await storage.transaction(async (tx) => {
-        const rows = await tx.find('tasks', { where: { state: 'ready' }, limit });
+        // Every ready task is read and filtered first; the limit cuts the answer (oldest first), never the tasks looked at.
+        const rows = await tx.find('tasks', { where: { state: 'ready' }, limit: 1000000 });
         const projectAssignees = new Map<string, readonly string[] | null>();
         const out: Array<{ taskId: string; since: string }> = [];
         for (const r of rows) {
-          const pid = (r.project as string | null | undefined) ?? null;
-          if (pid !== null && !projectAssignees.has(pid)) projectAssignees.set(pid, (((await tx.get('projects', pid))?.settings as { assignees?: readonly string[] | null } | undefined)?.assignees) ?? null);
-          const set = effectiveAssignees({ assignees: r.assignees as readonly string[] | null }, pid !== null ? { settings: { assignees: projectAssignees.get(pid) ?? null } } : null);
-          if (!set.every((e) => kindOf(e)?.autonomous === true)) continue;
-          // The time of the latest transition INTO ready: a write that leaves the task ready (a priority, a title) is recorded as a transition to the same state and is skipped.
-          const entered = (await tx.find('transitions', { where: { taskId: r.id as string, to: 'ready' }, orderBy: [{ field: 'at', dir: 'desc' }], limit: 200 })).find((x) => x.from !== 'ready');
-          out.push({ taskId: r.id as string, since: String(entered?.at ?? r.updatedAt) });
+          if (!servedByDispatcher(await assigneesOfRow(tx, r, projectAssignees))) continue;
+          // The latest transition INTO ready: a write that leaves the task ready (a priority, a title) is recorded as a transition to the same state and is not one. Three exact queries (from is null, below `ready`, above `ready`), newest one each, so the number of such writes cannot push the real entry out of the range.
+          const into = async (from: Record<string, unknown>): Promise<string | null> => {
+            const t = (await tx.find('transitions', { where: { taskId: r.id as string, to: 'ready', ...from }, orderBy: [{ field: 'at', dir: 'desc' }], limit: 1 }))[0];
+            return t ? String(t.at) : null;
+          };
+          const times = (await Promise.all([into({ from: { isNull: true } }), into({ from: { lt: 'ready' } }), into({ from: { gt: 'ready' } })])).filter((x): x is string => x !== null).sort();
+          out.push({ taskId: r.id as string, since: times.length > 0 ? (times[times.length - 1] as string) : String(r.updatedAt) });
         }
-        return out.sort((a, b) => a.since.localeCompare(b.since) || a.taskId.localeCompare(b.taskId));
+        return out.sort((a, b) => a.since.localeCompare(b.since) || a.taskId.localeCompare(b.taskId)).slice(0, limit);
       }) as never;
     },
 
@@ -2016,13 +2028,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         // W1: the tasks that wait for work by someone who is not KimBiseo (the assignees of the task, else of its project, else the default).
         const workRows = await tx.find('tasks', { where: { state: { in: ['ready', 'running'] } }, limit: 100000 });
         const projectAssignees = new Map<string, readonly string[] | null>();
-        const works: Array<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string; row: Rec }> = [];
+        const works: Array<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string }> = [];
         for (const r of workRows) {
-          const pid = (r.project as string | null | undefined) ?? null;
-          if (pid !== null && !projectAssignees.has(pid)) projectAssignees.set(pid, (((await tx.get('projects', pid))?.settings as { assignees?: readonly string[] | null } | undefined)?.assignees) ?? null);
-          const set = effectiveAssignees({ assignees: r.assignees as readonly string[] | null }, pid !== null ? { settings: { assignees: projectAssignees.get(pid) ?? null } } : null);
-          if (set.every((e) => kindOf(e)?.autonomous === true)) continue;
-          works.push({ taskId: r.id as string, state: r.state as 'ready' | 'running', assignees: set, since: String(r.updatedAt), row: r });
+          const set = await assigneesOfRow(tx, r, projectAssignees);
+          if (servedByDispatcher(set)) continue;
+          works.push({ taskId: r.id as string, state: r.state as 'ready' | 'running', assignees: set, since: String(r.updatedAt) });
         }
         const ownTasks = new Set<string>();
         for (const w of works) ownTasks.add(w.taskId);
@@ -2048,7 +2058,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const parsed = ActorSettingsInput.safeParse(((await tx.get('projects', id))?.settings as Rec | undefined)?.actors ?? {});
           if (parsed.success) projectSettings[id] = parsed.data;
         }
-        return { asks, submits, works: works.map(({ row: _row, ...w }) => w), tasks: [...tasks.values()], milestones, projectSettings };
+        return { asks, submits, works, tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({
         actor,
