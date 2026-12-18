@@ -117,6 +117,9 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-cli code { font-family: var(--mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 1px 6px; color: var(--fg); overflow-wrap: anywhere; }
 .kw-panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: var(--sp-3); margin-bottom: var(--sp-3); box-shadow: var(--shadow); min-width: 0; }
 .kw-panel h3 { margin: 0 0 var(--sp-2); color: var(--fg); font-size: .95rem; }
+.kw-todo-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
+.kw-todo-actions input { min-height: 44px; font-size: 16px; flex: 1 1 12em; }
+.kw-todo-actions .kw-btn { min-height: 44px; }
 .kw-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: var(--sp-2); }
 .kw-rmgroups { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); }
 .kw-rmgroup { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: var(--shadow); min-width: 0; }

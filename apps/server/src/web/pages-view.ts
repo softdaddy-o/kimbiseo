@@ -6,7 +6,7 @@
 export const PAGES_VIEW_SCRIPT = `
   // ---- module pages ----
   var PG = root.KimPages;
-  var PAGE_TITLE = { report: T('Report'), roadmap: T('Roadmap'), resources: T('Resources'), sessions: T('Sessions'), dispatcher: T('Dispatcher'), health: T('Health'), tokens: T('Tokens') };
+  var PAGE_TITLE = { todo: T('To do'), report: T('Report'), roadmap: T('Roadmap'), resources: T('Resources'), sessions: T('Sessions'), dispatcher: T('Dispatcher'), health: T('Health'), tokens: T('Tokens') };
   function taskLink(id) {
     if (id === null || id === undefined) return '-';
     var a = el('a', '', ref(id)); a.href = '#/item/' + encodeURIComponent(id); return a;
@@ -447,6 +447,7 @@ export const PAGES_VIEW_SCRIPT = `
   var pageShown = { key: null, arg: '', sig: '' };
   /** data is what KimPages.load gave, or { pageError } when the page's query failed (the page then shows the reason under its own title, never the previous page). */
   function renderPage(key, data, arg) {
+    if (key === 'todo') { pageShown = { key: 'todo', arg: arg || '', sig: '' }; renderTodo(data, arg); return; } // its own state table and redraw rule (todo-view.ts)
     var box = $('page');
     if (key === 'roadmap' && !arg && !data.pageError) { renderRoadmapList(data); return; }
     var sig = key + ':' + (arg || '') + JSON.stringify(data);

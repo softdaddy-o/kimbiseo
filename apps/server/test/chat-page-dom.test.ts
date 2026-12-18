@@ -19,6 +19,8 @@ interface Fake {
   byTask?: Record<string, any[]>;
   artifacts?: Record<string, any[]>; // by task id
   docs?: Record<string, any>; // by artifact id: the answer of server.reportDocument
+  todoItems?: any[]; // the answer of ledger.todo (else one item per ask)
+  answerTodoRes?: any; // the answer of ledger.answerTodo
 }
 
 const task = (id: string, title: string, state = 'running') => ({ id, title, state, project: 'p', rev: 3 });
@@ -51,7 +53,8 @@ function boot(fake: Fake, hash = '') {
         if (fake.failOps.has(op)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom' } }) };
         let res: unknown = [];
         if (op === 'asks') res = req.taskId ? fake.asks.filter((a) => a.taskId === req.taskId) : fake.asks;
-        else if (op === 'todo') res = fake.asks.filter((a) => a.taskId).map((a) => ({ taskId: a.taskId, kind: a.kind === 'result_review' ? 'review' : 'decide' }));
+        else if (op === 'answerTodo') res = fake.answerTodoRes ?? { ok: true, itemId: req.itemId, taskId: null, state: null, outcome: 'answered' };
+        else if (op === 'todo') res = fake.todoItems ?? fake.asks.filter((a) => a.taskId).map((a) => ({ taskId: a.taskId, kind: a.kind === 'result_review' ? 'review' : 'decide' }));
         else if (op === 'find') res = req.states.includes('done') ? [] : Object.values(fake.tasks);
         else if (op === 'get') {
           if (fake.delay[req.id]) await fake.delay[req.id];
@@ -610,5 +613,72 @@ describe('the chat page in a DOM', () => {
       await tick(100);
       expect(d.getElementById('doc')!.textContent).toContain('stored file is gone');
     });
+  });
+});
+
+describe('the todo page in a DOM', () => {
+  const item = (id: string, over: Record<string, unknown> = {}) => ({
+    id, kind: 'decide', actors: ['person:owner'], taskId: 't1', title: 'First task', targets: [], input: { type: 'choice', options: [{ id: 'A', recommended: true }, { id: 'B', recommended: false }] },
+    since: '2026-12-10T00:00:00.000Z', priority: 1, origin: { source: 'ask', askId: id.slice(4), askKind: 'decision', ownerKind: 'task', ownerId: 't1', question: 'Which way?', options: ['A', 'B'] },
+    dueAt: null, onDue: null, defaultOption: null, reversible: true, ...over,
+  });
+  const buttons = (d: Document) => [...d.querySelectorAll('#page button')] as HTMLButtonElement[];
+  const byText = (d: Document, t: string) => buttons(d).find((b) => (b.textContent ?? '').includes(t))!;
+
+  it('draws the groups and the CLI line, and a reversible answer is one answerTodo call', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1'), item('ask:q2', { kind: 'review', title: 'Second task', taskId: 't2' })];
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.getElementById('nav-todo')!.className).toContain('on');
+    expect(d.getElementById('page')!.textContent).toContain('kim todo');
+    expect(d.getElementById('page')!.textContent).toContain('2 open, 0 overdue');
+    fake.todoItems = [item('ask:q2', { kind: 'review', title: 'Second task', taskId: 't2' })];
+    byText(d, 'A (recommended)').click();
+    await tick(60);
+    const call = fake.calls.find((c) => c.op === 'answerTodo')!;
+    expect(call.req).toMatchObject({ commandId: 'todo-answer:ask:q1', itemId: 'ask:q1', choice: 'A', actor: 'user' });
+    expect(d.getElementById('page')!.textContent).toContain('1 open');
+  });
+
+  it('an irreversible answer needs a second tap; a refusal shows its reason on the item', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1', { reversible: false })];
+    fake.answerTodoRes = { ok: false, reason: 'not-open' };
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    byText(d, 'B').click();
+    await tick();
+    expect(fake.calls.some((c) => c.op === 'answerTodo')).toBe(false);
+    expect(byText(d, 'B').textContent).toContain('Tap again');
+    byText(d, 'B').click();
+    await tick(60);
+    expect(fake.calls.filter((c) => c.op === 'answerTodo')).toHaveLength(1);
+    expect(d.getElementById('page')!.textContent).toContain('This item is not open any more.');
+  });
+
+  it('the detail of an item, and an id that is not open any more', async () => {
+    const fake = fresh();
+    fake.todoItems = [item('ask:q1')];
+    const dom = boot(fake, '#/todo/ask%3Aq1');
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.getElementById('page')!.textContent).toContain('kim todo show ask:q1');
+    expect(d.getElementById('page')!.textContent).toContain('Which way?');
+    dom.window.location.hash = '#/todo/ask%3Agone';
+    await tick(80);
+    expect(d.getElementById('page')!.textContent).toContain('not open any more');
+  });
+
+  it('a failed todo read shows no list and no buttons, and the status says the refresh failed', async () => {
+    const fake = fresh();
+    fake.failOps.add('todo');
+    const dom = boot(fake, '#/todo');
+    await signIn(dom);
+    const d = dom.window.document;
+    expect(d.querySelectorAll('#page button')).toHaveLength(0);
+    expect(d.getElementById('status')!.textContent).not.toBe('Connected');
   });
 });

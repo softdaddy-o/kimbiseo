@@ -19,6 +19,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
   var STATES = ['backlog', 'ready', 'running', 'waiting', 'held'];
   var TASK_STATES = ['backlog', 'ready', 'running', 'waiting', 'held', 'done'];
   var PAGES = [
+    { key: 'todo', title: 'To do', cli: ['kim todo'] },
     { key: 'roadmap', title: 'Roadmap', cli: ['kim roadmap'] },
     { key: 'report', title: 'Report', cli: ['kim report progress', 'kim report away'] },
     { key: 'resources', title: 'Resources', cli: ['kim machines', 'kim grant directives', 'kim grant list'] },
@@ -190,6 +191,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       if (gen === cacheGen) reportCache = { key: rk, at: Date.now(), doc: doc };
       return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
     }
+    if (key === 'todo') return { items: await call('ledger', 'todo', { limit: 1000 }) };
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };
     if (key === 'health') return { report: await call('health', 'report', {}) };
     if (key === 'tokens') return { accounts: await call('tokens', 'status', {}) };

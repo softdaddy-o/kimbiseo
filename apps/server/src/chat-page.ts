@@ -5,6 +5,8 @@ import { BOARD_VIEW_SCRIPT } from './web/board-view.js';
 import { MARKDOWN_SCRIPT } from './web/markdown.js';
 import { PAGES_LOGIC_SCRIPT } from './web/pages-logic.js';
 import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
+import { TODO_LOGIC_SCRIPT } from './web/todo-logic.js';
+import { TODO_VIEW_SCRIPT } from './web/todo-view.js';
 import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
 import { SVG_REPORT_SCRIPT } from './web/svg-report.js';
 import { PAGE_STYLE } from './web/style.js';
@@ -145,7 +147,7 @@ export const CHAT_SCRIPT = `
       var att = await call('attention', { taskId: ask.taskId }).catch(function () { return { items: [] }; });
       var item = (att.items || []).filter(function (i) { return i.askId === ask.id; })[0] || null;
       var out = { id: ask.id, taskId: ask.taskId, kind: ask.kind, decision: ask.decision, headline: item ? item.headline : null, conclusion: item ? item.conclusion : null, question: ask.question, options: ask.options, recommend: ask.recommend, subject: ask.subject, createdAt: ask.createdAt, title: task ? task.title : null, project: task ? task.project : null, state: task ? task.state : null, summary: null, artifacts: [] };
-      if (ask.decision === 'accept-result') {
+      if (ask.kind === 'result_review') {
         var runId = String(ask.subject || '').indexOf(RESULT_PREFIX) === 0 ? ask.subject.slice(RESULT_PREFIX.length) : null;
         var all = await Promise.all([runsOf(ask.taskId), call('artifactsList', { taskId: ask.taskId, limit: 200 })]);
         var run = all[0].filter(function (r) { return r.id === runId; })[0] || all[0].filter(function (r) { return r.result && r.result.summary; }).pop();
@@ -273,7 +275,7 @@ export const CHAT_SCRIPT = `
     box.textContent = '';
     list.forEach(function (ask) {
       var card = el('li', 'card');
-      var review = ask.decision === 'accept-result';
+      var review = ask.kind === 'result_review';
       card.appendChild(el('p', 'meta', (KIND_LABEL[ask.kind] || ask.kind) + (ask.project ? ' · ' + ask.project : '')));
       card.appendChild(el('p', 'q', ask.title || T('Task {id}', { id: ref(ask.taskId) })));
       if (review) {
@@ -402,6 +404,7 @@ export const CHAT_SCRIPT = `
 
 ${BOARD_VIEW_SCRIPT}
 ${PAGES_VIEW_SCRIPT}
+${TODO_VIEW_SCRIPT}
   /** The task being renamed (its id), so a refresh keeps the form open; null when no title is being edited. */
   var titleEdit = null;
   /** What was typed in the rename form, kept across a redraw. */
@@ -454,7 +457,7 @@ ${PAGES_VIEW_SCRIPT}
     } else { kept = null; box.textContent = ''; }
     if (!d.task) { box.appendChild(el('p', 'bad', T('There is no such task.'))); return; }
     var t = d.task;
-    var review = asks.some(function (a) { return a.decision === 'accept-result'; });
+    var review = asks.some(function (a) { return a.kind === 'result_review'; });
     if (!kept) {
       var head = el('div', 'item-head'); head.id = 'item-head';
       if (titleEdit === t.id) head.appendChild(titleForm(t));
@@ -571,6 +574,8 @@ ${PAGES_VIEW_SCRIPT}
     if (dm) { try { return { name: 'doc', id: decodeURIComponent(dm[1]), doc: decodeURIComponent(dm[2]) }; } catch (e) { return { name: 'board' }; } }
     var rm = /^#\\/roadmap(?:\\/(.*))?$/.exec(h);
     if (rm) { try { return { name: 'page', key: 'roadmap', arg: rm[1] ? decodeURIComponent(rm[1]) : '' }; } catch (e) { return { name: 'board' }; } }
+    var td = /^#\\/todo(?:\\/(.+))?$/.exec(h);
+    if (td) { try { return { name: 'page', key: 'todo', arg: td[1] ? decodeURIComponent(td[1]) : '' }; } catch (e) { return { name: 'board' }; } }
     var rp = /^#\\/report(?:\\/(away))?$/.exec(h);
     if (rp) return { name: 'page', key: 'report', arg: rp[1] || '' };
     var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);
@@ -578,7 +583,7 @@ ${PAGES_VIEW_SCRIPT}
     return { name: h === '#/chat' ? 'chat' : 'board' };
   }
 
-  var NAVS = ['board', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
+  var NAVS = ['board', 'todo', 'chat', 'roadmap', 'report', 'resources', 'sessions', 'dispatcher', 'health', 'tokens'];
   function showView(r) {
     ['board', 'item', 'doc', 'chat', 'page'].forEach(function (n) { $('view-' + n).hidden = r.name !== n; });
     var on = r.name === 'page' ? r.key : r.name === 'chat' ? 'chat' : 'board'; // a report is read from its task, which sits on the board
@@ -736,7 +741,7 @@ ${PAGES_VIEW_SCRIPT}
 `;
 
 const BODY = `
-<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-report" class="navlink" href="#/report">Report</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
+<header><h1>KimBiseo</h1><nav id="nav" aria-label="Menu"><a id="nav-board" class="navlink on" href="#/board">Task board <span id="nav-badge" class="badge" hidden></span></a><a id="nav-todo" class="navlink" href="#/todo">To do</a><a id="nav-chat" class="navlink" href="#/chat">Chat</a><a id="nav-roadmap" class="navlink" href="#/roadmap">Roadmap</a><a id="nav-report" class="navlink" href="#/report">Report</a><a id="nav-resources" class="navlink" href="#/resources">Resources</a><a id="nav-sessions" class="navlink" href="#/sessions">Sessions</a><a id="nav-dispatcher" class="navlink" href="#/dispatcher">Dispatcher</a><a id="nav-health" class="navlink" href="#/health">Health</a><a id="nav-tokens" class="navlink" href="#/tokens">Tokens</a></nav><div class="row"><span id="status" class="meta" role="status"></span></div></header>
 <main>
   <section id="login">
     <h2>Sign in</h2>
@@ -796,6 +801,7 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
 <script nonce="${nonce}">${WIDGETS_SCRIPT}</script>
 <script nonce="${nonce}">${BOARD_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
+<script nonce="${nonce}">${TODO_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${REPORT_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${SVG_REPORT_SCRIPT}</script>
 <script nonce="${nonce}">${MARKDOWN_SCRIPT}</script>

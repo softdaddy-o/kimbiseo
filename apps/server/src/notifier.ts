@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import type { ContractClient, Logger, ledgerContract } from '@kimbiseo/contracts';
-import { formatTaskId, isHumanActor } from '@kimbiseo/contracts';
+import { actionKindOfAsk, formatTaskId, isHumanActor } from '@kimbiseo/contracts';
 
 /** The stop-gap's own send-only channel shape (the `channel` slot of 6.3 replaces it; see docs/architecture/notify-migration.md). */
 export interface ChannelMessage {
@@ -161,9 +161,9 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
       for (const a of openAsks) {
         const key = a.id;
         if (told.has(key)) continue;
-        const head = a.decision === 'accept-result' ? t('Result waiting for your review') : t('A question for you');
+        const head = actionKindOfAsk(a.kind) === 'review' ? t('Result waiting for your review') : t('A question for you');
         const name = await title(a.taskId as string);
-        todo.push({ key, message: { title: `${head}: ${name}`, body: (a.decision === 'accept-result' ? t('Open it to accept or ask for changes.') : a.question) + link(a.taskId as string), level: 'warn', dedupeKey: key } });
+        todo.push({ key, message: { title: `${head}: ${name}`, body: (actionKindOfAsk(a.kind) === 'review' ? t('Open it to accept or ask for changes.') : a.question) + link(a.taskId as string), level: 'warn', dedupeKey: key } });
       }
       let seq = state.afterSeq;
       for (;;) {

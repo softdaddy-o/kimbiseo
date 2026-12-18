@@ -1,0 +1,131 @@
+// The todo page (#/todo, #/todo/<itemId>): draws what `KimTodo` (todo-logic.ts) decides. Part of the page script (a fragment put inside the page function
+// after the module pages). The page state, the groups, the buttons and the requests all come from the logic; this file only draws them and turns a click
+// into an event of the state table. Text goes in with `textContent` only. No backslash and no backtick, so it needs no escaping.
+
+/** The todo part of the page script. */
+export const TODO_VIEW_SCRIPT = `
+  // ---- the todo page: what kim todo shows, answered with the call kim todo answer makes ----
+  var TD = root.KimTodo;
+  var todoState = TD.initial();
+  var todoData = null; // { items, arg } as the last refresh gave them
+  var todoDisarm = null;
+  var todoDraw = '';
+
+  /** One event of the state table; the effect it returns is the one call to make. */
+  function todoEvent(ev) {
+    var r = TD.step(todoState, ev, Date.now());
+    var changed = r.state !== todoState;
+    todoState = r.state;
+    if (todoState.armed && !todoDisarm) {
+      todoDisarm = setTimeout(function () { todoDisarm = null; todoEvent({ type: 'disarm' }); drawTodoNow(); }, TD.ARM_MS + 50);
+    } else if (!todoState.armed && todoDisarm) { clearTimeout(todoDisarm); todoDisarm = null; }
+    if (r.effect) todoRun(r.effect);
+    if (changed) drawTodoNow();
+  }
+  function todoRun(effect) {
+    if (effect.call === 'todo') { refresh(); return; }
+    var req = Object.assign({ actor: AUTHOR }, effect.req);
+    core.mod('ledger', effect.call, req).then(function (res) {
+      if (res && res.ok) todoEvent({ type: 'ok' }); else todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: res && res.reason ? res.reason : 'refused' });
+    }, function (e) { todoEvent({ type: 'refused', itemId: effect.req.itemId, reason: e.message }); });
+  }
+
+  function todoItemById(id) { var rows = (todoData && todoData.items) || []; for (var i = 0; i < rows.length; i++) if (rows[i].id === id) return rows[i]; return null; }
+
+  function todoButtons(item) {
+    var c = TD.controls(item);
+    var box = el('div', 'kw-todo-actions');
+    var busy = todoState.name === 'answering';
+    var armed = todoState.armed && todoState.armed.itemId === item.id ? todoState.armed.what : null;
+    function press(what, input, label, primary) {
+      var again = armed === what;
+      var b = UI.button({ variant: primary ? 'primary' : 'ghost', label: again ? T('Tap again to confirm') + ': ' + label : label, onClick: function () { todoEvent({ type: 'press', item: item, what: what, input: input }); } });
+      b.disabled = busy;
+      box.appendChild(b);
+    }
+    if (c.kind === 'choice') c.options.forEach(function (o) { press('choice:' + o.id, { choice: o.id }, o.id + (o.recommended ? ' (' + T('recommended') + ')' : ''), o.recommended); });
+    if (c.accept) press('accept', { acceptRecommended: true }, T('Accept the recommended answer'), false);
+    if (c.ack) press('ack', { ack: true }, T('Seen'), true);
+    if (c.kind === 'value') box.appendChild(el('p', 'meta', T('This question takes a written answer: use') + ' kim todo answer ' + item.id));
+    if (c.kind === 'none' && !c.ack) box.appendChild(el('p', 'meta', T('This item is completed by its own fact, not by an answer.')));
+    return box;
+  }
+  function todoRefusal(item) {
+    if (todoState.name !== 'refused' || todoState.itemId !== item.id) return null;
+    return el('p', 'bad', TD.reasonText(todoState.reason));
+  }
+  function todoDue(item) {
+    if (!item.dueAt) return null;
+    var late = Date.parse(item.dueAt) <= Date.now();
+    return el('p', late ? 'bad' : 'meta', (late ? T('Overdue since') : T('Due')) + ' ' + when(item.dueAt) + (item.onDue ? ' (' + item.onDue + (item.defaultOption ? ': ' + item.defaultOption : '') + ')' : ''));
+  }
+  function todoRow(item) {
+    var card = el('li', 'card');
+    card.appendChild(el('p', 'meta', (item.taskId ? ref(item.taskId) + ' - ' : '') + when(item.since) + (item.reversible === false ? ' - ' + T('cannot be taken back') : '')));
+    var link = el('a', 'q', item.title); link.href = TD.routeOf(item.id); card.appendChild(link);
+    var o = item.origin;
+    card.appendChild(el('p', '', o.source === 'ask' ? o.question : T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '')));
+    var d = todoDue(item); if (d) card.appendChild(d);
+    card.appendChild(todoButtons(item));
+    var r = todoRefusal(item); if (r) card.appendChild(r);
+    return card;
+  }
+  function todoDetail(box, item, id) {
+    var back = el('a', 'kw-back', '< ' + T('To do')); back.href = TD.routeOf(null); box.appendChild(back);
+    if (!item) { box.appendChild(el('p', 'meta', T('This item is not open any more.') + ' ' + id)); return; }
+    box.appendChild(el('h3', '', item.title));
+    var o = item.origin;
+    box.appendChild(el('p', '', o.source === 'ask' ? o.question : T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '')));
+    var pairs = [[T('Kind'), item.kind], [T('Since'), when(item.since)], [T('For'), item.actors.join(', ')]];
+    if (item.reversible === false) pairs.push([T('Answer'), T('cannot be taken back: tap twice')]);
+    if (item.taskId) { var t = el('a', '', ref(item.taskId)); t.href = '#/item/' + encodeURIComponent(item.taskId); pairs.push([T('Task'), t]); }
+    item.targets.forEach(function (x) { pairs.push([x.type, x.label || x.ref]); });
+    box.appendChild(UI.kv(pairs));
+    var d = todoDue(item); if (d) box.appendChild(d);
+    box.appendChild(todoButtons(item));
+    var r = todoRefusal(item); if (r) box.appendChild(r);
+    if (o.source === 'ask') {
+      var to = el('input', ''); to.type = 'text'; to.placeholder = T('Hand to (actor)'); to.setAttribute('aria-label', T('Hand to (actor)'));
+      var go = UI.button({ variant: 'ghost', label: T('Hand over'), onClick: function () { if (to.value.trim() !== '') todoEvent({ type: 'press', item: item, what: 'assign:' + to.value.trim(), assign: to.value.trim() }); } });
+      go.disabled = todoState.name === 'answering';
+      var form = el('div', 'kw-todo-actions'); form.appendChild(to); form.appendChild(go); box.appendChild(form);
+    }
+  }
+
+  /** The page of the last data and the current state; the same state and data draw nothing again (focus and scroll stay). */
+  function drawTodoNow() {
+    if (!todoData) return;
+    var box = $('page');
+    var sig = JSON.stringify([todoData, todoState]);
+    if (sig === todoDraw && box.querySelector('.kw-todo')) return;
+    if (box.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && box.querySelector('.kw-todo')) return; // a field being typed in is not redrawn under the hand
+    todoDraw = sig;
+    box.textContent = '';
+    var page = el('div', 'kw-todo');
+    var head = el('div', 'kw-pagehead');
+    head.appendChild(el('h2', '', T('To do')));
+    var upd = el('span', 'meta', T('Updated {t}', { t: new Date().toLocaleTimeString() })); upd.id = 'page-updated'; head.appendChild(upd);
+    page.appendChild(head);
+    page.appendChild(UI.cliLine(T('Same in the CLI:'), TD.cli({ itemId: todoData.arg || null })));
+    if (todoState.name === 'failed') page.appendChild(el('p', 'bad', T('The list could not be read: {reason}', { reason: todoState.reason || '' })));
+    if (!todoData.items) { if (todoState.name !== 'failed') page.appendChild(el('p', 'meta', T('Loading'))); box.appendChild(page); return; }
+    if (todoData.arg) todoDetail(page, todoItemById(todoData.arg), todoData.arg);
+    else {
+      var s = TD.summary(todoData.items, Date.now());
+      page.appendChild(el('p', 'meta', s.open === 0 ? T('Nothing waits for you.') : T('{n} open, {m} overdue', { n: s.open, m: s.overdue })));
+      TD.groups(todoData.items, Date.now()).forEach(function (g) {
+        page.appendChild(el('h3', '', g.label + ' (' + g.rows.length + ')'));
+        var ul = el('ul', 'cards'); g.rows.forEach(function (i) { ul.appendChild(todoRow(i)); }); page.appendChild(ul);
+      });
+    }
+    box.appendChild(page);
+  }
+
+  /** Called at each refresh with what KimPages.load gave: the items, or { pageError }. */
+  function renderTodo(data, arg) {
+    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '' }; drawTodoNow(); return; }
+    todoData = { items: data.items, arg: arg || '' };
+    todoEvent({ type: 'response' });
+    drawTodoNow();
+  }
+`;
