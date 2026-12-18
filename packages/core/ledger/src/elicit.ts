@@ -6,7 +6,7 @@ import { SPEC_GAP_QUESTION_LIMIT, questionText, Spec, SpecGapAnswer, claimBasis,
 import type { Env } from './decide.js';
 import { assertMilestone } from './invariants.js';
 import { sameSpec } from './specs.js';
-import { actorClass } from './model.js';
+import { actorClass, answerRefusal } from './model.js';
 
 interface Owner {
   id: string;
@@ -162,6 +162,9 @@ export function createElicitation(d: ElicitDeps) {
     if (!ask) return { ok: false, reason: 'no-such-ask' };
     if (ask.kind !== 'spec_gap') return { ok: false, reason: 'not-a-spec-gap' };
     if (ask.status !== 'open') return { ok: false, reason: 'ask-not-open' };
+    // AI4: the same rule as the answer of any other question, checked here in the transaction that writes the answer.
+    const refused = answerRefusal(ask, req.actor);
+    if (refused) return { ok: false, reason: refused };
     if (ask.ownerKind !== 'milestone') return { ok: false, reason: 'owner-must-be-milestone' };
     const o = await owner(tx, ask.ownerId as string);
     if (!o) return { ok: false, reason: 'no-such-owner' };

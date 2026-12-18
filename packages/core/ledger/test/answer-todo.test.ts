@@ -86,6 +86,41 @@ describe('ledger.answerTodo', () => {
   });
 });
 
+describe('the answer transition itself decides who may answer an addressed question (no gap between a check and the write)', () => {
+  it('after a hand-over the old actor is refused by the transition, whatever it checked before', async () => {
+    const h = await boot();
+    const a = await toAsking(h, { title: 'asks' });
+    const id = `ask:${a.askId}`;
+    const other = 'session:7ffa0cb1-0000-4000-8000-000000000002';
+    await ok(h.c.assignTodo({ commandId: h.cid(), itemId: id, actor: 'user', to: SESSION }));
+    // The session passed its check, then the owner handed the question over before the answer was written.
+    await ok(h.c.assignTodo({ commandId: h.cid(), itemId: id, actor: 'user', to: other }));
+    const t = await get(h, a.id);
+    expect(await tr(h, a.id, 'answer', SESSION, { askId: a.askId, answer: { choice: 'a' } }, t.rev)).toMatchObject({ ok: false, reason: 'not-your-item' });
+    expect(await tr(h, a.id, 'answer', 'declared:7ffa0cb1-0000-4000-8000-000000000002', { askId: a.askId, answer: { choice: 'a' } }, t.rev)).toMatchObject({ ok: false, reason: 'principal-not-proven' });
+    expect((await ns(h, 'asks', { id: a.askId }))[0]).toMatchObject({ status: 'open', assignee: other });
+    expect(await tr(h, a.id, 'answer', other, { askId: a.askId, answer: { choice: 'a' } }, t.rev)).toMatchObject({ ok: true });
+  });
+
+  it('a question addressed to nobody keeps its old rule (the caller of the user class answers)', async () => {
+    const h = await boot();
+    const a = await toAsking(h, { title: 'asks' });
+    const t = await get(h, a.id);
+    expect(await tr(h, a.id, 'answer', SESSION, { askId: a.askId, answer: { choice: 'a' } }, t.rev)).toMatchObject({ ok: true });
+  });
+
+  it('the answer of a specification question is held to the same rule', async () => {
+    const h = await boot();
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings: {} }));
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, goal: { title: 'Sync retry' } }));
+    const spec = { goal: 'a failed sync is retried', detail: 'add a bounded retry to the sync job', output: { artifactKind: 'result' }, successCriteria: [{ id: 'c1', text: 'retried', required: true, check: { kind: 'file', path: 'out/result.md', exists: true } }], scope: { allow: ['src'], forbid: ['secrets/**'] } };
+    await h.c.applyJudgment({ commandId: h.cid(), site: 'spec', actions: [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec, recommend: {} }] } as never);
+    const ask = (await ns(h, 'asks', { status: 'open' }))[0]!;
+    await ok(h.c.assignTodo({ commandId: h.cid(), itemId: `ask:${ask.id as string}`, actor: 'user', to: SESSION }));
+    expect(await h.c.answerSpecGap({ commandId: h.cid(), askId: ask.id as string, answer: { values: {} }, actor: 'session:7ffa0cb1-0000-4000-8000-000000000002' } as never)).toMatchObject({ ok: false, reason: 'not-your-item' });
+  });
+});
+
 describe('ledger.answerTodo on a specification question and an acknowledgement', () => {
   it('a repeat of a specification answer with the same command id gives the first result', async () => {
     const h = await boot();

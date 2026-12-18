@@ -7,7 +7,7 @@ import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
 import { latestOfUnit, unitOwner } from './invariants.js';
-import { AskSpec, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
+import { AskSpec, answerRefusal, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
 import { evaluateTaskGate, pinFor } from './specs.js';
 
@@ -1118,6 +1118,11 @@ async function answer(env: Env, task: TaskView, actor: string, ev: Rec): Promise
   if (!ask) return reject('no-open-ask');
   if (ask.id !== ev.askId) return reject('ask-mismatch');
   const ans = ev.answer as Rec;
+  // AI4: who may answer is decided here, where the answer is written (see `answerRefusal`).
+  if (actorClass(actor) === 'user') {
+    const refused = answerRefusal(ask, actor);
+    if (refused) return reject(refused);
+  }
   // AI-3 (T7): the dispatcher answers only the `defaultOption` of a question that is due and reversible; anything else is for a person.
   if (actorClass(actor) === 'dispatcher') {
     const due = typeof ask.dueAt === 'string' && Date.parse(ask.dueAt) <= env.now;

@@ -4,7 +4,7 @@
 import { z } from 'zod';
 import type { CollectionSchema } from '@kimbiseo/contracts';
 import { StoredConflictSchema, UnitType } from '@kimbiseo/contracts';
-import { Assignees, HoldDecider, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
+import { actorMatches, actorOfCaller, Assignees, HoldDecider, OnExpire, PROJECT_TRANSITIONS, WaitKind, isHumanActor, projectMayChange, rowVersionField, traceOutboxSchema } from '@kimbiseo/contracts';
 export { PROJECT_TRANSITIONS, projectMayChange };
 import type { TaskState, TransitionEvent, WorkflowActorClass } from '@kimbiseo/contracts';
 
@@ -304,6 +304,21 @@ export function callerClassesOf(actor: string): WorkflowActorClass[] {
 
 /** The owner or a coordinating session acting for the owner (both proven by a credential). */
 export const isOwnerActor = (actor: string): boolean => actor === 'user' || /^coordinator:./.test(actor);
+
+/**
+ * AI4, at the one place that applies an answer: may this caller answer this question? The owner and a coordinator may answer any. A question that is addressed to an
+ * actor (`asks.assignee`) is answered by that actor only, with a proven principal (a declared session is not one, direction.md S4). A question that is addressed to nobody
+ * keeps the rule it always had (any caller of the user class; the caller is recorded, caller-identity.md): this check does not change who may answer those. It is checked inside the transition that writes the
+ * answer, in the same transaction that reads the question, so a hand-over between a check and the write cannot let the old actor answer. `answerTodo` checks it early only
+ * to give an early, clear refusal.
+ */
+export function answerRefusal(ask: { assignee?: string | null }, actor: string): 'principal-not-proven' | 'not-your-item' | null {
+  if (isOwnerActor(actor)) return null;
+  if (typeof ask.assignee !== 'string' || ask.assignee === '') return null;
+  if (actor.startsWith('declared:')) return 'principal-not-proven';
+  const me = actorOfCaller(actor);
+  return me !== null && typeof ask.assignee === 'string' && actorMatches(ask.assignee, me) ? null : 'not-your-item';
+}
 
 // ---------------------------------------------------------------------------------------------
 // The transition table (09 5.3)
