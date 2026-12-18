@@ -302,6 +302,7 @@ const leaseView = (r: Rec): LeaseView => withDue({
   leftover: (r.leftover as LeaseView['leftover']) ?? null,
   reclaim: r.reclaim as LeaseView['reclaim'],
   dueAt: null,
+  liveness: null,
 });
 
 const directiveView = (r: Rec): DirectiveView => ({
@@ -1680,7 +1681,18 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         const find = (state: string) => tx.find('leases', { where: { state }, orderBy: [{ field: 'requestedAt' }, { field: 'id' }], limit: 1000 });
         const granted = await find('granted');
         const requested = await find('requested');
-        return groupMachines(defs, [...granted, ...requested].map(leaseView));
+        // A read must not run a plugin, so the reading is the stored observation of the resource: present or absent as the last sweep saw it, unreadable when never observed.
+        // Use is not stored, so a present process is alive inside its first quiet window or while its heartbeat is fresh, else unknown (idle needs a plugin reading, done in tryReclaim).
+        const defOfId = new Map(defs.map((d) => [d.id, d]));
+        const nowMs = clock.now().getTime();
+        const withLiveness = (l: LeaseView): LeaseView => {
+          if (l.state !== 'granted') return l;
+          const d = defOfId.get(l.resourceId);
+          const reading = livenessFromObservation(d && d.present !== null ? { present: d.present, ...(d.available !== null ? { available: d.available } : {}), ...(d.busyReason !== null ? { busyReason: d.busyReason } : {}) } : null);
+          const grantedAtMs = l.grantedAt ? Date.parse(l.grantedAt) : nowMs;
+          return { ...l, liveness: livenessState(reading, { nowMs, quietMin: inactiveMin, heartbeatMs: l.heartbeatAt ? Date.parse(l.heartbeatAt) : null, grantedAtMs, keepaliveExpected: false }) };
+        };
+        return groupMachines(defs, [...granted, ...requested].map(leaseView).map(withLiveness));
       });
     },
 

@@ -80,7 +80,7 @@ export interface DirectiveRef {
 
 /** The lease a liveness reading is about. */
 export interface LivenessSubject {
-  /** The lease's own process record (pid and start time); empty: any process that matches the resource. */
+  /** The lease's own process record (pid and start time); empty: no activity is counted, only presence is looked at. */
   processes: Array<{ pid: number; bornAt: string }>;
   /** The grant time: evidence older than this is not the holder's. */
   since: string;

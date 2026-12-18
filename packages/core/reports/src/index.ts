@@ -147,7 +147,7 @@ export interface MachineState {
   /** The disks of this machine that the health report measured; absent when it measured none (the report then says "not measured"). */
   disks?: DiskRow[];
   resources: List<{ id: string; kind: string; present: boolean | null; available: boolean | null; busyReason: string | null; observedAt: string | null; /** Holders of the granted leases that overlap this resource (the same resource or an ancestor or descendant path, by the grant rule): a leased resource is in use whatever its probe says. */ heldBy: string[] }>;
-  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; dueAt: string | null; overdue: boolean; /** A granted lease whose run is not live (occupancyOf `orphaned`); absent when the runs were not read. */ orphaned?: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
+  held: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; grantedAt: string | null; expiresAt: string | null; dueAt: string | null; overdue: boolean; /** The liveness state of the lease's resource, when derived (gone: its process was seen absent). */ liveness?: 'alive' | 'idle' | 'gone' | 'unknown' | null; /** A granted lease whose run is not live (occupancyOf `orphaned`); absent when the runs were not read. */ orphaned?: boolean; worker?: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string } | null }>;
   queued: List<{ leaseId: string; resourceId: string; holder: string; taskId: string | null; title: string | null; requestedAt: string; blockedReason: string | null; etaMin: number | null }>;
 }
 
@@ -539,6 +539,7 @@ function buildMachines(data: BaseData, at: string, limit: number): MachineState[
             expiresAt: l.expiresAt,
             dueAt: leaseDueAt(l),
             overdue: leaseDueAt(l) !== null && ms(leaseDueAt(l) as string) < atMs,
+            liveness: l.liveness ?? null,
             ...(liveRuns ? { worker: workerOfRun(rowOfLease(l.id)?.runId ?? null), orphaned: rowOfLease(l.id)?.orphaned === true } : {}),
           })),
         limit,
@@ -907,7 +908,7 @@ export function machineLines(machines: MachineState[] | undefined): string[] {
       const state = by === '' ? probe : probe === 'free' || probe === 'unknown' || probe === 'not observed' ? by : `${by} (${probe})`;
       out.push(`    ${r.id} (${r.kind}): ${r.present === false && by === '' ? 'absent' : state}`);
     }
-    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.orphaned ? ' ORPHANED (its run is not live)' : ''}${h.overdue ? ` OVERDUE since ${h.dueAt}` : h.dueAt ? ` until ${h.dueAt}` : ''}`, '    '));
+    out.push(...listLines('held', m.held, (h) => `${h.leaseId} ${h.resourceId} by ${h.holder}${h.title ? ` - ${oneLine(h.title, 50)}` : ''}${h.worker ? ` - worked by ${h.worker.kind === 'kimbiseo' ? 'KimBiseo' : `${h.worker.kind} ${oneLine(h.worker.id, 24)}`}` : ''}${h.orphaned ? ' ORPHANED (its run is not live)' : ''}${h.liveness === 'gone' ? ' PROCESS GONE' : h.liveness === 'idle' ? ' IDLE' : ''}${h.overdue ? ` OVERDUE since ${h.dueAt}` : h.dueAt ? ` until ${h.dueAt}` : ''}`, '    '));
     out.push(...listLines('queued', m.queued, (q) => `${q.leaseId} ${q.resourceId} by ${q.holder}${q.title ? ` - ${oneLine(q.title, 50)}` : ''}, asked ${q.requestedAt}${q.blockedReason ? `, ${q.blockedReason}` : ''}${q.etaMin !== null ? `, eta ${q.etaMin} min` : ''} (not approved)`, '    '));
   }
   return out;

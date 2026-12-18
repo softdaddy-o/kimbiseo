@@ -475,6 +475,22 @@ describe('release directives (4.6)', () => {
     expect(v?.dueAt).toBe(v?.expiresAt ?? new Date(Date.parse(v!.grantedAt!) + 60 * 60_000).toISOString());
   });
 
+  it('machines carry the liveness state of a granted lease from the stored observation (#2089 L3)', async () => {
+    const b = await make();
+    await sync(b, def('up'), def('gone'), def('lost'));
+    const a = await ask(b, 'a', 'up', { kind: 'external', etaMin: 600 });
+    await ask(b, 'g', 'gone', { kind: 'external', etaMin: 600 });
+    await ask(b, 'l', 'lost', { kind: 'external', etaMin: 600 });
+    b.world.obs.set('gone', { present: false });
+    b.world.obs.set('lost', { present: false, available: false, busyReason: 'unreachable' });
+    await b.c.sweep({});
+    const of = async () => new Map((await b.c.machines({})).flatMap((m) => m.held).map((l) => [l.resourceId, l.liveness]));
+    // A present process with no evidence of use is unknown (never idle); absent is gone; unreachable is not absent (M6).
+    expect(await of()).toEqual(new Map([['up', 'unknown'], ['gone', 'gone'], ['lost', 'unknown']]));
+    await b.c.heartbeat({ leaseId: a.id, caller: { sessionId: a.holder } });
+    expect((await of()).get('up')).toBe('alive');
+  });
+
   it('M6: a resource that answers present=false because it is unreachable is not confirmed gone; its directive stays open', async () => {
     const b = await make();
     await sync(b, def('up'));

@@ -129,3 +129,12 @@ Behaviour changes, both toward "do not end on a guess": (1) a resource that answ
 
 1. May ElpisAgentTools write the activity stamp (an ElpisClient change)? Without it the 5-minute "real action" rule cannot be met for the editor; only `gone` is.
 2. Is the OS-wide input idle acceptable as a weak signal for the editor resource (the PC's user may use another app)? Proposal: no, use it only to protect (`alive`), never to reclaim.
+
+## 7d. L3 as built: liveness on the lease view
+
+- Schema: none stored. `LeaseView.liveness` (`alive|idle|gone|unknown|null`) is derived when `machines()` builds the view, never stored.
+- Source of truth: `livenessState` (the one table). Its reading for a read path is `livenessFromObservation` of the resource's stored observation (`present`, `available`, `busyReason` written by the last sweep). A read never runs a plugin.
+- Result of the table for the stored facts: absent (seen by a check that ran) = `gone`; unreachable or never observed = `unknown` (M6); present with no stored evidence of use = `unknown`; present with a fresh heartbeat = `alive`. `idle` needs use evidence, which is not stored, so it is only reached by a plugin reading in `tryReclaim`; the view never claims `idle` it cannot know.
+- Transition: the value changes only when a sweep rewrites the observation or a heartbeat arrives; no actor writes it.
+- Display: `kim machines` held rows add `PROCESS GONE` (or `IDLE`); the report `held` row carries `liveness`.
+- Stopgap: none. Open: storing the last plugin reading per lease (so the view can show `idle`) needs a schema version; deferred to L4 with the editor plugin.

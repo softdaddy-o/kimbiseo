@@ -91,6 +91,8 @@ export const LeaseView = z.object({
   expiresAt: z.string().nullable(),
   /** The end of the lease's time (`leaseDueAt`: expiresAt, else grantedAt + etaMin); derived when the view is built, never stored. Null: no time limit of its own. */
   dueAt: z.string().nullable().default(null),
+  /** The liveness state of the lease's resource (alive, idle, gone, unknown), derived by `livenessState` from the stored observation when `machines` builds the view; never stored. Null: not derived for this view. */
+  liveness: z.enum(['alive', 'idle', 'gone', 'unknown']).nullable().default(null),
   heartbeatAt: z.string().nullable(),
   /** Null for a lease that has no time limit of its own (a session grant): it ends by release or reclaim only. */
   ttlSec: z.number().int().nullable(),
