@@ -27,7 +27,7 @@ import { awayDocument, machineLinesOf, parseReportSince, progressDocument, rende
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { attachFiles } from './report-docs.js';
-import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, planMilestoneAdd, roadmapLines, TASK_STATES } from './roadmap.js';
+import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
 import type { GoalChange, GroupBy, ListOptions, ListSort } from './roadmap.js';
 import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from './placement.js';
 import type { Backend, OpenOptions } from './backend.js';
@@ -1736,31 +1736,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       await withBackend(
         io,
         async (b) => {
-          const ms = await b.ledger.milestones({ projectId: project });
-          if ((await b.ledger.projects({ id: project })).length === 0) {
-            emit(io, o.json, { ok: false, reason: 'no-such-project', project }, () => io.err(`refused: no project ${project}`));
-            process.exitCode = 2;
-            return;
-          }
-          const plan = planMilestoneAdd(ms, { projectId: project, id, after: o.after ?? null, status: o.state as 'pending' | 'active', dependsOn: (o.dependsOn ?? []).map((d) => (d.includes('/') ? d : `${project}/${d}`)), goal: { title: o.title, goal: o.goal, deliverable: o.deliverable, success: o.success } });
-          if ('error' in plan) {
-            emit(io, o.json, { ok: false, reason: plan.error }, () => io.err(`refused: ${plan.error}`));
-            process.exitCode = 2;
-            return;
-          }
-          if ('unchanged' in plan) {
-            emit(io, o.json, { ok: true, id, unchanged: true }, () => io.out(`milestone ${id}: already as given`));
-            return;
-          }
-          for (const p of plan.puts) {
-            const r = await b.ledger.putMilestone({ commandId: newCommandId('mad'), actor: 'user', id: p.id, projectId: project, order: p.order, status: p.status, goal: p.goal, dependsOn: p.dependsOn, ...(p.origin ? { origin: p.origin } : {}) });
-            if (!r.ok) {
-              emit(io, o.json, { ok: false, reason: r.reason, at: p.id }, () => io.err(`refused at ${p.id}: ${r.reason} (repeat the command: orders may then have gaps, never a lost milestone)`));
-              process.exitCode = 2;
-              return;
-            }
-          }
-          emit(io, o.json, { ok: true, id, writes: plan.puts.length }, () => io.out(`milestone ${id} added (${plan.puts.length - 1} later milestone(s) moved down one place)`));
+          // One ledger call does it all in one transaction: the place, the move of the later milestones and the new row (two writers cannot take the same place).
+          const dependsOn = (o.dependsOn ?? []).map((d) => (d.includes('/') ? d : `${project}/${d}`));
+          const r = await b.ledger.insertMilestone({ commandId: newCommandId('mad'), actor: 'user', id, projectId: project, after: o.after ?? null, status: o.state as 'pending' | 'active', dependsOn, goal: { title: o.title, goal: o.goal, deliverable: o.deliverable, success: o.success } });
+          emit(io, o.json, r, () => {
+            if (!r.ok) io.err(`refused: ${r.reason}`);
+            else if (r.unchanged) io.out(`milestone ${id}: already as given`);
+            else io.out(`milestone ${id} added at place ${r.order} (${r.moved} later milestone(s) moved down one place)`);
+          });
+          if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },
       );

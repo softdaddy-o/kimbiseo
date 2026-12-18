@@ -757,6 +757,25 @@ export const ledgerContract = defineContract({
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
     },
+    /**
+     * Adds one milestone at a place in the roadmap in one transaction: the place is computed inside it (right after `after`, or at the end when `after` is null), the
+     * later milestones of the project move down by one place and the new row is written, so two writers cannot take the same place and a stop cannot leave a half-moved
+     * order. The same call again with the same content answers `unchanged`; with other content for an existing id it is refused (`exists-other-content`).
+     * The moved milestones keep every other field, including the import mark.
+     */
+    insertMilestone: {
+      req: z.object({
+        commandId: z.string(),
+        id: z.string().min(1),
+        projectId: z.string().min(1),
+        after: z.string().nullable().default(null),
+        status: z.enum(['pending', 'active']).default('pending'),
+        goal: json.default({}),
+        dependsOn: z.array(z.string()).default([]),
+        actor: z.string().default('user'),
+      }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), order: z.number().int(), moved: z.number().int(), unchanged: z.boolean().default(false) }), Rejected]),
+    },
     /** Clears `importedBy` on every milestone of the given projects, so that J4 may draft their specifications, and writes one `milestones.released` event per project (actor = the caller). Returns how many milestones were released and the project ids that do not exist. */
     releaseImported: {
       req: z.object({ commandId: z.string(), actor: z.string().default('user'), projectIds: z.array(z.string().min(1)).min(1).max(100) }),

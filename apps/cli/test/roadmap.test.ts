@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, planMilestoneAdd, roadmapLines } from '../src/roadmap.js';
+import { applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines } from '../src/roadmap.js';
 import type { ListOptions } from '../src/roadmap.js';
 
 const project = (id: string, goalText = ''): never => ({ id, title: `T ${id}`, status: 'active', goal: goalText ? { text: goalText } : {}, settings: {} }) as never;
@@ -120,45 +120,5 @@ describe('applyGoalChange', () => {
     expect(applyGoalChange(g, { group: ' Work ' })).toEqual({ goal: { ...g, group: 'Work' } });
     expect(applyGoalChange({ ...g, tags: ['x'] }, { addTags: ['x'], removeTags: [' x '] })).toEqual({ goal: g });
     expect(g).toEqual({ text: 'goal', track: 'team', order: 3 });
-  });
-});
-
-describe('planMilestoneAdd: a stop in the middle of an insert (#2089)', () => {
-  const ms = (ids: string[]): any[] => ids.map((id, i) => ({ id: `p/${id}`, projectId: 'p', order: i + 1, status: 'pending', goal: { title: id }, dependsOn: [], importedBy: null }));
-  const spec = { projectId: 'p', id: 'p/NEW', after: 'p/B', status: 'pending' as const, dependsOn: [], goal: { title: 'n', goal: 'g', deliverable: 'd', success: 's' } };
-  const seq = (rows: any[]) => [...rows].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)).map((m) => m.id.slice(2));
-  const apply = (rows: any[], puts: any[]) => {
-    const out = rows.map((r) => ({ ...r }));
-    for (const p of puts) {
-      const at = out.find((r) => r.id === p.id);
-      if (at) at.order = p.order;
-      else out.push({ id: p.id, projectId: 'p', order: p.order, status: p.status, goal: p.goal, dependsOn: p.dependsOn, importedBy: null });
-    }
-    return out;
-  };
-
-  it('stopping after any number of writes never reorders or duplicates the existing milestones; repeating the command finishes the insert after the anchor', () => {
-    const start = ms(['A', 'B', 'C', 'D', 'E']);
-    const plan = planMilestoneAdd(start, spec);
-    if (!('puts' in plan)) throw new Error('no plan');
-    expect(plan.puts.map((p) => p.id)).toEqual(['p/E', 'p/D', 'p/C', 'p/NEW']);
-    for (let k = 0; k < plan.puts.length; k++) {
-      const stopped = apply(start, plan.puts.slice(0, k));
-      // the existing milestones keep their relative order and no order is used twice
-      expect(seq(stopped.filter((m) => m.id !== 'p/NEW')), `after ${k} writes`).toEqual(['A', 'B', 'C', 'D', 'E']);
-      expect(new Set(stopped.map((m) => m.order)).size, `unique after ${k}`).toBe(stopped.length);
-      // the repeat completes it
-      const again = planMilestoneAdd(stopped, spec);
-      if (!('puts' in again)) throw new Error('no second plan');
-      expect(seq(apply(stopped, again.puts)), `finished after ${k}`).toEqual(['A', 'B', 'NEW', 'C', 'D', 'E']);
-    }
-  });
-  it('a milestone with the imported mark keeps it when it is moved', () => {
-    const rows = ms(['A', 'B', 'C']);
-    rows[2].importedBy = 'import:roadmap';
-    const plan = planMilestoneAdd(rows, spec);
-    if (!('puts' in plan)) throw new Error('no plan');
-    expect(plan.puts.find((p) => p.id === 'p/C')?.origin).toBe('import:roadmap');
-    expect(plan.puts.find((p) => p.id === 'p/NEW')?.origin).toBeNull();
   });
 });

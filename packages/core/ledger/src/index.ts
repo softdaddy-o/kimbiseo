@@ -1561,6 +1561,48 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out as never;
     },
 
+    async insertMilestone(req) {
+      const out = await storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+        if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
+        if (!req.id.startsWith(`${req.projectId}/`) || !/^[A-Za-z0-9._-]+$/.test(req.id.slice(req.projectId.length + 1))) return bad('bad-id');
+        const mine = (await tx.find('milestones', { where: { projectId: req.projectId }, limit: 100000 })) as Array<Record<string, unknown>>;
+        const deps = [...new Set(req.dependsOn)];
+        for (const d of deps) if (!mine.some((m) => m.id === d)) return bad('dependsOn-unknown');
+        const same = mine.find((m) => m.id === req.id);
+        if (same) {
+          // The same content is "already done" whatever the order of the dependencies; any other content is a different milestone.
+          const g = (same.goal ?? {}) as Record<string, unknown>;
+          const want = (req.goal ?? {}) as Record<string, unknown>;
+          const keys = new Set([...Object.keys(g), ...Object.keys(want)]);
+          const sameGoal = [...keys].every((k) => g[k] === want[k]);
+          const have = new Set((same.dependsOn as string[]) ?? []);
+          const sameDeps = have.size === deps.length && deps.every((d) => have.has(d));
+          if (!(sameGoal && sameDeps && same.status === req.status)) return bad('exists-other-content');
+          const result = { ok: true as const, id: req.id, order: same.order as number, moved: 0, unchanged: true };
+          await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+          return result;
+        }
+        let order: number;
+        if (req.after === null) order = mine.reduce((m, x) => Math.max(m, x.order as number), 0) + 1;
+        else {
+          const anchor = mine.find((m) => m.id === req.after) ?? mine.find((m) => m.id === `${req.projectId}/${req.after}`);
+          if (!anchor) return bad('after-unknown');
+          order = (anchor.order as number) + 1;
+        }
+        const later = mine.filter((m) => (m.order as number) >= order);
+        for (const m of later) await tx.update('milestones', m.id as string, { order: (m.order as number) + 1 });
+        await tx.insert('milestones', { id: req.id, projectId: req.projectId, order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: null, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
+        await assertMilestone(tx, req.id);
+        const result = { ok: true as const, id: req.id, order, moved: later.length, unchanged: false };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result;
+      });
+      return out as never;
+    },
+
     async releaseImported(req) {
       return storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);

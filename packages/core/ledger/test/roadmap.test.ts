@@ -163,3 +163,64 @@ describe('J4 candidates are chosen before the marked ones are dropped', () => {
     expect(ev).toMatchObject([{ actor: 'user', taskId: 'project:a', payload: { projectId: 'a', released: 1 } }]);
   });
 });
+
+describe('insertMilestone: one transaction (#2089)', () => {
+  const goal = { title: 'N', goal: 'g', deliverable: 'd', success: 's' };
+  const seed = async (h: Awaited<ReturnType<typeof boot>>) => {
+    await ok(h.c.putProject({ commandId: h.cid(), id: 'p', title: 'P', status: 'active' }));
+    for (const [i, name] of ['A', 'B', 'C'].entries()) await ok(h.c.putMilestone({ commandId: h.cid(), id: `p/${name}`, projectId: 'p', order: i + 1, goal: { title: name }, origin: 'import:roadmap' }));
+  };
+  const seq = async (h: Awaited<ReturnType<typeof boot>>) => [...(await h.c.milestones({ projectId: 'p' }))].sort((a, b) => a.order - b.order).map((m) => `${m.id.slice(2)}:${m.order}`);
+
+  it('inserts right after the anchor, moves the later ones down by one, keeps their import mark, and writes the new row', async () => {
+    const h = await boot();
+    await seed(h);
+    const r = await h.c.insertMilestone({ commandId: h.cid(), id: 'p/N', projectId: 'p', after: 'p/A', goal });
+    expect(r).toMatchObject({ ok: true, order: 2, moved: 2, unchanged: false });
+    expect(await seq(h)).toEqual(['A:1', 'N:2', 'B:3', 'C:4']);
+    const ms = await h.c.milestones({ projectId: 'p' });
+    expect(ms.find((m) => m.id === 'p/C')).toMatchObject({ importedBy: 'import:roadmap' });
+    expect(ms.find((m) => m.id === 'p/N')).toMatchObject({ importedBy: null, status: 'pending', goal });
+  });
+  it('without an anchor it goes to the end; an anchor without the project prefix is read in the project', async () => {
+    const h = await boot();
+    await seed(h);
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/E', projectId: 'p', goal })).toMatchObject({ ok: true, order: 4, moved: 0 });
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/F', projectId: 'p', after: 'B', goal })).toMatchObject({ ok: true, order: 3 });
+    expect(await seq(h)).toEqual(['A:1', 'B:2', 'F:3', 'C:4', 'E:5']);
+  });
+  it('two inserts after the same anchor never take the same place', async () => {
+    const h = await boot();
+    await seed(h);
+    await Promise.all([
+      h.c.insertMilestone({ commandId: h.cid(), id: 'p/X', projectId: 'p', after: 'p/A', goal }),
+      h.c.insertMilestone({ commandId: h.cid(), id: 'p/Y', projectId: 'p', after: 'p/A', goal }),
+    ]);
+    const orders = (await h.c.milestones({ projectId: 'p' })).map((m) => m.order);
+    expect(new Set(orders).size).toBe(5);
+    expect((await seq(h)).map((x) => x.split(':')[0]).filter((x) => x === 'A' || x === 'B' || x === 'C')).toEqual(['A', 'B', 'C']);
+  });
+  it('the same content again is unchanged (dependencies compared as a set); other content, a bad id, an unknown dependency or anchor are refused and move nothing', async () => {
+    const h = await boot();
+    await seed(h);
+    const first = await h.c.insertMilestone({ commandId: h.cid(), id: 'p/N', projectId: 'p', after: 'p/A', goal, dependsOn: ['p/A', 'p/B'] });
+    expect(first).toMatchObject({ ok: true });
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/N', projectId: 'p', after: 'p/A', goal, dependsOn: ['p/B', 'p/A'] })).toMatchObject({ ok: true, unchanged: true, moved: 0 });
+    const before = await seq(h);
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/N', projectId: 'p', goal: { ...goal, title: 'other' }, dependsOn: ['p/A', 'p/B'] })).toMatchObject({ ok: false, reason: 'exists-other-content' });
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'q/N', projectId: 'p', goal })).toMatchObject({ ok: false, reason: 'bad-id' });
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/Z', projectId: 'p', after: 'p/A', goal, dependsOn: ['p/NOPE'] })).toMatchObject({ ok: false, reason: 'dependsOn-unknown' });
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/Z', projectId: 'p', after: 'nope', goal })).toMatchObject({ ok: false, reason: 'after-unknown' });
+    expect(await h.c.insertMilestone({ commandId: h.cid(), id: 'p/Z', projectId: 'nope', goal })).toMatchObject({ ok: false, reason: 'no-such-project' });
+    expect(await seq(h)).toEqual(before);
+  });
+  it('the same command id answers the first answer (a retry after a lost reply moves nothing twice)', async () => {
+    const h = await boot();
+    await seed(h);
+    const id = h.cid();
+    const a = await h.c.insertMilestone({ commandId: id, id: 'p/N', projectId: 'p', after: 'p/A', goal });
+    const b = await h.c.insertMilestone({ commandId: id, id: 'p/N', projectId: 'p', after: 'p/A', goal });
+    expect(b).toEqual(a);
+    expect(await seq(h)).toEqual(['A:1', 'N:2', 'B:3', 'C:4']);
+  });
+});
