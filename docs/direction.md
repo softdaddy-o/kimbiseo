@@ -9,7 +9,7 @@ Status: product direction from the owner (2026-12-18), with a survey of the code
 - Principle: the less KimBiseo depends on features of one CLI (conversation context, built-in subagents, hooks, session memory, the CLI's own settings), the more its value grows, because every executor, including a plain HTTP model call, becomes replaceable.
 - Where we are (verified, section 2): the core already treats a run as short lived (`--no-session-persistence`, one resume only inside a schema re-request, task history put into the prompt by the dispatcher). Six places still lean on the CLI: the shell guard hook, injected CLI settings, session resume, the identity of interactive sessions, usage read from the CLI's login, and instruction files the CLI loads.
 - Order (section 3): make the stateless run the only run, then move policy enforcement out of the CLI, then replace CLI settings with one neutral run contract, then identity and usage, and last let KimBiseo own the tool loop for API providers. Each step keeps the old path until the next one is proven.
-- Roadmap: no new milestone is needed for the first four steps; they fit M2, M4, M12, M13 and M15 (section 4). The last step needs an owner decision.
+- Roadmap: no new milestone is needed; the steps fit existing milestones (the step to milestone table in section 4). Only S5 needs an owner decision; S1 to S4 do not depend on it.
 
 ## Non-Obvious Decisions
 
@@ -22,7 +22,7 @@ Status: product direction from the owner (2026-12-18), with a survey of the code
 ## 1. Principles
 
 1. A session is a replaceable, one-shot executor. Killing it at any time loses nothing the ledger needs.
-2. State, judgment, turn and result have one authority each: the ledger (core.md NOD 28, P-77 of the owner's principles). Surfaces, reports and prompts are derived.
+2. State, judgment, turn and result have one authority each: the ledger (core.md NOD 6 for the turn, NOD 28 for who works a task, and the invariants of core-schema.md). Surfaces, reports and prompts are derived.
 3. Work moves as tasks. A task carries its purpose, its definition of success, its history and its assignee; an executor receives these, not a conversation.
 4. KimBiseo judges and controls: when to start, what to run on which executor, when a run is stuck, what is a result. An agent never judges these for itself.
 5. No feature of one CLI is required. A feature may be used when present, never assumed.
@@ -31,7 +31,7 @@ Status: product direction from the owner (2026-12-18), with a survey of the code
 
 | # | Dependence | Where | What it does today |
 |---|---|---|---|
-| D1 | **Hook as the shell guard** | `packages/plugins/provider/claude/src/index.ts:15-22` (capabilities `hooks: 'command'`, `enforces`), `:37-49` (`SHELL_TOOLS`, `guardSettings`), `:91-98` (reads `hook_started` events to prove the guard loaded), `:136-141`, `:171` (`--settings`), `packages/plugins/provider/claude/src/guard-main.ts` | A Claude `PreToolUse` hook calls the command gate of `contracts` for every shell tool call. Codex and Gemini declare `hooks: 'none'` (`codex/src/index.ts:15-17`, `gemini/src/index.ts:14-17`), so for them the only boundary is the workspace (`workspace-git-clone`). |
+| D1 | **Hook as the shell guard** | `packages/plugins/provider/claude/src/index.ts:15-22` (capabilities `hooks: 'command'`, `enforces`), `:37-49` (`SHELL_TOOLS`, `guardSettings`), `:91-98` (reads `hook_started` events to prove the guard loaded), `:136-141`, `:171` (`--settings`), `packages/plugins/provider/claude/src/guard-main.ts` | A Claude `PreToolUse` hook calls the command gate of `contracts` for every shell tool call. Codex and Gemini declare `hooks: 'none'` (`codex/src/index.ts:15-17`, `gemini/src/index.ts:14-17`), so for them the boundary is the workspace (`workspace-git-clone`) and, for Codex, the CLI's own `--sandbox` (`codex/src/index.ts:103`). |
 | D2 | **CLI configuration injected per run** | Claude `index.ts:150-168` (`--setting-sources`, `--strict-mcp-config --mcp-config`, `--append-system-prompt-file`, `--permission-mode acceptEdits --allowedTools`, `--disallowedTools`); Codex `index.ts:29` (a dedicated `CODEX_HOME`) and `:103` (`--sandbox`); Gemini `index.ts:108-118` (`--approval-mode`, `--allowed-mcp-server-names`) | The same policy is expressed three ways in three CLIs' own flag languages. |
 | D3 | **Session resume** | `packages/core/sessions/src/index.ts:802-803` (`rerequest`), Claude `index.ts:170`, Codex `index.ts:102`; capability `resume` in each manifest | One schema re-request resumes the session when the provider can; otherwise it resends the prompt with the correction. The fallback already exists, so resume is an optimization, not a need. The Claude run uses `--no-session-persistence` (`index.ts:150`). |
 | D4 | **Identity of interactive sessions from the environment** | `packages/core/host/src/client.ts:59-62` (`KIM_SESSION_ID`, `KIM_TOKEN`), `apps/cli/src/main.ts:1001`, `:2614`, `:2769` (`kim grant` heartbeats and releases with `caller.sessionId`), `packages/core/sessions/src/index.ts:139`, `:263-271` (worker credential given to a run and removed from the server's environment) | A run now gets a worker credential (proven). A terminal session that only *declares* its id (`declared:` principal, caller-identity.md) is trusted for grants and claims as far as the design says, and is not proven. |
@@ -45,25 +45,36 @@ Outside this repository (not listed by line, **inferred** from how the owner wor
 
 ## 3. Order of removal
 
-Each step: add the neutral path, run it beside the old one, compare, then remove the old one. Estimates are unmeasured.
+Each step: add the neutral path, run it beside the old one, compare, then remove the old one. Estimates are unmeasured. An executor that cannot meet the neutral contract yet stays on its old path: for example the Gemini plugin refuses any `instructions` other than `inherit` (`gemini/src/index.ts:110`), so it stays on the CLI's own loading until it can meet S3.
 
 | Step | Removes | Neutral replacement | Done when |
 |---|---|---|---|
-| S1 | D3 | Treat every run as stateless: a schema re-request resends prompt and correction, the manifest `resume` becomes `false` for the default profiles | a conformance test (`registry/src/conformance/provider.ts:112` today asks for resume) passes with resume off; no ledger path reads `sessionId`. About 1 day. |
-| S2 | D1 | One command gate that KimBiseo owns: shell access of a run goes through a KimBiseo-provided entry (for a CLI, the same `contracts` gate behind a launcher; for an API run, the tool executor of S5). The workspace boundary stays the hard limit | the same policy test passes for a Claude run, a Codex run and an API run; no provider needs `hooks: 'command'`. About 3 days, depends on S5 for the API case. |
+| S1 | D3 | Treat every run as stateless: a schema re-request resends prompt and correction, the manifest `resume` becomes `false` for the default profiles | no caller sets `RunSpec.resumeSessionId` (today only `rerequest` in `sessions`), and the conformance case at `registry/src/conformance/provider.ts:112` is dropped or optional. (The ledger already never reads `sessionId`, so that is not the test.) About 1 day. |
+| S2 | D1 | One command gate that KimBiseo owns: shell access of a CLI run goes through a KimBiseo-provided entry (the same `contracts` gate behind a launcher). The workspace boundary stays the hard limit. The API case is part of S5 | the same policy test passes for a Claude run and a Codex run, and no CLI provider needs `hooks: 'command'`. About 3 days; does not depend on S5. |
 | S3 | D2, D6 | One neutral run contract: prompt, allowed tools, folders, model, effort, and **only** that. The plugin maps it to its CLI's flags. Instruction files are no longer discovered by the CLI (`instructions: none` by default); the dispatcher puts everything a run needs into the prompt | the same task gives an equivalent result with and without the CLI's own instruction files present (**to be measured**). About 4 days. |
-| S4 | D4, D5 | Identity: only credentialed principals may hold a grant or claim a task; `declared:` stays for reading. Usage: taken from the run's own reported usage and from the provider or proxy that serves it, not from the CLI's login file | no write op accepts a `declared:` principal for a grant; the usage windows come from a source that KimBiseo configures. About 3 days. |
+| S4 | D4, D5 | Identity: **first** give interactive sessions a credential (`kim auth issue --kind session`, caller-identity.md), because they take grants today through a declared id; **then** only credentialed principals may hold a grant or claim a task, and `declared:` stays for reading. Usage: taken from the run's own reported usage and from the provider or proxy that serves it, not from the CLI's login file | no interactive session still depends on a declared id; no write op accepts a `declared:` principal for a grant; the usage windows come from a source that KimBiseo configures. About 3 days. |
 | S5 | the last reason to use a CLI | An API provider whose tool loop KimBiseo owns: tools are KimBiseo functions (read, edit, shell through the gate of S2, `kim` ledger calls), each call is traced, the loop stops by budget and timeout. This is the harness itself | one real task type (a small code change in a worktree) completes on this provider and on a CLI provider with the same result checks. Needs the owner's decision first (section 6). About 10 days. |
 
 S1 and S3 can start now; S2 and S4 follow; S5 is separate because it makes KimBiseo the agent runtime and is the largest cost.
 
 ## 4. Correspondence with the roadmap (project P-song-architecture)
 
+Milestone names here are `P-song-architecture/M<n>` of the owner's roadmap in the ledger. They are not the milestones M0 to M10 of `docs/architecture/roadmap.md`, and an invariant such as "I10" quoted from a milestone is that milestone's own item, not the core-schema invariant of the same number.
+
+| Step | Carried by |
+|---|---|
+| S1 stateless runs | `P-song-architecture/M1` (resume identity in one place) and M2 (delivery by a new run) |
+| S2 command gate owned by KimBiseo | M4 (contracts) and M15 (work environment) |
+| S3 neutral run contract | M12 (A3, smaller default context) and M4 |
+| S4 credentialed identity, usage from runs | M1 (grants) and M18 (quota alerts and usage) |
+| S5 KimBiseo-owned tool loop | M13 (API provider) and M15; needs the owner's decision |
+
+
 | Milestone | How it relates to this direction |
 |---|---|
 | M8 stall-free structure (waits and occupancy as ledger primitives) | supports principle 2: occupancy and waiting are ledger facts, not what a session remembers |
 | M1 one authority for session liveness, task-session link, resume identity, GRANT | supports 1 and 2; its "resume identity" item should follow S1 (one place, not a feature of the CLI) |
-| M2 dispatcher cycle and delivery queue | **conflict to settle**: "no receiving session means resume the same GUID (I10)" depends on session memory. Under this direction the delivery is a new run from the ledger, with the same task context. Revise before it is built |
+| M2 dispatcher cycle and delivery queue | **conflict to settle**: the milestone's own item "no receiving session means resume the same GUID (I10)" depends on session memory. Under this direction the delivery is a new run from the ledger, with the same task context. Revise before it is built |
 | M3 web speed, M7 tests and the landing gate, M9 report visibility, M10 operating signals | neutral |
 | M4 role and channel interfaces (a role is `code`, `llm` or `human`) | supports 3 and 4: a role is a contract, not a chat |
 | M5 persona roles and responsibilities | supports 4 if personas are roles in a table, not long conversations |
@@ -77,7 +88,7 @@ S1 and S3 can start now; S2 and S4 follow; S5 is separate because it makes KimBi
 | M21 recurring work, idle-session cleanup, reboot checkpoint and resume | the checkpoint must be a ledger record that starts a fresh run, not a CLI resume (S1) |
 | M22 supervision, M23 knowledge and evaluation cycle | supervision reads the ledger and traces, not conversations |
 
-No new milestone is proposed. The five steps are carried by M2, M4, M12, M13 and M15 and need their success definitions extended by one line each when the owner accepts this document.
+No new milestone is proposed. The steps are carried as the table above says and need their success definitions extended by one line each when the owner accepts this document. The M2 conflict is also written on the M2 milestone itself (an import file for the coordinator, `m2-note-import.json`).
 
 ## 5. Documents that change if this is accepted
 
@@ -89,5 +100,5 @@ No new milestone is proposed. The five steps are carried by M2, M4, M12, M13 and
 ## 6. Open points
 
 1. **S5 decision (owner).** Should KimBiseo own the agent loop (tools, budget, tracing) for API providers? Reason to say yes: it is the only way a task no longer needs any CLI. Reason to wait: it is about ten days and duplicates what the CLIs do well today. Default taken: S1 to S4 proceed; S5 waits for the owner.
-2. **M2's "resume the same GUID" rule** conflicts with principle 1 (section 4). Default taken: it is not built until revised.
+2. **M2's "resume the same GUID" item** conflicts with principle 1 (section 4). Default taken: it is not built until revised.
 3. Whether a plain CLI run still needs the shell guard hook after S2 is **inferred**: the workspace boundary may be enough for the CLIs that have no hook. Measure what the hook has refused in real runs before removing it.

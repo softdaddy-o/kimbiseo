@@ -23,7 +23,7 @@ Status: design proposal for task #2131 (owner request, 2026-12-18). Nothing here
 
 ## 1. What exists today (verified by reading the code)
 
-"Who must do what" is expressed in eight places. Canonical sources are marked **C**, derived views **D**, duplicates of a rule **X**.
+"Who must do what" is expressed in nine places. Canonical sources are marked **C**, derived views **D**, duplicates of a rule **X**.
 
 | # | Expression | Where | Role |
 |---|---|---|---|
@@ -63,8 +63,7 @@ Findings:
 
 ```ts
 ActionItem = {
-  id: string,                      // `<source>:<key>`: ask:<askId> | change:<ref> | task:<taskId> | read:<taskId>:<seq>
-  source: 'ask' | 'change' | 'task' | 'workflow',
+  id: string,                      // `<source>:<key>`: ask:<askId> | change:<ref> | task:<taskId>; the source is `origin.source`, stored nowhere twice
   origin: ...,                     // the row it came from and what a surface needs of it: `{ source:'ask', askId, askKind, ownerKind, ownerId, question, options }` | `{ source:'change', ref, description, registeredAt }`
   title: string,                   // task title, milestone title for a milestone question, else the subject
   kind: ActionKind,                // 2.3
@@ -87,7 +86,7 @@ Option = { id: string, label?: string, consequence?: {   // consequence is prese
 Fact  = { name: 'change-state', args: { ref: string, equals: 'submitted' } } | { name: 'task-state', args: { taskId: string, in: string[] } }
 ```
 
-`Option` is today's `AttentionDecisionOption` (`workflow.ts:450`). `Fact` is a closed vocabulary like guards (workflow-config.md 1.3): adding a name is a code change, using names is data.
+**Built in AI-1** (`packages/contracts/src/action-items.ts`): `id`, `kind`, `actors`, `taskId`, `title`, `targets`, `input` (`choice` with `{ id, recommended }`; `value` without `items` yet; `none`), `since`, `priority`, `origin`. **Not yet built**: `milestoneId` (AI-1 keeps the milestone in `origin.ownerId`), `prompt`, `completion`, `dueAt`, `onDue`, `overdue`, `reversible`, `Fact`, `input.value.items`, option `consequence` (AI-2 to AI-4). `Option` is today's `AttentionDecisionOption` (`workflow.ts:450`). `Fact` is a closed vocabulary like guards (workflow-config.md 1.3): adding a name is a code change, using names is data.
 
 ### 2.3 `ACTION_KINDS` (a table in `contracts`)
 
@@ -97,15 +96,15 @@ Fact  = { name: 'change-state', args: { ref: string, equals: 'submitted' } } | {
 | `answer` | give values for open items | `value` | `answered` | ask | `spec_gap` (`items`) |
 | `review` | check a result and accept or ask for changes | `choice` | `answered` | ask | `result_review` |
 | `submit` | hand a deliverable into a shared system | `none` | `observed` (`change-state` is `submitted`) | change artifact | none (derived) |
-| `act` | do something outside the system and say it is done | `choice` (`done`, `cannot`) or `none` with an observed fact | `answered` or `observed` | ask | `user_action` |
-| `read` | take note of a result that blocks nothing | `none` | `acked` | workflow ask `need: read` | none (derived) |
+| `act` | do something outside the system and say it is done | `choice` (`done`, `cannot`) | `answered` | ask | `user_action` |
+| `read` | take note of a result that blocks nothing | `none` | `acked` | a stored ask of the new kind `notice`, opened by code when a workflow ask with `need: read` first holds (AI-6) | `notice` |
 | `work` | perform a task assigned to an actor that does not start by itself | `none` | `observed` (`task-state` leaves `ready`/`running` for this actor) | task | none (derived) |
 
-Each row also carries: the label key, the sort order inside `todoOf`, the default `dueAt` offset (null for none), and whether `onDue = default` is allowed. `ask.kind` stays the stored discriminator; `actionKindOf(askKind)` is the one mapping, and it replaces the four copies in section 1.
+Each row also carries: the label key, the sort order inside `todoOf`, the default `dueAt` offset (null for none), and whether `onDue = default` is allowed. `ask.kind` stays the stored discriminator; `actionKindOfAsk(askKind)` is the one mapping, and it replaces the four copies in section 1; a kind this build does not know (a newer row read by an older build) gives no item, as the owner report always left such a row out. The enum `AskKind` gains one value, `notice`, in AI-6.
 
 ### 2.4 Actor resolution
 
-`actorsOf(item)` is one pure function:
+`actorsOf(item)` is one pure function. Its audience classes are the workflow classes `owner`, `assignee`, `reviewer` and `any-session`, plus `submit`, which is a resolution class only (it is not a workflow actor class; it exists because a change list has no workflow ask):
 
 1. A stored `asks.assignee` is the single actor.
 2. Else the audience class of the workflow ask: `owner` and `user` give `settings.actors.owners` (default `[person:owner]`); `assignee` gives `effectiveAssignees(task, project)` minus autonomous actors; `reviewer` gives the actors R1 of assignee-model.md allows; `any-session` gives `session:*`.
@@ -117,9 +116,9 @@ Each row also carries: the label key, the sort order inside `todoOf`, the defaul
 
 - **AI1** Every open item has at least one resolved actor. A producer that names an actor with no ledger meaning (not a registered kind) is refused at open time.
 - **AI2** `dueAt` set implies `onDue` set; `onDue = default` implies `defaultOption` is one of the ask's options and `reversible = true`.
-- **AI3** A `submit`, `read` or `work` item has no stored row: it exists exactly while its source fact holds. Two stored places for one item are refused by a test that lists every writer of `asks` and of the derived sources.
+- **AI3** A `submit` or `work` item has no stored row: it exists exactly while its source fact holds. A `read` item is a stored ask (kind `notice`), because an acknowledgement is a fact that must live in the ledger and not in the observation stream; it is counted apart from I2 like `spec_gap`. Two stored places for one item are refused by a test that lists every writer of `asks` and of the derived sources.
 - **AI4** `answerTodo` refuses a principal that does not resolve to an actor of the item (`not-your-item`), except an owner or coordinator, as for `answer` today (`decide.ts:258`, `isOwnerActor`).
-- **AI5** I2 stays: at most one open ask per task (spec-gap and milestone asks as today). Several items of one task are allowed only from different sources, for example one open ask and one `submit` item.
+- **AI5** I2 stays: at most one open ask per task (spec-gap and milestone asks as today). Several items of one task are allowed only from different sources, for example one open ask and one `submit` item. **Decision before AI-3:** an open ask addressed (`assignee`) to a non-owner actor still occupies the task's one open-ask slot, so an owner question on the same task waits for it. Default taken: I2 stays task-wide; relaxing it to per-actor is a change of I2 and needs its own review.
 
 ## 3. Transitions
 
@@ -127,13 +126,13 @@ Item lifecycle. `open` and `overdue` are one state (`overdue` is derived from th
 
 | Row | From | To | When | Who | Conditions (all decidable in code) | Effect |
 |---|---|---|---|---|---|---|
-| T1 open ask | none | open | a run ends with a question (V5, V9, V13 escalation, V29 conflict), or a producer opens a question | run or code | `AskSpec` valid; I2, I3, I5 hold; AI1, AI2 hold; `dueAt` defaults from the kind row | `asks` row with the new columns; event `todo.opened` |
-| T2 appear derived | none | open | a `change` artifact is registered with `state = submit_ready` and `intent = deliverable`; a task becomes `ready` with a non-autonomous assignee; a workflow ask with `need: read` holds | code | the source fact holds; not excluded by the existing filters of `submitRequests` | none stored; the item shows in the next read |
+| T1 open ask | none | open | a run ends with a question (V5, V9, V13 escalation, V29 conflict), or a producer opens a question, or code opens a `notice` when a workflow ask with `need: read` first holds | run or code | `AskSpec` valid; I2, I3, I5 hold; AI1, AI2 hold; `dueAt` defaults from the kind row. **Decision before AI-3:** which callers may name an `assignee` other than the default. Default taken: a run may set `targets` and `dueAt` only; the owner, a coordinator and code may set `assignee`; a refused value is `ask-assignee-not-allowed` | `asks` row with the new columns; event `todo.opened` |
+| T2 appear derived | none | open | a `change` artifact is registered with `state = submit_ready` and `intent = deliverable`; a task becomes `ready` with a non-autonomous assignee | code | the source fact holds; not excluded by the existing filters of `submitRequests` | none stored; the item shows in the next read |
 | T3 answer | open | done | `kim todo answer`, web button, or the existing answer paths | actor or owner | AI4; the option is in `options`, or the value matches `items`; `rev` check as today | the existing answer event or `answerSpecGap`; the ask becomes `answered` with `answeredBy` the principal |
-| T4 observe | open | done | each dispatcher round | code | `completion.mode = observed` and the fact holds (`change-state`, `task-state`) | for an ask: it is answered with `answeredBy = system:observe` and `answer = { observed: fact }`; for a derived item: it simply stops existing |
-| T5 acknowledge | open | done | `kim todo ack <id>` or the web | actor | kind is `read` | event `todo.acked { id, by }`; the derived item hides when an ack newer than `since` exists |
+| T4 observe | open | done | each read | code | `completion.mode = observed` and the fact holds (`change-state`, `task-state`) | a derived item (`submit`, `work`) simply stops existing; an ask is never closed by observation, because an ask stores no fact to observe |
+| T5 acknowledge | open | done | `kim todo ack <id>` or the web | actor | kind is `read` | the `notice` ask becomes `answered` with `answer = { acked: true }` and `answeredBy` the principal; no event is read back as state |
 | T6 become overdue | open | open, `overdue` | the clock passes `dueAt` | none (derived) | none | shown first within its kind |
-| T7 due action | open | done or reassigned | the dispatcher round after `dueAt` | code | `onDue = escalate`: the ask is reassigned to the next actor of `settings.actors.escalation` and `dueAt` is extended once by the same span; `default`: AI2 holds, the `defaultOption` is answered with `answeredBy = system:due`; `cancel`: the ask is cancelled | event `todo.due-handled { id, action }` |
+| T7 due action | open | done or reassigned | the dispatcher round after `dueAt` | code | `onDue = escalate`: `assignee` becomes the successor of the current actor in the chain `settings.actors.escalation` and `dueAt` becomes `now + (old dueAt - since)`; when the current actor is already the last entry of the chain (or is not in it) the action is `none` and the item stays overdue, so "once" is decided by the chain position and needs no counter; `default`: AI2 holds, the `defaultOption` is answered with `answeredBy = dispatcher` (a registered system id, caller-identity.md); `cancel`: the ask is cancelled | the changed or answered ask, and one trace record of the action (observation, not state) |
 | T8 reassign | open | open | `kim todo assign <id> <actor>` or an owner call | owner or the current actor | target is a valid `ActorRef`; the item is an ask (a derived item has no row to change: change the assignees of the task or the project setting instead) | `asks.assignee` updated; event `todo.reassigned`; same `commandId` rule as `task assign` |
 | T9 cancel | open | cancelled | the task is closed, held, reopened or its run is cancelled (the existing cancel paths) | code | as built; nothing new | unchanged |
 
