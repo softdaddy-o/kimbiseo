@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ALL_ACTORS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -1734,7 +1734,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return { items: [{ askId: a.id as string, audience: 'owner', need: 'decide' as const, decision: 'spec-gap', headline: t.headline, conclusion: null, options: t.options, lines: t.lines }] };
       }
       if (!taskId) return { items: [] };
-      const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 5 })).find((x) => x.kind !== 'spec_gap') }));
+      const { task, ask } = await storage.transaction(async (tx) => ({ task: await tx.get('tasks', taskId), ask: (await tx.find('asks', { where: { taskId, status: 'open' }, orderBy: [{ field: 'createdAt', dir: 'asc' }], limit: 5 })).find((x) => blocksTask(x.kind as string)) }));
       if (!task) return { items: [] };
       const a = ask ? askView(ask) : null;
       const found = attentionOf(workflow, {
@@ -1756,10 +1756,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('waits', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'until' }], limit }))) as never;
     },
 
-    async asks({ taskId, status, limit }) {
+    async asks({ taskId, status, limit, includeNotices }) {
       const where: Record<string, unknown> = {};
       if (taskId) where.taskId = taskId;
       if (status) where.status = status;
+      // A notice is not a question: every reader of the open questions gets none unless it asks for them (one place, not one filter per reader).
+      if (!includeNotices) where.kind = { in: QUESTION_ASK_KINDS };
       return (await storage.transaction((tx) => tx.find('asks', { where: Object.keys(where).length ? where : undefined, orderBy: [{ field: 'createdAt' }], limit }))).map(askView) as never;
     },
 
@@ -1846,6 +1848,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (req.actor.startsWith('declared:')) return rej('principal-not-proven') as never;
       if (!isOwnerActor(req.actor) && !(me !== null && typeof ask.assignee === 'string' && actorMatches(ask.assignee, me))) return rej('not-your-item') as never;
       const options = (ask.options as string[] | undefined) ?? [];
+      if (ask.kind === 'notice') return rej('use-ack') as never; // a notice is closed by an ack only, never by a choice (it must not reach the task's answer transition)
       if (ask.kind === 'spec_gap') {
         const answer: Rec = req.values !== undefined ? { values: req.values } : req.acceptRecommended ? { choice: 'accept-recommended' } : req.choice !== undefined ? { choice: req.choice } : { text: req.text };
         const r = (await handlers.answerSpecGap({ commandId: req.commandId, askId: id, answer: answer as never, actor: req.actor } as never, undefined as never)) as { ok: boolean; reason?: string; outcome?: string };

@@ -896,7 +896,9 @@ export const ledgerContract = defineContract({
       res: z.array(ActionItem),
     },
     asks: {
-      req: z.object({ taskId: z.string().optional(), status: z.enum(['open', 'answered', 'cancelled']).optional(), limit: z.number().int().min(1).max(1000).default(200) }),
+      req: z.object({ taskId: z.string().optional(), status: z.enum(['open', 'answered', 'cancelled']).optional(), limit: z.number().int().min(1).max(1000).default(200),
+        /** Notices (acknowledgements) are not questions and are left out unless this is true; only a reader of the todo items wants them (AI-6b). */
+        includeNotices: z.boolean().default(false) }),
       res: z.array(AskView),
     },
     /** `statuses` reads several statuses at once, oldest first: a judgment reads `['new', 'clarifying']`, so a follow-up entry arrives with the entry it answers. */

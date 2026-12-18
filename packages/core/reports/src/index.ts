@@ -318,7 +318,7 @@ async function collectBase(src: ReportSource, failures: Warning[]): Promise<Omit
     return rows;
   };
   const waits = await attempt(failures, 'ledger.waits', async () => full(await src.ledger.waits({ open: true, limit: PAGE }), PAGE, 'open waits'));
-  const asks = await attempt(failures, 'ledger.asks', async () => full(await src.ledger.asks({ status: 'open', limit: PAGE }), PAGE, 'open questions').filter((a) => a.kind !== 'notice'));
+  const asks = await attempt(failures, 'ledger.asks', async () => full(await src.ledger.asks({ status: 'open', limit: PAGE }), PAGE, 'open questions'));
   const submits = await attempt(failures, 'ledger.submit', async () => full(await src.ledger.submitRequests({ limit: 500 }), 500, 'change lists'));
   const todo = await attempt(failures, 'ledger.todo', async () => full(await src.ledger.todo({ actor: DEFAULT_OWNERS[0] as string, limit: 1000 }), 1000, 'action items'));
   const machines = await attempt(failures, 'resources.machines', () => src.resources.machines({}));

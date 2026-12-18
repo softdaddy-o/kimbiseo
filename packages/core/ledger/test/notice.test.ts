@@ -156,3 +156,41 @@ describe('N3 a task that is closed cancels the notice that was open before', () 
     expect(await h.c.todo({})).toEqual([]);
   });
 });
+
+describe('a notice is not a question for any reader of the open questions', () => {
+  it('ledger.asks leaves it out by default (every reader: dispatcher, judgment, chat, tracker, notifier, reports, board) and gives it only on request', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'a task' });
+    await ok(h.c.openNotice({ commandId: h.cid(), taskId: t.id, actor: 'user', key: 'k', text: 'read me' }));
+    expect(await h.c.asks({ status: 'open' })).toEqual([]);
+    expect(await h.c.asks({ taskId: t.id, status: 'open', limit: 1 })).toEqual([]);
+    expect(await h.c.asks({ taskId: t.id })).toEqual([]);
+    expect(await h.c.asks({ status: 'open', includeNotices: true })).toHaveLength(1);
+  });
+
+  it('the attention of the task shows no notice, and a choice cannot close a notice', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'a task' });
+    const n = (await h.c.openNotice({ commandId: h.cid(), taskId: t.id, actor: 'user', key: 'k', text: 'read me' })) as { askId: string };
+    expect((await h.c.attention({ taskId: t.id })).items).toEqual([]);
+    expect(await h.c.answerTodo({ commandId: h.cid(), itemId: `ask:${n.askId}`, actor: 'user', choice: 'seen' })).toMatchObject({ ok: false, reason: 'use-ack' });
+  });
+
+  it('no reader outside the ledger asks for notices: includeNotices appears only in the contract and the ledger', async () => {
+    const { readdirSync, readFileSync, statSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const root = join(process.cwd());
+    const hits: string[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        if (name === 'node_modules' || name === 'dist' || name === 'test' || name.startsWith('.')) continue;
+        const p = join(dir, name);
+        if (statSync(p).isDirectory()) walk(p);
+        else if (/\.(ts|js)$/.test(name) && readFileSync(p, 'utf8').includes('includeNotices')) hits.push(p.slice(root.length + 1).replace(/\\/g, '/'));
+      }
+    };
+    walk(join(root, 'apps'));
+    walk(join(root, 'packages'));
+    expect(hits.sort()).toEqual(['packages/contracts/src/action-items.ts', 'packages/contracts/src/modules/ledger.ts', 'packages/core/ledger/src/index.ts']);
+  });
+});

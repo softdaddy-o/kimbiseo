@@ -20,6 +20,11 @@ export const ASK_KIND_NAMES = ['direction', 'decision', 'user_action', 'result_r
 /** The stored kinds of question that do not block a task: they belong to an owner or to a person, not to the task's state (I2 counts none of them). The one list; a new kind that must not block is one entry here. */
 export const NON_BLOCKING_ASK_KINDS: readonly string[] = ['spec_gap', 'notice'];
 export const blocksTask = (askKind: string): boolean => !NON_BLOCKING_ASK_KINDS.includes(askKind);
+/** The stored kinds that are an acknowledgement and not a question: no reader of "open questions" may see them. `ledger.asks` leaves them out unless the caller asks for them (`includeNotices`), so a new reader is safe by default. */
+export const NOTICE_ASK_KINDS: readonly string[] = ['notice'];
+export const isQuestionKind = (askKind: string): boolean => !NOTICE_ASK_KINDS.includes(askKind);
+/** The kinds `ledger.asks` returns when `includeNotices` is false: every known kind that is a question. */
+export const QUESTION_ASK_KINDS: readonly string[] = ASK_KIND_NAMES.filter(isQuestionKind);
 
 export interface ActionKindRow {
   /** Translation key of the label. */

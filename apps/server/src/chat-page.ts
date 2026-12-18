@@ -188,7 +188,7 @@ export const CHAT_SCRIPT = `
       var workers = {};
       (Array.isArray(results[6]) ? results[6] : []).forEach(function (r) { if (r.taskId) workers[r.taskId] = workerLabel(r); });
       var inbox = results[1].filter(function (e) { return isHuman(e.by) && e.channel === CHANNEL; });
-      var open = results[0].filter(function (a) { return a.taskId !== null && a.kind !== 'notice'; }); // a notice is not a question to answer here: the todo page shows it
+      var open = results[0].filter(function (a) { return a.taskId !== null; });
       var review = {}; var asked = {};
       // the group of a task is the kind of the owner's action item (action-items.md): a result to review, or a question to answer
       (Array.isArray(results[8]) ? results[8] : []).forEach(function (i) {

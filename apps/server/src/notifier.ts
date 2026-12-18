@@ -139,7 +139,7 @@ export function createNotifier(o: { ledger: Ledger; channel: Channel; stateFile:
   return {
     async poll() {
       let state = readState(stateFile);
-      const openAsks = (await ledger.asks({ status: 'open', limit: 200 })).filter((a) => a.taskId !== null && a.kind !== 'notice'); // a notice is not a question; it shows on the todo page
+      const openAsks = (await ledger.asks({ status: 'open', limit: 200 })).filter((a) => a.taskId !== null);
       if (!state) {
         // The first poll tells nothing old: it remembers where the log ends and which questions are open, and says how many wait.
         state = { version: 1, afterSeq: await maxSeq(), told: openAsks.map((a) => a.id) };
