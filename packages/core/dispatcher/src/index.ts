@@ -1,5 +1,5 @@
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, stepText, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
-import type { Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
+import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
@@ -1434,6 +1434,38 @@ ${history.text}` : basePrompt;
     return { reason: 'not-claimer' };
   }
 
+  /**
+   * The session grants the claimer of `run` holds for the task, when its claim ends (occupancy-u8-workarounds.md item 5): given back when `release`, listed as `held` otherwise
+   * (a lapse or a forced release by someone else, or `keepGrants`: the next step uses the same machine). Fail-open: a read or a release that fails leaves the lease held and the end of the claim stands.
+   */
+  async function claimGrants(taskId: string, run: RunView, release: boolean): Promise<ClaimGrants> {
+    const out: ClaimGrants = { released: [], held: [] };
+    // A session claim is `session:<id>` or `declared:<id>`; its leases carry the bare lower-case id as holder. A person or the owner holds no session grant.
+    const m = /^(?:session|declared):(.+)$/.exec(run.claimedBy ?? '');
+    if (!m || !opts.resources) return out;
+    const holder = (m[1] as string).toLowerCase();
+    try {
+      for (const l of await opts.resources.leases({ holder })) {
+        if (l.taskId !== taskId || (l.state !== 'granted' && l.state !== 'requested')) continue;
+        if (release) {
+          try {
+            const r = await opts.resources.release({ commandId: `claim-end:${run.id}:${l.id}`, leaseId: l.id, reason: 'returned', caller: { sessionId: holder }, contractProtection: 'free' });
+            if (!r.refusal) {
+              out.released.push({ leaseId: l.id, resourceId: l.resourceId });
+              continue;
+            }
+          } catch {
+            // stays held
+          }
+        }
+        out.held.push({ leaseId: l.id, resourceId: l.resourceId, state: l.state });
+      }
+    } catch {
+      // unreadable: nothing is said, nothing is released
+    }
+    return out;
+  }
+
   /** True when the review a task waits for would be done by the worker who did the work under review. */
   async function isOwnReview(task: TaskView, actor: string, personId: string | null): Promise<boolean> {
     const author = (task.nextStep as { authorRunId?: string } | null)?.authorRunId;
@@ -1722,6 +1754,7 @@ ${history.text}` : basePrompt;
       const newClaim = (t: TaskView) => claimCore(t, actor, { commandId: claimId, workerKind: toOwner ? 'owner' : 'person', workerId: toOwner ? null : req.to, ttlSec: null, due: req.due, provider: 'other', model: 'unknown', account: null, host: '', cwd: '' });
       const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
       const live = externals.find((r) => r.status === 'running');
+      let giveBack: RunView | null = null;
       // What step 2 would refuse is checked before step 1, so a refusal never costs the claimer its run.
       const notEligible = await claimEligibility(task, actor, toOwner ? 'owner' : 'person', toOwner ? null : req.to);
       if (notEligible) return refusedClaim(notEligible);
@@ -1739,6 +1772,7 @@ ${history.text}` : basePrompt;
         if (!ended.run || ended.run.taskId !== task.id) return refusedClaim(ended.run ? 'command-id-reused' : 'no-claim');
         if (!ended.ended) return refusedClaim(`status-${ended.run.status}`);
         if (ended.run.status === 'ended') await applyRun(ended.run);
+        giveBack = holds && !req.keepGrants ? live : null;
       } else {
         // No live run: a repeat after step 1 (the receipt exists), or the owner delegating a task that is ready.
         const last = externals[externals.length - 1];
@@ -1751,7 +1785,8 @@ ${history.text}` : basePrompt;
       }
       const mid = (await ledger.get({ id: task.id })) as TaskView;
       // Step 2: the new run. The dispatcher skips the task (executor external) in between; a failure leaves it ready.
-      return newClaim(mid);
+      const claimed = await newClaim(mid);
+      return claimed.ok && live ? { ...claimed, grants: await claimGrants(task.id, live, giveBack !== null) } : claimed;
     },
 
     async submit(req, ctx) {
@@ -1800,7 +1835,8 @@ ${history.text}` : basePrompt;
       const didApply = await applyRun(ended.run);
       const after = (await ledger.get({ id: task.id })) as TaskView;
       const applied = didApply || (await wasApplied(task.id, run.id));
-      return { ok: applied, reason: applied ? null : after.runId === run.id ? 'apply-pending' : `task-moved:${after.state}`, state: after.state, rev: after.rev };
+      const grants = applied ? await claimGrants(task.id, run, !req.keepGrants) : undefined;
+      return { ok: applied, reason: applied ? null : after.runId === run.id ? 'apply-pending' : `task-moved:${after.state}`, state: after.state, rev: after.rev, ...(grants ? { grants } : {}) };
     },
 
     async handback(req, ctx) {
@@ -1862,7 +1898,7 @@ ${history.text}` : basePrompt;
         after = (await ledger.get({ id: task.id })) as TaskView;
       }
       if (req.waitFor && after.state !== 'waiting') return { ok: false, reason: `wait-refused:${after.state}`, state: after.state, rev: after.rev };
-      return { ok: true, reason: null, state: after.state, rev: after.rev };
+      return { ok: true, reason: null, state: after.state, rev: after.rev, grants: await claimGrants(task.id, live, !req.keepGrants && holds) };
     },
     async traceOutbox({ afterSeq, limit }) {
       return (await outbox.read(afterSeq, limit)) as never;

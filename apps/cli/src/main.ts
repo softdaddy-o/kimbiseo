@@ -1056,29 +1056,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     if (r.warning) io.err(`warning: ${r.warning}`);
     return { usage: r.usage };
   };
-  /** The grants a worker still holds (13.9): its open leases, for one task when the task is given. Reads only; a failure shows nothing. */
-  const heldGrants = async (b: Backend, task: string | null): Promise<Array<{ id: string; resourceId: string; state: string; requestKey: string }>> => {
-    const key = process.env.KIM_SESSION_ID;
-    if (!key) return [];
-    try {
-      const leases = await b.resources.leases({ holder: key.toLowerCase() });
-      return leases.filter((l) => (l.state === 'granted' || l.state === 'requested') && (task === null || l.taskId === task)).map((l) => ({ id: l.id, resourceId: l.resourceId, state: l.state, requestKey: l.requestKey }));
-    } catch {
-      return [];
-    }
-  };
-  /** After a claim ends: say which grants are still held, or give them back with `--release-grants` (as the caller itself; lapse and force release never do it). */
-  const grantsAfterEnd = async (b: Backend, task: string, release: boolean, json: boolean | undefined): Promise<void> => {
-    const held = await heldGrants(b, task);
-    if (held.length === 0) return;
-    if (!release) {
-      if (!json) io.err(`note: still holding ${held.map((g) => `${g.resourceId} (${g.state})`).join(', ')}; give back with kim grant release <request> or run this with --release-grants`);
-      return;
-    }
-    for (const g of held) {
-      const r = await b.resources.release({ commandId: grantId(), leaseId: g.id, reason: 'returned', caller: { sessionId: (process.env.KIM_SESSION_ID as string).toLowerCase() }, contractProtection: 'free' });
-      if (!json) io.out(r.refusal ? `could not release ${g.resourceId}: ${r.refusal}` : `released ${g.resourceId}`);
-    }
+  /** After a claim ends the server says which session grants of the task it gave back and which are still held (keepGrants, a lapse, a forced release by someone else). */
+  const sayClaimGrants = (g: { released: Array<{ resourceId: string }>; held: Array<{ resourceId: string; state: string }> } | undefined, json: boolean | undefined): void => {
+    if (!g || json) return;
+    for (const r of g.released) io.out(`released ${r.resourceId}`);
+    if (g.held.length > 0) io.err(`note: still holding ${g.held.map((x) => `${x.resourceId} (${x.state})`).join(', ')}; give back with kim grant release <request>`);
   };
   // ---- workers outside the dispatcher (dual-execution.md section 13): claim, submit, handback -------------------------------------------
   // The name the call carries: a session that declares itself (KIM_SESSION_ID) is a session, anyone else is the owner. A server replaces it with the bound principal.
@@ -1215,12 +1197,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--summary <text>', 'a one-line summary (default: the first line of the result)')
     .option('--kind <kind>', 'what the result concludes: done (default), progress (the task goes on and nobody is asked to accept it; --summary, else the first line of the result, is the next step) or blocked (the owner is asked, whatever the ack of the task is)')
     .option('--verdict <verdict>', 'approve or changes: required when the task is waiting for a review, refused otherwise')
-    .option('--release-grants', 'also give back the machine and editor grants you hold for this task')
+    .option('--keep-grants', 'keep the machine and editor grants you hold for this task (the next step uses the same machine); by default they are given back when the claim ends')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--json', 'print one JSON document')
     .description('end your claim with a result, a next step or a failure; the result is applied to the task at once')
-    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; kind?: string; verdict?: string; report?: string[]; releaseGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
+    .action(async (taskId: string, o: { result?: string; next?: string; fail?: string; summary?: string; kind?: string; verdict?: string; report?: string[]; keepGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
       const given = [o.result, o.next, o.fail].filter((x) => x !== undefined).length;
       if (given !== 1) {
         io.err('error: give exactly one of --result, --next and --fail');
@@ -1266,17 +1248,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               return;
             }
           }
-          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
+          const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage, keepGrants: o.keepGrants ?? false });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
           const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => actionKindOfAsk(a.kind) === 'review'); // any assignee: the kind of act comes from the one table // only the wording depends on it: a failed read must not fail an accepted submit
           emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(refusedText(r.reason))));
           if (!r.ok) process.exitCode = 2;
-          else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
+          else sayClaimGrants(r.grants, o.json);
         },
         { quiet: true, json: o.json ?? false },
       );
     });
-  const handbackAction = async (taskId: string, o: { note?: string; to?: string; force?: boolean; waitFor?: string; releaseGrants?: boolean; usage?: string; transcript?: string; json?: boolean }): Promise<void> => {
+  const handbackAction = async (taskId: string, o: { note?: string; to?: string; force?: boolean; waitFor?: string; keepGrants?: boolean; usage?: string; transcript?: string; json?: boolean }): Promise<void> => {
     let waitFor: { kind: 'time' | 'task'; on: Record<string, unknown> } | null = null;
     if (o.waitFor !== undefined) {
       if (o.waitFor === 'task') waitFor = { kind: 'task', on: { mode: 'all' } };
@@ -1305,10 +1287,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           process.exitCode = 2;
           return;
         }
-        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false, usage: u.usage, waitFor });
+        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false, usage: u.usage, waitFor, keepGrants: o.keepGrants ?? false });
         emit(io, o.json, r, () => (r.ok ? io.out(`${waitFor ? 'parked' : 'handed back'} ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(refusedText(r.reason))));
         if (!r.ok) process.exitCode = 2;
-        else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
+        else sayClaimGrants(r.grants, o.json);
       },
       { quiet: true, json: o.json ?? false },
     );
@@ -1319,7 +1301,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--note <text>', 'the next step for whoever takes the task next (default: released by <you>)')
     .option('--to <worker>', 'kim: also set the executor to kim so that the dispatcher takes the task (owner or coordinator)')
     .option('--force', 'release a claim someone else holds (owner or coordinator)')
-    .option('--release-grants', 'also give back the machine and editor grants you hold for this task')
+    .option('--keep-grants', 'keep the machine and editor grants you hold for this task (the next step uses the same machine); by default they are given back when the claim ends')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--wait-for <when>', 'park the task instead of giving it back: it waits until a time (2h, an ISO time) or, with task, until the tasks it is blocked by are done')
@@ -1332,12 +1314,12 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .requiredOption('--to <worker>', 'person:<name> or owner: who works the task from now on')
     .option('--note <text>', 'why, for the thread and for the new worker')
     .option('--due <time>', 'when the new worker is expected to be done (default 7 days)')
-    .option('--release-grants', 'also give back the machine and editor grants you hold for this task')
+    .option('--keep-grants', 'keep the machine and editor grants you hold for this task (the next step uses the same machine); by default they are given back when the claim ends')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--json', 'print one JSON document')
     .description('give a task you work on (or, as the owner, any claimed task) to a person or to the owner: the old claim ends and the new worker takes it')
-    .action(async (taskId: string, o: { to: string; note?: string; due?: string; releaseGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
+    .action(async (taskId: string, o: { to: string; note?: string; due?: string; keepGrants?: boolean; usage?: string; transcript?: string; json?: boolean }) => {
       let due: string | null = null;
       if (o.due !== undefined) {
         due = parseWhen(o.due, new Date());
@@ -1357,10 +1339,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
-          const r = await b.dispatcher.handover({ commandId: newCommandId('handover'), taskId: id, actor: callerName(), to: o.to, note: o.note ?? '', due, usage: u.usage });
+          const r = await b.dispatcher.handover({ commandId: newCommandId('handover'), taskId: id, actor: callerName(), to: o.to, note: o.note ?? '', due, usage: u.usage, keepGrants: o.keepGrants ?? false });
           emit(io, o.json, r, () => (r.ok ? io.out(`handed over ${formatTaskId(id)} to ${o.to}: the task is ${r.state}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
-          else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
+          else sayClaimGrants(r.grants, o.json);
         },
         { quiet: true, json: o.json ?? false },
       );
@@ -1369,7 +1351,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('unclaim')
     .argument('<taskId>', 'task number (123 or #123)')
     .option('--note <text>', 'the next step for whoever takes the task next')
-    .option('--release-grants', 'also give back the machine and editor grants you hold for this task')
+    .option('--keep-grants', 'keep the machine and editor grants you hold for this task (the next step uses the same machine); by default they are given back when the claim ends')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')
     .option('--transcript <kind:file>', 'read the usage of this claim from your session transcript, once now (claude:<file> or codex:<file>)')
     .option('--force', 'release a claim someone else holds (owner or coordinator)')

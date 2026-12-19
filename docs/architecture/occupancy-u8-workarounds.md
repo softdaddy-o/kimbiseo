@@ -39,7 +39,7 @@ Status: proposal (design only; no code in this commit). Part of #2089. Each row 
 
 1. Item 3 (stored `endCause`): built. The run stores the cause with the cancel (`cancel` takes an optional `cause`; sessions schema 5, contract 1.7.0); the dispatcher reads it from the stored run, so the start counter no longer depends on memory. The closed set is `workspace-busy`, `workspace-lease-ended`, `start-refused`.
 2. Items 1 and 2: built (owner decision 12-20: a plain release counts as the statement). The module's `release` answer carries `next` (`ReleaseNext`, contract 2.11.0); the CLI renders it and keeps no table of refusal codes; `kim grant release` sends `free` unless `--contract-protection needed`.
-3. Item 5: server-side release at the claim end. Needs the direction decision below.
+3. Item 5: built (owner decision 12-20, with one guard: `--keep-grants` on submit, handback, unclaim and handover, because a grant is kept when the next step uses the same machine). The dispatcher gives back the claimer's open session leases for the task when the holder ends the claim and the answer lists `grants.released` and `grants.held`; a lapse or a forced release by someone else releases nothing and lists what is held. Release failures are fail-open (the lease stays held, the end of the claim stands). Contract dispatcher 1.15.0.
 4. Item 4: `occupancyOf` claim state, `heldRun` reads it.
 5. Item 6: stays with the label above; no code.
 

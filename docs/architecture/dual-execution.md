@@ -142,7 +142,7 @@ Contract additions: `dispatcher.claim`, `dispatcher.submit`, `dispatcher.setExec
 
 - A claim takes **no** resource lease and a lease never extends a claim. The two have separate holders, heartbeats and expiries: the claim lease is a run row; a grant is a `leases` row with an `external` holder (`kim grant`, ID1c: the holder is the principal's id).
 - `kim claim` prints the task's `needs` as advice. The session requests the grants it needs with `kim grant request`, as it does today.
-- `kim submit` and `kim unclaim` print the grants the same principal still holds and say so (a reminder, not an action). `--release-grants` releases them through the grant API with the caller's own principal.
+- When the holder ends its claim (`kim submit`, `kim handback`, `kim unclaim`, `kim handover`) the server gives back the session grants it holds for that task and the answer lists them (`grants.released`); `--keep-grants` keeps them (the next step uses the same machine) and the answer lists them as `grants.held`. Changed 12-20 (#2089 U8 item 5): it was a reminder plus `--release-grants`.
 - Lapse (X7) and force release (X8) do not release grants: the grant module's own heartbeat expiry and the owner's `kim release` apply. Reason: the session may only have lost its link to the server while it still uses the editor.
 - Worker tasks with `needs` keep waiting on leases in the dispatcher (V8 `lease` wait); a session task skips that path because no worker starts.
 
@@ -287,7 +287,7 @@ No hook of any kind (chair, 2026-12-12: hooks make sessions slow). Everything be
 - `kim grant request` takes the caller's single live claimed task as default `--task`, so the machines section can show "who works the task that holds this editor" from the task's live run, without a stored name.
 - `kim grant request --for person:<name>|owner` is for the owner or a coordinator (as X2d): the holder key is the worker id, the run is the person's live run.
 - `kim claim --grant` asks for the task's `needs` in the same call (all or none) and prints the grant or the queue place; without the flag a claim prints the `needs` as advice (section 8).
-- `kim submit`, `kim handback` and `kim handover` print the grants the caller still holds for the task; `--release-grants` releases them with the caller's own principal (section 8). Lapse and force release still release nothing. Known limits of this stage: the note and release look only at leases held under the caller's own session id (grants made for a person or the owner are given back with `kim grant release`); a session that submits two overlapping claims with `--transcript` counts the overlap in both, so such a session should give `--usage`.
+- `kim submit`, `kim handback` and `kim handover` give back the session grants the claimer holds for the task and list them; `--keep-grants` keeps them (section 8, U8 item 5). Lapse and force release still release nothing. Known limits of this stage: the note and release look only at leases held under the caller's own session id (grants made for a person or the owner are given back with `kim grant release`); a session that submits two overlapping claims with `--transcript` counts the overlap in both, so such a session should give `--usage`.
 
 ### 13.8 Questions for the owner (at most two; recommendations given)
 

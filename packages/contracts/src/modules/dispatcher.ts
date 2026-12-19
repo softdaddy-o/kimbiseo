@@ -5,6 +5,13 @@ import { RunView, WorkerKind } from './sessions.js';
 import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 
+/** The session grants of the claimer for the task when a claim ends: given back by the server unless `keepGrants`, or still held (occupancy-u8-workarounds.md item 5). */
+export const ClaimGrants = z.object({
+  released: z.array(z.object({ leaseId: z.string(), resourceId: z.string() })).default([]),
+  held: z.array(z.object({ leaseId: z.string(), resourceId: z.string(), state: z.string() })).default([]),
+});
+export type ClaimGrants = z.infer<typeof ClaimGrants>;
+
 export const TickReport = z.object({
   /** Number of runs whose result was applied this round. */
   applied: z.number().int(),
@@ -16,7 +23,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.14.0',
+  version: '1.15.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -78,8 +85,10 @@ export const dispatcherContract = defineContract({
         note: z.string().default(''),
         due: z.string().nullable().default(null),
         usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null),
+        /** Keep the session grants this claimer holds for the task (the next step uses the same machine). Default: they are given back when the claim ends. */
+        keepGrants: z.boolean().default(false),
       }),
-      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView.nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), run: RunView.nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null), grants: ClaimGrants.default({ released: [], held: [] }) }),
     },
     /** X4 to X6: the claimer ends its run with a result, a next step or a failure; the result is applied to the task by the same call. */
     submit: {
@@ -97,16 +106,18 @@ export const dispatcherContract = defineContract({
         /** Required for a review step, refused for a work step. */
         verdict: z.enum(['approve', 'changes']).nullable().default(null),
         usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null),
+        /** Keep the session grants this claimer holds for the task (the next step uses the same machine). Default: they are given back when the claim ends. */
+        keepGrants: z.boolean().default(false),
       }),
-      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null), grants: ClaimGrants.default({ released: [], held: [] }) }),
     },
     /**
      * X11 and X8: gives the task back (the task goes `ready` with the note as its next step). `to: 'kim'` also sets the executor to `kim` and is for the owner or a
      * coordinator. `force` releases a run someone else holds (owner or coordinator). The claimer or, for a person or owner run, the user may hand back.
      */
     handback: {
-      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), note: z.string().default(''), to: z.literal('kim').nullable().default(null), force: z.boolean().default(false), usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null), waitFor: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).nullable().default(null) }),
-      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), note: z.string().default(''), to: z.literal('kim').nullable().default(null), force: z.boolean().default(false), usage: z.object({ input: z.number(), cachedInput: z.number(), output: z.number(), costUsd: z.number().optional() }).nullable().default(null), waitFor: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).nullable().default(null) , keepGrants: z.boolean().default(false) }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null), grants: ClaimGrants.default({ released: [], held: [] }) }),
     },
     ...traceOutboxOps.commands,
   },

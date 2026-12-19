@@ -118,13 +118,48 @@ describe('grants of a claimed worker (13.9)', () => {
     expect(g.code, g.stderr).toBe(0);
     const leases = JSON.parse((await kim(h, ['grant', 'list', '--json'])).stdout) as Array<{ holder: string; taskId: string | null; state: string }>;
     expect(leases[0]).toMatchObject({ holder: guid, taskId: id, state: 'granted' });
+    // the end of the claim gives the session's grants for the task back, and the answer says so
     const s = await kim(h, ['submit', id, '--next', 'later']);
     expect(s.code).toBe(0);
-    expect(s.stderr).toMatch(/still holding m1/);
+    expect(s.stdout).toMatch(/released m1/);
+    expect(JSON.parse((await kim(h, ['grant', 'list', '--json'])).stdout).filter((l: { state: string }) => l.state === 'granted')).toEqual([]);
+    // --keep-grants: the next step uses the same machine, so the grant stays and the answer names it
     expect((await kim(h, ['claim', id])).code).toBe(0);
-    const r = await kim(h, ['handback', id, '--release-grants']);
+    expect((await kim(h, ['grant', 'request', 'm1', '--key', 'kg2', '--json'])).code).toBe(0);
+    const k = await kim(h, ['submit', id, '--next', 'again', '--keep-grants']);
+    expect(k.code).toBe(0);
+    expect(k.stdout).not.toMatch(/released m1/);
+    expect(k.stderr).toMatch(/still holding m1/);
+    // a handback by the holder gives it back too
+    expect((await kim(h, ['claim', id])).code).toBe(0);
+    const r = await kim(h, ['handback', id]);
     expect(r.code).toBe(0);
     expect(r.stdout).toMatch(/released m1/);
+  });
+
+  it('a forced release by the owner releases nothing of the claimer: the answer lists the grant as held', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const pluginsFile = join(h.home, 'config', 'plugins.json');
+    const plugins = JSON.parse(readFileSync(pluginsFile, 'utf8')) as { plugins: unknown[] };
+    plugins.plugins.push({ id: 'fake-res', slot: 'resource', package: '@kimbiseo/resource-fake', options: { world: { m1: { present: true, available: true } } } });
+    writeFileSync(pluginsFile, JSON.stringify(plugins));
+    const dir = join(h.home, 'config', 'resources.d');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'm1.json'), JSON.stringify({ schemaVersion: 1, id: 'm1', plugin: 'fake', capacity: 1, readCapacity: 1, startWithinMin: null }));
+    const id = await externalReady(h, 'forced');
+    const guid = '4f8fad5b-d9cb-469f-a165-70867728950e';
+    h.env.KIM_SESSION_ID = guid;
+    expect((await kim(h, ['claim', id])).code).toBe(0);
+    expect((await kim(h, ['grant', 'request', 'm1', '--key', 'kf', '--json'])).code).toBe(0);
+    delete h.env.KIM_SESSION_ID;
+    const r = await kim(h, ['handback', id, '--force', '--json']);
+    expect(r.code, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout) as { ok: boolean; grants: { released: unknown[]; held: Array<{ resourceId: string }> } };
+    expect(doc.ok).toBe(true);
+    expect(doc.grants.released).toEqual([]);
+    expect(doc.grants.held.map((g) => g.resourceId)).toEqual(['m1']);
+    expect((JSON.parse((await kim(h, ['grant', 'list', '--json'])).stdout) as Array<{ state: string }>)[0]).toMatchObject({ state: 'granted' });
   });
 
   it('claim --grant asks for the task needs in the same call; with --json one document holds the claim and the grant', async () => {
