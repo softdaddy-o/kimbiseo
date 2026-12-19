@@ -215,6 +215,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   let scheduleParts: { cron: number; batch: number; specGaps: number } | null = null;
 
   /** Counts one skipped candidate in the open window. Every skip is counted, also the ones whose trace event is written once per key. */
+  /** The order of a round: the fast lane first, then priority, then the older task (the queue key that S2 keeps for a task that waits for a workspace). */
+  const dueOrder = (a: { lane: TaskView['lane']; priority: number; createdAt: string }, b: { lane: TaskView['lane']; priority: number; createdAt: string }): number =>
+    (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt);
+
   const countSkip = (reason: string): void => {
     if (roundWindow) roundWindow.skipped[reason] = (roundWindow.skipped[reason] ?? 0) + 1;
   };
@@ -492,7 +496,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
     // `open`: another holder has part of the bundle (WL2). `ended`: nothing of it is held. Either way the run must not start.
     if (state === 'open') {
-      if (run.taskId) workspaceBusyAt.set(run.taskId, clock.now().getTime());
+      if (task) {
+        const e = !run.machine && opts.placement ? resolveWorkspace(opts.placement.machines, opts.placement.machineId, run.workspace?.project ?? null) : null;
+        noteWorkspaceBusy(task, e && e.kind === 'mapped' ? workspaceResource(e.entry) : null);
+      }
       await releaseWorkspaceLease(run.id, 'withdrawn');
     }
     if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
@@ -647,9 +654,10 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const waiting = new Set(ready.map((t) => t.id));
       for (const id of [...passedOver.keys()]) if (!waiting.has(id)) passedOver.delete(id);
       for (const k of [...reportedFull]) if (!waiting.has(k.split('|')[0] ?? '')) reportedFull.delete(k);
+      for (const id of [...workspaceQueue.keys()]) if (!waiting.has(id)) workspaceQueue.delete(id);
     }
     if (due.length === 0) return { started: false, stalled: null, applied: 0 };
-    due.sort((a, b) => (a.lane === b.lane ? 0 : a.lane === 'fast' ? -1 : 1) || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt));
+    due.sort(dueOrder);
     let stalled: string | null = null;
     let applied = 0;
 
@@ -738,7 +746,15 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
         try {
           // The resources that guard the workspace (`options.resource`) and those that mean the same people work in it (`options.busyOn`, for example the build tool and the editor of that PC).
           const held = (await Promise.all([wsResource, ...workspaceBusyOn(workspace)].map((id) => openLeasesOf(id)))).flat();
-          const cooling = (workspaceBusyAt.get(task.id) ?? 0) + 60_000 > clock.now().getTime();
+          const cooling = (workspaceBusyAt.get(task.id) ?? 0) + BUSY_COOLDOWN_MS > clock.now().getTime();
+          // S2: a task ahead in the order that is cooling down for this workspace keeps its place; this one waits behind it.
+          const ahead = held.length === 0 && !cooling ? queuedAhead(task, wsResource) : null;
+          if (ahead) {
+            countSkip('workspace-queued');
+            stalled = `workspace ${wsResource} is kept for task ${ahead}, which asked first`;
+            passOver(task.id, 'workspace-queued', stalled);
+            continue;
+          }
           if (held.length > 0 || cooling) {
             countSkip('workspace-busy');
             stalled = `workspace ${wsResource} is in use by ${held[0]?.holder ?? 'another holder'}${held[0] && held[0].resourceId !== wsResource ? ` (${held[0].resourceId})` : ''}${held.length === 0 ? ' (the last start found it taken)' : ''}`;
@@ -859,7 +875,7 @@ ${history.text}` : basePrompt;
         const { leased, why } = await requestWorkspaceBundle(run.id, runKey, task.id, (atomicBundle() ? startResourceSet(workspace?.options).filter((id) => !badStartIds.includes(id)) : [wsResource]), profile.timeoutSec + 600);
         if (leased === 'busy') {
           // WL2: another holder took the workspace between the check and the request. The run is undone; it is not a failed start.
-          workspaceBusyAt.set(task.id, clock.now().getTime());
+          noteWorkspaceBusy(task, wsResource);
           await releaseWorkspaceLease(run.id, 'withdrawn');
           if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
           await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy', cause: 'workspace-busy' });
@@ -933,6 +949,29 @@ ${history.text}` : basePrompt;
 
   /** When a start of a task last found the workspace taken after the check (a hold the check does not see, such as a lease on a parent path): the task waits a minute before the next try, so no run is made and cancelled every round. */
   const workspaceBusyAt = new Map<string, number>();
+  /**
+   * S2 (occupancy-v2.md 8b): the place of a task in the queue for a workspace. A task whose start found the workspace taken keeps its original queue key (lane, priority, creation time, the same
+   * order the round sorts by) for the minute of its cooldown; a task behind it in that order does not take the workspace meanwhile. Tasks for other workspaces are not held back. Memory only: a restart
+   * forgets it, which costs one round of fairness, never a start.
+   */
+  const workspaceQueue = new Map<string, { resource: string; lane: TaskView['lane']; priority: number; createdAt: string }>();
+  const BUSY_COOLDOWN_MS = 60_000;
+  const noteWorkspaceBusy = (task: TaskView, resource: string | null): void => {
+    workspaceBusyAt.set(task.id, clock.now().getTime());
+    if (resource) workspaceQueue.set(task.id, { resource, lane: task.lane, priority: task.priority, createdAt: task.createdAt });
+  };
+  /** The task ahead of this candidate that is cooling down for the same workspace, or null. An entry that ran out is dropped. */
+  const queuedAhead = (task: TaskView, resource: string): string | null => {
+    const nowMs = clock.now().getTime();
+    for (const [id, q] of workspaceQueue) {
+      if ((workspaceBusyAt.get(id) ?? 0) + BUSY_COOLDOWN_MS <= nowMs) {
+        workspaceQueue.delete(id);
+        continue;
+      }
+      if (id !== task.id && q.resource === resource && dueOrder(q, task) < 0) return id;
+    }
+    return null;
+  };
   /** The granted and the requested leases of a resource (two reads by state: a read of all of them is cut at a page and misses the open ones once the history is long). */
   async function openLeasesOf(resourceId: string) {
     const res = opts.resources;

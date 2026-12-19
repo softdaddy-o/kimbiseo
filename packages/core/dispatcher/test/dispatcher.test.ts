@@ -624,6 +624,58 @@ describe('dispatcher placement (machines.json)', () => {
       expect(queries.every((q) => q.state !== undefined)).toBe(true);
     });
 
+    it('S2: a task that lost the workspace race keeps its place: a younger task for the same workspace does not take it during the cooldown, and the older one starts first after it', async () => {
+      const older = task({ id: 'old', project: 'p1', createdAt: '2029-01-01T00:00:00.000Z' } as Partial<TaskView>);
+      const younger = task({ id: 'young', project: 'p1', createdAt: '2029-06-01T00:00:00.000Z' } as Partial<TaskView>);
+      const w = world({ tasks: [older, younger], runs: [] });
+      let requests = 0;
+      const r = fakeResources([], {
+        request: async (req: { requestKey: string; holder: { key: string; runId: string | null }; needs: Array<{ resource: string }> }) => {
+          requests++;
+          // The first request (the older task's) finds the workspace taken; later ones are granted.
+          if (requests === 1) return { leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null };
+          const l = lease({ id: `l-${req.requestKey}`, requestKey: req.requestKey, resourceId: req.needs[0]?.resource ?? '', holder: req.holder.key, holderKind: 'run', runId: req.holder.runId, state: 'granted' });
+          r.leases.push(l);
+          return { leases: [l], rejected: [], errors: [], refusal: null, reply: null };
+        },
+      });
+      let nowMs = Date.parse('2030-01-01T00:00:00.000Z');
+      const d = await build(w, 1, { placement: placement(), resources: r.client, clock: { ...systemClock, now: () => new Date(nowMs) } });
+      const first = await d.tick();
+      // Only the older task asked; the younger one was held back behind it, not started.
+      expect(requests).toBe(1);
+      expect(w.reserveRunKeys).toHaveLength(1);
+      expect(w.reserveRunKeys[0]).toMatch(/^old:/);
+      expect(first.stalled).toMatch(/kept for task old/);
+      const q = await d.handlers.queue({ limit: 10 }, undefined as never);
+      expect(q.rows.filter((x) => x.reason === 'workspace-queued')).toHaveLength(1);
+      // After the cooldown the older task goes first again.
+      w.runs = w.runs.map((x) => ({ ...x, status: 'cancelled' }));
+      nowMs += 61_000;
+      await d.tick();
+      expect(w.reserveRunKeys[1]).toMatch(/^old:/);
+    });
+
+    it('S2: a task for another workspace is not held back by the cooldown of the first', async () => {
+      const older = task({ id: 'old', project: 'p1', createdAt: '2029-01-01T00:00:00.000Z' } as Partial<TaskView>);
+      const other = task({ id: 'other', project: 'p2', createdAt: '2029-06-01T00:00:00.000Z' } as Partial<TaskView>);
+      const w = world({ tasks: [older, other], runs: [] });
+      let requests = 0;
+      const r = fakeResources([], {
+        request: async (req: { requestKey: string; holder: { key: string; runId: string | null }; needs: Array<{ resource: string }> }) => {
+          requests++;
+          if (requests === 1) return { leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null };
+          const l = lease({ id: `l-${req.requestKey}`, requestKey: req.requestKey, resourceId: req.needs[0]?.resource ?? '', holder: req.holder.key, holderKind: 'run', runId: req.holder.runId, state: 'granted' });
+          r.leases.push(l);
+          return { leases: [l], rejected: [], errors: [], refusal: null, reply: null };
+        },
+      });
+      const pl = { machineId: 'm1', machines: machines({ m1: { p1: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.a' } }, p2: { plugin: 'workspace-p4', options: { resource: 'pc.workspace.b' } } } }) };
+      const d = await build(w, 1, { placement: pl, resources: r.client });
+      await d.tick();
+      expect(w.reserveRunKeys.map((k) => k.split(':')[0])).toEqual(['old', 'other']);
+    });
+
     it('a start that found the workspace taken waits a minute before the next try: no run is made and cancelled every round', async () => {
       const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
       let requests = 0;
