@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { transitionNext } from './refusal-hints.js';
 import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
@@ -2678,7 +2679,9 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             return;
           }
           const r = await b.ledger.transition({ commandId, taskId: id, event, rev: task.rev, actor: 'user', evidence });
-          emit(io, o.json, r, () => (r.ok ? io.out(`${name}: task ${formatTaskId(id)} is now ${r.state}`) : io.err(`${name} refused: ${r.reason}`)));
+          // A refusal says what to do next, from one table of reasons (the same idea as the release refusals).
+          const next = r.ok ? null : transitionNext(r.reason, process.env.KIM_SESSION_ID);
+          emit(io, o.json, r.ok ? r : { ...r, next }, () => (r.ok ? io.out(`${name}: task ${formatTaskId(id)} is now ${r.state}`) : io.err(`${name} refused: ${r.reason}${next ? `\n${next}` : ''}`)));
           if (!r.ok) process.exitCode = 1;
         } finally {
           await b.close();
