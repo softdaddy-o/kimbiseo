@@ -343,7 +343,21 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       const next = ev.next as { text: string; tier?: 'small' | 'large' };
       const patch: Rec = { runId: null, nextRunAt: null, nextStep: nextStepAfter(task, next.text, actor, now) };
       if (next.tier) patch.tier = next.tier;
-      return plan('V7', 'V7', 'ready', patch);
+      // A5: the hand-back names the next assignees; they are set with the end of the run, in this one step (the owner check was made by the caller).
+      const assignTo = ev.assignTo as { assignees: string[] | null } | undefined;
+      if (assignTo) {
+        if (assignTo.assignees !== null) {
+          const flaw = assigneesFlaw(assignTo.assignees);
+          if (flaw) return reject(flaw);
+        }
+        patch.assignees = assignTo.assignees;
+      }
+      const p7 = plan('V7', 'V7', 'ready', patch, assignTo ? { events: [{ type: 'task.assignees.changed', payload: { from: (task.assignees ?? null) as string[] | null, to: assignTo.assignees, reason: next.text } }] } : {});
+      if (assignTo) {
+        const from = (task.assignees ?? null) as string[] | null;
+        p7.thread.push({ by: actor, kind: 'note', text: stepText('assignees-changed', { from: from === null ? null : from.join(', '), to: assignTo.assignees === null ? null : assignTo.assignees.join(', '), reason: next.text || undefined }) });
+      }
+      return p7;
     }
 
     case 'run-end:wait': {

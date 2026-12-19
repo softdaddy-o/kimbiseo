@@ -242,6 +242,8 @@ export const RunResultSchema = z.object({
   kind: z.enum(['done', 'progress', 'blocked']).default('done'),
   /** A worker outside the dispatcher that parks its task: the wait the run ends with (outcome `wait`, V8). */
   wait: z.object({ kind: z.enum(['time', 'task']), on: z.record(z.string(), z.unknown()), until: z.string().optional(), label: z.string().optional() }).optional(),
+  /** A hand-back that also names the next assignees (A5): the set is applied in the same ledger step that ends the run, so no other claim can come between the two. `null` inherits the project's set. */
+  assignTo: z.object({ assignees: z.array(z.string()).nullable() }).optional(),
 });
 
 export { RunConflictResultSchema };

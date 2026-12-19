@@ -598,7 +598,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
       policyAsk: z.object({ action: z.string().min(1), key: z.string().min(1), reason: z.string() }).optional(),
     })
     .passthrough(),
-  'run-end:next': z.object({ runId, next: z.object({ text: z.string().min(1), tier: z.enum(['small', 'large']).optional() }), policyAsk: z.unknown().optional() }).passthrough(),
+  'run-end:next': z.object({ runId, next: z.object({ text: z.string().min(1), tier: z.enum(['small', 'large']).optional() }), assignTo: z.object({ assignees: z.array(z.string()).nullable() }).optional(), policyAsk: z.unknown().optional() }).passthrough(),
   'run-end:wait': z.object({ runId, wait: WaitSpec }).passthrough(),
   'run-end:ask': z.object({ runId, ask: AskSpec.optional() }).passthrough(),
   'run-end:fail': z.object({ runId, attempt: z.number().int().min(1), retryable: z.boolean().optional() }).passthrough(),

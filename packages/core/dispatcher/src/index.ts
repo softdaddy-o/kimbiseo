@@ -1,4 +1,4 @@
-import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, stepText, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
+import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
@@ -356,7 +356,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     } else if (run.status === 'ended' && run.outcome === 'next' && run.result && 'text' in run.result) {
       // A worker outside the dispatcher gave the task back with a note (V7): the note is the next step.
       event = 'run-end:next';
-      evidence = { ...evidenceBase, next: { text: run.result.text } };
+      evidence = { ...evidenceBase, next: { text: run.result.text }, ...('assignTo' in run.result && run.result.assignTo ? { assignTo: run.result.assignTo } : {}) };
     } else if (run.status === 'ended' && run.outcome === 'fail' && run.result && 'retryable' in run.result) {
       event = 'run-end:fail';
       evidence = { ...evidenceBase, retryable: run.result.retryable, reason: run.result.reason, detail: run.result.detail };
@@ -1926,15 +1926,28 @@ ${history.text}` : basePrompt;
       if (req.to === 'kim' && !owner) return { ok: false, reason: 'not-owner', state: task.state, rev: task.rev };
       // A5: `assignTo` and the old `to: 'kim'` are two spellings of one step; a wait parks the task and so excludes both.
       if (req.assignTo && (req.to !== null || req.waitFor || !owner)) return { ok: false, reason: req.to !== null ? 'to-conflict' : req.waitFor ? 'wait-excludes-to-and-force' : 'not-owner', state: task.state, rev: task.rev };
+      if (req.assignTo && req.assignTo.assignees !== null) {
+        const flaw = assigneesFlaw(req.assignTo.assignees);
+        if (flaw) return { ok: false, reason: `assignees-invalid:${flaw}`, state: task.state, rev: task.rev };
+      }
       const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
       let live = externals.find((r) => r.status === 'running');
-      // A retry after the run was ended but before the executor step: the same call resumes there.
-      const resumed = !live;
+      // A retry of a hand-back that already ended its run (same command id, whatever claim came after it) finishes that request and never acts on a newer run.
+      let done: (typeof externals)[number] | undefined;
+      for (const r of [...externals].reverse()) {
+        if (r.status !== 'ended' && r.status !== 'cancelled') continue;
+        if ((await sessions.endExternal({ commandId: `handback:${r.id}:${req.commandId}:end`, runId: r.id, outcome: 'next', result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null })).ended && (owner || mayAct(actor, r))) {
+          done = r;
+          break;
+        }
+      }
+      if (done) live = done;
+      const resumed = !!done || !live;
       if (!live) {
         const last = externals[externals.length - 1];
         const left = last && (last.status === 'ended' || last.status === 'cancelled');
         // The end of the run was done by a handback (its end receipt exists; a cancelled run only for the owner): the retry finishes the apply and the executor step.
-        const byHandback = left && (await sessions.endExternal({ commandId: `handback:${last.id}:end`, runId: last.id, outcome: 'next', result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null })).ended;
+        const byHandback = left && (await sessions.endExternal({ commandId: `handback:${last.id}:${req.commandId}:end`, runId: last.id, outcome: 'next', result: { summary: 'retry', text: 'retry', artifact: null, ack: 'auto' } as never, usage: null })).ended;
         if (last && left && (owner || mayAct(actor, last)) && (byHandback || (owner && last.status === 'cancelled'))) live = last;
         else return { ok: false, reason: 'no-claim', state: task.state, rev: task.rev };
       }
@@ -1962,10 +1975,16 @@ ${history.text}` : basePrompt;
       } else if (!holds) {
         if (!(req.force && owner)) return { ok: false, reason: 'not-claimer', state: task.state, rev: task.rev };
         // X8: the owner takes a run away from someone else: the run is cancelled and V10 puts the task back to `ready`.
-        const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
-        if (cancelled.run) await applyRun(cancelled.run);
+        // With `assignTo` the run is ended like a hand-back instead (V7), because the end result is what carries the new assignees into the one ledger step.
+        if (req.assignTo) {
+          const ended = await sessions.endExternal({ commandId: `handback:${live.id}:${req.commandId}:end`, runId: live.id, outcome: 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', assignTo: req.assignTo } as never, usage: null });
+          if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
+        } else {
+          const cancelled = await sessions.cancel({ commandId: `handback:${live.id}:cancel`, runId: live.id, reason: `released-by:${actor}${req.note.trim() ? `: ${req.note.trim()}` : ''}` });
+          if (cancelled.run) await applyRun(cancelled.run);
+        }
       } else {
-        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: waitFor } : {}) } as never, usage: req.usage });
+        const ended = await sessions.endExternal({ commandId: `handback:${live.id}:${req.commandId}:end`, runId: live.id, outcome: req.waitFor ? 'wait' : 'next', result: { summary: note, text: note, artifact: null, ack: 'auto', ...(waitFor ? { wait: waitFor } : {}), ...(req.assignTo ? { assignTo: req.assignTo } : {}) } as never, usage: req.usage });
         if (ended.run && ended.run.status === 'ended') await applyRun(ended.run);
       }
       let after = (await ledger.get({ id: task.id })) as TaskView;
@@ -1974,12 +1993,6 @@ ${history.text}` : basePrompt;
         // The executor is set whatever state the task landed in (it only decides who may start the task next); the note says why.
         const ex = await ledger.setExecutor({ commandId: `handback:${live.id}:exec`, taskId: task.id, actor, executor: 'kim', reason: stepText('handed-back-to-kim', { note: req.note.trim() }) });
         if (!ex.ok) return { ok: false, reason: `executor-not-set:${ex.reason}`, state: after.state, rev: after.rev };
-        after = (await ledger.get({ id: task.id })) as TaskView;
-      }
-      if (req.assignTo) {
-        // A5 second step: a crash between the steps leaves the task `ready` with the old assignees, and the retry resumes here (the end step answered from its receipt).
-        const set = await ledger.setAssignees({ commandId: `release:${live.id}:assign`, taskId: task.id, actor, assignees: req.assignTo.assignees, reason: req.note.trim() || stepText('released-by', { subject: actor }) });
-        if (!set.ok) return { ok: false, reason: `assignees-not-set:${set.reason}`, state: after.state, rev: after.rev };
         after = (await ledger.get({ id: task.id })) as TaskView;
       }
       if (req.waitFor && after.state !== 'waiting') return { ok: false, reason: `wait-refused:${after.state}`, state: after.state, rev: after.rev };

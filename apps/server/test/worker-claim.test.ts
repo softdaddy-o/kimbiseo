@@ -395,6 +395,29 @@ describe('review fixes', () => {
     expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina']);
   });
 
+  it('A5: the assignees are set with the end of the run, so a claim that comes before a retry does not lose them, and the retry answers from the receipt', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    const req = { commandId: 'a5-atomic', force: true, note: 'to mina', assignTo: { assignees: ['person:mina', 'session:*'] } };
+    expect(await h.handback(COORD, id, req)).toMatchObject({ ok: true, state: 'ready' });
+    // The assignees came with the end: no second step exists that another claim could make fail.
+    expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina', 'session:*']);
+    expect(await h.claim(S2, id)).toMatchObject({ ok: true });
+    // A retry of the first request answers from its receipt and does not end the run that claimed after it.
+    expect(await h.handback(COORD, id, req)).toMatchObject({ ok: true });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina', 'session:*']);
+  });
+
+  it('A5: an invalid assignee set is refused before the run is touched', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id, { force: true, assignTo: { assignees: ['kimbiseo:auto', 'person:mina'] } })).toMatchObject({ ok: false });
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+  });
+
   it('A5: --to inherit clears the assignees of the task', async () => {
     const h = await boot();
     const id = await h.mk();
@@ -414,9 +437,11 @@ describe('review fixes', () => {
     expect(await h.submit(S1, id, { outcome: 'result', text: 'final' })).toMatchObject({ ok: false, reason: 'no-claim' });
     const id2 = await h.mk();
     await h.claim(S1, id2);
-    const first = await h.handback(S1, id2, { note: 'n' });
+    const first = await h.handback(S1, id2, { commandId: 'hb-same', note: 'n' });
     expect(first).toMatchObject({ ok: true, state: 'ready' });
-    expect(await h.handback(S1, id2, { note: 'n' })).toMatchObject({ ok: true, state: 'ready' });
+    expect(await h.handback(S1, id2, { commandId: 'hb-same', note: 'n' })).toMatchObject({ ok: true, state: 'ready' });
+    // Another request on the same run does not resume the end of the first one.
+    expect(await h.handback(S1, id2, { commandId: 'hb-other', note: 'n' })).toMatchObject({ ok: false, reason: 'no-claim' });
   });
 
   it('a person run on a running task survives the rounds', async () => {
