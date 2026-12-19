@@ -29,15 +29,20 @@ async function open(hash: string, answers: Record<string, unknown> = ANSWERS, fa
   const vc = new VirtualConsole();
   vc.on('jsdomError', (e) => errors.push(String(e.message)));
   const calls: string[] = [];
+  const posts: { key: string; body: any }[] = [];
   const dom = new JSDOM(chatPageHtml('N', 2, 1, {}, { dispatcher: 1, tokens: 1, resources: 1, server: 1, health: 1 }), {
     virtualConsole: vc, runScripts: 'dangerously', pretendToBeVisual: true, url: `http://page.invalid/${hash}`,
     beforeParse(win) {
       win.scrollTo = () => {};
       win.Element.prototype.scrollIntoView = () => {};
-      (win as any).fetch = async (path: string) => {
+      (win as any).fetch = async (path: string, init?: { body?: string }) => {
         const [, , mod, , op] = path.split('/');
         calls.push(`${mod}.${op}`);
         const key = `${mod}.${op}`;
+        let sent: any = null;
+        try { sent = init?.body ? JSON.parse(init.body) : null; } catch { sent = null; }
+        posts.push({ key, body: sent });
+        if (typeof answers[key] === 'function') return { ok: true, status: 200, json: async () => ({ ok: true, res: (answers[key] as (b: any) => unknown)(sent) }) };
         if (failing.includes(key)) return { ok: false, status: 500, json: async () => ({ ok: false, error: { message: 'boom ' + key } }) };
         if (key in answers) return { ok: true, status: 200, json: async () => ({ ok: true, res: answers[key] }) };
         return { ok: true, status: 200, json: async () => ({ ok: true, res: mod === 'ledger' && op === 'counts' ? { rows: [] } : [] }) };
@@ -49,7 +54,7 @@ async function open(hash: string, answers: Record<string, unknown> = ANSWERS, fa
   (d.getElementById('token') as HTMLInputElement).value = 'tok';
   d.getElementById('login-form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
   await tick();
-  return { dom, d, calls };
+  return { dom, d, calls, posts };
 }
 const ROADMAP_FIND = [{ id: '5', state: 'done', milestone: 'P-1/M1' }, { id: '6', state: 'ready', milestone: 'P-1/M1' }];
 const text = (d: Document) => d.getElementById('page')!.textContent!;
@@ -135,6 +140,95 @@ describe('module pages in a DOM', () => {
     ([...d.querySelectorAll('.kw-seg__btn')].find((b) => b.textContent === 'Tag') as HTMLButtonElement).click();
     await tick(10);
     expect(btn.textContent).toContain('(1)');
+  });
+
+  describe('inline text edits (web-edit.md)', () => {
+    const button = (d: Document, label: string) => [...d.querySelectorAll('#page button')].find((b) => b.getAttribute('aria-label') === label) as HTMLButtonElement;
+    const submit = (dom: JSDOM, form: Element) => form.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    const editProject = (answer: (b: any) => unknown) => ({ ...RM, 'ledger.editProject': answer });
+
+    it('a milestone goal is edited with Save: editMilestone gets the stored text as expect and the new one as set; Escape and Cancel write nothing', async () => {
+      const { dom, d, posts } = await open('#/roadmap/P-1', editProject(() => ({ ok: true, id: 'x', changed: [] })));
+      const edit = button(d, 'Edit milestone goal P-1/M1');
+      expect(edit).toBeDefined();
+      edit.click();
+      const box = d.querySelector('#page .kw-editform textarea') as HTMLTextAreaElement;
+      expect(box.value).toBe('g');
+      box.value = 'g2';
+      box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      // Escape ends the editor, nothing was sent
+      box.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(d.querySelector('#page .kw-editform')).toBeNull();
+      expect(posts.filter((p) => p.key === 'ledger.editMilestone')).toHaveLength(0);
+      button(d, 'Edit milestone goal P-1/M1').click();
+      const box2 = d.querySelector('#page .kw-editform textarea') as HTMLTextAreaElement;
+      expect(box2.value).toBe('g');
+      box2.value = 'g2';
+      box2.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      submit(dom, d.querySelector('#page .kw-editform')!);
+      await tick();
+      const sent = posts.filter((p) => p.key === 'ledger.editMilestone');
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.body.id).toBe('P-1/M1');
+      expect(sent[0]!.body.actor).toBe('user');
+      expect(sent[0]!.body.expect).toEqual({ goal: 'g' });
+      expect(sent[0]!.body.set).toEqual({ goal: 'g2' });
+      expect(typeof sent[0]!.body.commandId).toBe('string');
+    });
+
+    it('an unchanged text is not sent', async () => {
+      const { dom, d, posts } = await open('#/roadmap/P-1', editProject(() => ({ ok: true, id: 'x', changed: [] })));
+      button(d, 'Edit project title P-1').click();
+      submit(dom, d.querySelector('#page .kw-editform')!);
+      await tick();
+      expect(posts.filter((p) => p.key === 'ledger.editProject')).toHaveLength(0);
+      expect(d.querySelector('#page .kw-editform')).toBeNull();
+    });
+
+    it('a stale answer keeps the draft, shows the stored text, and the next Save expects the stored text', async () => {
+      let n = 0;
+      const { dom, d, posts } = await open('#/roadmap/P-1', editProject(() => (++n === 1 ? { ok: false, reason: 'stale', state: null, rev: null, current: { title: 'Other' } } : { ok: true, id: 'P-1', changed: ['title'] })));
+      button(d, 'Edit project title P-1').click();
+      const input = d.querySelector('#page .kw-editform input') as HTMLInputElement;
+      input.value = 'Mine';
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      submit(dom, d.querySelector('#page .kw-editform')!);
+      await tick();
+      expect(d.querySelector('#page .kw-editform')!.textContent).toContain('Changed meanwhile');
+      expect(d.querySelector('#page .kw-editform pre')!.textContent).toBe('Other');
+      expect((d.querySelector('#page .kw-editform input') as HTMLInputElement).value).toBe('Mine');
+      submit(dom, d.querySelector('#page .kw-editform')!);
+      await tick();
+      const sent = posts.filter((p) => p.key === 'ledger.editProject');
+      expect(sent).toHaveLength(2);
+      expect(sent[0]!.body.expect).toEqual({ title: 'One' });
+      expect(sent[1]!.body.expect).toEqual({ title: 'Other' });
+      expect(sent[1]!.body.set).toEqual({ title: 'Mine' });
+      expect(sent[1]!.body.commandId).not.toBe(sent[0]!.body.commandId);
+    });
+
+    it('a refusal is shown and the editor stays open with the draft', async () => {
+      const { dom, d } = await open('#/roadmap/P-1', editProject(() => ({ ok: false, reason: 'not-owner', state: null, rev: null })));
+      button(d, 'Edit project text P-1').click();
+      const box = d.querySelector('#page .kw-editform textarea') as HTMLTextAreaElement;
+      box.value = 'new text';
+      box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      submit(dom, d.querySelector('#page .kw-editform')!);
+      await tick();
+      expect(d.querySelector('#page .kw-editform .note')!.textContent).toContain('not-owner');
+      expect((d.querySelector('#page .kw-editform textarea') as HTMLTextAreaElement).value).toBe('new text');
+    });
+
+    it('an open editor survives a refresh with its draft', async () => {
+      const { dom, d } = await open('#/roadmap/P-1', editProject(() => ({ ok: true, id: 'x', changed: [] })));
+      button(d, 'Edit project text P-1').click();
+      const box = d.querySelector('#page .kw-editform textarea') as HTMLTextAreaElement;
+      box.value = 'draft';
+      box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+      await tick();
+      expect((d.querySelector('#page .kw-editform textarea') as HTMLTextAreaElement).value).toBe('draft');
+    });
   });
 
   const L = (rows: unknown[]) => ({ total: rows.length, rows });

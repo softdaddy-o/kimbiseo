@@ -218,7 +218,7 @@ export const CHAT_SCRIPT = `
     function takeChanged() { var c = changed; changed = false; return c; }
     /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
     function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
-    return { takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -477,10 +477,20 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(el('p', 'meta', T('State: ') + (review && t.state === 'running' ? STATE_LABEL.review : (STATE_LABEL[t.state] || t.state)) + (t.project ? T(' · project ') + t.project : '') + (typeof t.priority === 'number' ? T(' · priority ') + t.priority : '') + T(' · updated ') + when(t.updatedAt) + ' · ' + ref(t.id)));
     box.appendChild(UI.cliLine(T('Same in the CLI:'), titleEdit === t.id ? ['kim task title ' + t.id + ' <title>'] : ['kim show ' + t.id]));
     var descs = bodyTexts(t.body, t.title);
-    if (descs.length > 0) {
-      box.appendChild(el('h3', '', T('Description')));
-      descs.forEach(function (x) { var c = el('div', 'card'); if (x.label) c.appendChild(el('p', 'meta', T(x.label))); c.appendChild(rich(x.text)); box.appendChild(c); });
-    }
+    box.appendChild(el('h3', '', T('Description')));
+    var shownDesc = el('div', '');
+    if (descs.length === 0) shownDesc.appendChild(el('p', 'meta', T('No description')));
+    descs.forEach(function (x) { var c = el('div', 'card'); if (x.label) c.appendChild(el('p', 'meta', T(x.label))); c.appendChild(rich(x.text)); shownDesc.appendChild(c); });
+    var bodyBox = el('div', ''); bodyBox.id = 'item-body';
+    var storedDesc = t.body && typeof t.body.description === 'string' ? t.body.description : '';
+    bodyBox.appendChild(editable({ key: 't:' + t.id + ':description', label: T('task description') + ' ' + t.id, value: storedDesc, multiline: true, max: 20000, shown: shownDesc, save: function (next, base) {
+      return core.call('setBody', { commandId: core.newCommandId(), taskId: t.id, actor: 'user', description: next, expect: base }).then(function (r) {
+        if (r.ok) return { ok: true };
+        if (r.reason !== 'stale') return { ok: false, reason: r.reason };
+        return core.detail(t.id).then(function (dd) { var b = dd && dd.task ? dd.task.body : null; return { ok: false, reason: 'stale', stale: true, current: b && typeof b.description === 'string' ? b.description : '' }; });
+      });
+    } }));
+    box.appendChild(bodyBox);
     var abox = el('ul', 'asklist'); abox.id = 'item-asks';
     box.appendChild(abox);
     box.appendChild(el('h3', '', T('Recent runs')));
@@ -644,7 +654,7 @@ ${TODO_VIEW_SCRIPT}
         if (dkey !== shownDoc) { shownDoc = dkey; renderDoc($('doc'), res[3], r); }
       } else if (r.name === 'item') {
         // renderItem keeps an open rename form in place and redraws the rest; Save, Cancel, Escape or showing another task end the form
-        if (!typingIn('item-asks')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
+        if (!typingIn('item-asks') && !typingIn('item-body')) renderItem($('item'), res[1], state.questions.filter(function (a) { return a.taskId === r.id; }));
       } else {
         renderConversation(state);
       }

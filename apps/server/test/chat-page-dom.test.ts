@@ -286,6 +286,48 @@ describe('the chat page in a DOM', () => {
     expect(d.querySelector('#item-head h2')!.textContent).toContain('Second task');
   });
 
+  it('edits the description of the opened task with setBody (expect = the stored text), keeps the draft over a refresh, and a stale answer shows the stored text', async () => {
+    const fake = fresh();
+    const dom = boot(fake);
+    await signIn(dom);
+    const d = dom.window.document;
+    dom.window.location.hash = '#/item/t2';
+    await tick(60);
+    let n = 0;
+    (dom.window as any).fetch = ((orig) => async (path: string, init: { body: string }) => {
+      if (path.endsWith('/setBody')) {
+        const req = JSON.parse(init.body);
+        fake.calls.push({ op: 'setBody', req });
+        const res = ++n === 1 ? { ok: false, reason: 'stale', state: null, rev: null } : { ok: true, taskId: req.taskId, state: 'ready', rev: 2 };
+        return { ok: true, status: 200, json: async () => ({ ok: true, res }) };
+      }
+      return orig(path, init);
+    })((dom.window as any).fetch);
+    const edit = [...d.querySelectorAll('#item-body button')].find((b) => b.getAttribute('aria-label') === 'Edit task description t2') as HTMLButtonElement;
+    expect(edit).toBeDefined();
+    edit.click();
+    const box = d.querySelector('#item-body textarea') as HTMLTextAreaElement;
+    box.value = 'new words';
+    box.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+    await tick(60);
+    expect((d.querySelector('#item-body textarea') as HTMLTextAreaElement).value).toBe('new words');
+    d.querySelector('#item-body form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(80);
+    expect(d.querySelector('#item-body form')!.textContent).toContain('Changed meanwhile');
+    expect((d.querySelector('#item-body textarea') as HTMLTextAreaElement).value).toBe('new words');
+    d.querySelector('#item-body form')!.dispatchEvent(new dom.window.Event('submit', { cancelable: true, bubbles: true }));
+    await tick(80);
+    const sent = fake.calls.filter((c) => c.op === 'setBody');
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.req.taskId).toBe('t2');
+    expect(sent[0]!.req.actor).toBe('user');
+    expect(sent[0]!.req.description).toBe('new words');
+    expect(typeof sent[0]!.req.expect).toBe('string');
+    expect(sent[1]!.req.commandId).not.toBe(sent[0]!.req.commandId);
+    expect(d.querySelector('#item-body form')).toBeNull();
+  });
+
   it('a refresh while the rename form is open (focus on Save) keeps the form, the typed text and the refusal', async () => {
     const fake = fresh();
     const dom = boot(fake);

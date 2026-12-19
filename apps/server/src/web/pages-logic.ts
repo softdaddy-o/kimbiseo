@@ -110,7 +110,7 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       var mine = tasks[p.id] || [];
       var rows = (milestones[p.id] || []).slice().sort(function (a, b) { return a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0); }).map(function (m) {
         var g = m.goal && typeof m.goal === 'object' ? m.goal : {};
-        return { id: m.id, order: m.order, status: m.status, title: text(g.title) || m.id, goal: text(g.goal), deliverable: text(g.deliverable), success: text(g.success), dependsOn: m.dependsOn, tasks: countOf(mine.filter(function (t) { return t.milestone === m.id; })) };
+        return { id: m.id, order: m.order, status: m.status, title: text(g.title) || m.id, titleStored: text(g.title), goal: text(g.goal), deliverable: text(g.deliverable), success: text(g.success), dependsOn: m.dependsOn, tasks: countOf(mine.filter(function (t) { return t.milestone === m.id; })) };
       });
       var owned = {}; rows.forEach(function (r) { owned[r.id] = true; });
       var pg = p.goal && typeof p.goal === 'object' ? p.goal : {};

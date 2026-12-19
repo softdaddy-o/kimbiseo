@@ -169,6 +169,11 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .md .md-table th, .md .md-table td { border: 1px solid var(--line); padding: 4px 8px; vertical-align: top; text-align: left; }
 .md .md-table th { background: var(--surface-2); font-weight: 600; }
 .kw-goal { margin: 0 0 var(--sp-2); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
+.kw-editable { display: block; }
+.kw-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.kw-editform { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: flex-start; }
+.kw-edit { flex: 1 1 100%; width: 100%; box-sizing: border-box; min-height: 44px; padding: var(--sp-2) var(--sp-3); font: inherit; }
+.kw-editform .kw-goal, .kw-editform .note { flex: 1 1 100%; }
 .kw-panel h4 { margin: var(--sp-3) 0 var(--sp-1); font-size: .85rem; color: var(--muted); }
 .kw-tablewrap { overflow-x: auto; }
 .kw-table { width: 100%; border-collapse: collapse; font-size: .9rem; }

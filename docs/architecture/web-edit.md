@@ -95,7 +95,7 @@ Stored state changes only through the commands above; a page never stores state 
 - After a successful write the page rereads the record (the same read as the list) and shows the stored value; the page never keeps a value the ledger did not return.
 - Errors name the reason in plain words (stale, not-owner, tracker-owned, running-task, too long) and keep the draft.
 - Reordering is available only on the list sorted by rank (project list) or by order (milestones in the detail); a sorted-by-title list shows no handle.
-- Writes are available only to the owner (section 2); a read-only visitor sees the page as today.
+- Writes are available only to the owner (section 2). Phase 1 shows an Edit button beside every editable text; the page has only the owner's sign-in, and a refusal (`not-owner`) is shown in the editor and keeps the draft. One helper (`editable` in `pages-view.ts`) serves every text: project title and text, the four milestone texts, and the task description; an open editor keeps its draft over a redraw, and a `stale` answer shows the stored text and expects it on the next Save.
 
 ## 8. CLI parity
 

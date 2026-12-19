@@ -17,12 +17,69 @@ export const PAGES_VIEW_SCRIPT = `
 
 
   function taskText(c) { return c.total === 0 ? T('no tasks') : T('{n} tasks', { n: c.total }) + ': ' + PG.statesText(c); }
+  // ---- inline text edit (web-edit.md): one helper for every editable text of the roadmap and of a task ----
+  var EDITS = {}; // key -> { draft, base, current }: an open editor keeps its draft over a redraw
+  /** o: key, label, value (the stored text), multiline, max, shown (node), save(next, base) -> Promise of { ok } or { ok: false, reason, stale, current }. Nothing is written on blur; Save and Cancel (or Escape) end the editor. */
+  function editable(o) {
+    var box = el('div', 'kw-editable');
+    function focusInput() { var i = box.querySelector('.kw-edit'); if (i) { i.focus(); } }
+    function show() {
+      box.textContent = '';
+      var s = EDITS[o.key];
+      if (!s) {
+        box.appendChild(o.shown);
+        var b = UI.button({ variant: 'ghost', label: T('Edit'), onClick: function () { EDITS[o.key] = { draft: o.value, base: o.value, current: null }; show(); focusInput(); } });
+        b.setAttribute('aria-label', T('Edit {what}', { what: o.label }));
+        box.appendChild(b);
+        return;
+      }
+      var form = el('form', 'kw-editform');
+      var input = el(o.multiline ? 'textarea' : 'input', 'kw-select kw-edit');
+      if (!o.multiline) input.type = 'text'; else input.rows = 6;
+      input.value = s.draft; if (o.max) input.maxLength = o.max;
+      input.setAttribute('aria-label', o.label); input.setAttribute('autocomplete', 'off');
+      var save = UI.button({ variant: 'primary', label: T('Save') }); save.type = 'submit';
+      var cancel = UI.button({ variant: 'ghost', label: T('Cancel'), onClick: function () { delete EDITS[o.key]; show(); } });
+      var note = el('span', 'note', ''); note.setAttribute('role', 'status');
+      if (s.current !== null) {
+        form.appendChild(el('p', 'note bad', T('Changed meanwhile. The stored text is below; Save again replaces it with yours.')));
+        form.appendChild(el('pre', 'kw-goal', s.current === '' ? T('(empty)') : s.current));
+      }
+      input.addEventListener('input', function () { s.draft = input.value; });
+      input.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') { delete EDITS[o.key]; show(); } });
+      form.appendChild(input); form.appendChild(save); form.appendChild(cancel); form.appendChild(note);
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var next = input.value;
+        if (next === s.base) { delete EDITS[o.key]; show(); return; }
+        save.disabled = true;
+        Promise.resolve(o.save(next, s.base)).then(function (r) {
+          if (r.ok) { delete EDITS[o.key]; if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); PG.resetRoadmapCache(); return refresh(); }
+          if (r.stale && typeof r.current === 'string') { s.base = r.current; s.current = r.current; show(); focusInput(); return; }
+          note.textContent = T('Refused: {r}', { r: r.reason }); note.className = 'note bad'; save.disabled = false;
+        }, function (err) { note.textContent = err.message; note.className = 'note bad'; save.disabled = false; });
+      });
+      box.appendChild(form);
+    }
+    show();
+    return box;
+  }
+  /** The answer of an edit command as the editor reads it; key is the field whose stored value a stale answer carries in current. */
+  function editAnswer(r, key) {
+    if (r.ok) return { ok: true };
+    if (r.reason === 'stale') return { ok: false, reason: 'stale', stale: true, current: r.current && typeof r.current[key] === 'string' ? r.current[key] : undefined };
+    return { ok: false, reason: r.reason };
+  }
+  function editProjectText(p, key, field) { return function (next, base) { var e = {}; var s = {}; e[key] = base; s[key] = next; return core.call('editProject', { commandId: core.newCommandId(), id: p.id, actor: 'user', expect: e, set: s }).then(function (r) { return editAnswer(r, key); }); }; }
+  function editMilestoneText(m, key) { return function (next, base) { var e = {}; var s = {}; e[key] = base; s[key] = next; return core.call('editMilestone', { commandId: core.newCommandId(), id: m.id, actor: 'user', expect: e, set: s }).then(function (r) { return editAnswer(r, key); }); }; }
+  function textShown(v) { return v ? el('span', 'kw-text', v) : el('span', 'meta', '-'); }
   function milestoneTable(p) {
     return UI.table([{ label: '#' }, { label: T('State') }, { label: T('Milestone') }, { label: T('Goal') }, { label: T('Deliverable') }, { label: T('Success') }, { label: T('Tasks') }],
       p.milestones.map(function (m) {
         var title = el('span', '', m.title); title.title = m.id;
         if (m.dependsOn.length > 0) title.appendChild(el('div', 'meta', T('depends on') + ' ' + m.dependsOn.join(', ')));
-        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), title, m.goal || '-', m.deliverable || '-', m.success || '-', taskText(m.tasks)];
+        function cell(key, label, shown, max, multi) { return editable({ key: 'm:' + m.id + ':' + key, label: label + ' ' + m.id, value: key === 'title' ? m.titleStored : m[key], multiline: multi, max: max, shown: shown, save: editMilestoneText(m, key) }); }
+        return [String(m.order), UI.badge(m.status, m.status === 'done' ? 'ok' : m.status === 'active' ? 'warn' : 'muted'), cell('title', T('milestone title'), title, 200, false), cell('goal', T('milestone goal'), textShown(m.goal), 20000, true), cell('deliverable', T('milestone deliverable'), textShown(m.deliverable), 20000, true), cell('success', T('milestone success'), textShown(m.success), 20000, true), taskText(m.tasks)];
       }), T('No milestones'));
   }
 
@@ -127,11 +184,11 @@ export const PAGES_VIEW_SCRIPT = `
     d.projects.forEach(function (p) {
       var panel_ = panel('');
       var h = el('h3', '', p.id + ' ' + p.title); h.appendChild(document.createTextNode(' ')); h.appendChild(UI.badge(p.status, RM_STATUS[p.status] || 'muted'));
-      panel_.appendChild(h);
+      panel_.appendChild(editable({ key: 'p:' + p.id + ':title', label: T('project title') + ' ' + p.id, value: p.title, multiline: false, max: 200, shown: h, save: editProjectText(p, 'title') }));
       panel_.appendChild(el('p', 'meta', T('Group') + ': ' + (p.group === '-' ? T('No group') : p.group) + '; ' + T('Tags') + ': ' + (p.tags.length > 0 ? p.tags.join(', ') : '-') + '; ' + T('Rank') + ': ' + (p.rank === null ? '-' : p.rank)));
       panel_.appendChild(el('p', 'meta', T('{n} milestones', { n: p.milestones.length }) + ', ' + taskText(p.tasks)));
       if (p.truncated) panel_.appendChild(el('p', 'meta', T('The project has {n} or more tasks; the counts cover the {n} most recently changed.', { n: PG.FIND_LIMIT })));
-      if (p.goal) { var g = el('pre', 'kw-goal', p.goal); panel_.appendChild(g); }
+      panel_.appendChild(editable({ key: 'p:' + p.id + ':text', label: T('project text') + ' ' + p.id, value: p.goal, multiline: true, max: 20000, shown: p.goal ? el('pre', 'kw-goal', p.goal) : el('p', 'meta', T('No text')), save: editProjectText(p, 'text') }));
       panel_.appendChild(milestoneTable(p));
       if (p.milestones.length > 0 && p.unassigned.total > 0) panel_.appendChild(el('p', 'meta', T('Without a milestone') + ': ' + taskText(p.unassigned)));
       box.appendChild(panel_);

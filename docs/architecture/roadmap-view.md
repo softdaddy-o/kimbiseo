@@ -61,7 +61,7 @@ The first values for the existing projects are proposed to the owner outside thi
 
 - Drag and drop ordering in the web; the order is set by `kim project set --rank`.
 - Grouping by workspace.
-- Writes from the web.
+- Writes from the web for places (drag and drop, group, tags): phase 2 of web-edit.md. Names and texts are written from the page since phase 1.
 
 ## insertMilestone: why one transaction is enough, and the order invariant (I13)
 
