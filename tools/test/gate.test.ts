@@ -178,4 +178,23 @@ describe('public gate', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('history: a patch prefix is not part of an address (`+@file` is an import line), and a real address on an added line is still found', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-gate-'));
+    try {
+      const env = { KIM_DENYLIST_FILE: denyFile('zzz-private-term\n') };
+      git(dir, ['init', '-q']);
+      writeFileSync(join(dir, 'CLAUDE.md'), '@AGENTS.md\n');
+      git(dir, ['add', 'CLAUDE.md']);
+      git(dir, ['commit', '-q', '-m', 'import line']);
+      expect(run(dir, ['--history', 'HEAD'], env).code).toBe(0);
+      writeFileSync(join(dir, 'CLAUDE.md'), `@AGENTS.md\nwrite to ${personal}\n`);
+      git(dir, ['commit', '-q', '-am', 'address']);
+      const found = run(dir, ['--history', 'HEAD'], env);
+      expect(found.code).toBe(1);
+      expect(found.out).toContain('email');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

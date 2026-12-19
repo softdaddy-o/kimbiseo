@@ -108,7 +108,8 @@ if (mode === '--tree') {
   const out = execFileSync('git', ['log', '-p', '--no-color', '--format=@@commit %H', range], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
   for (const chunk of out.split(/^@@commit /m).filter(Boolean)) {
     const [head, ...rest] = chunk.split('\n');
-    scanText(`history ${head.slice(0, 8)}`, rest.join('\n'));
+    // The patch prefix (+, - or a space) is not part of the text: an added import line must not read as a mail address whose local part is the plus sign.
+    scanText(`history ${head.slice(0, 8)}`, rest.map((l) => (/^[-+ ]/.test(l) ? l.slice(1) : l)).join('\n'));
   }
 } else if (mode === '--message-file') {
   const file = argv[1];

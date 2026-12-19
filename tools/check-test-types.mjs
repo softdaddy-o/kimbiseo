@@ -4,10 +4,10 @@
 // was added are listed in tools/test-types-baseline.txt; any error beyond that list (a new key, or more of one key) fails. Fix errors and shrink the
 // baseline with `node tools/check-test-types.mjs --update`. It runs `tsc -b` first, because tests import the packages' declarations.
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { keyOf as keyOfLine } from './test-types-key.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const baselinePath = join(root, 'tools', 'test-types-baseline.txt');
@@ -20,11 +20,8 @@ if (build.status !== 0) {
 }
 const r = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.tests.json', '--pretty', 'false'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const lines = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split(/\r?\n/).filter((l) => /error TS\d+/.test(l));
-// A key has no line or column, so editing a test file does not move it; the message is kept as a short hash (it can name local paths, which the baseline file must not hold).
-const keyOf = (l) => {
-  const m = /^(.*?)\(\d+,\d+\): error (TS\d+): (.*)$/.exec(l.trim());
-  return m ? `${m[1]} ${m[2]} ${createHash('sha1').update(m[3]).digest('hex').slice(0, 8)}` : l.trim();
-};
+// A key has no line or column, so editing a test file does not move it; the message is kept as a short hash with the repo root removed (tools/test-types-key.mjs).
+const keyOf = (l) => keyOfLine(l, root);
 const count = (keys) => keys.reduce((m, k) => m.set(k, (m.get(k) ?? 0) + 1), new Map());
 const now = count(lines.map(keyOf));
 const shown = new Map(lines.map((l) => [keyOf(l), l.trim()]));
