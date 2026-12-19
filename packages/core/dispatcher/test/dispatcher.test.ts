@@ -77,7 +77,7 @@ const ended = (over: Partial<RunView> = {}) =>
   run({
     status: 'ended',
     outcome: 'result',
-    result: { summary: 'hello', text: 'hello', artifact: '/x/result.json', ack: 'auto' },
+    result: { summary: 'hello', text: 'hello', artifact: '/x/result.json', ack: 'auto', kind: 'done' },
     usage: { input: 10, cachedInput: 5, output: 3 },
     ...over,
   });
