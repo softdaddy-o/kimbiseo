@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { client, contractMajors, ledgerContract, serverContract } from '@kimbiseo/contracts';
+import { client, contractMajors, ledgerContract, resourcesContract, serverContract } from '@kimbiseo/contracts';
 import { ConfigError } from '@kimbiseo/contracts';
 import { createHost } from '@kimbiseo/host';
 import { startServer } from '@kimbiseo/server';
@@ -266,6 +266,10 @@ describe('caller identity at the entrances', () => {
     expect(await sessionLedger.editMilestone({ commandId: 'em1', actor: 'user', id: 'edit-p/M1', expect: {}, set: { goal: 'Claimed' } })).toMatchObject({ ok: false, reason: 'not-owner' });
     expect((await ownerLedger.projects({ id: 'edit-p' }))[0]).toMatchObject({ title: 'Edit me' });
     expect(await ownerLedger.editProject({ commandId: 'ep2', actor: 'someone', id: 'edit-p', expect: { title: 'Edit me' }, set: { title: 'Renamed' } })).toMatchObject({ ok: true, changed: ['title'] });
+    // releaseAsOwner (lease-reclaim.md): a session credential that names `user` is still a session; the owner token gets as far as the request key
+    const dialRes = (token: string) => (http.dial as NonNullable<typeof http.dial>)({ endpoint: `http://127.0.0.1:${port}`, token, contractMajor: contractMajors([resourcesContract]) });
+    expect(await client(resourcesContract, await dialRes(issued.token)).releaseAsOwner({ commandId: 'ro1', actor: 'user', requestKey: 'nothing', reason: 'claims user' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await client(resourcesContract, await dialRes(TOKEN)).releaseAsOwner({ commandId: 'ro2', actor: 'user', requestKey: 'nothing', reason: 'owner' })).toMatchObject({ ok: false, reason: 'unknown-request' });
 
     expect(await owner.revokeCredential({ commandId: 'r1', id: issued.id })).toEqual({ ok: true });
     await expect(dialHttp(issued.token).then((r) => client(serverContract, r).whoami({}))).rejects.toThrow();

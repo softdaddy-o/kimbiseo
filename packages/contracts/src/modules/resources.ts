@@ -353,7 +353,8 @@ export const resourcesContract = defineContract({
      * (lease-reclaim.md 2). The caller is the connection's principal; any other caller gets `not-owner`. The contract-protection check of `release` is not applied: the owner overrides it.
      */
     releaseAsOwner: {
-      req: z.object({ commandId: z.string(), requestKey: z.string().min(1), reason: z.string().min(1).max(500) }),
+      /** `actor` names the caller (`user` for the owner's CLI and web); a connection's principal replaces it, so only a call of the host's own process keeps the name it gives. */
+      req: z.object({ commandId: z.string(), actor: z.string(), requestKey: z.string().min(1), reason: z.string().min(1).max(500) }),
       res: z.object({
         ok: z.boolean(),
         reason: z.enum(['not-owner', 'unknown-request']).nullable().default(null),

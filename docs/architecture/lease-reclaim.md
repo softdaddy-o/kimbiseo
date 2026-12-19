@@ -24,7 +24,7 @@ Status: built (this document is the design and the record). Code: `packages/core
 |---|---|---|---|
 | `lease.startBy`, `lease.heartbeatAt`, `lease.startedAt`, `lease.etaMin`, `lease.grantedAt` | stored (existing) | resources leases | unchanged |
 | `lease.endReason` | stored (existing enum) | resources leases | adds `holder-gone`, `owner-released` (contract `LeaseView.endReason`, storage enum, `LEASE_TRANSITIONS`) |
-| start limit of a lease | derived at grant time | `startWithinOf(resource, lease)` | resource `startWithinMin` if set; else the module default `startWithinDefaultMin` (30; the host environment `KIM_GRANT_START_WITHIN_MIN` overrides it) for a run holder or a normal session lease, whatever the resource id; none for a person, the owner, user, fast-track and service leases |
+| start limit of a lease | derived (stored as `startBy` at grant time when it exists) | `startByOfLease`: the stored `startBy`, else `grantedAt` + `startWithinOf(resource, lease)`, so a grant made before the default existed is judged by the same rule | resource `startWithinMin` if set; else the module default `startWithinDefaultMin` (30; the host environment `KIM_GRANT_START_WITHIN_MIN` overrides it) for a run holder or a normal session lease, whatever the resource id; none for a person, the owner, user, fast-track and service leases |
 | reclaimable | derived | resource definition | `reclaimable !== false` (before: `=== true`) |
 | machine of a resource | derived | resource id up to the first dot | `pc` for `pc`, `pc.editor` |
 | machine last-use time | derived | leases | the newest of `startedAt`, `heartbeatAt`, and, for a run holder, `endedAt`, over the leases of the machine's resources |
@@ -41,7 +41,7 @@ Status: built (this document is the design and the record). Code: `packages/core
 | requested | `owner-release` (new) | released | owner or coordinator | any requested lease | `owner-released` | same event |
 | any other pair | | | | | | refused, as before |
 
-`releaseAsOwner { commandId, requestKey, reason }` ends every open lease (`requested` or `granted`) of that request key in one transaction and answers `{ ok: true, released: [{leaseId, from}] }`; `{ ok: false, reason: 'not-owner' }` for any other principal (read from the connection, `callerOf`, never from the request); `{ ok: false, reason: 'unknown-request' }` when no lease of the key is open. The same `commandId` again answers the same result and writes nothing. After it, a grant pass runs so the next request is granted at once.
+`releaseAsOwner { commandId, requestKey, reason }` ends every open lease (`requested` or `granted`) of that request key in one transaction and answers `{ ok: true, released: [{leaseId, from}] }`; `{ ok: false, reason: 'not-owner' }` for any other caller. The caller is the connection's principal whenever there is one (a session that sends `actor: user` stays a session); only a call made inside the host's own process, the owner's CLI without a server, keeps the name it gives (`actor`), and that must be `user` or `coordinator:<id>`. Nothing of the host itself sends this command; the `system` principal that names anything else is refused. `{ ok: false, reason: 'unknown-request' }` when no lease of the key is open. The same `commandId` again answers the same result and writes nothing. After it, a grant pass runs so the next request is granted at once.
 
 ## 3. Health signal `resources.machine_idle`
 

@@ -3217,7 +3217,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           async (b) => {
             const key = await keyFor(b, given, o.json);
             if (key === null) return;
-            const r = await b.resources.releaseAsOwner({ commandId: grantId(), requestKey: key, reason: o.reason!.trim() });
+            const r = await b.resources.releaseAsOwner({ commandId: grantId(), actor: 'user', requestKey: key, reason: o.reason!.trim() });
             if (!r.ok) process.exitCode = r.reason === 'not-owner' ? 1 : 2;
             emit(io, o.json, { requestKey: key, ...r }, () => {
               if (r.ok) for (const l of r.released) io.out(`released ${l.leaseId} (${l.resourceId}, was ${l.from}) as owner`);

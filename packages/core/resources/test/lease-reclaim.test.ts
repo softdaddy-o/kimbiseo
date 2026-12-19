@@ -61,6 +61,36 @@ describe('R8 default start limit, for every resource id', () => {
   });
 });
 
+describe('a grant made before the default existed (no stored startBy)', () => {
+  it('is judged by the same rule: the limit is grantedAt + the default now, so it is warned and revoked like a new one, and its queue is cancelled', async () => {
+    const b = await make({ ns: 'legacy' });
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'session-old');
+    const queued = await one(b, 'q', 'pc', 'session-old');
+    // the row as an older version wrote it: no startBy
+    await b.storage.namespace('legacy').transaction(async (tx) => void (await tx.update('leases', held.id, { startBy: null })));
+    expect((await get(b, held.id)).startBy).toBeNull();
+    b.clock.advance(min(26));
+    await b.c.sweep({});
+    expect((await get(b, held.id)).notices.map((n) => n.kind)).toEqual(['unstarted']);
+    expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.lease_unstarted')).toMatchObject({ level: 'warn', value: 1 });
+    b.clock.advance(min(5));
+    await b.c.sweep({});
+    expect(await get(b, held.id)).toMatchObject({ state: 'revoked', endReason: 'not-started' });
+    expect(await get(b, queued.id)).toMatchObject({ state: 'released', endReason: 'holder-gone' });
+  });
+
+  it('a person holder with no stored startBy stays without a limit', async () => {
+    const b = await make({ ns: 'legacy2' });
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'person:anna');
+    await b.storage.namespace('legacy2').transaction(async (tx) => void (await tx.update('leases', held.id, { startBy: null })));
+    b.clock.advance(min(600));
+    await b.c.sweep({});
+    expect((await get(b, held.id)).state).toBe('granted');
+  });
+});
+
 describe('the queue of a holder that the server found dead', () => {
   it('a grant revoked as not-started cancels the other queued requests of the same holder, with an event that names the rule; other holders keep their place', async () => {
     const b = await make();
@@ -130,7 +160,7 @@ describe('releaseAsOwner', () => {
     const held = await one(b, 'a', 'pc', 'session-gone');
     const next = await one(b, 'n', 'pc', 'session-next');
     const commandId = cid();
-    const r = await b.as(USER).releaseAsOwner({ commandId, requestKey: 'a', reason: 'the owner does not use the PC and the holder is gone' });
+    const r = await b.as(USER).releaseAsOwner({ actor: 'user', commandId, requestKey: 'a', reason: 'the owner does not use the PC and the holder is gone' });
     expect(r).toMatchObject({ ok: true, released: [{ leaseId: held.id, from: 'granted' }] });
     expect(await get(b, held.id)).toMatchObject({ state: 'released', endReason: 'owner-released' });
     expect((await get(b, next.id)).state).toBe('granted');
@@ -138,23 +168,35 @@ describe('releaseAsOwner', () => {
     expect(ev).toHaveLength(1);
     expect(JSON.stringify(ev[0])).toContain('the owner does not use the PC');
     expect(JSON.stringify(ev[0])).toContain('user');
-    expect(await b.as(USER).releaseAsOwner({ commandId, requestKey: 'a', reason: 'the owner does not use the PC and the holder is gone' })).toMatchObject({ ok: true });
+    expect(await b.as(USER).releaseAsOwner({ actor: 'user', commandId, requestKey: 'a', reason: 'the owner does not use the PC and the holder is gone' })).toMatchObject({ ok: true });
     expect((await trace(b)).filter((x) => x.name === 'resources.lease.owner_released')).toHaveLength(1);
     // a queued request is released the same way
     const q = await one(b, 'q', 'pc', 'session-q');
     expect(q.state).toBe('requested');
-    expect(await b.as(USER).releaseAsOwner({ commandId: cid(), requestKey: 'q', reason: 'not needed' })).toMatchObject({ ok: true, released: [{ from: 'requested' }] });
+    expect(await b.as(USER).releaseAsOwner({ actor: 'user', commandId: cid(), requestKey: 'q', reason: 'not needed' })).toMatchObject({ ok: true, released: [{ from: 'requested' }] });
     expect(await get(b, q.id)).toMatchObject({ state: 'released', endReason: 'owner-released' });
+  });
+
+  it('only the owner or a coordinator: the host process that names anything else, and a system principal that names a session, are refused; a session that names user stays a session', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'session-gone');
+    expect(await b.c.releaseAsOwner({ commandId: cid(), actor: 'session:x', requestKey: 'a', reason: 'host' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await b.as({ kind: 'system', id: null, credentialId: null } as Principal).releaseAsOwner({ commandId: cid(), actor: 'dispatcher', requestKey: 'a', reason: 'system' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await b.as(session).releaseAsOwner({ commandId: cid(), actor: 'user', requestKey: 'a', reason: 'claims user' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect((await get(b, held.id)).state).toBe('granted');
+    // the owner's CLI without a server is the host process and names `user`
+    expect(await b.c.releaseAsOwner({ commandId: cid(), actor: 'user', requestKey: 'a', reason: 'local owner' })).toMatchObject({ ok: true });
   });
 
   it('a session (even one that names the holder) is refused, nothing changes; an unknown or already ended key is unknown-request; a reason is required', async () => {
     const b = await make();
     await sync(b, def('pc'));
     const held = await one(b, 'a', 'pc', 'session-gone');
-    expect(await b.as(session).releaseAsOwner({ commandId: cid(), requestKey: 'a', reason: 'mine now' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await b.as(session).releaseAsOwner({ actor: 'user', commandId: cid(), requestKey: 'a', reason: 'mine now' })).toMatchObject({ ok: false, reason: 'not-owner' });
     expect((await get(b, held.id)).state).toBe('granted');
-    expect(await b.as(USER).releaseAsOwner({ commandId: cid(), requestKey: 'nope', reason: 'x' })).toMatchObject({ ok: false, reason: 'unknown-request' });
-    await expect(b.as(USER).releaseAsOwner({ commandId: cid(), requestKey: 'a', reason: '' })).rejects.toThrow();
+    expect(await b.as(USER).releaseAsOwner({ actor: 'user', commandId: cid(), requestKey: 'nope', reason: 'x' })).toMatchObject({ ok: false, reason: 'unknown-request' });
+    await expect(b.as(USER).releaseAsOwner({ actor: 'user', commandId: cid(), requestKey: 'a', reason: '' })).rejects.toThrow();
   });
 
   it('a coordinator may release as well', async () => {
@@ -162,7 +204,7 @@ describe('releaseAsOwner', () => {
     await sync(b, def('pc'));
     await one(b, 'a', 'pc', 'session-gone');
     const coordinator: Principal = { kind: 'coordinator', id: '1f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c2' };
-    expect(await b.as(coordinator).releaseAsOwner({ commandId: cid(), requestKey: 'a', reason: 'gone' })).toMatchObject({ ok: true });
+    expect(await b.as(coordinator).releaseAsOwner({ actor: 'user', commandId: cid(), requestKey: 'a', reason: 'gone' })).toMatchObject({ ok: true });
   });
 });
 

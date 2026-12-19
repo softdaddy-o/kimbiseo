@@ -397,6 +397,20 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
 
   const defOf = (r: Rec): ResourceDef => r.def as ResourceDef;
 
+  /**
+   * The start limit of a granted lease, as one rule: the stored `startBy` when the grant had one, else `grantedAt` + the limit the resource and the module default give now
+   * (`startWithinOf`). A grant made before the default existed has no stored `startBy` and is judged by the same rule as a new one (lease-reclaim.md 1); the judgment reads
+   * the rule, not a copy that an old row may lack.
+   */
+  async function startByOfLease(tx: Tx, l: Rec): Promise<string | null> {
+    if (l.startBy) return l.startBy as string;
+    if (!l.grantedAt) return null;
+    const d = await tx.get('resource_defs', l.resourceId as string);
+    const by = startByMs(Date.parse(l.grantedAt as string), startWithinOf(l.resourceId as string, d ? defOf(d).startWithinMin : undefined, l));
+    return by === null ? null : new Date(by).toISOString();
+  }
+  const withStartBy = async (tx: Tx, rows: Rec[]): Promise<Rec[]> => Promise.all(rows.map(async (l) => ({ ...l, startBy: await startByOfLease(tx, l) })));
+
   /** Observes a resource outside any transaction. A failed observation is not an answer: the caller decides what to do without it. */
   async function observe(r: Rec): Promise<{ obs: ResourceObservation | null; failure: string | null }> {
     const plugin = opts.plugins.get(r.plugin as string);
@@ -838,7 +852,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
 
       // 0. R8 warning: a grant that is about to be revoked as `not-started` says so first, once (a notice on the lease and a trace event).
       await storage.transaction(async (tx) => {
-        for (const l of await tx.find('leases', { where: { state: 'granted' } })) {
+        for (const l of await withStartBy(tx, await tx.find('leases', { where: { state: 'granted' } }))) {
           if (l.startedAt || l.heartbeatAt || !l.startBy) continue;
           const from = warnFromMs(l);
           if (from === null || now.getTime() < from || now.getTime() >= Date.parse(l.startBy as string)) continue;
@@ -852,7 +866,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       // 1. Leases that never started and leases past their end.
       const expiredExternal = await storage.transaction(async (tx) => {
         const out: Array<{ leaseId: string; resourceId: string }> = [];
-        for (const l of await tx.find('leases', { where: { state: 'granted' } })) {
+        for (const l of await withStartBy(tx, await tx.find('leases', { where: { state: 'granted' } }))) {
           const nowMs = now.getTime();
           const startedAt = (l.startedAt as string | null) ?? (l.heartbeatAt as string | null);
           const never = notStarted({ nowMs, startByMs: l.startBy ? Date.parse(l.startBy as string) : null, startedAtMs: startedAt ? Date.parse(startedAt) : null });
@@ -1450,11 +1464,12 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       return { lease: (await views([out.id]))[0] ?? null, refusal: out.refusal, alreadyReleased: out.already };
     },
 
-    async releaseAsOwner({ commandId, requestKey, reason }, ctx) {
+    async releaseAsOwner({ commandId, actor, requestKey, reason }, ctx) {
+      // The caller is the connection's principal whenever there is one (a session that names `user` stays a session). Only a call made inside the host's own process (the owner's
+      // CLI without a server, where no connection exists) keeps the name it gives; it must be the owner (`user`) or a coordinator. Nothing of the host itself sends this command.
       const p = ctx?.principal;
-      const allowed = !p || p.kind === 'system' || p.kind === 'user' || p.kind === 'coordinator';
-      if (!allowed) return { ok: false, reason: 'not-owner' as const, released: [] };
-      const by = p ? principalString(p) : 'system';
+      const by = p && p.kind !== 'system' ? principalString(p) : actor;
+      if (by !== 'user' && !/^coordinator:/.test(by)) return { ok: false, reason: 'not-owner' as const, released: [] };
       const pre = await storage.transaction(async (tx) => (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested'));
       // What still runs on a granted resource is read before the transaction (G7), as `release` does, and recorded as a leftover.
       const pids = new Map<string, number[]>();
@@ -1803,7 +1818,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
     async healthSignals({ now: nowIso }) {
       const now = nowIso ? new Date(nowIso) : clock.now();
       const graceMs = overrunGraceSec * 1000;
-      const leases = await storage.transaction((tx) => tx.find('leases', { where: { state: { in: ['granted', 'expired'] } } }));
+      const leases = await storage.transaction(async (tx) => withStartBy(tx, await tx.find('leases', { where: { state: { in: ['granted', 'expired'] } } })));
       // Overrun: still `granted` past its end (a sweep has not run), or expired and nobody confirmed the reclaim.
       const ages: number[] = [];
       for (const l of leases) {
