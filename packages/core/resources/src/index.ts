@@ -239,8 +239,6 @@ export interface ResourcesOptions {
    * resource id (the machine itself, `pc`, as well as `pc.ubt`) and to a holder that can show a sign of life. Absent: 30; null: no default.
    */
   startWithinDefaultMin?: number | null;
-  /** Hours without running work on a machine after which `resources.machine_idle` warns (lease-reclaim.md 3). Default 6. */
-  machineIdleWarnHours?: number;
   /** Minutes before `startBy` that an unstarted grant is warned (a notice on the lease, a trace event and the health signal `resources.lease_unstarted`); at most half of the window. Default 5. */
   notStartedWarnMin?: number;
   /** Minutes a reserving hold of the head of a queue keeps followers back (manager setting `reserveCapMin`). */
@@ -358,7 +356,6 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const ackBySec = opts.ackBySec ?? 120;
   const overrunGraceSec = opts.overrunGraceSec ?? 60;
   const startWithinDefaultMin = opts.startWithinDefaultMin === undefined ? DEFAULT_START_WITHIN_MIN : opts.startWithinDefaultMin;
-  const machineIdleWarnHours = opts.machineIdleWarnHours ?? 6;
   const notStartedWarnMin = opts.notStartedWarnMin ?? 5;
   /** R8: the limit of a resource, or the default for a machine resource that has none. */
   const startWithinOf = (resourceId: string, own: number | null | undefined, l?: Rec): number | null => {
@@ -1815,6 +1812,12 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       });
     },
 
+    async machineIdle({ now: nowIso }) {
+      const now = nowIso ? new Date(nowIso) : clock.now();
+      const facts = await storage.transaction(async (tx) => (await tx.find('leases', {})).filter((l) => l.state === 'granted' || l.startedAt || l.heartbeatAt || l.holderKind === 'run').map((l) => ({ resourceId: l.resourceId as string, state: l.state as string, holder: l.holder as string, holderKind: l.holderKind as string, grantedAt: (l.grantedAt as string | null) ?? null, startedAt: (l.startedAt as string | null) ?? null, heartbeatAt: (l.heartbeatAt as string | null) ?? null, endedAt: (l.endedAt as string | null) ?? null })));
+      return machineIdle(facts, now.getTime());
+    },
+
     async healthSignals({ now: nowIso }) {
       const now = nowIso ? new Date(nowIso) : clock.now();
       const graceMs = overrunGraceSec * 1000;
@@ -1834,8 +1837,6 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       const level = ages.length === 0 ? 'ok' : oldest > graceMs * 10 ? 'critical' : 'warn';
       const leftovers = await storage.transaction((tx) => tx.find('leases', { where: { leftoverOpen: true } }));
       const pendingChecks = (await storage.pendingChecks?.()) ?? [];
-      const machineFacts = await storage.transaction(async (tx) => (await tx.find('leases', {})).filter((l) => l.state === 'granted' || l.startedAt || l.heartbeatAt || l.holderKind === 'run').map((l) => ({ resourceId: l.resourceId as string, state: l.state as string, holder: l.holder as string, holderKind: l.holderKind as string, grantedAt: (l.grantedAt as string | null) ?? null, startedAt: (l.startedAt as string | null) ?? null, heartbeatAt: (l.heartbeatAt as string | null) ?? null, endedAt: (l.endedAt as string | null) ?? null })));
-      const idleMachines = machineIdle(machineFacts, now.getTime(), machineIdleWarnHours).filter((m) => m.level === 'warn');
       const ignored = (await storage.transaction((tx) => tx.find('leases', { where: { state: 'granted' } }))).filter((l) => ((l.notices as Array<{ kind: string; ignoredAt: string | null }> | null) ?? []).some((n) => n.kind === 'yield' && n.ignoredAt !== null));
       return [
         {
@@ -1861,15 +1862,6 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           level: pendingChecks.length === 0 ? ('ok' as const) : ('warn' as const),
           value: pendingChecks.reduce((n, p) => n + p.rows, 0),
           reason: pendingChecks.length === 0 ? 'every enum check is validated' : pendingChecks.map((p) => `${p.collection}.${p.field}: ${p.rows} row(s) hold a value outside the list`).join('; '),
-        },
-        {
-          name: 'resources.machine_idle',
-          level: idleMachines.length === 0 ? ('ok' as const) : ('warn' as const),
-          value: idleMachines.length,
-          reason:
-            idleMachines.length === 0
-              ? 'no machine has been idle for longer than the limit'
-              : idleMachines.map((m) => `${m.machine} has had no running work for ${Math.floor(m.idleHours ?? 0)} hours${m.heldBy ? `; it is held by ${m.heldBy.holder} (${m.heldBy.resourceId}) with no sign of use${m.lastUseAt ? ` since ${m.lastUseAt}` : ''}` : '; it is free'}`).join('; '),
         },
         {
           name: 'resources.yield_ignored',

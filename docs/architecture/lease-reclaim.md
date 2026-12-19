@@ -1,12 +1,12 @@
 # A grant that nobody uses is taken back by the server (#2089)
 
-Status: built (this document is the design and the record). Code: `packages/core/resources` (`decisions.ts`: `DEFAULT_START_WITHIN_MIN`, `reclaimableOf`, `machineIdle`; `index.ts`: `cancelQueueOfDeadHolder`, `releaseAsOwner`, `resources.machine_idle`), tests `packages/core/resources/test/lease-reclaim.test.ts` and `apps/cli/test/grant.test.ts`.
+Status: built (this document is the design and the record). Code: `packages/core/resources` (`decisions.ts`: `DEFAULT_START_WITHIN_MIN`, `reclaimableOf`, `machineIdle`; `index.ts`: `cancelQueueOfDeadHolder`, `releaseAsOwner`, the `machineIdle` query), tests `packages/core/resources/test/lease-reclaim.test.ts` and `apps/cli/test/grant.test.ts`.
 
 ## Executive Summary
 
 - Problem: a session was granted the whole-machine resource `pc` on 12-17, never started it (no heartbeat), and queued three more requests. Nothing ended any of the four, so the owner's PC stayed locked and unused for about two days. The owner released all four by hand, using the holder's session id.
 - Scope: the server reclaims a grant that is not used (never started, or silent past its estimate), cancels the queue entries of a holder that the server itself found dead, gives the owner and coordinators a release command for someone else's lease, and shows an idle machine early (health signal).
-- Impact: two defaults change (R8 start limit on, R11 reclaim on), one new command (`releaseAsOwner`), two new lease end reasons (`holder-gone`, `owner-released`), one new health signal (`resources.machine_idle`), one CLI option (`kim grant release --as-owner`). No stored field is added.
+- Impact: two defaults change (R8 start limit on, R11 reclaim on), one new command (`releaseAsOwner`), two new lease end reasons (`holder-gone`, `owner-released`), one new query (`machineIdle`) and one health signal (`resources.machine_idle`, thresholds in health only), one CLI option (`kim grant release --as-owner`). No stored field is added.
 - Risk: a holder that is slow but alive loses a grant. The answer is visibility, not silence: a warning notice before the start limit (already built, R8), an end reason the holder can read in `kim grant status`, and a request that can be made again at once.
 
 ## Non-Obvious Decisions
@@ -28,7 +28,8 @@ Status: built (this document is the design and the record). Code: `packages/core
 | reclaimable | derived | resource definition | `reclaimable !== false` (before: `=== true`) |
 | machine of a resource | derived | resource id up to the first dot | `pc` for `pc`, `pc.editor` |
 | machine last-use time | derived | leases | the newest of `startedAt`, `heartbeatAt`, and, for a run holder, `endedAt`, over the leases of the machine's resources |
-| `machineIdleWarnHours` | module option | resources options | default 6 |
+| idle hours | derived | leases | now minus the machine last-use time; 0 while a run holds the machine; unknown when nothing was ever seen |
+| idle thresholds | config | `health.json` rule for `resources.machine_idle` | yellow 6 h, red 72 h (single source; the resources module holds none) |
 
 ## 2. Transition table: lease events added or changed
 
@@ -43,22 +44,22 @@ Status: built (this document is the design and the record). Code: `packages/core
 
 `releaseAsOwner { commandId, requestKey, reason }` ends every open lease (`requested` or `granted`) of that request key in one transaction and answers `{ ok: true, released: [{leaseId, from}] }`; `{ ok: false, reason: 'not-owner' }` for any other caller. The caller is the connection's principal whenever there is one (a session that sends `actor: user` stays a session); only a call made inside the host's own process, the owner's CLI without a server, keeps the name it gives (`actor`), and that must be `user` or `coordinator:<id>`. Nothing of the host itself sends this command; the `system` principal that names anything else is refused. `{ ok: false, reason: 'unknown-request' }` when no lease of the key is open. The same `commandId` again answers the same result and writes nothing. After it, a grant pass runs so the next request is granted at once.
 
-## 3. Health signal `resources.machine_idle`
+## 3. Query `machineIdle` and health signal `resources.machine_idle`
 
-One row per machine, computed on read from the stored leases (nothing stored).
+The resources module answers `machineIdle {now?}`: one row per machine with `idleHours` (null when nothing was ever seen, 0 while a run holds it), `heldBy` (the granted session lease, if any) and `lastUseAt`. Nothing is stored. The module holds no threshold and publishes no signal of its own for this (the `kim health` registry is the single place that turns a value into a level).
 
-| Condition | Level | Reason text |
+| Input | Level | Reason text |
 |---|---|---|
-| the machine has no lease in the module's history | ok | (not measured: no evidence either way, fail open) |
-| a lease of the machine is granted with a sign of use (`startedAt` or `heartbeatAt`) newer than the threshold | ok | |
-| the newest last-use time of the machine is older than `machineIdleWarnHours` (or there is none but leases exist), and no granted lease shows use | warn | `<machine> has had no running work for <h> hours; it is free` or `...; it is held by <holder> (<resource>) with no sign of use since <time>` |
+| `machineIdle` not read | unknown | fail open |
+| every row has `idleHours` null, or the list is empty | green | |
+| the largest `idleHours` is above the yellow / red threshold | yellow / red | `<machine> has had no running work for <h> hours; it is free` or `...; it is held by <holder> (<resource>) with no sign of use since <time>` |
 
 The signal does not know whether work is waiting for the machine (the ledger does), so it names the machine and the holder and leaves the decision to the reader. It cannot make a lease end; it only says early that a machine is idle.
 
 ## 4. Order of work and tests
 
 1. Tables first: `LEASE_TRANSITIONS`/`LEASE_EVENTS` rows for `holder-gone` and `owner-release`; the table test walks every row and every pair that is not a row.
-2. Decisions: `startWithinOf` default and scope; `reclaimable` default; pure helper `machineIdle(leases, now, hours)`; tests for each row of the tables above, including the negative rows (person holder, `reclaimable: false`, unknown liveness, alive).
+2. Decisions: `startWithinOf` default and scope; `reclaimable` default; pure helper `machineIdle(leases, now)`; tests for each row of the tables above, including the negative rows (person holder, `reclaimable: false`, unknown liveness, alive).
 3. Module: the sweep cancels the queue of a holder it just ended; `releaseAsOwner`; `healthSignals`.
 4. Contract and CLI: `releaseAsOwner`, enum values, version bump; `kim grant release <key> --as-owner --reason <text>`; `kim grant status` already prints the end reason.
 5. Integration: a session that is granted and never starts is revoked, its queue is cancelled, the next request is granted; the owner releases another holder's lease.

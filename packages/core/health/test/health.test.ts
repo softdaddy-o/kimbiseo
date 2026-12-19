@@ -10,7 +10,7 @@ const level = (inputs: HealthInputs, id: string, rules = {}) => signalsOf(evalua
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'resources.machine_idle', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -86,6 +86,17 @@ describe('signals (a row per threshold)', () => {
     expect(level(base(), 'server.endpoint_protection').level).toBe('unknown');
   });
 
+  it('resources.machine_idle: the longest idle machine, named with its holder; not read is unknown; never seen is not counted', () => {
+    const row = (idleHours: number | null, heldBy: { holder: string; resourceId: string } | null = null) => ({ machine: 'pc', idleHours, heldBy, lastUseAt: null });
+    expect(level(base({ machineIdle: [row(1)] }), 'resources.machine_idle').level).toBe('green');
+    const y = level(base({ machineIdle: [row(7, { holder: 'session-a', resourceId: 'pc' })] }), 'resources.machine_idle');
+    expect(y.level).toBe('yellow');
+    expect(y.reasons[0]?.note).toMatch(/pc has had no running work for 7 hours; it is held by session-a/);
+    expect(level(base({ machineIdle: [row(80)] }), 'resources.machine_idle').level).toBe('red');
+    expect(level(base({ machineIdle: [row(null)] }), 'resources.machine_idle').level).toBe('green');
+    expect(level(base(), 'resources.machine_idle').level).toBe('unknown');
+  });
+
   it('trace.write_failures: age of the oldest outbox row', () => {
     expect(level(base({ traceOutbox: [] }), 'trace.write_failures').level).toBe('green');
     expect(level(base({ traceOutbox: [{ module: 'ledger', oldestAt: ago(6 * 60) }] }), 'trace.write_failures').level).toBe('yellow');
@@ -146,6 +157,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
       traceOutbox: [],
       inconsistencies: [],
       endpointProtection: { ok: true },
+      machineIdle: [],
       backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true },
       finishedRuns: [{ runId: 'a', failed: true }],
       // even if a cache said they were unknown for a day

@@ -226,29 +226,26 @@ describe('machine idle (pure)', () => {
   const at = (hoursAgo: number) => new Date(NOW - hoursAgo * H).toISOString();
   const fact = (o: Partial<Parameters<typeof machineIdle>[0][number]> = {}) => ({ resourceId: 'pc', state: 'granted', holder: 'session-a', holderKind: 'external', grantedAt: at(12), startedAt: null, heartbeatAt: null, endedAt: null, ...o });
 
-  it('a machine held for 12 hours with no sign of use is idle and names the holder; a recent heartbeat is not idle; a machine with no lease is not listed', () => {
-    expect(machineIdle([fact()], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'warn', heldBy: { holder: 'session-a', resourceId: 'pc' } }]);
-    expect(machineIdle([fact({ heartbeatAt: at(1) })], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'ok' }]);
-    expect(machineIdle([], NOW, 6)).toEqual([]);
+  it('a machine held for 12 hours with no sign of use is 12 hours idle and names the holder; a recent heartbeat makes it 1; a machine with no lease is not listed', () => {
+    expect(machineIdle([fact()], NOW)).toMatchObject([{ machine: 'pc', idleHours: 12, heldBy: { holder: 'session-a', resourceId: 'pc' } }]);
+    expect(machineIdle([fact({ heartbeatAt: at(1) })], NOW)).toMatchObject([{ machine: 'pc', idleHours: 1 }]);
+    expect(machineIdle([], NOW)).toEqual([]);
   });
 
-  it('sub-resources count for their machine; a granted run holder means work; a free machine whose last use is old is idle and named free', () => {
-    expect(machineIdle([fact({ resourceId: 'pc.editor', startedAt: at(1), state: 'granted' })], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'ok' }]);
-    expect(machineIdle([fact({ holderKind: 'run', holder: 'run-1', resourceId: 'pc.ubt' })], NOW, 6)).toMatchObject([{ level: 'ok' }]);
-    expect(machineIdle([fact({ state: 'released', holderKind: 'run', endedAt: at(9) })], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'warn', heldBy: null }]);
-    expect(machineIdle([fact({ state: 'released', holderKind: 'run', endedAt: at(2) })], NOW, 6)).toMatchObject([{ level: 'ok' }]);
+  it('sub-resources count for their machine; a granted run holder means 0; a free machine whose last use is old is idle and named free', () => {
+    expect(machineIdle([fact({ resourceId: 'pc.editor', startedAt: at(1), state: 'granted' })], NOW)).toMatchObject([{ machine: 'pc', idleHours: 1 }]);
+    expect(machineIdle([fact({ holderKind: 'run', holder: 'run-1', resourceId: 'pc.ubt' })], NOW)).toMatchObject([{ idleHours: 0 }]);
+    expect(machineIdle([fact({ state: 'released', holderKind: 'run', endedAt: at(9) })], NOW)).toMatchObject([{ machine: 'pc', idleHours: 9, heldBy: null }]);
   });
 
-  it('the module signal resources.machine_idle names the machine and the holder', async () => {
+  it('the query machineIdle reads the stored leases', async () => {
     const b = await make();
     await sync(b, def('pc'));
     await one(b, 'a', 'pc', 'session-a');
-    expect((await b.c.healthSignals({})).find((s) => s.name === 'resources.machine_idle')).toMatchObject({ level: 'ok', value: 0 });
     b.clock.advance(min(60 * 7));
-    // the grant is revoked by the sweep, so read the signal before it
-    const sig = (await b.c.healthSignals({})).find((s) => s.name === 'resources.machine_idle');
-    expect(sig).toMatchObject({ level: 'warn', value: 1 });
-    expect(sig?.reason).toContain('pc has had no running work for 7 hours');
-    expect(sig?.reason).toContain('session-a');
+    // read before the sweep revokes the unstarted grant
+    expect(await b.c.machineIdle({})).toMatchObject([{ machine: 'pc', heldBy: { holder: 'session-a' } }]);
+    const row = (await b.c.machineIdle({}))[0];
+    expect(Math.round(row?.idleHours ?? -1)).toBe(7);
   });
 });

@@ -39,6 +39,8 @@ export interface HealthInputs {
   endpointProtection?: { ok: boolean; reason?: string } | null;
   /** The latest external values (`health.external`): the disk family becomes the signals of module `machines`. `null`: they could not be read. */
   external?: Array<{ id: string; value: number; at: string; source: string }> | null;
+  /** Per machine, the hours since the last sign of work on it (`resources.machineIdle`); `null`: not read. `idleHours` null: nothing was ever seen on the machine (not measured). */
+  machineIdle?: Array<{ machine: string; idleHours: number | null; heldBy: { holder: string; resourceId: string } | null; lastUseAt: string | null }> | null;
   /** The signals of the `context.*` family need M2 data (usage, `sessions.run.context`): not measured yet. */
   context?: unknown;
   /** Per signal, when it first became `unknown` (a derived cache of the server; `unknown` for over an hour counts as yellow). */
@@ -154,6 +156,23 @@ export const SIGNALS: SignalDef[] = [
       if (i.inbox.length === 0) return { value: 0, reasons: [] };
       const sorted = [...i.inbox].sort((a, b) => Date.parse(a.since) - Date.parse(b.since));
       return { value: ageSec(i.now, (sorted[0] as { since: string }).since) / 60, reasons: top(sorted).map((e) => ({ note: `inbox entry ${e.entryId}` })) };
+    },
+  },
+  {
+    id: 'resources.machine_idle',
+    module: 'resources',
+    unit: 'h',
+    window: 'now',
+    direction: 'above',
+    compare: 'gt',
+    defaults: { yellow: 6, red: 72 },
+    stage: 'M7',
+    measure: (i) => {
+      if (!i.machineIdle) return NOT_MEASURED('the machine use was not read');
+      const rows = i.machineIdle.filter((m) => m.idleHours !== null).sort((a, b) => (b.idleHours as number) - (a.idleHours as number));
+      if (rows.length === 0) return { value: 0, reasons: [] };
+      const text = (m: (typeof rows)[number]): string => `${m.machine} has had no running work for ${Math.floor(m.idleHours as number)} hours${m.heldBy ? `; it is held by ${m.heldBy.holder} (${m.heldBy.resourceId})${m.lastUseAt ? ` with no sign of use since ${m.lastUseAt}` : ' with no sign of use'}` : '; it is free'}`;
+      return { value: rows[0]!.idleHours as number, reasons: top(rows).map((m) => ({ note: text(m) })) };
     },
   },
   {

@@ -280,7 +280,7 @@ export type MachineView = z.infer<typeof MachineView>;
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.7.0',
+  version: '2.8.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -470,6 +470,14 @@ export const resourcesContract = defineContract({
     escalations: { req: z.object({}).default({}), res: z.array(EscalationView) },
     /** Leases whose `yield` notice was not followed by a release for `yieldIgnoredMin` minutes: the user is asked (R13). */
     leaseEscalations: { req: z.object({}).default({}), res: z.array(z.object({ leaseId: z.string(), resourceId: z.string(), owner: z.string(), subject: z.string() })) },
+    /**
+     * Per machine, the hours since the last sign of work on it (lease-reclaim.md 3): a lease with `startedAt` or `heartbeatAt`, or the end of a run's lease; 0 while a run holds
+     * the machine; `idleHours` null when nothing was ever seen. `heldBy` names the granted session lease on the machine, if any. The health module turns it into a signal with thresholds.
+     */
+    machineIdle: {
+      req: z.object({ now: z.string().optional() }).default({}),
+      res: z.array(z.object({ machine: z.string(), idleHours: z.number().nullable(), heldBy: z.object({ holder: z.string(), resourceId: z.string() }).nullable(), lastUseAt: z.string().nullable() })),
+    },
     /** Health signals this module owns (core 4.9): `resources.lease_overrun`. */
     healthSignals: { req: z.object({ now: z.string().optional() }).default({}), res: z.array(HealthSignal) },
     ...traceOutboxOps.queries,
