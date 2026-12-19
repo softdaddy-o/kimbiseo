@@ -106,6 +106,19 @@ The actual order of the dispatcher is fixed as follows.
 
 **Reserved resume of settle (N3).** After a crash, if `settle()` finds a `reserved` run, it does not start right away without a lease. The order is as follows. (a) Re-read whether the `effectiveExecutor` of the task and project of the run is `kim`. If not, cancel the run. (b) If the `ws:${run.id}` request does not exist: when the workspace of the run names a resource, the crash came between `reserveRun` and the request (WL0 will not run again), so ask now with the same request key and handle the answer as in steps 5 and 7 (busy: undo the run; no answer: start without a lease by D1). A run with no workspace resource starts as before. (c) If the request exists, read `requestStatus`. Start only when it is `held`. If it is `open`, do the step 5 compensation of 2.2. If it is `ended`, compensate and then cancel. If the lookup fails (unknown), start by D1 (with a trace).
 
+Settle resume of a reserved run, one table by state of the `ws:${run.id}` request (after the executor re-check of (a); the code is `mayResumeReserved`):
+
+| Request state | Action | Run | Trace |
+|---|---|---|---|
+| executor of the task is not `kim` (checked first) | cancel with cause `executor-external` | cancelled | none |
+| none, workspace names a resource | ask now with the same request key (steps 5 and 7); granted: start; busy: handled as `open`; no answer: start by D1 | by the answer | none |
+| none, no workspace resource | start as before | continues | none |
+| `held` | start | continues | none |
+| `open` | step 5 compensation (withdraw the request), cancel with cause `workspace-busy` | cancelled | busy |
+| `ended` | compensate, cancel with cause `workspace-lease-ended` | cancelled | ended |
+| lookup fails (unknown) | start by D1 | continues | D1 fail-open |
+
+
 In this order, the resource request is never ahead of reserveRun, and no `ws` request without a runId is made. The fact that `busyOn` was read in WL0 alone is not recorded as occupying the resource. The lease queue wait is not recorded again as a ledger wait. The current read-only behavior of `options.busyOn` is the compatibility path of stages 0 to 3b. It switches to the atomic bundle request in stage 3c. When a guard cannot decide, it continues by D1 and leaves a trace and an owner notice.
 
 ### 2.3 End and return reconcile
@@ -264,7 +277,7 @@ On restart, the design re-reads these: the ledger task/transition/wait; the sess
 | After token reserve, before reserveRun | token reservation, no run | Retry the same S1, or release the token |
 | After reserveRun reserved, before workspace request | runId and run status | Do not create a new `ws:${run.id}` request. Look up the existing requestKey |
 | Workspace bundle requested/busy | every lease for requestKey, token, runId | withdraw/release the whole bundle → token release → `sessions.cancel(cancel:${run.id})`, task ready |
-| Before start (settle resume, N3) | run reserved, whether a `ws:${run.id}` request exists, and `requestStatus` | The settle rule of 2.2: re-check executor → start if no request → start only on `held` → step 5 compensation on `open` → start by D1 if the lookup fails |
+| Before start (settle resume, N3) | run reserved, whether a `ws:${run.id}` request exists, and `requestStatus` | The settle resume table of 2.2 (one row per request state: none, `held`, `open`, `ended`, lookup failed) |
 | After start, before V4 | run receipt/status and task rev | Retry V4, or cancel |
 | After V4, run ended, lease granted | run terminal + lease row | The same return/release command of `workspaceLeases()` (the whole `ws:*`) |
 | Restart after wait open | wait id/until/escalateAfter | W3/W4, no wait duplication |
@@ -373,9 +386,9 @@ The owner asked for an independent check of the per-manager state machines as a 
 | M6 | `present=false` is classified as unknown in 4.1 but the directive rows of `DIRECTIVE_TRANSITIONS` (resources `tables.ts`, described in core.md) turn the same value into `done` | Separate "could not observe" from "confirmed absent"; `observed-gone` only on the newest absence evidence that names the same target | proposed |
 | M7 | D1 (resource service silent: start without a lease) cannot guarantee exclusive use | Kept as decided (work keeps flowing, fail-open, trace written); restrict lease-less starts to resources that are safe for concurrent use only if such a resource class is ever declared | policy kept |
 | M8 (from 1.3) | Recovery of a dead person or service holder is outside the state machine (manual database edit) | An explicit owner transition (evidence and reason recorded) that returns the lease or hands the holder over; no automatic return on `unknown` alone. This reopens decision 3 of chapter 8 (no owner command to end a lease on the holder's behalf), so it needs the owner's word | proposed, needs decision |
-| S1 | A wait that ends and the task that leaves `waiting` are two steps (W3, V13r, V12, V12j, V16; V15 is excluded because `held` may coexist with an open wait) | Define them as one atomic transition so no `waiting` task without an open wait exists | proposed |
+| S1 | A wait that ends and the task that leaves `waiting` are two steps (W3, V13r, V12, V12j, V16; V15 is excluded because `held` may coexist with an open wait) | Define them as one atomic transition so no `waiting` task without an open wait exists | already true, checked 12-20: the ledger applies `waitUpdates` and the task patch of one plan in one transaction, and `assertTask` (invariant I4: waiting means exactly one open wait; an open wait only on waiting or held) rolls it back otherwise; no change |
 | S2 | WL2 withdraws the request, so the queue position is lost on every retry | Keep the original wait time on the retry or state a fairness rule | proposed |
-| S3 | N3 (create the missing workspace request) and 6.2 (look up only, or start without) read differently | One table by request state: none, open, held, ended, lookup failed | proposed |
+| S3 | N3 (create the missing workspace request) and 6.2 (look up only, or start without) read differently | One table by request state: none, open, held, ended, lookup failed | done 12-20: the table in 2.2, 6.2 points to it |
 
 The same review confirmed that one manager per fact is sound: the task manager owns task state, the run manager owns run state and worker identity, the lease manager owns who holds a resource, and the release directive owns only the ask to give a lease back. The gaps found earlier (a lost external run left unclaimed, `kim grant wait` ending on a server timeout, the idle granted lease, `KIM_GRANT_START_WITHIN_MIN`) belong to the same follow-up unit and are recorded in the task thread.
 
