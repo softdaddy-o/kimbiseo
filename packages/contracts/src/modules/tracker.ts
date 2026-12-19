@@ -125,6 +125,8 @@ export const trackerContract = defineContract({
         maxLagSec: z.number().int(),
         /** The trackers that have a link of an unfinished task but no configured plugin: a configuration fault, not a lag (input of `tracker.plugin_missing`). */
         missingPlugins: z.array(z.string()).default([]),
+        /** Links in `conflict` whose task is not finished (a conflict of a finished task is in `links.conflict` but needs nobody). */
+        openConflicts: z.number().int().nonnegative().default(0),
         /** Why anything lags: `plugin-error`, `policy-ask`, `policy-deny`, `policy-recheck` (the user allowed a held write, but another policy still asks about it before sending), `policy-unavailable` (the policy could not judge a write and it is held for another try). */
         reasons: z.array(z.string()),
       }),

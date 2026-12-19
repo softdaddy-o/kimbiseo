@@ -55,6 +55,7 @@ export function evaluate(args: { inputs: HealthInputs; rules?: HealthRules }): H
       level = m.value === null ? 'green' : levelOf(def, m.value, th);
       if (m.floor) level = worst(level, m.floor);
     }
+    if (def.maxLevel === 'yellow' && level === 'red') level = 'yellow';
     const signal: HealthScoreSignal = {
       id: def.id,
       module: def.module,

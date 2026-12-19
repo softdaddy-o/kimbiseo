@@ -556,6 +556,12 @@ describe('feedback loop: at most two overwrites an hour, then conflict', () => {
     expect(r).toMatchObject({ pulled: 0, pushed: 0 });
     expect((await task(h, taskId)).state).toBe('running');
     expect((await h.tracker.status({})).links).toMatchObject({ conflict: 1 });
+    expect(await h.tracker.status({})).toMatchObject({ openConflicts: 1 });
+    // when the task is closed the link stays in `conflict` but needs nobody: it is not an open conflict (the health signal reads this count)
+    const t = await task(h, taskId);
+    const c = await h.ledger.transition({ commandId: h.cid(), taskId, event: 'close', rev: t.rev, actor: 'user', evidence: { reason: 'done' } });
+    expect(c.ok).toBe(true);
+    expect(await h.tracker.status({})).toMatchObject({ links: { conflict: 1 }, openConflicts: 0 });
   });
 
   it('relink after a person fixed the cause starts the count again and pushes the state', async () => {

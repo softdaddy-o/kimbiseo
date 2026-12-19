@@ -47,12 +47,12 @@ export interface HealthInputs {
 
 /** What `HealthInputs.tracker` is made of: the answers of `tracker.status` and `tracker.links` (core 4.10), as plain data. */
 export function trackerInputOf(
-  status: { links: Record<string, number>; maxLagSec: number; reasons: string[]; missingPlugins?: string[] },
+  status: { links: Record<string, number>; maxLagSec: number; reasons: string[]; missingPlugins?: string[]; openConflicts?: number },
   links: Array<{ id: string; taskId: string; syncState: string }>,
 ): NonNullable<HealthInputs['tracker']> {
   return {
     maxLagSec: status.maxLagSec,
-    conflicts: status.links.conflict ?? 0,
+    conflicts: status.openConflicts ?? status.links.conflict ?? 0,
     reasons: status.reasons,
     missingPlugins: status.missingPlugins ?? [],
     links: links.filter((l) => l.syncState === 'lagging' || l.syncState === 'conflict').map((l) => ({ id: l.id, taskId: l.taskId, syncState: l.syncState })),
@@ -84,6 +84,8 @@ export interface SignalDef {
   compare: 'gt' | 'gte';
   defaults: Thresholds;
   stage: 'M4' | 'M5' | 'M6' | 'M7';
+  /** The worst level this signal can show: `yellow` caps a measurement or a rule that would say red (a signal whose fault no automatic action can fix). */
+  maxLevel?: 'yellow';
   measure(inputs: HealthInputs, th: Thresholds): Measure;
 }
 
@@ -304,6 +306,7 @@ export const SIGNALS: SignalDef[] = [
     compare: 'gte',
     // A link of an unfinished task whose tracker has no configured plugin: the installation lacks something it needs. Yellow, never red (nothing is failing that a plugin could fix by itself).
     defaults: { yellow: 1, red: 1_000_000 },
+    maxLevel: 'yellow',
     stage: 'M5',
     measure: (i) => {
       if (i.tracker === undefined) return UNAVAILABLE('the tracker module is not read here');
