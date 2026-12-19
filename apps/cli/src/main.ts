@@ -577,6 +577,42 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  // V2, V3 (coordinator-intake.md 2): the owner or a coordinator moves a request between `backlog` and `ready`. The caller named here is `user`; the server replaces it with the bound principal.
+  for (const [name, event, description] of [
+    ['promote', 'promote', 'start a task that waits in backlog: it becomes ready when the specification gate of its tier passes (owner or coordinator); a refusal prints the gate reason'],
+    ['demote', 'demote', 'put a ready task that is not running back to backlog (owner or coordinator)'],
+  ] as const) {
+    taskCmd
+      .command(name)
+      .argument('<taskId>', 'task number (123 or #123)')
+      .requiredOption('--reason <text>', 'why (kept in the transition evidence; at most 500 characters)')
+      .option('--json', 'print one JSON document')
+      .description(description)
+      .action(async (taskId: string, o: { reason: string; json?: boolean }) => {
+        const reason = o.reason.trim();
+        if (reason === '' || reason.length > 500) {
+          io.err('error: --reason must be 1 to 500 characters');
+          process.exitCode = 2;
+          return;
+        }
+        await withBackend(
+          io,
+          async (b) => {
+            const id = await resolveTaskId(b, taskId);
+            const task = await b.ledger.get({ id });
+            if (!task) {
+              emit(io, o.json, { ok: false, reason: 'no-such-task' }, () => io.err(`no such task: ${formatTaskId(id)}`));
+              process.exitCode = 1;
+              return;
+            }
+            const r = await b.ledger.transition({ commandId: newCommandId(name), taskId: id, event, rev: task.rev, actor: 'user', evidence: { reason } });
+            emit(io, o.json, r, () => (r.ok ? io.out(`${name}: task ${formatTaskId(id)} is now ${r.state}`) : io.err(`${name} refused: ${r.reason}`)));
+            if (!r.ok) process.exitCode = 2;
+          },
+          { quiet: true, json: o.json ?? false },
+        );
+      });
+  }
   // V26 (held-and-waiting.md, W2): a wake is a `time` wait. `kim task wait` sets it (and clears any wait); `kim wake` is its old name.
   type WaitOpts = { until?: string; in?: string; every?: string; note?: string; clear?: boolean; reason?: string; json?: boolean };
   const fail = (msg: string): void => {

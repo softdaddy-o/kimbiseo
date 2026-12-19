@@ -107,8 +107,8 @@ A `rev` mismatch is refused. Every row is recorded in `transitions`.
 | # | From | Event | Condition (decided by code) | To | Actor |
 |---|---|---|---|---|---|
 | V1 | (none) | `create` | if `lane=fast`, `actor=user` is required | fast: `ready`. Otherwise: `backlog` or the requested `ready` | user, tracker chat assignment (`actor=tracker:<id>`, `origin` recorded together, the user entry that handed it over in `evidence.via`), session (`kim create`) |
-| V2 | `backlog` | `promote` | — | `ready` | user, judgment run result |
-| V3 | `ready` | `demote` | not running | `backlog` | user, judgment run result |
+| V2 | `backlog` | `promote` | — | `ready` | owner or coordinator (class user), judgment run result. `kim task promote`; a session or declared caller is `not-owner` |
+| V3 | `ready` | `demote` | not running | `backlog` | owner or coordinator (class user), judgment run result. `kim task demote`; a session or declared caller is `not-owner` |
 | V4 | `ready` | `run-start` | `runs` row `running`, a receipt (pid, bornAt), `task.rev == run.taskRev`. `blockedBy` is decided at candidate selection (5.6 step 6) and not looked at again in V4 (so that V21 does not cancel a run that was just launched) | `running` | dispatcher |
 | V5 | `running` | `run-end:result` | deliverable exists, `ack=user`, or the result's `kind` is `blocked` (a blocked result is never V6 and never reviewed: the owner is asked, with no recommendation; #1998). For a `requireReview` task, only when the review run (`step=review`) has `verdict=approve` (evidence = original deliverable + review deliverable) | `running` (+ a `result_review` question. The run has ended and the task waits for the question) | dispatcher |
 | V6 | `running` | `run-end:result` | `ack=auto` is allowed as a task property. For a `requireReview` task, the same review condition as V5 | `done` | dispatcher |

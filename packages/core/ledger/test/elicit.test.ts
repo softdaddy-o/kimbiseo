@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createLedger } from '@kimbiseo/ledger';
-import { boot, get, ok } from './helpers.js';
+import { boot, get, ok, tr } from './helpers.js';
 import type { H } from './helpers.js';
 
 // SP1b (core-schema 5.3b): the draft of a specification (J4), the one question about it (SV3), the answer (SV5), the limit of two questions (SV6),
@@ -152,7 +152,7 @@ describe('a task is not asked (result specifications live on milestones)', () =>
     const r = await create(h, { goal: 'fix the retry', detail: 'bounded retry', output: { artifactKind: 'change', target: ['src/sync.ts'] }, scope: { allow: ['src'], forbid: [] } });
     expect(r).toMatchObject({ ok: true });
     const t = await get(h, r.taskId!);
-    expect(t.state).toBe('backlog');
+    expect(t.state).toBe('ready');
     expect(await gaps(h)).toEqual([]);
     expect((await h.c.specDrafts({ limit: 20 })).filter((d) => (d.ownerKind as string) === 'task')).toEqual([]);
     // J4 ops name a milestone only: a task owner does not pass the action schema.
@@ -164,6 +164,8 @@ describe('a task is not asked (result specifications live on milestones)', () =>
   it('a promote of a task asks nobody and is not held for a specification (SP1e)', async () => {
     const h = await world();
     const r = await create(h, { goal: 'fix the retry', detail: 'bounded retry', output: { artifactKind: 'change', target: ['src/sync.ts'] }, scope: { allow: ['src'], forbid: [] } });
+    const made = await get(h, r.taskId!);
+    await ok(tr(h, made.id, 'demote', 'judgment')); // the intake starts it; put it back to test the promote of V2
     const t = await get(h, r.taskId!);
     const res = (await h.c.applyJudgment({ commandId: h.cid(), site: 'thread', actions: [{ op: 'promote', taskId: t.id, rev: t.rev, reason: 'go' }] } as never)).results[0]!;
     expect(res.ok).toBe(true);

@@ -440,6 +440,19 @@ export function holdOrigin(rows: readonly HistoryRow[]): { heldBy: HeldBy; by: s
   return { heldBy, by: entered.actor, reason, decider, at: entered.at, untouched };
 }
 
+/**
+ * Events that a caller of the class `user` may send only as the owner or a coordinator (`isOwnerActor`): the classes that map to `user` (session, declared) pass the class check
+ * and `decide` answers `not-owner`. The class `judgment` is not affected (coordinator-intake.md 2).
+ */
+export const OWNER_ONLY_FOR_USER_CLASS: readonly EventName[] = ['promote', 'demote'];
+
+/** The one thread line of an intake task that waits in `backlog` because the specification gate refused it (coordinator-intake.md 7). The text is this object as JSON, never a sentence. */
+export const IntakeGateRefused = z.object({ event: z.literal('intake.gate-refused'), reason: z.string().regex(/^[a-z-]+(:[A-Za-z0-9_.\[\]-]+)?$/), tier: z.enum(['small', 'large']), via: z.string() });
+export type IntakeGateRefused = z.infer<typeof IntakeGateRefused>;
+
+/** What a judgment `create` does with a task that passes the gate: the one rollback constant of the intake (coordinator-intake.md 7). `'backlog'` restores the old behaviour. */
+export const INTAKE_START: 'ready' | 'backlog' = 'ready';
+
 /** Which actor classes may send each event (the "who" column of 09 5.3). */
 export const EVENT_ACTORS: Record<EventName, readonly ActorClass[]> = {
   create: ['user', 'judgment', 'tracker', 'dispatcher'],

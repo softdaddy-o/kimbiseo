@@ -12,7 +12,7 @@ describe('judgment actions (09 4.3)', () => {
     const { results } = await judge(h, 'inbox', [{ op: 'create', via: post.id, title: 'do x', project: 'alpha', body: { purpose: 'p', successDefinition: 's', detail: 'd' } }]);
     expect(results[0]).toMatchObject({ ok: true });
     const t = await get(h, results[0]!.taskId!);
-    expect(t).toMatchObject({ lane: 'normal', state: 'backlog' });
+    expect(t).toMatchObject({ lane: 'normal', state: 'ready' }); // the gate passes for a micro task: the intake starts it (coordinator-intake.md 7)
     expect((await h.c.transitions({ taskId: t.id }))[0]).toMatchObject({ rule: 'V1', actor: 'judgment', evidence: { via: `inbox:${post.id}` } });
     expect(await h.c.inbox({ status: 'created' })).toMatchObject([{ id: post.id, taskId: t.id }]);
     // the same post cannot be used twice

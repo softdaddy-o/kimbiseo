@@ -124,8 +124,8 @@ Every table is `(from,event,to,actor,guard)`. The ids below are the existing ids
 | ID | from | event | to | actor | guard |
 |---|---|---|---|---|---|
 | V1 | none | `create` | backlog\|ready | user/tracker/session | Check origin, lane and executor. A repair/import that creates `ready` decides the effective executor and the autoRun guard in the same writer |
-| V2 | backlog | `promote` | ready | user/judgment | Gate passed |
-| V3 | ready | `demote` | backlog | user/judgment | No live run |
+| V2 | backlog | `promote` | ready | owner or coordinator, judgment | Gate passed |
+| V3 | ready | `demote` | backlog | owner or coordinator, judgment | No live run |
 | V4 | ready | `run-start` | running | dispatcher/external claim | Run receipt, task rev and taskRev match. **New guard (N4)**: on the dispatcher path, inside the same decision transaction, re-read the task and project and confirm `effectiveExecutor=kim`. If the run kind is `external` (claim), skip this check and use the external guard of CL1. The ledger tells a claim by `claimedBy` in the V4 evidence (it cannot read sessions) |
 | V5 | running | `run-end:result` | running | dispatcher | `ack=user`, create a result question |
 | V6 | running | `run-end:result` | done | dispatcher | `ack=auto` or review approved |

@@ -58,3 +58,21 @@ describe('edit commands', () => {
     expect((await kim(home, ['project', 'set', 'alpha', '--title', ''])).code).toBe(2);
   });
 });
+
+describe('kim task promote and demote', () => {
+  it('moves a task between backlog and ready, needs a reason, and prints a refusal', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const id = await seedTask(home, 'work', { state: 'backlog' });
+    expect((await kim(home, ['task', 'promote', id])).code).not.toBe(0);
+    const up = await kim(home, ['task', 'promote', id, '--reason', 'go']);
+    expect(up.code, up.stderr).toBe(0);
+    expect(up.stdout.trim()).toBe(`promote: task #${id} is now ready`);
+    const again = await kim(home, ['task', 'promote', id, '--reason', 'go']);
+    expect(again.code).toBe(2);
+    expect(again.stderr).toContain('promote refused: not-backlog');
+    const down = await kim(home, ['task', 'demote', id, '--reason', 'wait']);
+    expect(down.code, down.stderr).toBe(0);
+    expect(down.stdout.trim()).toBe(`demote: task #${id} is now backlog`);
+  });
+});

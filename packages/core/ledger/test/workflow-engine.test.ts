@@ -23,14 +23,15 @@ describe('the engine consults the workflow definition', () => {
     expect(runId).toBeTruthy();
   });
 
-  it('a route narrowed to the owner is refused to another caller of the user class and open to the owner', async () => {
+  it('a route narrowed to a coordinator is refused to the owner and open to a coordinator', async () => {
     const d = structuredClone(defaultWorkflow());
-    d.routes.find((r) => r.id === 'V3')!.actors = ['owner'];
+    // The class check of V3 (OWNER_ONLY_FOR_USER_CLASS) answers a declared caller `not-owner` before the route is read, so the narrowing is shown with the owner against a coordinator route.
+    d.routes.find((r) => r.id === 'V3')!.actors = ['coordinator'];
     const h = await boot({ workflow: d });
     const t = await mk(h, { lane: 'fast' });
-    const other = await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: t.rev, actor: 'declared:alice', evidence: {} });
+    const other = await h.c.transition({ commandId: h.cid(), taskId: t.id, event: 'demote', rev: t.rev, actor: 'user', evidence: {} });
     expect(other).toMatchObject({ ok: false, reason: 'workflow-actor-not-allowed' });
-    const mine = await ok(tr(h, t.id, 'demote', 'user'));
+    const mine = await ok(tr(h, t.id, 'demote', 'coordinator:0f8fad5b-d9cb-469f-a165-70867728950e'));
     expect(mine.state).toBe('backlog');
   });
 

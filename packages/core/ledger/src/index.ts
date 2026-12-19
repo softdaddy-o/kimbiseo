@@ -10,8 +10,8 @@ import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertMilestoneOrder, MilestoneOrderError, dependsOnProblem, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
 import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
-import { DEFAULT_CONFIG, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
-import type { EventName, Exhaustion, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
+import { DEFAULT_CONFIG, INTAKE_START, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
+import type { EventName, Exhaustion, IntakeGateRefused, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
 export type { Env, Plan, Reject } from './decide.js';
@@ -515,6 +515,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     kind?: string;
     milestone?: string | null;
     spec?: Spec | null;
+    /** Judgment `create` only: start `ready` when the gate passes (INTAKE_START); when a strict gate refuses, create `backlog` and write the `intake.gate-refused` line instead of refusing. */
+    startIfGate?: boolean;
   }
 
   /** Creates a task inside the caller's transaction (V1). Returns the reason when the row is refused. */
@@ -538,7 +540,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     const blockedBy = [...new Set(req.blockedBy)];
     for (const b of blockedBy) if (!(await tx.get('tasks', b))) return { ok: false, reason: 'blockedBy-unknown' };
     const at = stamp(env);
-    const state: TaskView['state'] = req.lane === 'fast' ? 'ready' : (req.state ?? 'backlog');
+    let state: TaskView['state'] = req.lane === 'fast' ? 'ready' : (req.state ?? (req.startIfGate ? INTAKE_START : 'backlog'));
     // Specification (core-schema 5.3b): the milestone must exist in the task's project, a light task without a check gets the template check,
     // and a task that starts `ready` passes the gate of its tier (SV9, V1 with `ready`).
     const kind = req.kind ?? 'default';
@@ -558,10 +560,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       spec = w.spec;
       specEvents.push(w.event);
     }
+    let gateRefused: string | null = null;
     if (state === 'ready') {
       const g = await evaluateTaskGate(tx, templates, { ...subject, spec });
-      if (g.refuse) return { ok: false, reason: g.refuse };
-      specEvents.push(...g.events);
+      if (g.refuse && req.startIfGate && req.lane !== 'fast' && req.state === undefined) {
+        // The intake keeps the request: it waits in `backlog` and says why (the same refusal V2 gives to the stored task).
+        gateRefused = g.refuse;
+        state = 'backlog';
+      } else if (g.refuse) return { ok: false, reason: g.refuse };
+      else specEvents.push(...g.events);
     }
     const id = (await tx.insert('tasks', {
       state,
@@ -611,6 +618,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       at,
     });
     for (const e of specEvents) await tx.append('events', { v: ROW_V, type: e.type, taskId: id, actor: req.actor, payload: e.payload, at });
+    if (gateRefused !== null) {
+      const line: IntakeGateRefused = { event: 'intake.gate-refused', reason: gateRefused, tier: req.tier, via: req.via ?? '' };
+      await tx.append('thread', { v: ROW_V, taskId: id, at, by: 'ledger', kind: 'system', text: JSON.stringify(line), runId: null, ref: null });
+      if (opts.unsafeTestAfterApply) await opts.unsafeTestAfterApply(tx, id); // test seam: a failure here must roll back the task, its transition and the line together
+    }
     await assertTask(tx, id);
     return { ok: true, id, state, rev: 1 };
   }
@@ -985,6 +997,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
             kind: a.kind as string,
             milestone,
             spec,
+            startIfGate: true,
           });
           if (!made.ok) return { reason: made.reason };
           await tx.update('inbox', post.id as string, { status: 'created', taskId: made.id, runId, reply: said });

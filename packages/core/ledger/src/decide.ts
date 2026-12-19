@@ -7,7 +7,7 @@ import { TransitionEvent } from '@kimbiseo/contracts';
 import type { StoredConflict } from '@kimbiseo/contracts';
 import { holdOrigin } from './model.js';
 import { latestOfUnit, unitOwner } from './invariants.js';
-import { AskSpec, answerRefusal, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, WAIT_ON, actorClass, isOwnerActor } from './model.js';
+import { AskSpec, answerRefusal, CompositeOn, DEFAULT_ON_EXPIRE, ESCALATION_OPTIONS, EVENT_ACTORS, EVIDENCE, OWNER_ONLY_FOR_USER_CLASS, WAIT_ON, actorClass, isOwnerActor } from './model.js';
 import type { EventName, LedgerConfig, WaitSpec } from './model.js';
 import { evaluateTaskGate, pinFor } from './specs.js';
 
@@ -291,6 +291,9 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
   if ((event === 'set-priority' || event === 'set-assignees' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait' || event === 'set-title' || event === 'set-body') && !isOwnerActor(actor)) return reject('not-owner');
+
+  // V2, V3: a caller of the class `user` must be the owner or a coordinator; the judgment keeps its own rule.
+  if (cls === 'user' && OWNER_ONLY_FOR_USER_CLASS.includes(event) && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;

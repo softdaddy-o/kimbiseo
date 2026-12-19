@@ -31,7 +31,7 @@ describe('create is complete or refused', () => {
     const r = (await judge(h, [full(p.id)])).results[0]!;
     expect(r).toMatchObject({ op: 'create', ok: true });
     const t = await get(h, r.taskId!);
-    expect(t).toMatchObject({ title: 'Retry the sync job', project: 'alpha', lane: 'normal', state: 'backlog' });
+    expect(t).toMatchObject({ title: 'Retry the sync job', project: 'alpha', lane: 'normal', state: 'ready' });
     expect(t.body).toMatchObject({ purpose: 'a failed sync is lost today', successDefinition: 'a failed sync is retried three times', detail: 'add a bounded retry to the sync job', userWords: text });
     expect(String(t.body.prompt)).toContain('Success definition: a failed sync is retried three times');
     expect(await h.c.inbox({ status: 'created' })).toMatchObject([{ id: p.id, taskId: t.id }]);
