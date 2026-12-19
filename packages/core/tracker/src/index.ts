@@ -901,7 +901,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       const links = await allLinks();
       const counts: Record<string, number> = { ok: 0, lagging: 0, conflict: 0, unlinked: 0 };
       let maxLag = 0;
-      let openConflicts = 0;
+      const openConflictLinks: string[] = [];
       const reasons = new Set<string>();
       const missing = new Set<string>();
       // A link of a finished task has nothing left to synchronize: it adds neither lag nor a missing plugin. Only the links that could matter are looked at (failing, or without a plugin), one read of the task each.
@@ -917,7 +917,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX) && readRetry(l, k.slice(RETRY_PREFIX.length)) !== null)) reasons.add('policy-unavailable');
         const noPlugin = !pluginFor(l.tracker);
         // A conflict of a finished task needs nobody any more: only the conflicts of unfinished tasks are counted for the signal.
-        if (l.syncState === 'conflict' && !(await isFinished(l.taskId))) openConflicts++;
+        if (l.syncState === 'conflict' && !(await isFinished(l.taskId))) openConflictLinks.push(l.id);
         if (!l.failingSince && !noPlugin) continue;
         if (await isFinished(l.taskId)) continue;
         // No configured plugin is a fault of the installation, said by its own signal; it is not lag.
@@ -934,7 +934,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         if (h.state === 'allowed' && String(h.reason ?? '').startsWith(RECHECK_MARK)) reasons.add('policy-recheck');
         if (h.state === 'denied' && nowMs() - Date.parse(String(h.at)) < T.overwriteWindowMs) reasons.add('policy-deny');
       }
-      return { links: counts, maxLagSec: maxLag, missingPlugins: [...missing].sort(), openConflicts, reasons: [...reasons].sort() };
+      return { links: counts, maxLagSec: maxLag, missingPlugins: [...missing].sort(), openConflictLinks: openConflictLinks.sort(), reasons: [...reasons].sort() };
     },
   };
 

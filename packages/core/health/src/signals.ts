@@ -47,15 +47,17 @@ export interface HealthInputs {
 
 /** What `HealthInputs.tracker` is made of: the answers of `tracker.status` and `tracker.links` (core 4.10), as plain data. */
 export function trackerInputOf(
-  status: { links: Record<string, number>; maxLagSec: number; reasons: string[]; missingPlugins?: string[]; openConflicts?: number },
+  status: { links: Record<string, number>; maxLagSec: number; reasons: string[]; missingPlugins?: string[]; openConflictLinks?: string[] },
   links: Array<{ id: string; taskId: string; syncState: string }>,
 ): NonNullable<HealthInputs['tracker']> {
+  // The conflicts of unfinished tasks (`openConflictLinks`) are the one set for the count and the listed links; a status without it (an older server) falls back to the raw count.
+  const open = status.openConflictLinks === undefined ? null : new Set(status.openConflictLinks);
   return {
     maxLagSec: status.maxLagSec,
-    conflicts: status.openConflicts ?? status.links.conflict ?? 0,
+    conflicts: open === null ? (status.links.conflict ?? 0) : open.size,
     reasons: status.reasons,
     missingPlugins: status.missingPlugins ?? [],
-    links: links.filter((l) => l.syncState === 'lagging' || l.syncState === 'conflict').map((l) => ({ id: l.id, taskId: l.taskId, syncState: l.syncState })),
+    links: links.filter((l) => l.syncState === 'lagging' || (l.syncState === 'conflict' && (open === null || open.has(l.id)))).map((l) => ({ id: l.id, taskId: l.taskId, syncState: l.syncState })),
   };
 }
 

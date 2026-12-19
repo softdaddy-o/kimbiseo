@@ -57,10 +57,17 @@ describe('tracker.sync_lag', () => {
     // a rule that lowers the red threshold cannot make it red
     const lowered = signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status(), missingPlugins: ['a', 'b'] }, []) }, rules: { 'tracker.plugin_missing': { yellow: 1, red: 1 } } })).find((s) => s.id === 'tracker.plugin_missing')!;
     expect(lowered.level).toBe('yellow');
-    // conflicts of finished tasks are not counted: the floor follows openConflicts
-    const sync = (open: number) => signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status({ links: { conflict: 1 } }), openConflicts: open }, []) } })).find((s) => s.id === 'tracker.sync_lag')!;
-    expect(sync(0).level).toBe('green');
-    expect(sync(1).level).toBe('red');
+    // conflicts of finished tasks are neither counted nor listed: level and reasons follow openConflictLinks
+    const sync = (open: string[]) => signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status({ maxLagSec: 20 * 60, links: { conflict: 2 } }), openConflictLinks: open }, [link('done', 'conflict'), link('open', 'conflict'), link('lag', 'lagging')]) } })).find((s) => s.id === 'tracker.sync_lag')!;
+    const none = sync([]);
+    expect(none.level).toBe('yellow');
+    expect(none.reasons.map((r) => r.taskId)).toEqual(['task-lag']);
+    const one = sync(['open']);
+    expect(one.level).toBe('red');
+    expect(one.reasons.map((r) => r.taskId)).toEqual(['task-open', 'task-lag']);
+    const quiet = signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status({ links: { conflict: 1 } }), openConflictLinks: [] }, [link('done', 'conflict')]) } })).find((s) => s.id === 'tracker.sync_lag')!;
+    expect(quiet.level).toBe('green');
+    expect(quiet.reasons).toEqual([]);
     expect(missing(null).level).toBe('unknown');
     expect(missing(undefined).unavailable).toBe(true);
   });
