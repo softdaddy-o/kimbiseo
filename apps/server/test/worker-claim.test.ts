@@ -436,7 +436,7 @@ describe('review fixes', () => {
     const h = await boot();
     const id = await h.mk();
     await expect(h.call(USER).setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: [], reason: '' } as never)).rejects.toThrow();
-    expect(await h.l.setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: [], reason: '' } as never)).toMatchObject({ ok: false });
+    await expect(h.l.setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: [], reason: '' } as never)).rejects.toThrow();
     expect((await h.l.get({ id }))!.assignees ?? null).toBeNull();
   });
 
