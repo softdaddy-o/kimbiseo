@@ -82,6 +82,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     ).map(async ([module, read]) => ({ module, rows: await safe(read) })),
   );
   const machineIdle = await safe(() => host.resources.machineIdle({}));
+  const resourceSignals = await safe(() => host.resources.healthSignals({}));
   const external = d.external ? await safe(() => d.external!.list()) : null;
   const trackerStatus = await safe(() => host.tracker.status({}));
   const target = d.backupTarget();
@@ -102,6 +103,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     tracker: trackerStatus ? trackerInputOf(trackerStatus) : null,
     endpointProtection: d.endpointProtection(),
     machineIdle,
+    resourceSignals,
     external: external ? external.map((e) => ({ id: e.id, value: e.value, at: e.at, source: e.source })) : null,
     unknownSince,
   };

@@ -7,10 +7,34 @@ const ago = (sec: number): string => new Date(NOW.getTime() - sec * 1000).toISOS
 const base = (over: Partial<HealthInputs> = {}): HealthInputs => ({ now: NOW, ...over });
 const level = (inputs: HealthInputs, id: string, rules = {}) => signalsOf(evaluate({ inputs, rules })).find((s) => s.id === id)!;
 
+describe('the signals the resources module owns', () => {
+  const ids = ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored'];
+  const rs = (over: Record<string, { level: 'ok' | 'warn' | 'critical'; value: number }> = {}) =>
+    ids.map((name) => ({ name, reason: 'fine', ...(over[name] ?? { level: 'ok' as const, value: 0 }) }));
+
+  it('are unknown when the resources module was not read, and when it did not report one of them (never a silent green)', () => {
+    for (const id of ids) expect(level(base(), id).level).toBe('unknown');
+    expect(level(base({ resourceSignals: null }), ids[0]!).level).toBe('unknown');
+    expect(level(base({ resourceSignals: rs().filter((x) => x.name !== ids[2]) }), ids[2]!).level).toBe('unknown');
+  });
+
+  it('take the verdict of the module: ok is green, warn is yellow, critical is red (overrun only; the others never go past yellow)', () => {
+    for (const id of ids) expect(level(base({ resourceSignals: rs() }), id).level).toBe('green');
+    for (const id of ids) expect(level(base({ resourceSignals: rs({ [id]: { level: 'warn', value: 2 } }) }), id)).toMatchObject({ level: 'yellow', value: 2 });
+    expect(level(base({ resourceSignals: rs({ [ids[0]!]: { level: 'critical', value: 1 } }) }), ids[0]!).level).toBe('red');
+    for (const id of ids.slice(1)) expect(level(base({ resourceSignals: rs({ [id]: { level: 'critical', value: 1 } }) }), id).level).toBe('yellow');
+  });
+
+  it('carry the module\'s reason for a signal that is not green', () => {
+    const r = signalsOf(evaluate({ inputs: base({ resourceSignals: [{ name: ids[1]!, level: 'warn', value: 1, reason: '1 grant will be revoked as not-started soon: pc' }, ...rs().slice(0, 1)] }), rules: {} })).find((x) => x.id === ids[1])!;
+    expect(JSON.stringify(r)).toContain('revoked as not-started soon');
+  });
+});
+
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'resources.machine_idle', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -158,6 +182,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
       inconsistencies: [],
       endpointProtection: { ok: true },
       machineIdle: [],
+      resourceSignals: ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored'].map((name) => ({ name, level: 'ok' as const, value: 0, reason: 'fine' })),
       backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true },
       finishedRuns: [{ runId: 'a', failed: true }],
       // even if a cache said they were unknown for a day

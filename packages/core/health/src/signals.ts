@@ -41,6 +41,8 @@ export interface HealthInputs {
   external?: Array<{ id: string; value: number; at: string; source: string }> | null;
   /** Per machine, the hours since the last sign of work on it (`resources.machineIdle`); `null`: not read. `idleHours` null: nothing was ever seen on the machine (not measured). */
   machineIdle?: Array<{ machine: string; idleHours: number | null; heldBy: { holder: string; resourceId: string } | null; lastUseAt: string | null }> | null;
+  /** The signals the resources module owns (`resources.healthSignals`, core 4.9) with the verdict it gave each; `null`: not read. */
+  resourceSignals?: Array<{ name: string; level: 'ok' | 'warn' | 'critical'; value: number; reason: string }> | null;
   /** The signals of the `context.*` family need M2 data (usage, `sessions.run.context`): not measured yet. */
   context?: unknown;
   /** Per signal, when it first became `unknown` (a derived cache of the server; `unknown` for over an hour counts as yellow). */
@@ -108,6 +110,18 @@ const NOT_MEASURED = (note: string): Measure => ({ value: null, reasons: [], not
 /** Cannot be measured here (no data source in this build, a provider that emits nothing, switched off, too few samples): `unknown` for good, never yellow. */
 const UNAVAILABLE = (note: string): Measure => ({ value: null, reasons: [], note, unavailable: true });
 
+/**
+ * A signal the resources module computes itself (`resources.healthSignals`): its value is the module's count and its verdict is the module's own level (`warn` is at least yellow,
+ * `critical` red), so the thresholds here and the module cannot disagree: the level is the module's, carried as a floor. Not read, or not in the answer: `unknown`.
+ */
+const fromResources = (name: string, i: HealthInputs): Measure => {
+  if (!i.resourceSignals) return NOT_MEASURED('the resources module was not read');
+  const s = i.resourceSignals.find((x) => x.name === name);
+  if (!s) return NOT_MEASURED(`the resources module did not report ${name}`);
+  if (s.level === 'ok') return { value: s.value, reasons: [] };
+  return { value: s.value, reasons: [{ note: s.reason }], floor: s.level === 'critical' ? 'red' : 'yellow' };
+};
+
 /** The signals this build measures. The `context.*` family is listed too, but reads M2 data that does not exist yet, so it is `unknown`. */
 export const SIGNALS: SignalDef[] = [
   {
@@ -174,6 +188,65 @@ export const SIGNALS: SignalDef[] = [
       const text = (m: (typeof rows)[number]): string => `${m.machine} has had no running work for ${Math.floor(m.idleHours as number)} hours${m.heldBy ? `; it is held by ${m.heldBy.holder} (${m.heldBy.resourceId})${m.lastUseAt ? ` with no sign of use since ${m.lastUseAt}` : ' with no sign of use'}` : '; it is free'}`;
       return { value: rows[0]!.idleHours as number, reasons: top(rows).map((m) => ({ note: text(m) })) };
     },
+  },
+  {
+    id: 'resources.lease_overrun',
+    module: 'resources',
+    unit: 'leases',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M7',
+    measure: (i) => fromResources('resources.lease_overrun', i),
+  },
+  {
+    id: 'resources.lease_unstarted',
+    module: 'resources',
+    unit: 'grants',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => fromResources('resources.lease_unstarted', i),
+  },
+  {
+    id: 'resources.lease_leftover',
+    module: 'resources',
+    unit: 'leases',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => fromResources('resources.lease_leftover', i),
+  },
+  {
+    id: 'resources.enum_check_pending',
+    module: 'resources',
+    unit: 'rows',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => fromResources('resources.enum_check_pending', i),
+  },
+  {
+    id: 'resources.yield_ignored',
+    module: 'resources',
+    unit: 'leases',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => fromResources('resources.yield_ignored', i),
   },
   {
     id: 'ledger.stalled_waits',
