@@ -876,9 +876,9 @@ ${history.text}` : basePrompt;
         if (leased === 'busy') {
           // WL2: another holder took the workspace between the check and the request. The run is undone; it is not a failed start.
           noteWorkspaceBusy(task, wsResource);
-          await releaseWorkspaceLease(run.id, 'withdrawn');
           if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
-          await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy', cause: 'workspace-busy' });
+          const busyCancel = await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy', cause: 'workspace-busy' });
+          await returnLeaseAfterCancel(run.id, busyCancel.run, 'withdrawn');
           countSkip('workspace-busy');
           stalled = `workspace ${wsResource} was taken while the run was starting`;
           passOver(task.id, 'workspace-busy', stalled);
@@ -1071,6 +1071,7 @@ ${history.text}` : basePrompt;
         }
         open = [...byId.values()];
       }
+      const bundlesDone = new Set<string>();
       for (const l of open) {
         try {
           if (l.runId !== null && live.has(l.runId)) {
@@ -1079,8 +1080,16 @@ ${history.text}` : basePrompt;
           }
           // A request with no run yet is left for one minute: the start step may be between the request and the run.
           if (l.runId === null && nowMs - Date.parse(l.requestedAt) < 60_000) continue;
-          await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason: 'returned' });
-          n++;
+          // A start bundle (`ws:<runId>`) is returned whole, in one transaction (M3); another run-held lease one by one.
+          if (l.requestKey.startsWith('ws:')) {
+            if (bundlesDone.has(l.requestKey)) continue;
+            bundlesDone.add(l.requestKey);
+            const r = await opts.resources.releaseBundle({ commandId: `ws-release:${l.requestKey}:returned`, requestKey: l.requestKey, reason: 'returned' });
+            n += r.released.length;
+          } else {
+            await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason: 'returned' });
+            n++;
+          }
         } catch (e) {
           // One lease that cannot be read or changed does not stop the others.
           opts.logger?.warn?.('workspace lease step failed', { leaseId: l.id, reason: e instanceof Error ? e.message : String(e) });
@@ -1834,7 +1843,8 @@ ${history.text}` : basePrompt;
       const mid = (await ledger.get({ id: task.id })) as TaskView;
       // Step 2: the new run. The dispatcher skips the task (executor external) in between; a failure leaves it ready.
       const claimed = await newClaim(mid);
-      return claimed.ok && live ? { ...claimed, grants: await claimGrants(task.id, live, giveBack !== null) } : claimed;
+      // The old claim ended in step 1 whatever step 2 answers, so its session grants are given back (or kept and listed) in every answer, a refusal too.
+      return live ? { ...claimed, grants: await claimGrants(task.id, live, giveBack !== null) } : claimed;
     },
 
     async submit(req, ctx) {

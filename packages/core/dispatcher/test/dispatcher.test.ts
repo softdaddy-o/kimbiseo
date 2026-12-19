@@ -565,6 +565,8 @@ describe('dispatcher placement (machines.json)', () => {
       await d.tick();
       expect(r.calls).toContain('release l-ws:new-1 returned');
       expect(r.leases.find((l) => l.id === 'l-ws:new-1')?.state).toBe('released');
+      // WL6 gives the whole start bundle back in one call (M3), not lease by lease.
+      expect(r.calls).toContain('bundle ws:new-1 1');
     });
 
     it('WL2: the workspace taken between the check and the request undoes the run without counting a failed start', async () => {
@@ -1053,6 +1055,19 @@ describe('dispatcher placement (machines.json)', () => {
     });
 
     describe('M2: the lease of a cancelled run is returned only when the cancel is confirmed', () => {
+      it('WL2 busy: the cancel of the undone run is asked first; a cancel still pending keeps the request, a confirmed one withdraws it', async () => {
+        const busy = { request: async (req: { requestKey: string }) => ({ leases: [lease({ id: 'wait1', requestKey: req.requestKey, state: 'requested', holderKind: 'run' })], rejected: [], errors: [], refusal: null, reply: null }) };
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.cancelAnswer = run({ id: 'new-1', status: 'launching', pid: null, pendingCancel: true });
+        const r = fakeResources([], busy);
+        await (await build(w, 1, { placement: placement(), resources: r.client })).tick();
+        expect(r.calls.some((c) => c.startsWith('bundle '))).toBe(false);
+        const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        const r2 = fakeResources([], busy);
+        await (await build(w2, 1, { placement: placement(), resources: r2.client })).tick();
+        expect(r2.calls).toContain('bundle ws:new-1 0');
+      });
+
       it('a failed start whose run is still there on a linked machine (pendingCancel): the lease stays held and the trace says why', async () => {
         const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
         w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };

@@ -1342,7 +1342,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.dispatcher.handover({ commandId: newCommandId('handover'), taskId: id, actor: callerName(), to: o.to, note: o.note ?? '', due, usage: u.usage, keepGrants: o.keepGrants ?? false });
           emit(io, o.json, r, () => (r.ok ? io.out(`handed over ${formatTaskId(id)} to ${o.to}: the task is ${r.state}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
-          else sayClaimGrants(r.grants, o.json);
+          // The old claim may have ended before the new one was refused: what happened to its grants is said either way.
+          sayClaimGrants(r.grants, o.json);
         },
         { quiet: true, json: o.json ?? false },
       );
