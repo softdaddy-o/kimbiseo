@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { ContractError, client, defineContract } from '@kimbiseo/contracts';
 import type { Transport } from '@kimbiseo/contracts';
 import { createInprocTransport, createTestRegistry, runCases, runGolden, transportCases } from '@kimbiseo/sdk/testing';
-import { checkBindAddress, dialHttp, listenHttp, parseHttpAddress } from '@kimbiseo/transport-http';
+import { checkBindAddress, dialHttp, listenHttp, parseHttpAddress, sameOrigin } from '@kimbiseo/transport-http';
 
 const TOKEN = 'a-long-enough-test-token-0123456789';
 
@@ -206,7 +206,25 @@ describe('http transport: refusals', () => {
       expect(await ask('Origin: http://evil.example\r\n')).toBe(403);
       expect(await ask(`Origin: http://127.0.0.1:${port + 1}\r\n`)).toBe(403);
       expect(await ask('Origin: null\r\n')).toBe(403);
+      expect(await ask(`Origin: https://127.0.0.1:${port}\r\n`)).toBe(403); // the scheme of this server is http
+      expect(await ask(`Origin: http://127.0.0.1:${port}/x\r\n`)).toBe(403);
     });
+  });
+
+  it('sameOrigin compares scheme, host and port: default ports are left out, IPv6 keeps its brackets, anything else is another origin', () => {
+    expect(sameOrigin('http://127.0.0.1:8080', '127.0.0.1:8080')).toBe(true);
+    expect(sameOrigin('HTTP://Box.Example.NET:8080', 'box.example.net:8080')).toBe(true);
+    expect(sameOrigin('http://box.example.net', 'box.example.net:80')).toBe(true);
+    expect(sameOrigin('http://box.example.net:80', 'box.example.net')).toBe(true);
+    expect(sameOrigin('http://[::1]:8080', '[::1]:8080')).toBe(true);
+    expect(sameOrigin('http://[::1]:8080', '[::1]:8081')).toBe(false);
+    expect(sameOrigin('http://[::1]:8080', '127.0.0.1:8080')).toBe(false);
+    expect(sameOrigin('https://127.0.0.1:8080', '127.0.0.1:8080')).toBe(false);
+    expect(sameOrigin('https://box.example.net', 'box.example.net:443')).toBe(false);
+    expect(sameOrigin('http://127.0.0.1:8081', '127.0.0.1:8080')).toBe(false);
+    expect(sameOrigin('null', '127.0.0.1:8080')).toBe(false);
+    expect(sameOrigin('http://user@127.0.0.1:8080', '127.0.0.1:8080')).toBe(false);
+    expect(sameOrigin(['http://127.0.0.1:8080', 'http://127.0.0.1:8080'], '127.0.0.1:8080')).toBe(false);
   });
 
   it('accepts a configured host name in the Host header and still refuses any other name', async () => {

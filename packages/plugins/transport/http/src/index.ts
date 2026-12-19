@@ -157,7 +157,7 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     if (!names.has(named)) return refuse(res, 403, 'Forbidden', 'the Host header does not name the bound address');
     // A browser names the page that made the call in `Origin`; a call from another origin (a page of another site) is refused even with a token in hand. A client that is not a browser sends no Origin.
     const origin = req.headers.origin;
-    if (origin !== undefined && (Array.isArray(origin) || origin.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '') !== host)) return refuse(res, 403, 'Forbidden', 'the Origin header names another origin than this server');
+    if (origin !== undefined && !sameOrigin(origin, host)) return refuse(res, 403, 'Forbidden', 'the Origin header names another origin than this server');
     let pathname: string;
     try {
       pathname = new URL(req.url ?? '/', 'http://x').pathname;
@@ -233,6 +233,21 @@ async function stop(s: Started): Promise<void> {
 }
 
 const endpointOf = (bind: string, port: number) => `http://${bind.includes(':') ? `[${bind}]` : bind}:${port}`;
+
+/**
+ * Whether a browser's `Origin` is this server's own: the scheme is the one this server speaks (plain http), and the host and port are those of the `Host` header
+ * (default ports left out on both sides, IPv6 in brackets). `Origin: null`, a list of values or anything that is not an http origin is not the same origin.
+ */
+export function sameOrigin(origin: string | string[], host: string): boolean {
+  if (Array.isArray(origin)) return false;
+  try {
+    const o = new URL(origin);
+    if (o.protocol !== 'http:' || o.username !== '' || o.password !== '' || o.pathname !== '/' || o.search !== '' || o.hash !== '') return false;
+    return o.host === new URL('http://' + host).host;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Starts the HTTP entrance. The token is read from the environment variable named in the settings, never from the
