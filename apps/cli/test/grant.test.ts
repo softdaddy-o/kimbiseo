@@ -61,6 +61,7 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     const home = fresh();
     const a = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
     expect(a.stdout).toMatch(/you hold it from now: keep it alive with `kim grant heartbeat ka`/);
+    expect(a.stdout).toContain('kim grant keepalive ka --pid <job pid>'); // a long job is told how to be beaten for
     const q = await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
     expect(q.stdout).toMatch(/you are queued: wait with `kim grant wait kb`/);
   });
@@ -223,6 +224,16 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       // the wait that returned a grant counted as the holder's start (R8): the lease has a start time and a sign of life
       const started = json((await kim(home, ['grant', 'status', 'kb', '--json'])).stdout);
       expect(started.leases[0]).toMatchObject({ state: 'granted', startedAt: expect.any(String), heartbeatAt: expect.any(String) });
+      // the holder that meets its grant on the queued path is told how to keep it for a long job (text answer)
+      await kim(home, ['grant', 'request', 'm1', '--session', 'sess-c', '--key', 'kc']);
+      const waitingText = kimProcess(home, ['grant', 'wait', 'kc', '--timeout', '60', '--session', 'sess-c']);
+      await new Promise((r) => setTimeout(r, 1500));
+      expect((await kim(home, ['grant', 'release', 'kb', '--session', 'sess-b', '--contract-protection', 'free'])).code).toBe(0);
+      const wt = await waitingText;
+      expect(wt.code, wt.stderr).toBe(0);
+      expect(wt.stdout).toContain('kim grant keepalive kc --pid <job pid>');
+      expect((await kim(home, ['grant', 'release', 'kc', '--session', 'sess-c', '--contract-protection', 'free'])).code).toBe(0);
+      expect((await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb2'])).code).toBe(0); // the lease state the steps below expect: sess-b holds it again
 
       // A wait that runs out of time says "still waiting" with its own exit code (4), never a result that reads as done (#2089).
       await kim(home, ['grant', 'request', 'm1', '--session', 'sess-d', '--key', 'kd']);
@@ -234,7 +245,7 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       expect(slowText.stderr).toMatch(/NOT GRANTED YET/);
 
       // A grant that arrived in the queue says it is not started until the holder starts it (so R8 does not revoke it unseen).
-      await kim(home, ['grant', 'release', 'kb', '--session', 'sess-b', '--contract-protection', 'free']);
+      await kim(home, ['grant', 'release', 'kb2', '--session', 'sess-b', '--contract-protection', 'free']);
       const arrived = await kim(home, ['grant', 'status', 'kd']);
       expect(arrived.stdout).toMatch(/GRANTED BUT NOT STARTED/);
       await kim(home, ['grant', 'heartbeat', 'kd', '--session', 'sess-d']);

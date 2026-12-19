@@ -2916,7 +2916,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   };
   /** What the holder does next, said in the answer to the request (R8: a grant that no sign of life follows is warned and revoked as not-started). */
   const grantAdvice = (key: string, status: RequestStatus): void => {
-    if (status.leases.some((l) => l.state === 'granted')) io.out(`you hold it from now: keep it alive with \`kim grant heartbeat ${key}\` while you work, and give it back with \`kim grant release ${key} --contract-protection free\` when you are done; a grant that never shows a sign of life is revoked as not-started`);
+    if (status.leases.some((l) => l.state === 'granted')) io.out(`you hold it from now: keep it alive with \`kim grant heartbeat ${key}\` while you work, and give it back with \`kim grant release ${key} --contract-protection free\` when you are done; a grant that never shows a sign of life is revoked as not-started. A long job that no call of yours beats for (a build, a bake) needs \`kim grant keepalive ${key} --pid <job pid> --session <id> --detach\`: it beats while that process runs, with no turn of yours`);
     else if (status.leases.some((l) => l.state === 'requested')) io.out(`you are queued: wait with \`kim grant wait ${key}\` (add --session <id>); the return of the wait counts as your start. Do not poll \`kim grant status\` and then forget it: a grant that arrives and is not taken is revoked as not-started`);
   };
   /** A grant given at once is in the holder's hands when the answer returns: that is its start (R8). Returns the status to show. */
@@ -2935,7 +2935,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     }
     // lease-reclaim.md 6: a granted lease that is past its estimate and quiet is warned a few minutes before the server can take it back.
     for (const l of status.leases) {
-      if (l.state === 'granted' && (l.notices ?? []).some((n) => n.kind === 'inactive')) io.out(`${l.resourceId}: WARNING, no sign of use and past its estimate: it can be reclaimed soon. Say it is in use with: kim grant heartbeat ${l.requestKey} --session <id> (or raise the estimate)`);
+      if (l.state === 'granted' && (l.notices ?? []).some((n) => n.kind === 'inactive')) io.out(`${l.resourceId}: WARNING, no sign of use and past its estimate: it can be reclaimed soon. Say it is in use with: kim grant heartbeat ${l.requestKey} --session <id>, or for a long job that runs on its own: kim grant keepalive ${l.requestKey} --pid <job pid> --session <id> --detach (or raise the estimate)`);
     }
     if (status.reply) io.out(`place in the queue: ${status.reply.rank}${status.reply.conflicts.length > 0 ? `; waits for ${status.reply.conflicts.join(', ')}` : ''}`);
     if (status.event) io.out(`event: ${status.event}${status.reason ? ` (${status.reason})` : ''}`);
@@ -3088,6 +3088,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             if (r.status.event !== 'granted') process.exitCode = 1;
             emit(io, o.json, { requestKey: key, ...r.shown, ...(r.refusals.length > 0 ? { heartbeatRefusals: r.refusals } : {}) }, () => {
               showGrant(r.shown);
+              if (r.status.event === 'granted') grantAdvice(key as string, r.shown); // the queued path is where a holder meets its grant late: it learns here how to keep it
               for (const x of r.refusals) io.err(`note: the arrival of ${x.leaseId} did not count as a start (${x.refusal}); only the holder's own session counts`);
             });
           } else {
