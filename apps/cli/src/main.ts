@@ -433,10 +433,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--built', 'the change was built (for submit_ready)')
     .option('--tested', 'the change was tested (for submit_ready)')
     .option('--shelved', 'the change list is shelved (for submit_ready)')
-    .option('--reviewed-by <name>', 'who reviewed it: not the one who registered it (for submit_ready)')
+    .option('--reviewed-by <name>', 'who reviewed it: not the one who made the change list (for submit_ready)')
+    .option('--author <name>', 'who made the change list, when the owner or a coordinator registers it for a worker (default: the caller); the reviewer must be someone else')
     .option('--json', 'print one JSON document')
     .description('register a change list as a change of a task; the ledger refuses a submit_ready one that is not a deliverable, not shelved, not built and tested, or reviewed by its own author')
-    .action(async (change: string, o: { task: string; state: string; description?: string; deliverable?: boolean; basis?: string; built?: boolean; tested?: boolean; shelved?: boolean; reviewedBy?: string; json?: boolean }) => {
+    .action(async (change: string, o: { task: string; state: string; description?: string; deliverable?: boolean; basis?: string; built?: boolean; tested?: boolean; shelved?: boolean; reviewedBy?: string; author?: string; json?: boolean }) => {
       if (!/^[1-9][0-9]*$/.test(change)) {
         io.err('error: the change list must be a number');
         process.exitCode = 2;
@@ -452,7 +453,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         async (b) => {
           const taskId = await resolveTaskId(b, o.task);
           const checks = o.state === 'submit_ready' ? { shelved: o.shelved === true, built: o.built === true, tested: o.tested === true, reviewedBy: o.reviewedBy ?? '' } : undefined;
-          const meta = { vcs: 'p4', ref: change, state: o.state, ...(o.description !== undefined ? { description: o.description } : {}), ...(o.deliverable ? { intent: 'deliverable' } : {}), ...(o.basis !== undefined ? { basis: o.basis } : {}), ...(checks ? { checks } : {}) };
+          const meta = { vcs: 'p4', ref: change, state: o.state, ...(o.description !== undefined ? { description: o.description } : {}), ...(o.deliverable ? { intent: 'deliverable' } : {}), ...(o.basis !== undefined ? { basis: o.basis } : {}), ...(o.author !== undefined ? { author: o.author } : {}), ...(checks ? { checks } : {}) };
           const r = await b.ledger.registerArtifact({ commandId: newCommandId('chg'), taskId, kind: 'change', path: `change:${change}`, by: callerName(), meta });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`change list ${change} registered for ${formatTaskId(taskId)}: ${o.state}`);

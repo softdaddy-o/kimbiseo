@@ -41,6 +41,24 @@ describe('p4 change lists', () => {
     expect(await reg(h, t.id, 'reviewer', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
   });
 
+  it('a coordinator that registers for a worker names the author: the registrant is not the author, the named worker is', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    // only the owner or a coordinator names another author
+    expect(await reg(h, t.id, 'worker2', { state: 'shelved', intent: 'deliverable', basis: 'T-1', author: 'worker' })).toMatchObject({ ok: false, reason: 'change-author-invalid' });
+    expect(await reg(h, t.id, 'coordinator', { state: 'shelved', intent: 'deliverable', basis: 'T-1', author: '', description: 'd' })).toMatchObject({ ok: false, reason: 'change-author-invalid' });
+    expect(await reg(h, t.id, 'coordinator', { state: 'shelved', intent: 'deliverable', basis: 'T-1', author: 'worker', description: 'd' })).toMatchObject({ ok: true });
+    // the same registrant (the coordinator) now registers the independent review: allowed, the author is the worker
+    expect(await reg(h, t.id, 'coordinator', { state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker' } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'worker', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'coordinator', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+    expect(await h.c.submitRequests({})).toHaveLength(1);
+    // without an author the registrant stays the author (the old rule)
+    const u = await mk(h, { title: 'y' });
+    await reg(h, u.id, 'coordinator', { ref: '101', state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    expect(await reg(h, u.id, 'coordinator', { ref: '101', state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-self-review' });
+  });
+
   it('the latest state per change list decides; submitted or demoted lists leave the requests', async () => {
     const h = await boot();
     const t = await mk(h, { title: 'x' });

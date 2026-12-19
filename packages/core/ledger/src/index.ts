@@ -336,7 +336,7 @@ function isExcluded(description: string, phrases: string[]): boolean {
 /**
  * The rules of a p4 change list (a `change` artifact; the latest registration per `ref` is its state). `intent` is `deliverable` or `prototype` and is kept from the
  * earlier registration when not given (a first registration without it is a prototype). A prototype becomes a deliverable (after it was registered as one) only by the user or the coordinator with a
- * `basis` (the record that decided it). `submit_ready` needs a deliverable, all checks, a reviewer other than the one who registered the change list, an earlier shelved
+ * `basis` (the record that decided it). `author` (optional) names who made the change list when the owner or a coordinator registers it for a worker; any other caller can only name itself (`change-author-invalid`). `submit_ready` needs a deliverable, all checks, a reviewer other than the one who registered the change list, an earlier shelved
  * registration, and a description the host does not exclude. `by` is the caller's principal (bound at the handler boundary, caller-identity.md); `reviewedBy` is still a name the caller writes.
  */
 /** The p4 registrations of one change list (or of all, without `ref`), oldest first by their own counter. */
@@ -351,7 +351,10 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
   // The order of the registrations of one change list is its own counter `rev`, not the clock (two registrations can share a millisecond and a clock can step back).
   const before = changesOf(await tx.find('artifacts', { where: { kind: 'change' } }), meta.ref);
   const prev = before.length > 0 ? (before[before.length - 1]!.meta as Rec) : undefined;
-  const authors = new Set(before.filter((r) => ['opened', 'shelved'].includes((r.meta as Rec).state as string)).map((r) => String((r.meta as Rec).by ?? 'unknown')));
+  // The author of a registration is the one who made the change list: `meta.author` when the owner or a coordinator registered it for a worker, else the registrant.
+  const authorOf = (m: Rec): string => String(m.author ?? m.by ?? 'unknown');
+  if (meta.author !== undefined && (typeof meta.author !== 'string' || meta.author.trim() === '' || (meta.author !== by && !isIntentJudge(by)))) return { ok: false, reason: 'change-author-invalid' };
+  const authors = new Set(before.filter((r) => ['opened', 'shelved'].includes((r.meta as Rec).state as string)).map((r) => authorOf(r.meta as Rec)));
   const intent = (meta.intent as string | undefined) ?? (prev?.intent as string | undefined) ?? 'prototype';
   if (intent === 'deliverable' && prev?.intent !== 'deliverable') {
     // A run may register a deliverable from the first time with the task record that says so; a prototype already registered is changed only by the user or the coordinator.
