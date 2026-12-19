@@ -87,11 +87,11 @@ Checked 2026-12-18 on the chair's PC (the game client's `Saved/Logs`).
 | process | `UnrealEditor.exe` with `-project` / path matching the def, pid + birth time | direct | exists in the editor plugin (`listEditorProcesses`); birth time tells a relaunch from the old process |
 | cpu series | CPU time delta per process | proxy | exists (`activity.lastAt`); an idle editor still uses some CPU (render, EOS), so a small delta must not count as use: threshold needed, to be measured |
 | editor log mtime | `Saved/Logs/<Project>.log` | proxy, weak | measured: the editor log was touched at 14:02:39 by `LogEOSSDK ... ScheduleNextSDKConfigDataUpdate` (every about 340 s) while nothing else ran. mtime alone is noise; only lines outside noise categories (`LogEOSSDK`, `LogStreamline*`, `LogConfig`) may count, or do not use the log |
-| MCP activity | per-call time of the editor MCP server | direct | measured: the log shows `LogModelContextProtocol` lines only at start (port 8000, tool registration), none per call. No readable per-call signal exists today. Needs an editor-side stamp |
+| MCP activity | per-call time of the editor MCP server | direct | corrected 12-19: the engine logs one `LogModelContextProtocol: Running tool: '<name>'` line per call at `Log` verbosity (an earlier reading looked at a log with no calls). The reader derives the last call from it: `editor-call-log.md` |
 | user input | `FSlateApplication::GetLastUserInteractionTime` (editor) or Windows `GetLastInputInfo` (machine-wide) | direct (editor) / proxy (OS) | the OS value says the chair is at the PC, not that the editor is used; the editor value is the real one |
-| editor-side stamp | an editor-side agent-tools plugin writes `<project>/Saved/<plugin>/activity.json` (the editor's own activity stamp file) `{ lastMcpCallAt, lastUserInteractionAt, pid, bornAt }` every N seconds when it changes | direct | proposed; needs a change in the game client repository (not in this repo); until then the plugin reads only process + cpu |
+| editor-side stamp | a file written by the game client's agent tool | direct | not built: it needed an engine hook and a second writer; the log line above is the single source (`editor-call-log.md`) |
 
-Result by availability: with the stamp, `useReadable` is true and `idle` follows the 5-minute rule of the chair's example. Without it, the plugin reports `process` plus the CPU proxy; if no signal passes the quality bar, `useReadable=false`, so the lease reads `unknown` (nothing is reclaimed) but `gone` still works. That already fixes the relaunch case: a closed or relaunched editor reads `gone` at once.
+Result by availability: with the call log (`options.editorLog`), `useReadable` is true and `idle` follows the 5-minute rule of the chair's example. Without it, the plugin reports `process` with the signal unread; if no signal passes the quality bar, `useReadable=false`, so the lease reads `unknown` (nothing is reclaimed) but `gone` still works. That already fixes the relaunch case: a closed or relaunched editor reads `gone` at once.
 
 ## 7. Units and order
 
@@ -100,7 +100,7 @@ Result by availability: with the stamp, `useReadable` is true and `idle` follows
 | L1 | Contract types, `livenessState`, `livenessFromObservation`; `confirmedAbsent` re-expressed with it; tests of the table | U3 (done) |
 | L2 | R11 reclaim and directive close read the derived state; warn mode trace `would-end` | L1 |
 | L3 | `occupancyOf` lease rows carry `resourceLiveness`; machines view shows `idle`/`gone` | L1, U2 |
-| L4 | Editor plugin `liveness`: process birth match, cpu threshold (measured first), stamp reader | L1; the stamp needs the change in the game client repository |
+| L4 | Editor plugin `liveness`: process birth match and the call-log reader (`editor-call-log.md`; built). The cpu proxy is not built | L1; no change in the game client or the engine |
 | L5 | Config: `quietMin` 5 and `reclaimable` for the editor resource, only after `warn` traces; absorb IE1 | L2, L4 |
 U5 (owner reclaim) is section 7b and uses `gone` as evidence, so L1 comes before it. Placement in the roadmap: a new milestone after M8, depending on the U1 to U3 results and before U5.
 
@@ -127,7 +127,7 @@ Behaviour changes, both toward "do not end on a guess": (1) a resource that answ
 
 ## 8. Open questions for the chair
 
-1. May the editor-side agent-tools plugin write the activity stamp (a change in the game client repository)? Without it the 5-minute "real action" rule cannot be met for the editor; only `gone` is.
+1. (Answered 12-19, no longer needed) The editor-side stamp was chosen by the chair, then replaced by reading the engine's own per-call log line, which needs no change outside this repository (`editor-call-log.md`).
 2. Is the OS-wide input idle acceptable as a weak signal for the editor resource (the PC's user may use another app)? Proposal: no, use it only to protect (`alive`), never to reclaim.
 
 ## 7d. L3 as built: liveness on the lease view

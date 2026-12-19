@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ResourceDefSchema } from '@kimbiseo/contracts';
 import { resourceCases, runCases } from '@kimbiseo/sdk/testing';
 import type { ResourceDef } from '@kimbiseo/contracts';
-import { createEditorPlugin, manifest, matchesEditor, parsePsClock, parsePsLine, programPath } from '@kimbiseo/resource-editor';
+import { createEditorPlugin, manifest, matchesEditor, createLogReader, parseLogOpen, parseLogTime, parsePsClock, parsePsLine, programPath } from '@kimbiseo/resource-editor';
 import type { EditorProcess } from '@kimbiseo/resource-editor';
 
 const def = (match: Record<string, unknown> | undefined): ResourceDef => {
@@ -174,5 +174,197 @@ describe('resource-editor (grant-decisions.md 9.2)', () => {
     const bad = { kind: 'bad', observe: async () => ({ present: true, pids: [5], activity: [{ pid: 5, lastAt: iso(T0) }] }) };
     const results = await runCases('resource', resourceCases, { plugin: bad, def: def({ name: 'x' }) });
     expect(results.filter((r) => r.status === 'fail').map((r) => r.name)).toEqual([expect.stringContaining('activity entries')]);
+  });
+});
+
+describe('editor tool-call log (editor-call-log.md)', () => {
+  const stamp = (ms: number) => {
+    const d = new Date(ms);
+    const p = (n: number, w = 2) => String(n).padStart(w, '0');
+    return `[${d.getUTCFullYear()}.${p(d.getUTCMonth() + 1)}.${p(d.getUTCDate())}-${p(d.getUTCHours())}.${p(d.getUTCMinutes())}.${p(d.getUTCSeconds())}:${p(d.getUTCMilliseconds(), 3)}][  0]`;
+  };
+  const localOpen = (ms: number) => {
+    const d = new Date(ms);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `Log file open, ${p(d.getMonth() + 1)}/${p(d.getDate())}/${p(d.getFullYear() % 100)} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  const head = (bornMs: number) => `\uFEFF${localOpen(bornMs + 2000)}\n${stamp(bornMs + 3000)}LogInit: Display: start\n`;
+  const canaryLine = (ms: number) => `${stamp(ms)}LogModelContextProtocol: Tool search enabled: registered 3 meta-tools (1 toolsets discoverable via list_toolsets)\n`;
+  const callLine = (ms: number, tool = 'call_tool') => `${stamp(ms)}LogModelContextProtocol: Running tool: '${tool}'\n`;
+
+  /** An in-memory log file the test appends to or replaces; the source counts what it was asked to read. */
+  function file(initial: string) {
+    const f = { text: initial, id: 'a', reads: [] as number[] };
+    const source = async (_path: string, from: number) => {
+      if (f.text === '\u0000missing') throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+      const buf = Buffer.from(f.text, 'utf8');
+      f.reads.push(from);
+      const identity = `${f.id}|${f.text.split(/\r?\n/)[0] ?? ''}`;
+      if (buf.length < from) return { size: buf.length, text: '', bytes: 0, identity };
+      const part = buf.subarray(from);
+      return { size: buf.length, text: part.toString('utf8'), bytes: part.length, identity };
+    };
+    return { f, source };
+  }
+  const withLog = (path: string | undefined) => {
+    const base = def({ name: 'Editor.exe' });
+    return { ...base, options: path === undefined ? {} : { editorLog: path } } as ResourceDef;
+  };
+  const subject = (over: Partial<{ since: string; processes: Array<{ pid: number; bornAt: string }> }> = {}) => ({ since: iso(T0 - 3_600_000), processes: [{ pid: 11, bornAt: iso(BORN) }], ...over });
+  const plugin = (source: Parameters<typeof createEditorPlugin>[2], procs: EditorProcess[] = [ed(11)]) => createEditorPlugin(async () => procs, () => T0, source);
+  const unread = { process: 'present', useReadable: false, lastUseAt: null, signals: [{ name: 'editor-log-call', readable: false, at: null, kind: 'direct' }] };
+
+  it('parses the engine log time (UTC, milliseconds) and the log open line (local time)', () => {
+    expect(parseLogTime("[2026.12.19-07.53.02:058][806]LogModelContextProtocol: Running tool: 'list_toolsets'")).toBe(Date.UTC(2026, 11, 19, 7, 53, 2, 58));
+    expect(parseLogTime('LogInit: no time')).toBeNull();
+    expect(parseLogOpen('Log file open, 12/19/26 16:50:21')).toBe(new Date(2026, 11, 19, 16, 50, 21).getTime());
+    expect(parseLogOpen('something else')).toBeNull();
+  });
+
+  it('a time that only rolls over is not a time: month 13, day 32, day 31 of a short month, hour 24, year 0000; the same for the open line', () => {
+    for (const bad of ['[0000.01.01-00.00.00:000]', '[2026.13.01-00.00.00:000]', '[2026.12.32-00.00.00:000]', '[2026.11.31-00.00.00:000]', '[2026.12.19-24.00.00:000]', '[2026.12.19-07.60.00:000]', '[2026.12.19-07.00.60:000]', '[1999.12.19-07.00.00:000]']) {
+      expect(parseLogTime(`${bad}[  0]LogModelContextProtocol: Running tool: 'x'`), bad).toBeNull();
+    }
+    expect(parseLogTime("[2024.02.29-23.59.59:999][  0]x")).toBe(Date.UTC(2024, 1, 29, 23, 59, 59, 999));
+    expect(parseLogTime("[2026.02.29-00.00.00:000][  0]x")).toBeNull();
+    expect(parseLogOpen('Log file open, 13/19/26 16:50:21')).toBeNull();
+    expect(parseLogOpen('Log file open, 02/30/26 16:50:21')).toBeNull();
+    expect(parseLogOpen('Log file open, 12/19/26 25:50:21')).toBeNull();
+  });
+
+  it('a call line whose time cannot be read, or a call time in the future, makes the log unread: never "no call", so never idle', async () => {
+    const bad = head(BORN) + canaryLine(BORN + 5000) + "[0000.01.01-00.00.00:000][  0]LogModelContextProtocol: Running tool: 'call_tool'\n";
+    expect(await plugin(file(bad).source).liveness!(withLog('e.log'), subject())).toEqual(unread);
+    const future = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 + 3_600_000);
+    expect(await plugin(file(future).source).liveness!(withLog('e.log'), subject())).toEqual(unread);
+    // a call a little ahead of the clock (skew) is still read
+    const skew = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 + 60_000);
+    expect(await plugin(file(skew).source).liveness!(withLog('e.log'), subject())).toMatchObject({ useReadable: true });
+  });
+
+  it('the newest call line is the use: call lines of every tool count, list lines and other categories do not', async () => {
+    const text = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 600_000, 'list_toolsets') + `${stamp(T0 - 300_000)}LogModelContextProtocol: Listing tools (3)\n` + callLine(T0 - 120_000) + `${stamp(T0 - 60_000)}LogTemp: Running tool: 'x'\n`;
+    const r = await plugin(file(text).source).liveness!(withLog('e.log'), subject());
+    expect(r).toEqual({ process: 'present', useReadable: true, lastUseAt: iso(T0 - 120_000), signals: [{ name: 'editor-log-call', readable: true, at: iso(T0 - 120_000), kind: 'direct' }] });
+  });
+
+  it('no call since the editor started: the signal is read and shows no use; a call before the grant is not the holder use', async () => {
+    const none = await plugin(file(head(BORN) + canaryLine(BORN + 5000)).source).liveness!(withLog('e.log'), subject());
+    expect(none).toMatchObject({ process: 'present', useReadable: true, lastUseAt: null, signals: [{ readable: true, at: null }] });
+    const old = await plugin(file(head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 7_200_000)).source).liveness!(withLog('e.log'), subject());
+    expect(old).toMatchObject({ useReadable: true, lastUseAt: null, signals: [{ readable: true, at: iso(T0 - 7_200_000) }] });
+  });
+
+  it('reads only the new bytes on the next read, keeps an incomplete line for later, and starts over when the file became smaller', async () => {
+    const { f, source } = file(head(BORN) + canaryLine(BORN + 5000));
+    const read = createLogReader(source);
+    expect((await read('e.log'))).toMatchObject({ ok: true, canary: true, lastCallAtMs: null });
+    const before = Buffer.byteLength(f.text);
+    const line = callLine(T0 - 60_000);
+    f.text += line.slice(0, 20);
+    expect(await read('e.log')).toMatchObject({ lastCallAtMs: null });
+    f.text += line.slice(20);
+    expect(await read('e.log')).toMatchObject({ lastCallAtMs: T0 - 60_000 });
+    expect(f.reads.slice(0, 2)).toEqual([0, before]);
+    f.text = head(BORN + 1_000_000);
+    expect(await read('e.log')).toMatchObject({ ok: true, canary: false, lastCallAtMs: null });
+  });
+
+  it('a replaced file is a new editor start: state is reset whether the new file is smaller, larger or the same size; the new log is validated again', async () => {
+    const oldLog = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 60_000);
+    const newBorn = BORN + 5_000_000;
+    // larger: a new log that is longer than the old offset, with a call but with no canary (call lines may be off): the old canary must not carry over
+    const { f, source } = file(oldLog);
+    const read = createLogReader(source);
+    expect(await read('e.log')).toMatchObject({ canary: true, lastCallAtMs: T0 - 60_000 });
+    f.text = head(newBorn) + `${stamp(newBorn + 6000)}LogInit: Display: filler line to be longer than the old file\n`.repeat(20) + callLine(T0 - 30_000);
+    expect(Buffer.byteLength(f.text)).toBeGreaterThan(Buffer.byteLength(oldLog));
+    expect(await read('e.log')).toMatchObject({ ok: true, canary: false, lastCallAtMs: T0 - 30_000, openAtMs: new Date(newBorn + 2000).getTime() - (new Date(newBorn + 2000).getMilliseconds()) });
+    // same size: only the open line differs
+    const a = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 60_000);
+    const b = head(BORN + 60_000_000) + canaryLine(BORN + 60_005_000) + callLine(T0 - 61_000);
+    expect(Buffer.byteLength(a)).toBe(Buffer.byteLength(b));
+    const same = file(a);
+    const read2 = createLogReader(same.source);
+    expect(await read2('e.log')).toMatchObject({ lastCallAtMs: T0 - 60_000 });
+    same.f.text = b;
+    expect(await read2('e.log')).toMatchObject({ lastCallAtMs: T0 - 61_000, openAtMs: new Date(BORN + 60_002_000).getTime() - new Date(BORN + 60_002_000).getMilliseconds() });
+    // the same text under another file identity (a re-created file with the same first line)
+    same.f.id = 'b';
+    expect(await read2('e.log')).toMatchObject({ ok: true, lastCallAtMs: T0 - 61_000 });
+    expect(same.f.reads.at(-1)).toBe(0);
+  });
+
+  it('an open line that arrives in two reads is parsed once complete (the first read stops inside it)', async () => {
+    const text = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 60_000);
+    const cut = 15;
+    const { f, source } = file(text.slice(0, cut));
+    const read = createLogReader(source);
+    expect(await read('e.log')).toMatchObject({ ok: true, openAtMs: null, canary: false, lastCallAtMs: null });
+    f.text = text;
+    const r = await read('e.log');
+    expect(r).toMatchObject({ ok: true, canary: true, lastCallAtMs: T0 - 60_000 });
+    expect(r.ok && r.openAtMs).toBe(new Date(BORN + 2000).getTime() - new Date(BORN + 2000).getMilliseconds());
+  });
+
+  it('fail-open: no configured path, a missing file, no canary line (call lines may be switched off), and a log of another process are an unread signal, never use', async () => {
+    const good = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 60_000);
+    expect(await plugin(file(good).source).liveness!(withLog(undefined), subject())).toEqual(unread);
+    expect(await plugin(file('\u0000missing').source).liveness!(withLog('e.log'), subject())).toEqual(unread);
+    expect(await plugin(file(head(BORN) + callLine(T0 - 60_000)).source).liveness!(withLog('e.log'), subject())).toEqual(unread);
+    // an earlier editor's log (opened an hour before this process started)
+    expect(await plugin(file(head(BORN - 3_600_000) + canaryLine(BORN - 3_595_000) + callLine(T0 - 60_000)).source).liveness!(withLog('e.log'), subject())).toEqual(unread);
+    // no open line
+    expect(await plugin(file(`${stamp(BORN)}LogInit: x\n` + canaryLine(BORN + 5000)).source).liveness!(withLog('e.log'), subject())).toEqual(unread);
+  });
+
+  it('process: a relaunched editor is another process (the lease process is gone); no editor at all is gone; a failed list is unreadable', async () => {
+    const good = head(BORN) + canaryLine(BORN + 5000) + callLine(T0 - 60_000);
+    const relaunched = await plugin(file(good).source, [ed(11, { bornAtMs: BORN + 3_600_000 })]).liveness!(withLog('e.log'), subject());
+    expect(relaunched.process).toBe('absent');
+    expect((await plugin(file(good).source, []).liveness!(withLog('e.log'), subject())).process).toBe('absent');
+    const failing = createEditorPlugin(async () => { throw new Error('ps failed'); }, () => T0);
+    expect((await failing.liveness!(withLog('e.log'), subject())).process).toBe('unreadable');
+  });
+
+  describe('an excerpt of a real editor log', () => {
+    // Lines copied in shape from a real editor log (tool names generalised): the first line has the local open time, the MCP lines come at start, and calls are logged one line each.
+    const REAL = [
+      '\uFEFFLog file open, 12/19/26 16:50:21',
+      '[2026.12.19-07.50.31:405][  0]LogZenServiceInstance: Display: Launching executable zenserver',
+      '[2026.12.19-07.51.20:480][  0]LogModelContextProtocol: Tool search enabled: registered 3 meta-tools (1 toolsets discoverable via list_toolsets)',
+      '[2026.12.19-07.51.20:486][  0]LogModelContextProtocol: Starting MCP server on port 8000 (override with -ModelContextProtocolPort=N).',
+      '[2026.12.19-07.53.02:058][806]LogModelContextProtocol: Running tool: \'list_toolsets\'',
+      '[2026.12.19-07.53.06:194][927]LogModelContextProtocol: Running tool: \'list_toolsets\'',
+      '[2026.12.19-07.54.10:001][ 12]LogModelContextProtocol: Running tool: \'call_tool\'',
+      '[2026.12.19-07.54.10:002][ 12]LogModelContextProtocol: Dispatching toolset tool: \'Agent.PythonToolset.RunPythonScript\'',
+      '[2026.12.19-08.00.55:470][334]LogModelContextProtocol: Running tool: \'call_tool\'',
+      '[2026.12.19-08.04.16:285][334]LogTexture: Display: Waiting for textures to be ready 4/6 (/Game/A/T_B_R) ...',
+      '',
+    ].join('\r\n');
+    const born = new Date(2026, 11, 19, 16, 50, 19).getTime();
+    const proc = ed(11, { bornAtMs: born });
+    const sub = { since: '2026-12-19T07:50:00Z', processes: [{ pid: 11, bornAt: new Date(born).toISOString() }] };
+    const run = (text: string, procs: EditorProcess[] = [proc]) => createEditorPlugin(async () => procs, () => Date.UTC(2026, 11, 19, 8, 5, 0), async (_p, from) => {
+      const part = Buffer.from(text, 'utf8').subarray(from);
+      return { size: Buffer.byteLength(text), text: part.toString('utf8'), bytes: part.length, identity: `a|${text.split(/\r?\n/)[0] ?? ''}` };
+    }).liveness!(withLog('e.log'), sub);
+
+    it('the newest call line gives the use time (CRLF and a byte order mark included)', async () => {
+      expect(await run(REAL)).toMatchObject({ process: 'present', useReadable: true, lastUseAt: '2026-12-19T08:00:55.470Z' });
+    });
+
+    it('without the start-up canary lines the log is unread, never idle', async () => {
+      const noCanary = REAL.split('\r\n').filter((l) => !/Tool search|Starting MCP server/.test(l)).join('\r\n');
+      expect(await run(noCanary)).toMatchObject({ process: 'present', useReadable: false, lastUseAt: null });
+    });
+
+    it('a rotated backup of an earlier editor does not count for a later process, and a foreign birth time does not match', async () => {
+      const later = ed(11, { bornAtMs: born + 3_600_000 });
+      expect(await run(REAL, [later])).toMatchObject({ process: 'absent' });
+      // the same pid and recorded start, but the log was opened an hour away from the process start
+      const shifted = REAL.replace('16:50:21', '15:40:21');
+      expect(await run(shifted)).toMatchObject({ process: 'present', useReadable: false, lastUseAt: null });
+    });
   });
 });

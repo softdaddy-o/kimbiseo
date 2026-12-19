@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { START_TOLERANCE_MS, runProgram } from '@kimbiseo/contracts';
-import type { ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
+import type { LivenessReading, LivenessSubject, ResourceDef, ResourceObservation, ResourcePlugin, ResourcePluginObject } from '@kimbiseo/contracts';
+import { createLogReader, fileLogSource } from './calllog.js';
+import type { LogSource } from './calllog.js';
+
+export { createLogReader, foldLog, emptyLogState, parseLogOpen, parseLogTime } from './calllog.js';
+export type { LogRead, LogSource, LogState } from './calllog.js';
 
 // Editor-application resource plugin (grant-decisions.md section 9.2). It says whether the application is running and how
 // recently each of its processes was busy. It never starts, stops or signals anything: no `bind`, no `stop`.
@@ -32,6 +37,11 @@ export interface EditorProcess {
 }
 
 export type Lister = () => Promise<EditorProcess[]>;
+
+/** The editor's log opens within this time of the process start (the log's first line has the local time to the second). */
+const LOG_OPEN_TOLERANCE_MS = 60_000;
+/** A call time further ahead of the clock than this is not believed. */
+const FUTURE_SKEW_MS = 5 * 60_000;
 
 async function run(file: string, args: string[]): Promise<string> {
   const r = await runProgram(file, args, { timeoutMs: 20_000 });
@@ -126,7 +136,8 @@ interface Series {
  * The plugin. `list` and `now` can be replaced by tests. The CPU series (last reading per process) lives in memory only:
  * after a restart the first observation of a process counts as activity at that time (it delays a reclaim, never causes one).
  */
-export function createEditorPlugin(list: Lister = () => listEditorProcesses(), now: () => number = Date.now): ResourcePlugin {
+export function createEditorPlugin(list: Lister = () => listEditorProcesses(), now: () => number = Date.now, logSource: LogSource = fileLogSource): ResourcePlugin {
+  const readLog = createLogReader(logSource);
   const series = new Map<string, Map<number, Series>>();
   return {
     kind: 'app-editor',
@@ -156,6 +167,38 @@ export function createEditorPlugin(list: Lister = () => listEditorProcesses(), n
       }
       series.set(def.id, next);
       return found.length > 0 ? { present: true, pids: found.map((p) => p.pid), activity } : { present: false };
+    },
+    /**
+     * Use of one lease (editor-call-log.md 3). The process is the lease's own (pid and start time); the use is the newest tool call the editor logged, read from
+     * `options.editorLog`. A log that is not configured, missing, unreadable, not of this process, or has no sign that call lines are written is a signal that could not be
+     * read, so the state is `unknown`, never `idle`.
+     */
+    async liveness(def: ResourceDef, subject: LivenessSubject): Promise<LivenessReading> {
+      const parsed = EditorMatchSchema.safeParse(def.match);
+      if (!parsed.success) throw new Error(`resource ${def.id}: ${parsed.error.issues.map((i) => i.message).join('; ')}`);
+      let found: EditorProcess[];
+      try {
+        found = (await list()).filter((p) => p.pid !== process.pid && matchesEditor(p, parsed.data));
+      } catch {
+        return { process: 'unreadable', useReadable: false, lastUseAt: null, signals: [] };
+      }
+      // The lease's own process: the recorded pid with a start time inside the tolerance; with no record, any matching editor.
+      const own = subject.processes.length === 0 ? found : found.filter((p) => p.bornAtMs !== null && subject.processes.some((r) => r.pid === p.pid && Math.abs(Date.parse(r.bornAt) - (p.bornAtMs as number)) <= START_TOLERANCE_MS));
+      if (own.length === 0) return { process: 'absent', useReadable: false, lastUseAt: null, signals: [] };
+      const path = typeof def.options.editorLog === 'string' && def.options.editorLog !== '' ? def.options.editorLog : null;
+      const unread = { process: 'present' as const, useReadable: false, lastUseAt: null, signals: [{ name: 'editor-log-call', readable: false, at: null, kind: 'direct' as const }] };
+      if (path === null) return unread;
+      const log = await readLog(path);
+      // A call line with an unreadable time, or a call time in the future (a clock or parse error), cannot show the last call: unread, never "no call".
+      if (!log.ok || !log.canary || log.openAtMs === null || log.badCall) return unread;
+      if (log.lastCallAtMs !== null && log.lastCallAtMs > now() + FUTURE_SKEW_MS) return unread;
+      // The log of this process: it opened within a minute of the process start (a log of an earlier editor does not count).
+      const openAt = log.openAtMs;
+      if (!own.some((p) => p.bornAtMs !== null && Math.abs(openAt - p.bornAtMs) <= LOG_OPEN_TOLERANCE_MS)) return unread;
+      const at = log.lastCallAtMs === null ? null : new Date(log.lastCallAtMs).toISOString();
+      // A call before the grant is not the holder's use: the signal is read, and shows no use since the grant.
+      const lastUseAt = at !== null && Date.parse(at) >= Date.parse(subject.since) ? at : null;
+      return { process: 'present', useReadable: true, lastUseAt, signals: [{ name: 'editor-log-call', readable: true, at, kind: 'direct' }] };
     },
   };
 }
