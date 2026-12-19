@@ -46,7 +46,7 @@ Status: built (this document is the design and the record). Code: `packages/core
 
 ## 3. Query `machineIdle` and health signal `resources.machine_idle`
 
-The resources module answers `machineIdle {now?}`: one row per machine with `idleHours` (null when nothing was ever seen, 0 while a run holds it), `heldBy` (the granted session lease, if any) and `lastUseAt`. Nothing is stored. The module holds no threshold and publishes no signal of its own for this (the `kim health` registry is the single place that turns a value into a level).
+The resources module answers `machineIdle {now?}` (only resources that are enabled count: a machine whose resource files all say `enabled: false` is retired, not idle): one row per machine with `idleHours` (null when nothing was ever seen, 0 while a run holds it), `heldBy` (the granted session lease, if any) and `lastUseAt`. Nothing is stored. The module holds no threshold and publishes no signal of its own for this (the `kim health` registry is the single place that turns a value into a level).
 
 | Input | Level | Reason text |
 |---|---|---|

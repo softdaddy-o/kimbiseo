@@ -248,4 +248,14 @@ describe('machine idle (pure)', () => {
     const row = (await b.c.machineIdle({}))[0];
     expect(Math.round(row?.idleHours ?? -1)).toBe(7);
   });
+
+  it('a machine whose resources are switched off (enabled: false) is retired and not listed', async () => {
+    const b = await make();
+    await sync(b, def('pc'), def('old'));
+    await one(b, 'a', 'pc', 'session-a');
+    await one(b, 'b', 'old', 'session-b');
+    expect((await b.c.machineIdle({})).map((r) => r.machine).sort()).toEqual(['old', 'pc']);
+    await sync(b, def('pc'), def('old', { enabled: false }));
+    expect((await b.c.machineIdle({})).map((r) => r.machine)).toEqual(['pc']);
+  });
 });

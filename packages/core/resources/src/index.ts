@@ -1814,7 +1814,11 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
 
     async machineIdle({ now: nowIso }) {
       const now = nowIso ? new Date(nowIso) : clock.now();
-      const facts = await storage.transaction(async (tx) => (await tx.find('leases', {})).filter((l) => l.state === 'granted' || l.startedAt || l.heartbeatAt || l.holderKind === 'run').map((l) => ({ resourceId: l.resourceId as string, state: l.state as string, holder: l.holder as string, holderKind: l.holderKind as string, grantedAt: (l.grantedAt as string | null) ?? null, startedAt: (l.startedAt as string | null) ?? null, heartbeatAt: (l.heartbeatAt as string | null) ?? null, endedAt: (l.endedAt as string | null) ?? null })));
+      // A machine whose resources are all switched off (`enabled: false` in the resource file) is retired, not idle: only active resources count.
+      const facts = await storage.transaction(async (tx) => {
+        const activeIds = new Set((await tx.find('resource_defs', {})).filter((d) => d.active === true).map((d) => d.id as string));
+        return (await tx.find('leases', {})).filter((l) => activeIds.has(l.resourceId as string) && (l.state === 'granted' || l.startedAt || l.heartbeatAt || l.holderKind === 'run')).map((l) => ({ resourceId: l.resourceId as string, state: l.state as string, holder: l.holder as string, holderKind: l.holderKind as string, grantedAt: (l.grantedAt as string | null) ?? null, startedAt: (l.startedAt as string | null) ?? null, heartbeatAt: (l.heartbeatAt as string | null) ?? null, endedAt: (l.endedAt as string | null) ?? null }));
+      });
       return machineIdle(facts, now.getTime());
     },
 
