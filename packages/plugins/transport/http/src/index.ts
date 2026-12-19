@@ -155,6 +155,9 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     const host = (req.headers.host ?? '').toLowerCase();
     const named = host.startsWith('[') ? host.slice(1, host.indexOf(']')) : (host.split(':')[0] ?? '');
     if (!names.has(named)) return refuse(res, 403, 'Forbidden', 'the Host header does not name the bound address');
+    // A browser names the page that made the call in `Origin`; a call from another origin (a page of another site) is refused even with a token in hand. A client that is not a browser sends no Origin.
+    const origin = req.headers.origin;
+    if (origin !== undefined && (Array.isArray(origin) || origin.toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '') !== host)) return refuse(res, 403, 'Forbidden', 'the Origin header names another origin than this server');
     let pathname: string;
     try {
       pathname = new URL(req.url ?? '/', 'http://x').pathname;

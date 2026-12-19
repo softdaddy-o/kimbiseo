@@ -4,7 +4,8 @@
 
 - Goal: the owner tidies the roadmap in the web page: rename a project, a milestone or a task, change their texts, and move them (project order and group, milestone order, a task's milestone and place). Today the web is read-only (`roadmap-view.md` section 5) and only the CLI can rename a task (`kim task title`), rank or group a project (`kim project set`) and link a milestone (`kim task milestone`).
 - Scope: two phases. Phase 1: names and texts. Phase 2: places. Every write is a ledger command; the web page and the CLI call the same command.
-- Impact: three new ledger commands for texts (`editProject`, `editMilestone`, `setBody`), two for places (`moveMilestone`, `moveProject`), one for task places (`setPriorities`); `kim project set` is rewritten on top of `editProject`. No new stored field, no migration.
+- Impact: two new ledger commands for texts (`editProject`, `editMilestone`), one new transition V37 (`setBody`, see below), two for places (`moveMilestone`, `moveProject`), one batch for task places (`setPriorities`, a batch of existing V24 transitions); `kim project set` is rewritten on top of `editProject`. No new stored field, no migration.
+- `setBody` is V37 of `core-schema.md` (one definition, one command). This work introduces it; it is not a second `setBody` next to an older one: `origin/main` has no V37 before this work (the first version of this document called it "N" only because it was written before the code). Section 3 states the V37 contract as implemented and nothing else about it.
 - Risk: lost updates (two writers read the same record), the global meaning of task priority, and a drag that needs a rank value between two neighbours. Each has an answer below.
 
 ## Non-Obvious Decisions
@@ -12,9 +13,9 @@
 - **No write path of its own for the web.** The page calls the same ledger commands as the CLI, with the owner's token. A second path would give two places that decide what a write means. Every new command also gets a CLI command, so the CLI and the web stay equal.
 - **A narrow command per record, not `putProject` / `putMilestone` from the page.** Those two replace the whole `goal`. A page that read a project, changed one key and wrote the whole record back would erase a concurrent change of any other key. `kim project set` has the same flaw today (read, change a copy, write back); it moves to `editProject`, which merges only the keys it is given and compares the old value (cause removed, not patched).
 - **Every edit carries the value it started from (`expect`).** The ledger refuses a write whose `expect` differs from the stored value (`stale`, with the current value). Nothing is silently overwritten. A write of the value that is already stored changes nothing (`same`), so a repeat is harmless.
-- **Owner only in the page; the commands keep the rule of their siblings.** The page shows edit controls only when `whoami` says the caller is the owner. The commands enforce the rule themselves: texts of projects and milestones are owner only (as `putProject` is); a task's title, body and priority are owner or coordinator (as `setTitle` and `setPriority` are). A session or a run never reaches them.
-- **Task position is its priority.** `priority` is the only ordering key a task has, and the dispatcher reads it. The page does not invent a second order for tasks. A drag between two tasks sets a priority between theirs; when the neighbours leave no room the page says so and offers the numeric edit (section 6).
-- **Linked tasks keep their tracker-owned text.** The body of a task that a tracker owns is not edited here (`tracker-owned`); its title follows the existing V36 rule. A milestone or project text has no tracker.
+- **The server decides who may write; the page does not guess.** The commands enforce the rule: texts and places of projects and milestones are owner only (as `putProject` is); a task's title, body, priority and milestone are owner or coordinator (as `setTitle`, `setPriority` and `setBody` are). A session or a run never reaches them. The page is entered with the owner's entrance token (the transport maps it to the `user` principal); any other credential can be entered too, so the page shows every edit control and shows the server's refusal (`not-owner`) in the editor, keeping the draft. It does not hide controls by `whoami`: one rule in one place (the ledger), no second copy in the page that could disagree.
+- **Task position is its execution order.** `priority` is the only ordering key a task has, and the dispatcher starts ready tasks by lane (fast first), then priority (higher first), then creation time (older first; `packages/core/dispatcher/src/index.ts`, the sort in the start round, and the ready-queue read in the ledger). The page does not invent a second order for tasks, and says so on the list (section 6). A drag between two tasks sets a priority between theirs; when the neighbours leave no room the page says so and offers the numeric edit.
+- **Linked tasks.** The body of a task that a tracker owns is not edited here (`tracker-owned`). Its title (V36) and priority (V24) can be edited, because the owner may override them (I8), but a tracker pull writes the external value again when the tracker's own value changes (the three-way pull of V24 / V36). The page shows a line beside each such field: "A later change of this value in the tracker replaces your edit." A milestone or project text has no tracker.
 
 ## 1. What the web may write
 
@@ -51,11 +52,11 @@ All new commands take `commandId` (a repeat writes nothing) and `actor` (the bou
 |---|---|---|
 | `editProject` | `{ id, expect: {title?, text?, group?, rank?}, set: {title?, text?, group?, addTags?, removeTags?, rank?} }` | for every key in `expect`: compare it with the stored value; if any differs, refuse (`stale`, with the stored values of those keys); else merge only the keys in `set` into `title` / `goal` (`text`, `group`, `tags`, `order`); tags are added and removed (not replaced, so two tag edits never collide and need no `expect`); validate with the table of `roadmap-view.md` section 1 (one definition, `project-edit.ts` of the contracts); one event `project.edited` with the old and new values and the actor |
 | `editMilestone` | `{ id, expect: {title?, goal?, deliverable?, success?}, set: {same keys} }` | same compare-then-merge on the four keys of the milestone's `goal`; status, order, dependencies and specification are untouched; the import mark is cleared (an edit ends the import's hold, as `putMilestone` does); one event `milestone.edited` |
-| `setBody` | `{ taskId, expect: <old description>, description }` | refused for a task whose origin is not local (`tracker-owned`); refused for a task that a run holds (`running-task`) so a running task's request text never changes under it; sets `body.description` only (other body keys kept); `rev` is neither compared nor raised (as V24 and V36); one thread note (`description changed (<old length> -> <new length> characters)`, so a long text is not copied into the thread) and one event `task.body.changed` that holds the old and the new text |
+| `setBody` (V37, `core-schema.md` row V37; the only definition) | `{ commandId, taskId, actor, description, expect?, reason? }` | exactly the V37 row: owner or coordinator (`not-owner`); refused for a task whose origin is not `local` (`tracker-owned`) and while a run holds the task (`running-task`); `expect`, when given, must equal the stored `body.description` (`stale`); `description` at most 20000 characters, no control character except tab and line breaks; sets `body.description` only (other keys of `body` kept); `rev` neither compared nor raised; one thread note (`description changed (<old length> -> <new length> characters)`) and one event `task.body.changed {from, to, reason}` in the same transaction; the same text writes nothing. What this work adds to it beyond V37 as written: nothing. The page sends `expect` always; `kim task body` sends it too (it reads the task first) |
 | `setTitle` (extended, built) | adds optional `expect: <old title>` | refused `stale` when `expect` is given and differs; without `expect` it behaves as today |
-| `moveMilestone` | `{ id, to: {first} \| {after: id} }` | computes the place inside the transaction, shifts the milestones between by one (same method as `insertMilestone`), checks I13 at the end |
-| `moveProject` | `{ id, to: {first} \| {last} \| {after: id}, group?: string \| null }` | computes the rank inside the transaction (section 6) and sets `group` in the same write when given |
-| `setPriorities` | `{ items: [{taskId, expect: <old priority>, priority}], reason }` | all or nothing; each item follows V24 (same note and event as `setPriority`); refused when any `expect` differs |
+| `moveMilestone` | `{ commandId, id, to: {first} \| {after: id}, actor }` | section 6.1 |
+| `moveProject` | `{ commandId, id, to: {first} \| {last} \| {after: id}, group?: string \| null, actor }` | section 6.2 |
+| `setPriorities` | `{ commandId, actor, reason, items: [{commandId, taskId, expect, priority}] }` | section 6.3 |
 
 Texts are limits-checked before any write: a title is one line of 1 to 200 characters after trimming (the V36 rule, reused for projects and milestones); `description` at most 20000 characters; `goal`, `deliverable`, `success` and `text` at most 8000 characters each. A refusal writes nothing and names the field.
 
@@ -71,9 +72,9 @@ Stored state changes only through the commands above; a page never stores state 
 | task body | owner or coordinator | local task, no run holds it, `expect` equals stored | V37: body description replaced, note and event |
 | task body | owner or coordinator | tracker-owned task | refused `tracker-owned` |
 | task body | owner or coordinator | a run holds the task | refused `running-task` |
-| move milestone / project | owner | unknown id or anchor | refused `unknown` |
+| move milestone / project | owner | unknown id or anchor, anchor is the moved record itself, or (project) anchor has no rank | refused `unknown`, `same-anchor`, `anchor-unranked` |
 | move milestone | owner | result would give two milestones one order | cannot happen (computed inside, I13 checked at the end); a violation rolls back |
-| set priorities | owner or coordinator | all `expect` equal | all applied or none |
+| set priorities | owner or coordinator | every item passes V24 and its `expect` equals the stored priority | all applied (one V24 per changed item) or none; first failure is reported with its index (section 6.3) |
 
 ## 5. Concurrency and conflicts
 
@@ -84,18 +85,59 @@ Stored state changes only through the commands above; a page never stores state 
 
 ## 6. Drag and drop to rank values
 
-- **Milestones**: the order is a dense integer 1..n per project. Dropping milestone X after Y sends `moveMilestone {id: X, to: {after: Y}}`; the ledger renumbers the milestones between the two positions in one transaction. The page sends the anchor, not a number, so a stale list in the page cannot produce a duplicate.
-- **Projects**: `goal.order` is a sparse integer, smaller first. `moveProject` sorts the effective order of all projects (the existing rule: ranked first, then by id), places X after Y and gives it the midpoint `floor((rank(Y) + rank(next)) / 2)`. If there is no integer between the two neighbours, it renumbers all projects whose rank is set with step 10 in the same transaction. Unranked projects stay unranked unless they are the moved one. Dropping into another group heading also sets that group.
-- **Tasks**: the list a task is shown in is sorted by priority, higher first. A drop between A (priority a) and B (priority b, b below a) sets `priority = floor((a + b) / 2)` when `a - b >= 2`; with `a - b < 2` there is no value between, the page refuses the drop with the reason and shows the numeric field instead. Dropping first or last sets one above the top or one below the bottom of the shown list. The page sends `expect` with the old priority, so a task whose priority changed meanwhile is refused (`stale`). A drop that changes several tasks sends them as one `setPriorities`.
-- A task priority is global (the dispatcher reads it), so the page labels the field "priority (higher runs first)" and a drop shows the new number before it is written.
+All three commands compute the place inside the transaction from the current stored order. The page sends an anchor (a record id), never a number, except for the task priority edit by number.
+
+### 6.1 `moveMilestone { id, to: {first} | {after: Y} }` (owner)
+
+1. Read the milestones of the project of `id`, sorted by (`order`, id). Unknown `id` or `Y` (or `Y` of another project): refuse `unknown`. `Y == id`: refuse `same-anchor`.
+2. Remove X from the list; insert it at index 0 (`first`) or directly after Y.
+3. Take the existing `order` values of the project, sorted ascending (the set `V`, `|V| = n`). Give the k-th milestone of the new sequence the k-th value of `V`. The set of order values does not change, so I13 (unique per project) holds by construction; it is still checked at the end of the transaction.
+4. Every milestone whose order changed gets one event `milestone.moved {from, to}` (ascending by new order), taskId `milestone:<id>`. Nothing else of a milestone changes (the import mark is kept: a move is not a text edit).
+5. Result `{ok: true, id, order, moved: [ids whose order changed]}`; moving to where it already is gives `moved: []` and no event.
+
+### 6.2 `moveProject { id, to: {first} | {last} | {after: Y}, group? }` (owner)
+
+Reading rule (the one the list already uses): projects sorted with the ranked ones first by rank (ties by id), then the unranked ones by id. A rank is `goal.order` when it is an integer. Let R be the ranked projects other than X, in that order, `n = |R|`.
+
+| Step | Rule |
+|---|---|
+| 1 refuse | unknown `id` or `Y`: `unknown`; `Y == id`: `same-anchor`; `Y` has no rank: `anchor-unranked` (the page offers only ranked anchors, and `last`) |
+| 2 index `i` | `first` -> 0; `last` -> n (after the last ranked project; unranked projects stay after it, ordered by id; a move never changes them); `after Y` -> (index of Y in R) + 1 |
+| 3 neighbours | `prev = R[i-1].rank` if `i > 0` else none; `next = R[i].rank` if `i < n` else none |
+| 4 new rank | none and none (R empty): `10`; only `next` (`first`): `next - 10`; only `prev` (`last`): `prev + 10`; both: if `next - prev >= 2`, `prev + floor((next - prev) / 2)`, else renumber |
+| 4b renumber | when the rule asks for it (no integer strictly between `prev` and `next`, which includes equal ranks, or the new value would leave +-1,000,000,000): the sequence R with X inserted at `i` gets ranks `10, 20, 30, ...` in that order |
+| 5 group | when `group` is given (a name or null), X's `goal.group` is set to it (null removes the key); no other project's group changes. The group is an attribute; the order is global across groups (the list shows a group by the best rank inside it), so a drag into another group is: set the group, then place X after the anchor, in one write |
+| 6 unranked | an unranked project, in any group, stays unranked and is not written, except X, which is ranked by the move |
+| 7 events | one `project.edited` per project whose `rank` or `group` changed (the keys changed are in `payload.changes`), in ascending order of the new rank; in the plain case that is X alone |
+| 8 result | `{ok: true, id, rank, group, renumbered: [ids of other projects whose rank changed]}`; a move to where X already is (same rank, same group) writes nothing |
+
+### 6.3 `setPriorities { commandId, actor, reason, items }` (owner or coordinator)
+
+- **Not a new transition.** Each item is one existing V24 (`set-priority`) transition, decided and applied by the same code as `setPriority`; the batch only runs several of them in one transaction.
+- **Contract.** `items` has 1 to 200 entries; every entry has its own `commandId`, a distinct `taskId` (a repeated `taskId` refuses the whole batch with `duplicate-task` before any write), `expect` (the priority the caller started from) and `priority` (an integer, as V24). The batch `commandId` makes the same batch again return the stored result and write nothing; each item `commandId` is also remembered, so an item replayed alone (for instance from `kim task priority`) returns its own result.
+- **Transaction scope.** One storage transaction around the whole batch (the same `db.transaction` as `putMilestones`). Items are applied in the order given. Every item is first checked: task exists (`unknown`), caller allowed (`not-owner`), `expect` equals the stored priority (`stale`), V24's own checks. The first item that fails rolls back everything: nothing of the batch is written.
+- **Events and notes.** Each item that changes the priority writes what V24 writes: one thread note by the actor on that task (`priority <from> -> <to>: <reason>`) and one `task.priority.changed {from, to, reason}` event. They appear in the order of `items`, so the sequence numbers of the events follow the array. An item whose priority already equals `priority` is V24:same: no note, no event. `rev` is neither compared nor raised (V24).
+- **Result.** Success: `{ok: true, results: [{taskId, from, to, changed}]}` in the order of `items`. Failure: `{ok: false, reason, index, taskId, current?}`; `index` is the position of the failing item, `reason` is one of `unknown`, `not-owner`, `stale` (then `current` is the stored priority), `duplicate-task`, `too-many-items`, or a V24 refusal reason; no item was written.
+- **Why a batch at all.** A drop that has no room between two neighbours is refused (below), so a drop changes one task (the usual case) or none; the batch exists for the multi-select drop of several tasks to a place and for the CLI/agents that reorder a list, so a half-applied reorder never shows.
+
+### 6.4 Task lists in the page
+
+- A task's position is its execution order. The page labels the list "Execution order: fast lane first, then higher priority, then older first" and shows the priority next to each task. A drag is offered only inside one lane (a drop cannot put a normal-lane task before a fast-lane one, because priority does not cross lanes), and only on a list sorted by that order.
+- A drop between A (priority a) and B (priority b, below a, same lane) sets `priority = floor((a + b) / 2)` when `a - b >= 2`. With `a - b < 2` there is no value between: the page refuses the drop with the reason and shows the numeric field; it does not renumber other tasks (that would change the order of tasks outside the shown list). Tasks with equal priority keep their creation order, so a drop next to a task of equal priority needs `a - b >= 2` against the next different priority, or the numeric edit. Dropping first or last sets one above the top or one below the bottom of the shown list.
+- The page sends `expect` (the old priority) with every item, so a task whose priority changed meanwhile is refused (`stale`).
 
 ## 7. Page behaviour
 
-- Edit mode per field: the pencil beside a title or text opens an inline editor (single line for titles, text area for texts); Enter or Save writes, Escape discards. Nothing is written on blur.
+- Edit mode per field: the Edit button beside a title or text opens an inline editor (single line for titles, text area for texts); Save (or Enter in a single line) writes, Escape or Cancel discards. Nothing is written on blur.
 - After a successful write the page rereads the record (the same read as the list) and shows the stored value; the page never keeps a value the ledger did not return.
 - Errors name the reason in plain words (stale, not-owner, tracker-owned, running-task, too long) and keep the draft.
-- Reordering is available only on the list sorted by rank (project list) or by order (milestones in the detail); a sorted-by-title list shows no handle.
-- Writes are available only to the owner (section 2). Phase 1 shows an Edit button beside every editable text; the page has only the owner's sign-in, and a refusal (`not-owner`) is shown in the editor and keeps the draft. One helper (`editable` in `pages-view.ts`) serves every text: project title and text, the four milestone texts, and the task description; an open editor keeps its draft over a redraw, and a `stale` answer shows the stored text and expects it on the next Save.
+- Reordering is available only on the list sorted by rank (project list), by order (milestones in the detail) or by execution order (tasks of a lane; section 6.4); a sorted-by-title list shows no handle.
+- A tracker-linked task shows, beside its title and priority fields, "A later change of this value in the tracker replaces your edit."; its description editor is not offered (`tracker-owned`).
+- Who may write is decided by the server (section 2). Phase 1 shows an Edit button beside every editable text; the page has only the owner's sign-in, and a refusal (`not-owner`) is shown in the editor and keeps the draft. One helper (`editable` in `pages-view.ts`) serves every text: project title and text, the four milestone texts, and the task description; an open editor keeps its draft over a redraw, and a `stale` answer shows the stored text and expects it on the next Save.
+
+## 7a. Browser writes: origin
+
+The page writes with `POST /api/<module>/v<major>/<op>` and a bearer token in the `Authorization` header (no cookie, so no ambient credential for another site to ride on). What the server transport (`packages/plugins/transport/http`) does today and in this work: a bearer token is required before anything is learned about routes; the socket is bound to one address; the `Host` header must name the bound address or a configured name (DNS rebinding); the page's content-security-policy allows calls to its own origin only (`connect-src 'self'`); the server sends no CORS headers, so a page of another site cannot make a browser send the `Authorization` call (the preflight is refused). This work adds one check to the same place: when a request carries an `Origin` header, it must name the same host and port as the `Host` header, else `403`. A client that is not a browser (the CLI, agents) sends no `Origin` and is unaffected. Test: `http.test.ts`, the Origin case.
 
 ## 8. CLI parity
 
@@ -106,7 +148,7 @@ Stored state changes only through the commands above; a page never stores state 
 | `setBody` | `kim task body <task> <text>` |
 | `moveMilestone` | `kim roadmap move <project> <milestone> --first \| --after <m>` |
 | `moveProject` | `kim project move <id> --first \| --last \| --after <id> [--group g]` |
-| `setPriorities` | none (`kim task priority` stays one task at a time) |
+| `setPriorities` | `kim task priorities <task>=<priority> ... --reason <text>` (expect is read from the ledger at call time; one batch) |
 
 ## 9. Phases and tests
 

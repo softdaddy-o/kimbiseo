@@ -189,6 +189,26 @@ describe('http transport: refusals', () => {
     });
   });
 
+  it('refuses a call whose Origin is another origin; a call without Origin (the CLI) and one from the page itself pass', async () => {
+    await withServer(async (endpoint) => {
+      const port = Number(new URL(endpoint).port);
+      const ask = (extra: string) =>
+        new Promise<number>((resolve, reject) => {
+          const s = connect({ host: '127.0.0.1', port });
+          let text = '';
+          s.on('data', (d) => (text += String(d)));
+          s.on('error', reject);
+          s.on('close', () => resolve(Number(/^HTTP\/1\.1 (\d+)/.exec(text)?.[1])));
+          s.write(`POST /api/echo/v1/get HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n${extra}Authorization: Bearer ${TOKEN}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`);
+        });
+      expect(await ask('')).toBe(200);
+      expect(await ask(`Origin: http://127.0.0.1:${port}\r\n`)).toBe(200);
+      expect(await ask('Origin: http://evil.example\r\n')).toBe(403);
+      expect(await ask(`Origin: http://127.0.0.1:${port + 1}\r\n`)).toBe(403);
+      expect(await ask('Origin: null\r\n')).toBe(403);
+    });
+  });
+
   it('accepts a configured host name in the Host header and still refuses any other name', async () => {
     await expect(listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, hostNames: [''] }, service())).rejects.toThrow(/DNS host name/);
     const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, hostNames: ['box.example.net'], pages: { '/': { contentType: 'text/html', body: () => 'hi' } } }, service());
