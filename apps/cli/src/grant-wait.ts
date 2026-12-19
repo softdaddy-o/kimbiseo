@@ -13,17 +13,20 @@ export type WaitResult =
   | { kind: 'event'; status: GrantStatus; shown: GrantStatus; refusals: Array<{ leaseId: string; refusal: string }> }
   /** The deadline passed with the request still open. */
   | { kind: 'timeout'; status: GrantStatus }
+  /** The caller asked to stop waiting (`aborted` returned true): the request is still as it was, the caller decides what to do with it. */
+  | { kind: 'aborted' }
   /** The deadline passed and the status could not be read the whole time: nothing is known about the request. */
   | { kind: 'unreadable'; readError: string };
 
 export async function waitForGrant(
   res: Resources,
   key: string,
-  o: { session: string | undefined; until: number; now: () => number; sleep: (ms: number) => Promise<void> },
+  o: { session: string | undefined; until: number; now: () => number; sleep: (ms: number) => Promise<void>; aborted?: () => boolean },
 ): Promise<WaitResult> {
   // lease-reclaim.md 6: a waiter says it is alive on its queued leases about once a minute, so the server judges this request by its own sign of life.
   let lastBeat = Number.NEGATIVE_INFINITY;
   for (;;) {
+    if (o.aborted?.()) return { kind: 'aborted' };
     let status: GrantStatus | null = null;
     let readError = '';
     try {

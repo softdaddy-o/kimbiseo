@@ -126,3 +126,36 @@ Transition table (one tick, in order; the loop starts with a tick at once):
 Pid reuse: the birth read at start is compared at each tick, so a pid taken by another process after the job ended reads `dead`. When no birth can be read the state is `unknown` and step 4 bounds it. Without `--detach` the same loop runs in the foreground (for a caller that backgrounds it itself). `--detach` checks once, before it detaches, that the request has a granted lease and the pid exists, and beats every granted lease once in the caller's own name, so the caller rule (owner or registered actor) is enforced there and a refusal is an error with nothing started. It then starts the program again (the built program of the same package, not whatever process runs the command), detached and hidden with no stdio, and prints the keepalive's own pid; a failure there is an error, not a detached process that exits at once.
 
 One keepalive per request: the keepalive takes a file `<home>/keepalive/<hash of the request>.json` (`{pid, born, jobPid}`) with an exclusive create, so two starts at once end with one owner. A second `--detach`, or a foreground run, finds the owner and reports it (`existing: true`) instead of starting another; a file whose owner is dead, was replaced by another process (the start time differs) or cannot be read is stale and is replaced; a file with no readable start time (`born` null), or one whose recorded start time cannot be read now (unknown), counts as live only while its pid exists and the file is younger than a day (the largest `--max-minutes`), so an unknown never locks for ever; when `--detach` is not answered by the new process within 20 s, that process is ended and its file removed, so a failed start leaves nothing behind; the process is touched only when its pid and the start time read right after the start both still match (a recycled pid is left alone, and so is a child whose start time could not be read), and a file is removed only when it names that same pid and start time (the owner's own release too); the owner removes its file when it ends. Nothing kills a process. The loop keeps no backend open between beats: each read and each beat opens one and lets go, so a sleeping keepalive holds nothing and a server that is restarted meanwhile is there again at the next beat (row 6).
+
+### 6.4 `kim grant run`: wait, start and keep alive in one process
+
+A hint is a "please remember" fix: a holder whose wait notice arrives late (the grant came while it was not looking) loses the grant before it has started anything. `kim grant run <key> --session <id> [--timeout <sec>] [--keep] [--interval <sec>] -- <executable> [args...]` closes the gap by structure: one process waits for the grant, starts the command and beats for it, so no agent turn sits between the grant and the start. It needs a running server, as `grant wait` does, and keeps no backend open between calls (each read and beat opens one), as the keepalive does.
+
+Schema (nothing is stored on the server; the command speaks `requestStatus`, `heartbeat` and `release`):
+
+| fact | kind | source | value range |
+|---|---|---|---|
+| `--timeout` | argument | the caller | seconds, default 600: the longest the wait for the grant lasts |
+| `--keep` | argument | the caller | flag: do not release when the command ends (default: release) |
+| the command | argument | after `--` | an executable and its arguments, run with no shell; a script host is named as the executable |
+| job state | derived each tick | the child process handle | `alive` until it exits, then `dead` (the handle is the source, so pid reuse cannot arise) |
+| beat | existing `heartbeat` | resources | `phase: working`, `jobOpen: true` while the command runs, so R11 protects the lease even when a beat is lost; a final beat sets `phase: idle`, `jobOpen: false` |
+| lock | the keepalive file of 6.3 | `<home>/keepalive/` | owner = this process; a keepalive for the same request already running refuses the run |
+
+Transition table (one run of one command):
+
+| step | condition | action | next / exit code |
+|---|---|---|---|
+| 1 | the keepalive lock of the request is held by another live process | nothing is started | end, exit 2 |
+| 2 | wait: the request is unknown | nothing is started | end, exit 2 |
+| 3 | wait: the status cannot be read until the timeout, or the timeout passes with the request still queued | nothing is started | end, exit 4 |
+| 4 | wait: the request ends without a grant (withdrawn, superseded, released, revoked) | nothing is started | end, exit 5 |
+| 5 | wait: granted (the return counts as the start, as in `grant wait`) | start the command, hidden, stdio inherited | step 6 |
+| 6 | the command cannot be started (no such file) | final beat, release unless `--keep` | end, exit 127 |
+| 7 | the command runs | beat every interval with `jobOpen: true`; a failed read or beat by transport is ignored (the schedule goes on) | until step 8, 9 or 10 |
+| 8 | the command exits | final beat (`jobOpen: false`), then release unless `--keep`, of the lease ids seen when the grant arrived (not of a read at the end, so a server that is down then cannot turn "give back at exit" into "give back nothing"): `contractProtection: free`, outcome `ok` for code 0, else `fail`; a failure by transport is tried again after 1, 2, 4, 8, 15 and 30 s, a refusal by a rule is final; if it still fails the exit says `not released` and the inactive rule (R11) takes the lease back; lock removed | end, exit = the command's code (128 + n for a signal) |
+| 9 | the grant ends while the command runs (reclaimed, released by the owner, a rule refusal) | the command is left running, the beating stops, a line says so; a grant that has ended has nothing to give back | wait for step 8, exit = the command's code |
+| 10 | this process gets SIGINT or SIGTERM while the command runs | the signal ends the command and its children (its own child, by pid, while it is alive), then as step 8 with outcome `aborted` | end, exit = 130 / 143 |
+| 11 | this process gets SIGINT or SIGTERM while it waits for the grant, or at the moment the grant arrives | the wait is cancelled, the request is withdrawn (its open leases are given back with outcome `aborted`, tried again like step 8), the command is never started | end, exit = 130 / 143 |
+
+If this process is killed hard, the beating stops and R11 reclaims the lease after `inactiveMin`; an orphaned command cannot be prevented from here and is not hidden: the lease event says `inactive`. The existing `kim grant keepalive --pid` stays for a process that already runs; `grant run` is for work that starts under the grant.

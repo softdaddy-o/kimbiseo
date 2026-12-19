@@ -19,6 +19,8 @@ export interface KeepaliveOptions {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   jobState: () => Promise<JobState>;
+  /** What each beat says about the lease besides "alive" (`grant run`: the command is working and a job is open). */
+  beat?: { phase?: 'idle' | 'working' | 'critical'; jobOpen?: boolean };
   /** Called once per tick with what happened, for the log line of a foreground run. */
   onTick?: (t: { state: JobState; beaten: number }) => void;
 }
@@ -51,7 +53,7 @@ export async function runKeepalive(res: Resources, o: KeepaliveOptions): Promise
     let beaten = 0;
     for (const l of (leases ?? []).filter((x) => x.state === 'granted')) {
       try {
-        const r = await res.heartbeat({ leaseId: l.id, caller: { sessionId: o.session } });
+        const r = await res.heartbeat({ leaseId: l.id, caller: { sessionId: o.session }, ...(o.beat?.phase ? { phase: o.beat.phase } : {}), ...(o.beat?.jobOpen !== undefined ? { jobOpen: o.beat.jobOpen } : {}) });
         if (r.ok) {
           beaten++;
           beats++;

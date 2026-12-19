@@ -10,6 +10,8 @@ import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOu
 import { openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
 import { CLI_ENTRY, jobStateReader, runKeepalive, spawnKeepalive } from './keepalive.js';
+import { runGrant } from './grant-run.js';
+import { osSignals, sleepOrWake, spawnJob } from './grant-run-process.js';
 import { acquireKeepalive, awaitKeepaliveOwner, liveKeepalive, releaseKeepalive } from './keepalive-lock.js';
 import { reclaimGate } from './reclaim-gate.js';
 import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
@@ -2916,7 +2918,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   };
   /** What the holder does next, said in the answer to the request (R8: a grant that no sign of life follows is warned and revoked as not-started). */
   const grantAdvice = (key: string, status: RequestStatus): void => {
-    if (status.leases.some((l) => l.state === 'granted')) io.out(`you hold it from now: keep it alive with \`kim grant heartbeat ${key}\` while you work, and give it back with \`kim grant release ${key} --contract-protection free\` when you are done; a grant that never shows a sign of life is revoked as not-started. A long job that no call of yours beats for (a build, a bake) needs \`kim grant keepalive ${key} --pid <job pid> --session <id> --detach\`: it beats while that process runs, with no turn of yours`);
+    if (status.leases.some((l) => l.state === 'granted')) io.out(`you hold it from now: keep it alive with \`kim grant heartbeat ${key}\` while you work, and give it back with \`kim grant release ${key} --contract-protection free\` when you are done; a grant that never shows a sign of life is revoked as not-started. A long job that no call of yours beats for (a build, a bake) needs \`kim grant keepalive ${key} --pid <job pid> --session <id> --detach\`: it beats while that process runs, with no turn of yours. Better still, start the job under the grant: \`kim grant run ${key} --session <id> -- <executable> [args]\` waits, starts and beats in one process`);
     else if (status.leases.some((l) => l.state === 'requested')) io.out(`you are queued: wait with \`kim grant wait ${key}\` (add --session <id>); the return of the wait counts as your start. Do not poll \`kim grant status\` and then forget it: a grant that arrives and is not taken is revoked as not-started`);
   };
   /** A grant given at once is in the holder's hands when the answer returns: that is its start (R8). Returns the status to show. */
@@ -3091,7 +3093,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               if (r.status.event === 'granted') grantAdvice(key as string, r.shown); // the queued path is where a holder meets its grant late: it learns here how to keep it
               for (const x of r.refusals) io.err(`note: the arrival of ${x.leaseId} did not count as a start (${x.refusal}); only the holder's own session counts`);
             });
-          } else {
+          } else if (r.kind === 'timeout') {
             process.exitCode = 4;
             emit(io, o.json, { requestKey: key, ...r.status, waitOutcome: 'still-waiting', timedOut: true }, () => {
               showGrant(r.status);
@@ -3206,6 +3208,120 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         { quiet: true, json: o.json ?? false },
       );
     });
+  /**
+   * The resources calls of a long-lived loop (`grant keepalive`, `grant run`): each call opens a backend and lets go, so the loop holds nothing while it sleeps and a server that is restarted
+   * meanwhile is there again at the next call. With `serverOnly` a call never becomes the host of the database (a down server is a failed call, which the loops ignore).
+   */
+  const perCallResources = (serverOnly: boolean): Pick<Backend['resources'], 'requestStatus' | 'heartbeat' | 'release'> => {
+    const once = async <T>(fn: (b: Backend) => Promise<T>): Promise<T> => {
+      const opened = await openImpl(serverOnly ? { serverOnly: true } : {});
+      if (!opened.ok) throw new Error(opened.reason);
+      try {
+        return await fn(opened.backend);
+      } finally {
+        await opened.backend.close();
+      }
+    };
+    return {
+      requestStatus: (x) => once((b) => b.resources.requestStatus(x)),
+      heartbeat: (x) => once((b) => b.resources.heartbeat(x)),
+      release: (x) => once((b) => b.resources.release(x)),
+    };
+  };
+  grantCmd
+    .command('run')
+    .argument('<key>', 'the request id, or the plain id inside an imported key')
+    .argument('<command...>', 'the executable and its arguments, after `--` (run directly: name a script host as the executable)')
+    .option('--session <id>', 'the full id of the owner or a registered actor (or KIM_SESSION_ID)')
+    .option('--timeout <sec>', 'give up waiting for the grant after this many seconds; the command is then not started (exit 4)', '600')
+    .option('--interval <sec>', 'seconds between beats while the command runs (10 to 300)', '60')
+    .option('--keep', 'do not give the grant back when the command ends (default: give it back)')
+    .option('--json', 'print one JSON document')
+    .description('wait for the grant, start the command and keep the grant alive while it runs, in one process, so nothing sits between the grant and the start (lease-reclaim.md 6.4). Needs a running server. The exit code is the command\'s; 2, 4 and 5 mean it was not started (refused, not granted in time, the request ended)')
+    .action(async (given: string, command: string[], o: { session?: string; timeout: string; interval: string; keep?: boolean; json?: boolean }) => {
+      const session = sessionOf(o);
+      const timeout = Number(o.timeout);
+      const interval = Number(o.interval);
+      if (!session) {
+        io.err('error: give --session <id> (or set KIM_SESSION_ID)');
+        process.exitCode = 2;
+        return;
+      }
+      if (!Number.isFinite(timeout) || timeout < 0 || !Number.isInteger(interval) || interval < 10 || interval > 300) {
+        io.err('error: --timeout is a number of seconds, --interval is 10 to 300 seconds');
+        process.exitCode = 2;
+        return;
+      }
+      const key = await withBackend(io, async (b) => keyFor(b, given, o.json), { quiet: true, json: o.json ?? false, serverOnly: true });
+      if (key === undefined || key === null) return;
+      const lockDir = join(loadConfig().home, 'keepalive');
+      let lockBorn: number | null = null;
+      let abortCode: number | null = null;
+      let child: ReturnType<typeof spawnJob> | null = null;
+      const onInt = (): void => {
+        abortCode = 130;
+        child?.stop();
+      };
+      const onTerm = (): void => {
+        abortCode = 143;
+        child?.stop();
+      };
+      process.once('SIGINT', onInt);
+      process.once('SIGTERM', onTerm);
+      try {
+        const r = await runGrant(
+          perCallResources(true),
+          {
+            key,
+            session,
+            untilMs: Date.now() + timeout * 1000,
+            intervalMs: interval * 1000,
+            keep: o.keep === true,
+            now: () => Date.now(),
+            sleep: (ms, wake) => sleepOrWake(ms, wake),
+            acquire: async () => {
+              const t = await acquireKeepalive(lockDir, key, process.pid);
+              if (!t.ok) return false;
+              lockBorn = t.born;
+              return true;
+            },
+            releaseLock: () => releaseKeepalive(lockDir, key, { pid: process.pid, born: lockBorn }),
+            start: () => {
+              child = spawnJob(command[0] as string, command.slice(1));
+              if (abortCode !== null) child.stop();
+              return child;
+            },
+            abortCode: () => abortCode,
+            newCommandId: grantId,
+          },
+          osSignals,
+        );
+        process.exitCode = r.exitCode;
+        emit(io, o.json, { requestKey: key, ...r }, () => {
+          if (!r.started) {
+            const why: Record<string, string> = {
+              'keepalive-exists': 'a keepalive already beats this request: nothing was started',
+              'unknown-request': `no such request: ${key}`,
+              'wait-timeout': `NOT GRANTED YET: the wait timed out and the request is still queued (exit 4); the command was not started`,
+              'wait-unreadable': `the status could not be read (${r.detail ?? ''}); the command was not started`,
+              'ended-before-grant': `the request ended without a grant (${r.detail ?? ''}); the command was not started`,
+              aborted: 'stopped while waiting: the request was withdrawn and the command was not started',
+            };
+            io.err(why[r.reason] ?? r.reason);
+            for (const x of r.releaseRefusals ?? []) io.err(`refused to release ${x.leaseId}: ${x.refusal}`);
+            for (const id of r.released ?? []) io.out(`released ${id}`);
+            return;
+          }
+          if (r.spawnError) io.err(`could not start the command: ${r.spawnError}`);
+          if (r.grantEnded) io.err(`note: the grant ended while the command ran (${r.grantEnded}); the command was left running`);
+          for (const x of r.releaseRefusals) io.err(`refused to release ${x.leaseId}: ${x.refusal}`);
+          for (const id of r.released) io.out(`released ${id}`);
+        });
+      } finally {
+        process.off('SIGINT', onInt);
+        process.off('SIGTERM', onTerm);
+      }
+    });
   grantCmd
     .command('keepalive')
     .argument('<key>', 'the request id, or the plain id inside an imported key')
@@ -3285,16 +3401,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       if (st.loop) {
         // The loop keeps no backend open between beats: each call opens one and lets go, so the program holds nothing while it sleeps and a server that is restarted meanwhile is simply there again at the next beat.
         const { key, lockDir, jobState } = st.loop;
-        const once = async <T>(fn: (b: Backend) => Promise<T>): Promise<T> => {
-          const opened = await openImpl({});
-          if (!opened.ok) throw new Error(opened.reason);
-          try {
-            return await fn(opened.backend);
-          } finally {
-            await opened.backend.close();
-          }
-        };
-        const res = { requestStatus: (x: { requestKey: string }) => once((b) => b.resources.requestStatus(x)), heartbeat: (x: Parameters<Backend['resources']['heartbeat']>[0]) => once((b) => b.resources.heartbeat(x)) };
+        const res = perCallResources(false);
         const taken = await acquireKeepalive(lockDir, key, pid);
         if (!taken.ok) {
           emit(io, o.json, { requestKey: key, keepalivePid: taken.owner.pid, jobPid: taken.owner.jobPid, existing: true }, () => io.out(`keepalive ${taken.owner.pid} already beats ${key}`));

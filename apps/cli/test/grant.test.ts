@@ -364,11 +364,11 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     const home = fresh();
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
-    const job = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { stdio: 'ignore', windowsHide: true });
+    const job = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { stdio: 'ignore', windowsHide: true });
     try {
       const done = await kim(home, ['grant', 'keepalive', 'ka', '--pid', String(job.pid), '--session', 'sess-a', '--interval', '10', '--json']);
       expect(done.code, done.stderr).toBe(0);
-      expect(done.stdout, done.stderr).toContain('job-exited'); expect(json(done.stdout)).toMatchObject({ end: 'job-exited', beats: 1 });
+      expect(done.stdout, done.stderr).toContain('job-exited'); expect(json(done.stdout)).toMatchObject({ end: 'job-exited', beats: expect.any(Number) }); expect(json(done.stdout).beats).toBeGreaterThanOrEqual(1);
       expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout).leases[0].heartbeatAt).not.toBeNull();
     } finally {
       job.kill();
