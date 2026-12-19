@@ -1842,8 +1842,14 @@ ${history.text}` : basePrompt;
       }
       const mid = (await ledger.get({ id: task.id })) as TaskView;
       // Step 2: the new run. The dispatcher skips the task (executor external) in between; a failure leaves it ready.
-      const claimed = await newClaim(mid);
-      // The old claim ended in step 1 whatever step 2 answers, so its session grants are given back (or kept and listed) in every answer, a refusal too.
+      // The old claim ended in step 1 whatever step 2 does, so its session grants are given back (or kept and listed) in every outcome: a refusal, and an exception too (a storage or ledger error).
+      let claimed: Awaited<ReturnType<typeof newClaim>>;
+      try {
+        claimed = await newClaim(mid);
+      } catch (e) {
+        if (live) await claimGrants(task.id, live, giveBack !== null);
+        throw e;
+      }
       return live ? { ...claimed, grants: await claimGrants(task.id, live, giveBack !== null) } : claimed;
     },
 

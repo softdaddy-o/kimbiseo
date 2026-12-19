@@ -32,7 +32,7 @@ afterEach(async () => {
   await removeDirPatiently(dir);
 });
 
-async function boot() {
+async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boolean } } = {}) {
   const clock = fixedClock(T0, 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
   const sess = await createSessions({ storage: storage.namespace('sessions'), providers: { get: () => undefined, list: () => [] }, runRoot: join(dir, 'runs'), clock, ids: sequentialIds('run') });
@@ -41,7 +41,9 @@ async function boot() {
   const st = createInprocTransport({ validateResponses: true });
   st.mount(sessionsContract, sess.handlers);
   const l = client(ledgerContract, lt);
-  const s = client(sessionsContract, st);
+  const s0 = client(sessionsContract, st);
+  // A fault injected into the new claim of a handover: the call that opens the external run throws once the switch is on.
+  const s = new Proxy(s0, { get: (target, op) => (op === 'openExternal' && extra.failOpenExternal?.on ? async () => { throw new Error('injected storage error'); } : (target as never)[op as never]) });
   const d = await createDispatcher({
     storage: storage.namespace('dispatcher'),
     ledger: l,
@@ -52,6 +54,7 @@ async function boot() {
     workDir: dir,
     clock,
     waits: false,
+    ...(extra.resources ? { resources: extra.resources } : {}),
   } as never);
   const dt = createInprocTransport({ validateResponses: true });
   dt.mount(dispatcherContract, d.handlers);
@@ -411,6 +414,47 @@ describe('review fixes', () => {
     expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' }, until: 'x' } })).toMatchObject({ ok: false, reason: 'wait-on-invalid' });
     expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
     expect(await h.handback(S1, id, { waitFor: { kind: 'task', on: { mode: 'all' } } })).toMatchObject({ ok: true, state: 'waiting' });
+  });
+});
+
+describe('handover: the grants of the old claim when the new claim fails', () => {
+  const leasesOf = () => {
+    const rows = [{ id: 'g1', holder: G1, taskId: '', resourceId: 'm1', state: 'granted' }];
+    return {
+      rows,
+      client: {
+        leases: async (q: { holder?: string }) => rows.filter((l) => !q.holder || l.holder === q.holder),
+        release: async (req: { leaseId: string }) => {
+          const l = rows.find((x) => x.id === req.leaseId)!;
+          l.state = 'released';
+          return { lease: l, refusal: null, next: null, alreadyReleased: false };
+        },
+      },
+    };
+  };
+
+  it('an exception in the new claim still gives the old holder\'s grants back and rethrows', async () => {
+    const fault = { on: false };
+    const r = leasesOf();
+    const h = await boot({ resources: r.client, failOpenExternal: fault });
+    const id = await h.mk();
+    r.rows[0]!.taskId = id;
+    expect(await h.claim(S1, id)).toMatchObject({ ok: true });
+    fault.on = true;
+    await expect(h.handover(S1, id, { to: 'person:Mina' })).rejects.toThrow(/injected storage error/);
+    expect(r.rows[0]!.state).toBe('released');
+  });
+
+  it('with keepGrants the exception leaves the grant held', async () => {
+    const fault = { on: false };
+    const r = leasesOf();
+    const h = await boot({ resources: r.client, failOpenExternal: fault });
+    const id = await h.mk();
+    r.rows[0]!.taskId = id;
+    expect(await h.claim(S1, id)).toMatchObject({ ok: true });
+    fault.on = true;
+    await expect(h.handover(S1, id, { to: 'person:Mina', keepGrants: true })).rejects.toThrow(/injected/);
+    expect(r.rows[0]!.state).toBe('granted');
   });
 });
 
