@@ -32,7 +32,7 @@ afterEach(async () => {
   await removeDirPatiently(dir);
 });
 
-async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boolean } } = {}) {
+async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boolean }; failRunEnd?: { on: boolean } } = {}) {
   const clock = fixedClock(T0, 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
   const sess = await createSessions({ storage: storage.namespace('sessions'), providers: { get: () => undefined, list: () => [] }, runRoot: join(dir, 'runs'), clock, ids: sequentialIds('run') });
@@ -46,7 +46,8 @@ async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boole
   const s = new Proxy(s0, { get: (target, op) => (op === 'openExternal' && extra.failOpenExternal?.on ? async () => { throw new Error('injected storage error'); } : (target as never)[op as never]) });
   const d = await createDispatcher({
     storage: storage.namespace('dispatcher'),
-    ledger: l,
+    // A fault injected after the session ended the run: the ledger step that applies the end throws while the switch is on.
+    ledger: new Proxy(l, { get: (target, op) => (op === 'transition' && extra.failRunEnd?.on ? async (req: { event: string }) => { if (req.event.startsWith('run-end')) throw new Error('injected ledger error'); return (target as never as { transition: (r: unknown) => unknown }).transition(req); } : (target as never)[op as never]) }),
     sessions: s,
     tokens: new Proxy({}, { get: (_t, op) => async () => (op === 'reserve' ? { allow: false, reservationId: null, account: null, reasonCode: 'test' } : op === 'record' ? { ok: true, recorded: true } : {}) }) as never,
     providers: () => [],
@@ -408,6 +409,27 @@ describe('review fixes', () => {
     expect(await h.handback(COORD, id, req)).toMatchObject({ ok: true });
     expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
     expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina', 'session:*']);
+  });
+
+  it('A5: a crash after the session ended the run and before the ledger applied it is finished by a retry with the same command id', async () => {
+    const fault = { on: false };
+    const h = await boot({ failRunEnd: fault });
+    const id = await h.mk();
+    await h.claim(S1, id);
+    const req = { commandId: 'a5-crash', force: true, note: 'to mina', assignTo: { assignees: ['person:mina'] } };
+    fault.on = true;
+    await expect(h.handback(COORD, id, req)).rejects.toThrow();
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    fault.on = false;
+    expect(await h.handback(COORD, id, req)).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina']);
+    // The same crash for a plain hand-back by the claimer.
+    const id2 = await h.mk();
+    await h.claim(S1, id2);
+    fault.on = true;
+    await expect(h.handback(S1, id2, { commandId: 'hb-crash', note: 'n' })).rejects.toThrow();
+    fault.on = false;
+    expect(await h.handback(S1, id2, { commandId: 'hb-crash', note: 'n' })).toMatchObject({ ok: true, state: 'ready' });
   });
 
   it('A5: an invalid assignee set is refused before the run is touched', async () => {
