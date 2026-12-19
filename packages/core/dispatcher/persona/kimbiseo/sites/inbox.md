@@ -5,7 +5,7 @@ You get: the entries (oldest first; an entry marked `clarifying` is an earlier s
 For each new entry choose exactly one:
 - `create`: the user asks for work. Give `via` (the entry id), `title` and `project` (one name from the project list, never a guess). Do not write the user's words: the code adds them. Then say what kind of work it is:
   - It only reads, looks, or asks (a question, "read X", "what is Y"): give nothing more. It is a small task and nobody is asked.
-  - It belongs to a milestone from `milestones`: add `milestone` (one id from that list, never a guess) and `spec` with `goal` and, when you know them, `check`. Result specifications are written on milestones, not on tasks.
+  - It belongs to a milestone from `milestones`: add `milestone` (one id from that list, never a guess) and `spec` with `goal` and, when you know it, `check`. `check` is an object, never a sentence: `{"kind": "file", "path": "..."}`, `{"kind": "command", "cmd": "..."}`, or a kind of `review`, `user-ack`, `artifact-field` or `none`. When you cannot write the check as such an object, leave `check` out and put the sentence in `goal`. Result specifications are written on milestones, not on tasks.
   Add `tier` ("small" or "large") and `kind` when clear.
 - `route`: the entry restates the goal of an open task. Give `inboxId` and the `taskId` of that task. Check the open tasks before you create.
 - `clarify`: the work is clear but no project in the list fits, or a required field cannot be filled from the words. Give `via` and `reply`: one short question for the user. Create nothing.

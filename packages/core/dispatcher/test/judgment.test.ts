@@ -177,6 +177,18 @@ describe('J1: the inbox site', () => {
     expect(p.specs).toHaveLength(2);
   });
 
+  it('a specification the ledger would refuse is an invalid reply with the field named, so the model corrects it in the same run', () => {
+    const base = { projects: ['alpha'], openTaskIds: [], entryIds: ['p1'], milestones: ['alpha/M1'] };
+    const create = (spec: Record<string, unknown>) => ({ op: 'create', via: 'p1', title: 'x', project: 'alpha', milestone: 'alpha/M1', spec });
+    // the case that stopped a real entry: `check` written as a sentence, not as an object with a kind
+    const bad = validateSiteActions('inbox', [create({ goal: 'g', check: 'looked at in a browser' })], base);
+    expect(bad.join(';')).toContain('spec.check');
+    expect(validateSiteActions('inbox', [create({ goal: 'g', check: { kind: 'file', path: 'out.txt' } })], base)).toEqual([]);
+    expect(validateSiteActions('inbox', [create({ goal: 'g' })], base)).toEqual([]);
+    const draft = validateSiteActions('spec', [{ op: 'draft', ownerKind: 'milestone', ownerId: 'm1', expectSpecRev: 0, spec: { goal: 'g', check: 'text' } }], { ...base, specOwners: [{ ownerKind: 'milestone', ownerId: 'm1', specRev: 0, splitRequested: false }] });
+    expect(draft.join(';')).toContain('spec.check');
+  });
+
   it('an op outside the site, an unknown entry id, and one entry used twice are all invalid replies', () => {
     const base = { projects: ['alpha'], openTaskIds: ['t1'], entryIds: ['p1'] };
     expect(validateSiteActions('inbox', [{ op: 'hold', taskId: 't1', rev: 1, reason: 'x' }], base)[0]).toContain('op not allowed');

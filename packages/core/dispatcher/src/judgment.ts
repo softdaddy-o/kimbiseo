@@ -1,4 +1,4 @@
-import { JudgmentRunResult, consultJudgment, judgmentSiteOps } from '@kimbiseo/contracts';
+import { JudgmentRunResult, Spec, consultJudgment, judgmentSiteOps } from '@kimbiseo/contracts';
 import type { ledgerContract } from '@kimbiseo/contracts';
 import type { ContractClient, Guards, JudgmentEngine, JudgmentInput, JudgmentRunDraft, JudgmentSiteName, RecentExchange, RunSpec } from '@kimbiseo/contracts';
 import { estimateTokens } from './persona.js';
@@ -79,6 +79,15 @@ export interface SiteFacts {
 const text = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
 
 /**
+ * The first problems of a specification the model wrote, in the words of the schema (`spec.check: expected object`), or none. The ledger refuses the same spec with the reason `spec-invalid` only, which the
+ * model never sees; checking here makes it a retry with the field named, so an answer that cannot be applied is corrected in the same run and does not use up the attempts of the entry.
+ */
+function specProblems(spec: unknown): string[] {
+  const parsed = Spec.safeParse(spec);
+  return parsed.success ? [] : parsed.error.issues.slice(0, 3).map((i) => `spec${i.path.length > 0 ? `.${i.path.join('.')}` : ''}: ${i.message}`);
+}
+
+/**
  * Checks the actions of a J1 or J2 answer before they go to the ledger: the op is in the site's set, the fields are complete,
  * and every id and project is one the code gave. The ledger checks again; this makes a bad answer a retry instead of a refusal.
  * Returns the problems, empty when the answer is good.
@@ -127,6 +136,7 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
           const spec = a.spec;
           const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
           if (spec !== undefined && spec !== null && !isObj(spec)) bad('spec must be an object');
+          else if (isObj(spec)) for (const p of specProblems(spec)) bad(p);
           const milestone = a.milestone ?? null;
           if (milestone !== null && (!text(milestone) || (facts.milestones !== undefined && !facts.milestones.includes(milestone)))) bad('milestone must be one of the milestone ids');
           if (milestone !== null && !(isObj(spec) && text(spec.goal))) bad('spec.goal is required for a task of a milestone');
@@ -139,6 +149,7 @@ export function validateSiteActions(site: JudgmentSiteName, actions: Array<Recor
         if (!o) return bad('owner must be one of the specification drafts the code gave');
         if (a.expectSpecRev !== o.specRev) bad(`expectSpecRev must be ${o.specRev}`);
         if (typeof a.spec !== 'object' || a.spec === null || Array.isArray(a.spec)) bad('spec must be an object');
+        else for (const p of specProblems(a.spec)) bad(p);
         if (a.recommend !== undefined && (typeof a.recommend !== 'object' || a.recommend === null || Array.isArray(a.recommend))) bad('recommend must be an object of path to value');
         const key = `${String(a.ownerKind)}:${String(a.ownerId)}`;
         if (used.has(key)) return bad(`owner ${key} is already used by another action`);
