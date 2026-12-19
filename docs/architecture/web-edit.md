@@ -44,6 +44,8 @@ Not written from the web: a project's `status` and `settings`, milestone `depend
 
 The page reads `server whoami`; when the kind is not `user` it renders no edit control. The server is the check, the page only hides what would be refused.
 
+Caller binding. The `actor` field of every command is a claim that the transport replaces with the connection's principal (`bindCaller`, `caller-identity.md`); the web and the CLI send `user` as every other command does. `editProject` and `editMilestone` do not rely on that replacement alone: they read the caller through `callerOf(req.actor, ctx)`, which is the principal of the connection whenever there is one (only a call of the host itself, or a call with no context, keeps the name it gives), and `actor` is a required field with no default. So a credential that is not the owner cannot become the owner by writing `actor: user` or by leaving it out. Tests: `edit.test.ts` (a session that claims `user` is refused), `apps/server/test/http.test.ts` (a session credential over HTTP is refused, the owner token is accepted). Projects and milestones have no transition engine (it is task-only); their writes use the path of `putProject` and `putMilestone`: one storage transaction, `commandId` replay (`replayed` / `remember`), and an event row per change.
+
 ## 3. Commands
 
 All new commands take `commandId` (a repeat writes nothing) and `actor` (the bound principal, written by the server).

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { client, contractMajors, serverContract } from '@kimbiseo/contracts';
+import { client, contractMajors, ledgerContract, serverContract } from '@kimbiseo/contracts';
 import { ConfigError } from '@kimbiseo/contracts';
 import { createHost } from '@kimbiseo/host';
 import { startServer } from '@kimbiseo/server';
@@ -257,6 +257,15 @@ describe('caller identity at the entrances', () => {
     expect(await asSession.credentials({})).toEqual([]);
     await viaSocket.close();
     expect(await client(serverContract, await dialHttp(issued.token)).whoami({})).toMatchObject({ principal: `session:${guid}` });
+    // the caller of a write is the credential of the connection, not the name in the request: a session that sends actor 'user' does not become the owner (web-edit.md)
+    const dialLedger = (token: string) => (http.dial as NonNullable<typeof http.dial>)({ endpoint: `http://127.0.0.1:${port}`, token, contractMajor: contractMajors([ledgerContract]) });
+    const ownerLedger = client(ledgerContract, await dialLedger(TOKEN));
+    const sessionLedger = client(ledgerContract, await dialLedger(issued.token));
+    await ownerLedger.putProject({ commandId: 'pp1', id: 'edit-p', title: 'Edit me', status: 'active', goal: { text: 'text' } });
+    expect(await sessionLedger.editProject({ commandId: 'ep1', actor: 'user', id: 'edit-p', expect: {}, set: { title: 'Claimed' } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await sessionLedger.editMilestone({ commandId: 'em1', actor: 'user', id: 'edit-p/M1', expect: {}, set: { goal: 'Claimed' } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect((await ownerLedger.projects({ id: 'edit-p' }))[0]).toMatchObject({ title: 'Edit me' });
+    expect(await ownerLedger.editProject({ commandId: 'ep2', actor: 'someone', id: 'edit-p', expect: { title: 'Edit me' }, set: { title: 'Renamed' } })).toMatchObject({ ok: true, changed: ['title'] });
 
     expect(await owner.revokeCredential({ commandId: 'r1', id: issued.id })).toEqual({ ok: true });
     await expect(dialHttp(issued.token).then((r) => client(serverContract, r).whoami({}))).rejects.toThrow();

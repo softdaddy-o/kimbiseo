@@ -18,7 +18,7 @@ const events = async (h: Awaited<ReturnType<typeof boot>>, type: string) => (awa
 describe('editProject', () => {
   it('changes the title and the text, keeps every other goal key, writes one event with the old and the new values', async () => {
     const h = await seed();
-    const r = await h.as(USER).editProject({ commandId: h.cid(), id: 'p', expect: { title: 'Project', text: 'Old goal' }, set: { title: '  Renamed ', text: 'New\ngoal' } });
+    const r = await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', expect: { title: 'Project', text: 'Old goal' }, set: { title: '  Renamed ', text: 'New\ngoal' } });
     expect(r).toMatchObject({ ok: true, changed: ['title', 'text'] });
     expect(await h.c.projects({ id: 'p' })).toMatchObject([{ title: 'Renamed', status: 'active', goal: { text: 'New\ngoal', order: 5, track: 'team' } }]);
     const ev = await events(h, 'project.edited');
@@ -29,36 +29,36 @@ describe('editProject', () => {
 
   it('the group, the rank and the tags: tags are added and removed, not replaced', async () => {
     const h = await seed();
-    await ok(h.as(USER).editProject({ commandId: h.cid(), id: 'p', set: { group: 'G', addTags: ['a', 'b'], rank: 1 } }));
-    await ok(h.as(USER).editProject({ commandId: h.cid(), id: 'p', set: { addTags: ['c'], removeTags: ['a'] } }));
+    await ok(h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', set: { group: 'G', addTags: ['a', 'b'], rank: 1 } }));
+    await ok(h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', set: { addTags: ['c'], removeTags: ['a'] } }));
     expect(await h.c.projects({ id: 'p' })).toMatchObject([{ goal: { group: 'G', order: 1, tags: ['b', 'c'], text: 'Old goal' } }]);
   });
 
   it('a different stored value refuses with stale and the stored values; nothing is written; the other key still succeeds on its own', async () => {
     const h = await seed();
-    const r = await h.as(USER).editProject({ commandId: h.cid(), id: 'p', expect: { title: 'What the page saw', text: 'Old goal' }, set: { title: 'Mine', text: 'Mine too' } });
+    const r = await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', expect: { title: 'What the page saw', text: 'Old goal' }, set: { title: 'Mine', text: 'Mine too' } });
     expect(r).toMatchObject({ ok: false, reason: 'stale', current: { title: 'Project' } });
     expect(await h.c.projects({ id: 'p' })).toMatchObject([{ title: 'Project', goal: { text: 'Old goal' } }]);
-    expect(await h.as(USER).editProject({ commandId: h.cid(), id: 'p', expect: { text: 'Old goal' }, set: { text: 'Only the text' } })).toMatchObject({ ok: true, changed: ['text'] });
+    expect(await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', expect: { text: 'Old goal' }, set: { text: 'Only the text' } })).toMatchObject({ ok: true, changed: ['text'] });
   });
 
   it('the same values again change nothing and write no event; a repeat of a command id answers the same', async () => {
     const h = await seed();
     const cmd = h.cid();
-    const a = await h.as(USER).editProject({ commandId: cmd, id: 'p', set: { title: 'Project' } });
+    const a = await h.as(USER).editProject({ commandId: cmd, actor: 'user', id: 'p', set: { title: 'Project' } });
     expect(a).toMatchObject({ ok: true, changed: [] });
     expect(await events(h, 'project.edited')).toHaveLength(0);
-    const first = await h.as(USER).editProject({ commandId: 'same', id: 'p', set: { title: 'X' } });
-    expect(await h.as(USER).editProject({ commandId: 'same', id: 'p', set: { title: 'X' } })).toEqual(first);
+    const first = await h.as(USER).editProject({ commandId: 'same', actor: 'user', id: 'p', set: { title: 'X' } });
+    expect(await h.as(USER).editProject({ commandId: 'same', actor: 'user', id: 'p', set: { title: 'X' } })).toEqual(first);
     expect(await events(h, 'project.edited')).toHaveLength(1);
   });
 
   it('only the owner: a session is refused; an unknown project and a bad value are refused', async () => {
     const h = await seed();
-    expect(await h.as(session).editProject({ commandId: h.cid(), id: 'p', set: { title: 'No' } })).toMatchObject({ ok: false, reason: 'not-owner' });
-    expect(await h.as(USER).editProject({ commandId: h.cid(), id: 'nope', set: { title: 'No' } })).toMatchObject({ ok: false, reason: 'unknown' });
-    expect(await h.as(USER).editProject({ commandId: h.cid(), id: 'p', set: { title: '   ' } })).toMatchObject({ ok: false, reason: 'evidence-invalid:title' });
-    expect(await h.as(USER).editProject({ commandId: h.cid(), id: 'p', set: { group: '-' } })).toMatchObject({ ok: false });
+    expect(await h.as(session).editProject({ commandId: h.cid(), actor: 'user', id: 'p', set: { title: 'No' } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'nope', set: { title: 'No' } })).toMatchObject({ ok: false, reason: 'unknown' });
+    expect(await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', set: { title: '   ' } })).toMatchObject({ ok: false, reason: 'evidence-invalid:title' });
+    expect(await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', set: { group: '-' } })).toMatchObject({ ok: false });
     expect(await h.c.projects({ id: 'p' })).toMatchObject([{ title: 'Project' }]);
   });
 });
@@ -66,7 +66,7 @@ describe('editProject', () => {
 describe('editMilestone', () => {
   it('changes the given texts only, keeps status, order, dependencies and the other goal keys, clears the import mark, writes one event', async () => {
     const h = await seed();
-    const r = await h.as(USER).editMilestone({ commandId: h.cid(), id: 'p/M1', expect: { title: 'First', deliverable: 'd' }, set: { title: 'Renamed', deliverable: '' } });
+    const r = await h.as(USER).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/M1', expect: { title: 'First', deliverable: 'd' }, set: { title: 'Renamed', deliverable: '' } });
     expect(r).toMatchObject({ ok: true, changed: ['title', 'deliverable'] });
     const m = (await h.c.milestones({ projectId: 'p' }))[0]!;
     expect(m).toMatchObject({ id: 'p/M1', order: 1, status: 'pending', importedBy: null, goal: { title: 'Renamed', goal: 'g', deliverable: null, success: 's', legacyId: 'L1' } });
@@ -77,11 +77,22 @@ describe('editMilestone', () => {
 
   it('stale, same value, not the owner, unknown and a bad title', async () => {
     const h = await seed();
-    expect(await h.as(USER).editMilestone({ commandId: h.cid(), id: 'p/M1', expect: { goal: 'seen elsewhere' }, set: { goal: 'Mine' } })).toMatchObject({ ok: false, reason: 'stale', current: { goal: 'g' } });
-    expect(await h.as(USER).editMilestone({ commandId: h.cid(), id: 'p/M1', set: { goal: 'g' } })).toMatchObject({ ok: true, changed: [] });
+    expect(await h.as(USER).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/M1', expect: { goal: 'seen elsewhere' }, set: { goal: 'Mine' } })).toMatchObject({ ok: false, reason: 'stale', current: { goal: 'g' } });
+    expect(await h.as(USER).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/M1', set: { goal: 'g' } })).toMatchObject({ ok: true, changed: [] });
     expect((await h.c.milestones({ projectId: 'p' }))[0]).toMatchObject({ importedBy: 'import:roadmap' });
-    expect(await h.as(session).editMilestone({ commandId: h.cid(), id: 'p/M1', set: { goal: 'No' } })).toMatchObject({ ok: false, reason: 'not-owner' });
-    expect(await h.as(USER).editMilestone({ commandId: h.cid(), id: 'p/nope', set: { goal: 'No' } })).toMatchObject({ ok: false, reason: 'unknown' });
-    expect(await h.as(USER).editMilestone({ commandId: h.cid(), id: 'p/M1', set: { title: '' } })).toMatchObject({ ok: false, reason: 'evidence-invalid:title' });
+    expect(await h.as(session).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/M1', set: { goal: 'No' } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.as(USER).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/nope', set: { goal: 'No' } })).toMatchObject({ ok: false, reason: 'unknown' });
+    expect(await h.as(USER).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/M1', set: { title: '' } })).toMatchObject({ ok: false, reason: 'evidence-invalid:title' });
+  });
+  it('the caller is the connection principal, not the name in the request: a session that writes actor user is still refused, and the owner is the owner whatever name it sends', async () => {
+    const h = await seed();
+    expect(await h.as(session).editProject({ commandId: h.cid(), actor: 'user', id: 'p', set: { title: 'Claimed' } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.as(session).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/M1', set: { goal: 'Claimed' } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    // no context at all (a host call) keeps the name it gives
+    const direct = h.handlers.editProject as (r: never) => Promise<unknown>;
+    expect(await direct({ commandId: h.cid(), actor: 'session:x', id: 'p', expect: {}, set: { title: 'Host' } } as never)).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.c.projects({ id: 'p' })).toMatchObject([{ title: 'Project' }]);
+    expect(await h.as(USER).editProject({ commandId: h.cid(), actor: 'whatever', id: 'p', set: { title: 'Mine' } })).toMatchObject({ ok: true });
+    expect((await events(h, 'project.edited'))[0]).toMatchObject({ actor: 'user' });
   });
 });

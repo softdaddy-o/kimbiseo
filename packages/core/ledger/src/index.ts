@@ -1583,13 +1583,14 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out as never;
     },
 
-    async editProject(req) {
+    async editProject(req, ctx) {
       return storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;
         const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
-        // The owner only: a project is the owner's roadmap (the bound principal is written into `actor`).
-        if (req.actor !== 'user') return bad('not-owner');
+        // The owner only: a project is the owner's roadmap. The caller is the connection's principal, never the name in the request.
+        const caller = callerOf(req.actor, ctx);
+        if (caller !== 'user') return bad('not-owner');
         const stored = await tx.get('projects', req.id);
         if (!stored) return bad('unknown');
         const before = editableOfProject({ title: stored.title as string, goal: stored.goal });
@@ -1615,7 +1616,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (tagsBefore !== tagsAfter) diff.tags = { from: JSON.parse(tagsBefore), to: JSON.parse(tagsAfter) };
         if (Object.keys(diff).length > 0) {
           await tx.update('projects', req.id, { title, goal: changed.goal });
-          await tx.append('events', { v: ROW_V, type: 'project.edited', taskId: `project:${req.id}`, actor: req.actor, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
+          await tx.append('events', { v: ROW_V, type: 'project.edited', taskId: `project:${req.id}`, actor: caller, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
         }
         const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
@@ -1623,12 +1624,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       });
     },
 
-    async editMilestone(req) {
+    async editMilestone(req, ctx) {
       return storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;
         const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
-        if (req.actor !== 'user') return bad('not-owner');
+        const caller = callerOf(req.actor, ctx);
+        if (caller !== 'user') return bad('not-owner');
         const stored = await tx.get('milestones', req.id);
         if (!stored) return bad('unknown');
         const stale: Rec = {};
@@ -1648,7 +1650,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (Object.keys(diff).length > 0) {
           // An edit ends the import's hold on the milestone (J4 may draft its specification), as every other write that is not the import does.
           await tx.update('milestones', req.id, { goal: changed.goal, importedBy: null });
-          await tx.append('events', { v: ROW_V, type: 'milestone.edited', taskId: `milestone:${req.id}`, actor: req.actor, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
+          await tx.append('events', { v: ROW_V, type: 'milestone.edited', taskId: `milestone:${req.id}`, actor: caller, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
         }
         const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
@@ -2242,6 +2244,11 @@ export const module: ModulePlugin<typeof ledgerContract> = {
     return createLedger({ storage: ctx.storage, clock, ids, retry: o.retry, waits: o.waits, exhaustion: o.exhaustion, templates: o.templates as never, logger: ctx.logger });
   },
 };
+
+/** The caller of a command that a connection made is its principal (caller-identity.md); only a call of the host itself (`system`) or one with no context keeps the name it gives. A handler that decides who may write reads this, so it does not depend on the order of the binding and the validation. */
+function callerOf(named: string, ctx: CallContext | undefined): string {
+  return ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : named;
+}
 
 /** Request fields that name the caller. A caller that is not the host itself cannot set them: they become its principal. */
 const CALLER_FIELDS = ['actor', 'by', 'answeredBy'] as const;

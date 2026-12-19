@@ -792,7 +792,7 @@ export const ledgerContract = defineContract({
       req: z.object({
         commandId: z.string(),
         id: z.string().min(1),
-        actor: z.string().default('user'),
+        actor: z.string(),
         expect: z.object({ title: z.string().optional(), text: z.string().optional(), group: z.string().nullable().optional(), rank: z.number().int().nullable().optional() }).default({}),
         set: z.object({
           title: z.string().optional(),
@@ -814,7 +814,7 @@ export const ledgerContract = defineContract({
       req: z.object({
         commandId: z.string(),
         id: z.string().min(1),
-        actor: z.string().default('user'),
+        actor: z.string(),
         expect: z.object({ title: z.string().optional(), goal: z.string().optional(), deliverable: z.string().optional(), success: z.string().optional() }).default({}),
         set: z.object({ title: z.string().optional(), goal: z.string().optional(), deliverable: z.string().optional(), success: z.string().optional() }),
       }),
