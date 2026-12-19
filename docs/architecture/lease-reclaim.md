@@ -1,6 +1,6 @@
 # A grant that nobody uses is taken back by the server (#2089)
 
-Status: built (this document is the design and the record). Code: `packages/core/resources` (`decisions.ts`: `DEFAULT_START_WITHIN_MIN`, `reclaimableOf`, `machineIdle`; `index.ts`: `cancelQueueOfDeadHolder`, `releaseAsOwner`, the `machineIdle` query), tests `packages/core/resources/test/lease-reclaim.test.ts` and `apps/cli/test/grant.test.ts`.
+Status: built (this document is the design and the record). Code: `packages/core/resources` (`decisions.ts`: `DEFAULT_START_WITHIN_MIN`, `reclaimableOf`, `machineIdle`; `index.ts`: the queue-silence and inactive-warning sweep steps (section 6), `releaseAsOwner`, the `machineIdle` query), tests `packages/core/resources/test/lease-reclaim.test.ts` and `apps/cli/test/grant.test.ts`.
 
 ## Executive Summary
 
@@ -15,7 +15,7 @@ Status: built (this document is the design and the record). Code: `packages/core
 - **The fix is the default, not a config edit.** Editing `pc.json` would fix one machine on one host and leave the next machine and the next host open. The two defaults move into the module: R8 is on (30 minutes) for every resource, and R11 is on for every resource unless the resource says `reclaimable: false` (an explicit opt-out, for a resource where an abrupt end loses work).
 - **Which holders.** Only a holder that can show a sign of life: a run (the dispatcher beats for it) and a normal session grant. A person, the owner, and a user, fast-track or service lease have no heartbeat and are never ended by these rules (unchanged, `startWithinOf`, `reclaimDecision`).
 - **Fail open.** The server ends a lease only on a reading it could make. Unreadable liveness is `unknown` and ends nothing (the existing table); the new health signal is what makes an unknown visible. No new rule reads a guess.
-- **Dead holder = proved by the server's own act, not by a new probe.** A queued request is cancelled only when the same holder has a grant that the server just ended for silence (`not-started` or `inactive`). A holder is never declared dead from a missing answer on a queued request, because a queued request has no keepalive and may wait for hours legitimately.
+- **Superseded 12-19 (section 6): a queued request is judged by its own liveness.** The first version cancelled the queued requests of a holder string whose grant the server ended for silence. A holder string is not an identity (in-process subagents share one session id), and it cancelled a live request. Each request is now judged by its own waiter (a heartbeat on the queued lease, else its age).
 - **One enum addition, two values, no new state.** The lease states stay `requested | granted | revoked | expired | released`. The end reasons gain `holder-gone` and `owner-released` so a person reading `kim grant status` sees why. An end reason is a label on an existing end, not a state; no transition guard reads it.
 
 ## 1. Schema
@@ -37,7 +37,7 @@ Status: built (this document is the design and the record). Code: `packages/core
 |---|---|---|---|---|---|---|
 | granted | `not-started` (existing) | revoked | sweep (server) | `now >= startBy`, no `startedAt` and no `heartbeatAt` | `not-started` | now fires for every resource (limit 30 min), after the existing warning notice 5 min before; one event `resources.lease.revoked` with reason `not-started` |
 | granted | `reclaim` (existing) | released | sweep (server) | past `grantedAt + etaMin`, liveness `idle` or `gone`, resource not `reclaimable: false`, no user lease on the machine, phase not critical, no open job | `inactive` | now reachable for every normal session lease; `unknown` and `alive` never reclaim |
-| requested | `holder-gone` (new) | released | sweep (server) | in the same transaction in which the same `holder` (external, not a person or the owner) had a granted lease ended by `not-started` or `reclaim` | `holder-gone` | one event `resources.lease.holder_gone` per cancelled lease, reason `<rule>` (`not-started` or `inactive`) and `inputs: {endedLeaseId, holder}`; the status of the request shows `released (holder-gone)` |
+| requested | `holder-gone` (new) | released | sweep (server) | (changed 12-19, section 6) the request's own waiter has been silent for `queueMaxSilentMin`; not because of another lease of the same holder string | `holder-gone` | one event `resources.lease.holder_gone` (reason `queue-silent`) |
 | granted | `owner-release` (new) | released | owner or coordinator (`releaseAsOwner`) | any granted lease | `owner-released` | event `resources.lease.owner_released` with `reason` (required, 1 to 500 characters) and the acting principal; a leftover process is recorded as in `release`; the contract-protection check of `release` is not applied (the owner overrides it) |
 | requested | `owner-release` (new) | released | owner or coordinator | any requested lease | `owner-released` | same event |
 | any other pair | | | | | | refused, as before |
@@ -68,3 +68,35 @@ The signal does not know whether work is waiting for the machine (the ledger doe
 
 - A holder that is alive but slow to start gets the warning five minutes before the limit and a readable end reason after it. If 30 minutes is wrong for a kind of work, a resource sets its own `startWithinMin`.
 - Whether to add a keepalive to a queued request (so a dead queued-only holder is found without a granted lease): not proposed. A queued request becomes a grant, the grant is revoked as `not-started`, and the rule above cancels the rest, so the queue empties by itself within the start limit.
+
+## 6. Correction (12-19): a queued request is judged by its own liveness; a warning before an inactive reclaim; a long job keeps its lease
+
+What went wrong, from the ledger: one grant of session `S` was reclaimed `inactive`, and in the same transaction a queued request of the same holder string was cancelled `holder-gone`, while `S` was alive and requested and heartbeated another grant 20 minutes later. The holder string is not an identity: in-process subagents share one session id, so one request's silence says nothing about the session or about its other requests.
+
+### 6.1 Schema
+
+| Name | Kind | Source of truth | Value |
+|---|---|---|---|
+| `lease.heartbeatAt` of a `requested` lease | stored (existing field, new writer) | resources leases | set by `heartbeat` from the holder or an actor, the same caller rule as for a granted lease; `grant wait` sends it on every poll |
+| waiter silence | derived | `heartbeatAt`, else `requestedAt` | now minus the newer of the two; an unparseable timestamp makes it unknown (null) and the request is kept (fail-open) |
+| `queueMaxSilentMin` | module option | resources options | default 240 |
+| `inactiveWarnLeadMin` | module option | resources options | default 5 |
+| lease notice `inactive` | stored (existing `notices` list, new kind) | resources leases | `{kind: 'inactive', at, ignoredAt}`, written once per lease |
+
+Removed: the holder-wide cancellation (`cancelQueueOfDeadHolder` by holder string). Nothing infers a request's state from a sibling grant.
+
+### 6.2 Transitions
+
+| From | Event | To | Who, when |
+|---|---|---|---|
+| `requested` | `heartbeat` | `requested` (only `heartbeatAt` changes) | the holder or an actor; refused for any other caller |
+| `requested` | `holder-gone` (end reason `holder-gone`) | `released` | the sweep, when the request's own silence is over `queueMaxSilentMin` and the module could read it (a lease row always can); never by another lease's end |
+| `granted` | (notice) | `granted` | the sweep, `inactiveWarnLeadMin` minutes before the moment R11 could reclaim it (the later of `dueAt` and the newest sign of use plus `inactiveMin`), once, and only if the shared R11 predicate (`decideReclaimAt`, the function the sweep reclaims with) answers `reclaim` for that moment, so a lease R11 protects (critical phase, open job, user lease on the machine, `reclaimable: false`, process evidence, unknown liveness) is never warned; same channel as the `unstarted` notice: the notice on the lease (`kim grant status`), a trace event `resources.lease.inactive_warning`, and the health signal |
+
+`holder-gone` now means "the request's own waiter has been silent past the queue limit"; it is not a statement about the session. No enum value is added.
+
+`kim grant wait` beats the requested leases of its snapshot, about once per 60 s. The snapshot is re-read at every poll and all leases of one request are created together, so a lease missing from one snapshot is beaten on the next; this is accepted, no server-side beat by request key is added.
+
+### 6.3 Contract for a long job (the machine resource shows no process)
+
+A machine resource has no process evidence of its own, so a build that runs for an hour is invisible to the server unless something beats for it. The caller starts the job with a keepalive tied to the job process: `kim grant keepalive <request> --pid <job pid>` beats the lease every minute while that process exists and stops when it ends (or when the lease ends), without an agent turn. A lease whose job has no keepalive and no heartbeat is reclaimed after `inactiveMin` past its estimate, after the warning above; a caller that expects a longer job says so in `etaMin` at request time. (The command is proposed in this section and built in its own unit.)

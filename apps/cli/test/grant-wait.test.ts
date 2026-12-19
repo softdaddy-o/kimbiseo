@@ -23,6 +23,23 @@ describe('waitForGrant', () => {
     );
     expect(r).toMatchObject({ kind: 'event', status: granted, shown: granted });
   });
+  it('a waiter says it is alive on its queued lease about once a minute (lease-reclaim.md 6), and a failing beat never fails the wait', async () => {
+    const c = clock();
+    const beats: Array<{ leaseId: string; at: number }> = [];
+    const r = await waitForGrant(
+      { requestStatus: async () => open, heartbeat: async (x: { leaseId: string }) => { beats.push({ leaseId: x.leaseId, at: c.now() }); if (beats.length === 2) throw new Error('boom'); return { ok: true }; } } as never,
+      'k',
+      { session: 's', until: 150_000, ...c },
+    );
+    expect(r.kind).toBe('timeout');
+    expect(beats.map((b) => b.at)).toEqual([0, 60_000, 120_000]);
+    expect(beats.every((b) => b.leaseId === 'l1')).toBe(true);
+    // without a session there is no one to speak for
+    const c2 = clock();
+    const none: unknown[] = [];
+    await waitForGrant({ requestStatus: async () => open, heartbeat: async () => { none.push(1); return { ok: true }; } } as never, 'k', { session: undefined, until: 70_000, ...c2 });
+    expect(none).toEqual([]);
+  });
   it('a failed heartbeat does not fail the wait either', async () => {
     const c = clock();
     const r = await waitForGrant({ requestStatus: async () => granted, heartbeat: async () => { throw new Error('boom'); } } as never, 'k', { session: 's', until: 10_000, ...c });

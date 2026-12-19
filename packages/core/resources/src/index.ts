@@ -46,6 +46,8 @@ import {
   DEFAULT_START_WITHIN_MIN,
   reclaimableOf,
   machineIdle,
+  queueSilentMs,
+  inactiveReclaimAtMs,
   pathsOverlap,
   modesCompatible,
   confirmedAbsent,
@@ -241,6 +243,13 @@ export interface ResourcesOptions {
   startWithinDefaultMin?: number | null;
   /** Minutes before `startBy` that an unstarted grant is warned (a notice on the lease, a trace event and the health signal `resources.lease_unstarted`); at most half of the window. Default 5. */
   notStartedWarnMin?: number;
+  /**
+   * Minutes the waiter of a queued request may be silent (no `heartbeat` on the requested lease, else since it was requested) before the request is cancelled as `holder-gone`
+   * (lease-reclaim.md 6). Each request is judged by its own sign of life, never by another lease of the same holder string. Default 240.
+   */
+  queueMaxSilentMin?: number;
+  /** Minutes before the moment an overdue silent grant can be reclaimed that its holder is warned (a notice on the lease and a trace event). Default 5. */
+  inactiveWarnLeadMin?: number;
   /** Minutes a reserving hold of the head of a queue keeps followers back (manager setting `reserveCapMin`). */
   reserveCapMin?: number;
   /** Minutes a `needs-approval` hold waits before the request is denied (manager setting `approvalWaitMin`). */
@@ -357,6 +366,8 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const overrunGraceSec = opts.overrunGraceSec ?? 60;
   const startWithinDefaultMin = opts.startWithinDefaultMin === undefined ? DEFAULT_START_WITHIN_MIN : opts.startWithinDefaultMin;
   const notStartedWarnMin = opts.notStartedWarnMin ?? 5;
+  const queueMaxSilentMin = opts.queueMaxSilentMin ?? 240;
+  const inactiveWarnLeadMin = opts.inactiveWarnLeadMin ?? 5;
   /** R8: the limit of a resource, or the default for a machine resource that has none. */
   const startWithinOf = (resourceId: string, own: number | null | undefined, l?: Rec): number | null => {
     if (own !== null && own !== undefined) return own;
@@ -722,15 +733,8 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
 
   type ReclaimWhy = 'reclaimed' | 'unknown-lease' | 'not-granted' | 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active';
 
-  /** R11 for one lease. The reads happen first, each with its own failure handling (G7); the decision and the event share one transaction. */
-  async function tryReclaim(leaseId: string, now: Date): Promise<ReclaimWhy> {
-    const pre = await storage.transaction((tx) => leaseById(tx, leaseId));
-    if (!pre) return 'unknown-lease';
-    if (pre.state !== 'granted') return 'not-granted';
-    if (pre.etaMin === null || pre.etaMin === undefined) return 'exempt';
-    // A person or the owner cannot heartbeat: silence says nothing about them (lease-reclaim.md 1).
-    if (/^(person:|owner$)/.test(String(pre.holder))) return 'exempt';
-    const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
+  /** The plugin's reading of one lease (G7: each read has its own failure handling). The same reading serves the reclaim and the warning before it. */
+  async function readReclaimLiveness(pre: Rec, def: Rec | null | undefined): Promise<LivenessReading> {
     // The facts come from the plugin's own `liveness`, or from its `observe` (livenessFromObservation). The evidence is the activity of the processes in this lease's own
     // record (D6): the activity of the resource as a whole, which other leases make, says nothing about this one, so without a record no activity counts.
     const own = (pre.processes as Array<{ pid: number; bornAt: string }> | null) ?? [];
@@ -761,10 +765,14 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         reading = livenessFromObservation(failure || !obs ? null : obs, own, pre.grantedAt as string);
       }
     }
-    return storage.transaction(async (tx) => {
-      const l = await leaseById(tx, leaseId);
-      if (!l) return 'unknown-lease';
-      if (l.state !== 'granted') return 'not-granted';
+    return reading;
+  }
+
+  /**
+   * R11 for one lease at one moment: the decision and the liveness it rests on. The sweep reclaims with it at `atMs` = now; the warning before an inactive reclaim asks the same
+   * function for the moment the reclaim could first happen, so the two cannot drift (one predicate, `reclaimDecision`).
+   */
+  async function decideReclaimAt(tx: Tx, l: Rec, def: Rec | null | undefined, reading: LivenessReading, atMs: number): Promise<ReturnType<typeof reclaimDecision>> {
       const rdef = def ? defOf(def) : null;
       const machine = (def?.machine as string | null) ?? null;
       let machineHasUserLease = false;
@@ -773,9 +781,9 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         for (const d of defs) if ((await tx.find('leases', { where: { resourceId: d.id as string, state: 'granted', leaseKind: 'user' }, limit: 1 })).length > 0) machineHasUserLease = true;
       }
       const grantedAtMs = Date.parse(l.grantedAt as string);
-      const liveness = livenessState(reading, { nowMs: now.getTime(), quietMin: rdef?.quietMin ?? inactiveMin, heartbeatMs: l.heartbeatAt ? Date.parse(l.heartbeatAt as string) : null, grantedAtMs, keepaliveExpected: true });
+      const liveness = livenessState(reading, { nowMs: atMs, quietMin: rdef?.quietMin ?? inactiveMin, heartbeatMs: l.heartbeatAt ? Date.parse(l.heartbeatAt as string) : null, grantedAtMs, keepaliveExpected: true });
       const d = reclaimDecision({
-        nowMs: now.getTime(),
+        nowMs: atMs,
         grantedAtMs,
         etaMin: (l.etaMin as number | null) ?? Number.POSITIVE_INFINITY,
         liveness,
@@ -785,30 +793,31 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         jobOpen: l.jobOpen === true,
         machineHasUserLease,
       });
+    return d;
+  }
+
+  /** R11 for one lease. The reads happen first, each with its own failure handling (G7); the decision and the event share one transaction. */
+  async function tryReclaim(leaseId: string, now: Date): Promise<ReclaimWhy> {
+    const pre = await storage.transaction((tx) => leaseById(tx, leaseId));
+    if (!pre) return 'unknown-lease';
+    if (pre.state !== 'granted') return 'not-granted';
+    if (pre.etaMin === null || pre.etaMin === undefined) return 'exempt';
+    // A person or the owner cannot heartbeat: silence says nothing about them (lease-reclaim.md 1).
+    if (/^(person:|owner$)/.test(String(pre.holder))) return 'exempt';
+    const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
+    const reading = await readReclaimLiveness(pre, def);
+    return storage.transaction(async (tx) => {
+      const l = await leaseById(tx, leaseId);
+      if (!l) return 'unknown-lease';
+      if (l.state !== 'granted') return 'not-granted';
+      const d = await decideReclaimAt(tx, l, def, reading, now.getTime());
       if (d.action === 'none') return d.why;
       const step = stepLease('granted', 'reclaim');
       const patch: Rec = { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, outcome: 'aborted' };
       if (!(await tx.update('leases', leaseId, patch, { state: 'granted' }))) return 'not-granted';
       await recordLease(tx, 'resources.lease.reclaimed', l, { kind: 'decision', reason: d.endReason, inputs: { etaMin: l.etaMin, inactiveMin }, outcome: 'released' });
-      await cancelQueueOfDeadHolder(tx, l, 'inactive', now);
       return 'reclaimed';
     });
-  }
-
-  /**
-   * lease-reclaim.md 2: the server just ended a grant of an external holder for silence (`not-started` or `inactive`). The queued requests of that holder are cancelled in the same
-   * transaction (`holder-gone`), each with an event that names the rule. A person, the owner and a run holder are never cancelled this way; a holder is judged dead only by this act.
-   */
-  async function cancelQueueOfDeadHolder(tx: Tx, ended: Rec, rule: 'not-started' | 'inactive', at: Date): Promise<number> {
-    if (ended.holderKind !== 'external' || /^(person:|owner$)/.test(String(ended.holder))) return 0;
-    let n = 0;
-    for (const q of await tx.find('leases', { where: { holder: ended.holder as string, state: 'requested' } })) {
-      const step = stepLease('requested', 'holder-gone');
-      if (!(await tx.update('leases', q.id as string, { state: step.to, endedAt: iso(at), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'requested' }))) continue;
-      await recordLease(tx, 'resources.lease.holder_gone', q, { kind: 'decision', reason: rule, inputs: { endedLeaseId: ended.id, holder: ended.holder, resourceId: q.resourceId }, outcome: 'released' });
-      n++;
-    }
-    return n;
   }
 
   async function denyLease(tx: Tx, l: Rec, reason: 'invalid-request' | 'unknown-resource' | 'approval-expired', at: Date, commandId?: string): Promise<void> {
@@ -875,7 +884,6 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           if (!(await tx.update('leases', l.id as string, patch, { state: 'granted' }))) continue;
           if (never) {
             report.revoked++;
-            report.holderGone += await cancelQueueOfDeadHolder(tx, l, 'not-started', now);
             await record(tx, 'resources.lease.revoked', { kind: 'decision', leaseId: l.id as string, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, reason: 'not-started', inputs: { resourceId: l.resourceId, startBy: l.startBy }, outcome: 'revoked' });
           } else {
             report.expired++;
@@ -900,6 +908,54 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         if (why === 'reclaimed') report.reclaimed++;
         else if (why === 'unknown') report.reclaimUnknown++;
       }
+
+      // 1b2. lease-reclaim.md 6: a granted, overdue, silent lease is warned once, `inactiveWarnLeadMin` before R11 can reclaim it (a notice on the lease and a trace event, as the not-started warning).
+      // The window comes from the pure facts of the lease; whether R11 would really reclaim is asked of the same predicate the sweep uses (`decideReclaimAt`), at the moment of the reclaim,
+      // so a lease R11 protects (critical phase, open job, user lease on the machine, process evidence, not reclaimable) is never warned.
+      const warnCandidates: Array<{ id: string; at: number }> = [];
+      const grantedNow = await storage.transaction((tx) => tx.find('leases', { where: { state: 'granted' } }));
+      for (const l of grantedNow) {
+        if (l.etaMin === null || l.etaMin === undefined || l.leaseKind !== 'normal' || /^(person:|owner$)/.test(String(l.holder))) continue;
+        const rd = await storage.transaction((tx) => tx.get('resource_defs', l.resourceId as string));
+        if (!rd || !reclaimableOf(defOf(rd))) continue;
+        const at = inactiveReclaimAtMs({ grantedAt: l.grantedAt as string, etaMin: l.etaMin as number, heartbeatAt: (l.heartbeatAt as string | null) ?? null, startedAt: (l.startedAt as string | null) ?? null }, defOf(rd).quietMin ?? inactiveMin);
+        if (!Number.isFinite(at)) continue;
+        if (now.getTime() < at - inactiveWarnLeadMin * 60_000 || now.getTime() >= at) continue;
+        if (((l.notices as Array<{ kind: string }> | null) ?? []).some((n) => n.kind === 'inactive')) continue;
+        warnCandidates.push({ id: l.id as string, at });
+      }
+      for (const c of warnCandidates) {
+        const pre = await storage.transaction((tx) => tx.get('leases', c.id));
+        if (!pre || pre.state !== 'granted') continue;
+        const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
+        const reading = await readReclaimLiveness(pre, def);
+        await storage.transaction(async (tx) => {
+          const l = await tx.get('leases', c.id);
+          if (!l || l.state !== 'granted') return;
+          const notices = (l.notices as Array<{ kind: string; at: string; ignoredAt: string | null }> | null) ?? [];
+          if (notices.some((n) => n.kind === 'inactive')) return;
+          const d = await decideReclaimAt(tx, l, def, reading, c.at + 1); // R11 reclaims strictly after the boundary (`<=` is still active/not overdue)
+          if (d.action !== 'reclaim') return;
+          await tx.update('leases', c.id, { notices: [...notices, { kind: 'inactive', at: iso(now), ignoredAt: null }] });
+          await recordLease(tx, 'resources.lease.inactive_warning', l, { kind: 'decision', reason: 'inactive-soon', inputs: { resourceId: l.resourceId, holder: l.holder, reclaimAt: new Date(c.at).toISOString() }, outcome: 'granted' });
+        });
+      }
+
+      // 1b3. lease-reclaim.md 6: a queued request whose own waiter has been silent past the queue limit is cancelled (`holder-gone`). Each request is judged by itself; a person, the owner
+      // and a run holder are never cancelled this way, and another lease of the same holder string proves nothing either way.
+      report.holderGone += await storage.transaction(async (tx) => {
+        let n = 0;
+        for (const q of await tx.find('leases', { where: { state: 'requested' } })) {
+          if (q.holderKind !== 'external' || /^(person:|owner$)/.test(String(q.holder))) continue;
+          const silent = queueSilentMs({ requestedAt: q.requestedAt as string, heartbeatAt: (q.heartbeatAt as string | null) ?? null }, now.getTime());
+          if (silent === null || silent <= queueMaxSilentMin * 60_000) continue; // unreadable timestamps are unknown: the request is kept (fail-open)
+          const step = stepLease('requested', 'holder-gone');
+          if (!(await tx.update('leases', q.id as string, { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'requested' }))) continue;
+          await recordLease(tx, 'resources.lease.holder_gone', q, { kind: 'decision', reason: 'queue-silent', inputs: { resourceId: q.resourceId, holder: q.holder, silentMin: Math.floor(silent / 60_000) }, outcome: 'released' });
+          n++;
+        }
+        return n;
+      });
 
       // 1c. A `yield` notice that nobody followed with a release is raised once (R13).
       await storage.transaction(async (tx) => {
@@ -1393,6 +1449,13 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       return storage.transaction(async (tx) => {
         const l = await leaseById(tx, leaseId);
         if (!l) return { ok: false, state: null, refusal: null };
+        // lease-reclaim.md 6: a waiter of a queued request says it is alive; only `heartbeatAt` changes, with the same caller rule.
+        if (l.state === 'requested') {
+          if (!caller || !isHolderOrActor(caller.sessionId, { owner: l.holder as string, actors: (l.actors as string[] | null) ?? [] })) return { ok: false, state: 'requested' as LeaseState, refusal: null };
+          stepLease('requested', 'heartbeat');
+          await tx.update('leases', leaseId, { heartbeatAt: iso(now) }, { state: 'requested' });
+          return { ok: true, state: 'requested' as LeaseState, refusal: null };
+        }
         if (l.state !== 'granted') return { ok: false, state: l.state as LeaseState, refusal: null };
         // R10: the evidence of use is the holder's own. A session grant needs its caller; a run-bound lease is beaten by the module that started the run.
         if ((caller || l.holderKind !== 'run') && !(caller && isHolderOrActor(caller.sessionId, { owner: l.holder as string, actors: (l.actors as string[] | null) ?? [] }))) return { ok: false, state: 'granted' as LeaseState, refusal: 'not-holder' as const };

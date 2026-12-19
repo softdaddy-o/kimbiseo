@@ -2918,6 +2918,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       const warned = (l.notices ?? []).some((n) => n.kind === 'unstarted');
       io.out(`${l.resourceId}: GRANTED BUT NOT STARTED${l.startBy ? `; start by ${l.startBy}${warned ? ' (warning sent: it is revoked if you do not start)' : ''}` : ''}. Start it with: kim grant heartbeat ${l.requestKey} --session <id>`);
     }
+    // lease-reclaim.md 6: a granted lease that is past its estimate and quiet is warned a few minutes before the server can take it back.
+    for (const l of status.leases) {
+      if (l.state === 'granted' && (l.notices ?? []).some((n) => n.kind === 'inactive')) io.out(`${l.resourceId}: WARNING, no sign of use and past its estimate: it can be reclaimed soon. Say it is in use with: kim grant heartbeat ${l.requestKey} --session <id> (or raise the estimate)`);
+    }
     if (status.reply) io.out(`place in the queue: ${status.reply.rank}${status.reply.conflicts.length > 0 ? `; waits for ${status.reply.conflicts.join(', ')}` : ''}`);
     if (status.event) io.out(`event: ${status.event}${status.reason ? ` (${status.reason})` : ''}`);
   };

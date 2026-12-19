@@ -39,6 +39,7 @@ describe('lease transition table (core 5.5)', () => {
         'requested:withdraw:released',
         'granted:not-started:revoked',
         'granted:heartbeat:granted',
+        'requested:heartbeat:requested',
         'granted:expire:expired',
         'granted:return:released',
         'requested:amend:requested',

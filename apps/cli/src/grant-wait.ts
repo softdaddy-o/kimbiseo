@@ -21,6 +21,8 @@ export async function waitForGrant(
   key: string,
   o: { session: string | undefined; until: number; now: () => number; sleep: (ms: number) => Promise<void> },
 ): Promise<WaitResult> {
+  // lease-reclaim.md 6: a waiter says it is alive on its queued leases about once a minute, so the server judges this request by its own sign of life.
+  let lastBeat = Number.NEGATIVE_INFINITY;
   for (;;) {
     let status: GrantStatus | null = null;
     let readError = '';
@@ -35,6 +37,16 @@ export async function waitForGrant(
       continue;
     }
     if (status.refusal) return { kind: 'refused', status };
+    if (o.session && o.now() - lastBeat >= 60_000) {
+      lastBeat = o.now();
+      for (const l of status.leases.filter((x) => x.state === 'requested')) {
+        try {
+          await res.heartbeat({ leaseId: l.id, caller: { sessionId: o.session } });
+        } catch {
+          // a failed sign of life never fails the wait
+        }
+      }
+    }
     if (status.event) {
       const refusals: Array<{ leaseId: string; refusal: string }> = [];
       let shown = status;

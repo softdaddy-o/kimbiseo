@@ -526,3 +526,22 @@ export function machineIdle(leases: readonly MachineLeaseFact[], nowMs: number):
   }
   return rows;
 }
+
+// ---- lease-reclaim.md 6: queue silence and the inactive warning ----------------------------------------------------------------------------------------
+
+/** How long the waiter of a queued request has been silent (null when a timestamp cannot be read): since its own newest sign (`heartbeatAt`), else since it was requested. */
+export function queueSilentMs(l: { requestedAt: string; heartbeatAt: string | null }, nowMs: number): number | null {
+  const last = Math.max(Date.parse(l.requestedAt), l.heartbeatAt ? Date.parse(l.heartbeatAt) : Number.NEGATIVE_INFINITY);
+  return Number.isFinite(last) && Number.isFinite(nowMs) ? nowMs - last : null; // an unparseable timestamp is unknown, not silent
+}
+
+/**
+ * The earliest moment R11 can reclaim an overdue, silent grant: its end (grantedAt + etaMin), the newest sign of use plus the quiet window, and the first quiet window after
+ * the grant. Pure facts of the lease; the plugin's reading can only make the real reclaim later, so the warning may be early, never late.
+ */
+export function inactiveReclaimAtMs(l: { grantedAt: string; etaMin: number; heartbeatAt: string | null; startedAt: string | null }, quietMin: number): number {
+  const granted = Date.parse(l.grantedAt);
+  const sign = Math.max(l.heartbeatAt ? Date.parse(l.heartbeatAt) : Number.NEGATIVE_INFINITY, l.startedAt ? Date.parse(l.startedAt) : Number.NEGATIVE_INFINITY);
+  const quietUntil = Number.isFinite(sign) ? sign + quietMin * 60_000 : Number.NEGATIVE_INFINITY;
+  return Math.max(granted + l.etaMin * 60_000, quietUntil, granted + quietMin * 60_000);
+}

@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { USER } from '@kimbiseo/contracts';
 import type { LeaseView, Principal } from '@kimbiseo/contracts';
-import { machineIdle } from '@kimbiseo/resources';
+import { inactiveReclaimAtMs, machineIdle, queueSilentMs } from '@kimbiseo/resources';
 import type { Booted } from './helpers.js';
 import { boot, cid, def, sync } from './helpers.js';
 
@@ -62,7 +62,7 @@ describe('R8 default start limit, for every resource id', () => {
 });
 
 describe('a grant made before the default existed (no stored startBy)', () => {
-  it('is judged by the same rule: the limit is grantedAt + the default now, so it is warned and revoked like a new one, and its queue is cancelled', async () => {
+  it('is judged by the same rule: the limit is grantedAt + the default now, so it is warned and revoked like a new one', async () => {
     const b = await make({ ns: 'legacy' });
     await sync(b, def('pc'));
     const held = await one(b, 'a', 'pc', 'session-old');
@@ -77,7 +77,8 @@ describe('a grant made before the default existed (no stored startBy)', () => {
     b.clock.advance(min(5));
     await b.c.sweep({});
     expect(await get(b, held.id)).toMatchObject({ state: 'revoked', endReason: 'not-started' });
-    expect(await get(b, queued.id)).toMatchObject({ state: 'released', endReason: 'holder-gone' });
+    // the queued request of the same holder string is not judged by this: it waits on its own
+    expect(queued.state).toBe('requested');
   });
 
   it('a person holder with no stored startBy stays without a limit', async () => {
@@ -91,49 +92,151 @@ describe('a grant made before the default existed (no stored startBy)', () => {
   });
 });
 
-describe('the queue of a holder that the server found dead', () => {
-  it('a grant revoked as not-started cancels the other queued requests of the same holder, with an event that names the rule; other holders keep their place', async () => {
-    const b = await make();
+describe('a queued request is judged by its own liveness (lease-reclaim.md 6)', () => {
+  it('a grant that ends for silence (not-started or inactive) cancels no queued request of the same holder string: the holder is not an identity', async () => {
+    const b = await make({ options: { inactiveMin: 30 } });
     await sync(b, def('pc'), def('other'));
-    const held = await one(b, 'a', 'pc', 'session-dead');
-    const q1 = await one(b, 'q1', 'pc', 'session-dead');
-    const live = await one(b, 'live', 'pc', 'session-live');
-    expect(held.state).toBe('granted');
-    expect([q1.state, live.state]).toEqual(['requested', 'requested']);
+    const held = await one(b, 'a', 'pc', 'session-shared');
+    const sibling = await one(b, 'q1', 'pc', 'session-shared');
+    expect(sibling.state).toBe('requested');
     b.clock.advance(min(31));
     const report = await b.c.sweep({});
-    expect(report.holderGone).toBe(1);
     expect(await get(b, held.id)).toMatchObject({ state: 'revoked', endReason: 'not-started' });
-    expect(await get(b, q1.id)).toMatchObject({ state: 'released', endReason: 'holder-gone' });
-    // the live holder is granted in the same round
-    expect((await get(b, live.id)).state).toBe('granted');
-    const events = (await trace(b)).filter((r) => r.name === 'resources.lease.holder_gone');
-    expect(events).toHaveLength(1);
-    expect(JSON.stringify(events[0])).toContain('not-started');
+    expect(report.holderGone).toBe(0);
+    // the sibling is granted next (the grant pass), not cancelled
+    expect((await get(b, sibling.id)).state).toBe('granted');
+    expect((await trace(b)).filter((r) => r.name === 'resources.lease.holder_gone')).toHaveLength(0);
   });
 
-  it('a grant reclaimed for silence (inactive) cancels the queue of its holder too', async () => {
+  it('inactive reclaim of one grant leaves a queued request of the same holder string queued', async () => {
     const b = await make({ options: { inactiveMin: 30 } });
-    await sync(b, def('pc'), def('pc2'));
-    const held = await one(b, 'a', 'pc', 'session-dead', 10);
-    await b.c.heartbeat({ leaseId: held.id, caller: { sessionId: 'session-dead' } });
-    const queued = await one(b, 'q', 'pc', 'session-dead', 10);
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'session-shared', 10);
+    await b.c.heartbeat({ leaseId: held.id, caller: { sessionId: 'session-shared' } });
+    const queued = await one(b, 'q', 'pc', 'session-shared', 10);
     expect(queued.state).toBe('requested');
     b.clock.advance(min(50));
     await b.c.sweep({});
     expect(await get(b, held.id)).toMatchObject({ state: 'released', endReason: 'inactive' });
-    expect(await get(b, queued.id)).toMatchObject({ state: 'released', endReason: 'holder-gone' });
-    expect(JSON.stringify((await trace(b)).filter((r) => r.name === 'resources.lease.holder_gone'))).toContain('inactive');
+    // it is granted by the same sweep's grant pass, so it was not cancelled
+    expect((await get(b, queued.id)).state).not.toBe('released');
   });
 
-  it('a queued request alone is never cancelled for waiting (fail open); a person holder is never cancelled by this rule', async () => {
+  it('a queued request whose own waiter is silent past queueMaxSilentMin is cancelled with an event that names the rule; one whose waiter beats stays', async () => {
+    const b = await make({ options: { queueMaxSilentMin: 60 } });
+    await sync(b, def('pc'));
+    await one(b, 'a', 'pc', 'person:anna');
+    const silent = await one(b, 'silent', 'pc', 'session-a');
+    const beating = await one(b, 'beating', 'pc', 'session-b');
+    for (let i = 0; i < 7; i++) {
+      b.clock.advance(min(10));
+      expect(await b.c.heartbeat({ leaseId: beating.id, caller: { sessionId: 'session-b' } })).toMatchObject({ ok: true, state: 'requested' });
+    }
+    // 70 minutes: the silent one is over the limit, the beating one is 10 minutes since its last sign
+    const report = await b.c.sweep({});
+    expect(report.holderGone).toBe(1);
+    expect(await get(b, silent.id)).toMatchObject({ state: 'released', endReason: 'holder-gone' });
+    expect((await get(b, beating.id)).state).toBe('requested');
+    const events = (await trace(b)).filter((r) => r.name === 'resources.lease.holder_gone');
+    expect(events).toHaveLength(1);
+    expect(JSON.stringify(events[0])).toContain('queue-silent');
+  });
+
+  it('a heartbeat on a queued lease is refused for a caller that is not its holder and changes nothing; only heartbeatAt changes for the holder', async () => {
     const b = await make();
     await sync(b, def('pc'));
     await one(b, 'a', 'pc', 'person:anna');
-    const q = await one(b, 'q', 'pc', 'session-waiting');
+    const q = await one(b, 'q', 'pc', 'session-a');
+    expect(await b.c.heartbeat({ leaseId: q.id, caller: { sessionId: 'session-other' } })).toMatchObject({ ok: false });
+    expect(await b.c.heartbeat({ leaseId: q.id })).toMatchObject({ ok: false });
+    expect((await get(b, q.id)).heartbeatAt).toBeNull();
+    b.clock.advance(min(5));
+    expect(await b.c.heartbeat({ leaseId: q.id, caller: { sessionId: 'session-a' } })).toMatchObject({ ok: true, state: 'requested' });
+    expect(await get(b, q.id)).toMatchObject({ state: 'requested', startedAt: null, heartbeatAt: b.at(5 * 60) });
+  });
+
+  it('a person or owner request is never cancelled for silence (fail open), and a queued request younger than the limit stays', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    await one(b, 'a', 'pc', 'person:anna');
+    const q = await one(b, 'q', 'pc', 'person:bert');
+    const young = await one(b, 'young', 'pc', 'session-waiting');
+    b.clock.advance(min(239));
+    await b.c.sweep({});
+    expect((await get(b, young.id)).state).toBe('requested');
     b.clock.advance(min(600));
     await b.c.sweep({});
     expect((await get(b, q.id)).state).toBe('requested');
+  });
+});
+
+describe('the warning before an inactive reclaim (lease-reclaim.md 6)', () => {
+  it('an overdue silent grant is warned once, 5 minutes before R11 can reclaim it; a grant with a fresh heartbeat or a reclaimable false resource is not warned', async () => {
+    const b = await make({ options: { inactiveMin: 30 } });
+    await sync(b, def('pc'), def('keep', { reclaimable: false }));
+    const held = await one(b, 'a', 'pc', 'session-a', 10);
+    await b.c.heartbeat({ leaseId: held.id, caller: { sessionId: 'session-a' } });
+    const kept = await one(b, 'k', 'keep', 'session-k', 10);
+    await b.c.heartbeat({ leaseId: kept.id, caller: { sessionId: 'session-k' } });
+    // the reclaim moment is the heartbeat (0) + 30 min quiet = 30; the lease end (10) is earlier
+    b.clock.advance(min(24));
+    await b.c.sweep({});
+    expect((await get(b, held.id)).notices.map((n) => n.kind)).toEqual([]);
+    b.clock.advance(min(2));
+    await b.c.sweep({});
+    expect((await get(b, held.id)).notices.map((n) => n.kind)).toEqual(['inactive']);
+    expect((await get(b, kept.id)).notices.map((n) => n.kind)).toEqual([]);
+    // once only
+    b.clock.advance(min(1));
+    await b.c.sweep({});
+    expect((await get(b, held.id)).notices.filter((n) => n.kind === 'inactive')).toHaveLength(1);
+    expect((await trace(b)).filter((r) => r.name === 'resources.lease.inactive_warning')).toHaveLength(1);
+    // and then it is reclaimed at the moment named
+    b.clock.advance(min(5));
+    await b.c.sweep({});
+    expect(await get(b, held.id)).toMatchObject({ state: 'released', endReason: 'inactive' });
+  });
+
+  it('a heartbeat after the warning moves the reclaim moment: the lease is not reclaimed at the old one', async () => {
+    const b = await make({ options: { inactiveMin: 30 } });
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'session-a', 10);
+    await b.c.heartbeat({ leaseId: held.id, caller: { sessionId: 'session-a' } });
+    b.clock.advance(min(27));
+    await b.c.sweep({});
+    expect((await get(b, held.id)).notices.map((n) => n.kind)).toEqual(['inactive']);
+    await b.c.heartbeat({ leaseId: held.id, caller: { sessionId: 'session-a' } });
+    b.clock.advance(min(10));
+    await b.c.sweep({});
+    expect((await get(b, held.id)).state).toBe('granted');
+  });
+});
+
+describe('the warning follows R11 and unreadable times keep a request (lease-reclaim.md 6)', () => {
+  it('a lease in a critical phase or with an open job is not warned, because R11 would not reclaim it', async () => {
+    const b = await make({ ns: 'warnprot', options: { inactiveMin: 30 } });
+    await sync(b, def('pc'), def('pc2'), def('pc3'));
+    const crit = await one(b, 'c', 'pc', 'session-c', 10);
+    const job = await one(b, 'j', 'pc2', 'session-j', 10);
+    const plain = await one(b, 'p', 'pc3', 'session-p', 10);
+    for (const l of [crit, job, plain]) await b.c.heartbeat({ leaseId: l.id, caller: { sessionId: l.holder.replace(/^.*:/, '') } }).catch(() => undefined);
+    await b.storage.namespace('warnprot').transaction(async (tx) => {
+      await tx.update('leases', crit.id, { phase: 'critical' });
+      await tx.update('leases', job.id, { jobOpen: true });
+    });
+    b.clock.advance(min(27));
+    await b.c.sweep({});
+    expect((await get(b, crit.id)).notices.map((n) => n.kind)).toEqual([]);
+    expect((await get(b, job.id)).notices.map((n) => n.kind)).toEqual([]);
+    expect((await get(b, plain.id)).notices.map((n) => n.kind)).toEqual(['inactive']);
+  });
+
+  it('an unreadable timestamp is unknown, not silent: the queue rule keeps the request and the warning window is empty', () => {
+    const now = Date.parse('2026-01-01T10:00:00.000Z');
+    expect(queueSilentMs({ requestedAt: 'garbage', heartbeatAt: null }, now)).toBeNull();
+    expect(queueSilentMs({ requestedAt: '2026-01-01T00:00:00.000Z', heartbeatAt: 'garbage' }, now)).toBeNull();
+    expect(queueSilentMs({ requestedAt: '2026-01-01T00:00:00.000Z', heartbeatAt: null }, now)).toBe(10 * 3_600_000);
+    expect(Number.isFinite(inactiveReclaimAtMs({ grantedAt: 'garbage', etaMin: 5, heartbeatAt: null, startedAt: null }, 30))).toBe(false);
   });
 });
 
