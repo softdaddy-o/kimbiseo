@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createMonitor, evaluate, signalsOf, trackerInputOf } from '@kimbiseo/health';
+import { HealthRulesSchema, createMonitor, evaluate, signalsOf, trackerInputOf } from '@kimbiseo/health';
 import type { HealthInputs } from '@kimbiseo/health';
 
 // `tracker.sync_lag` (core 4.9): the lag of the most delayed link, and `conflict` links.
@@ -32,6 +32,14 @@ describe('tracker.sync_lag', () => {
     const off = sig(undefined);
     expect(off.level).toBe('unknown');
     expect(off.unavailable).toBe(true);
+  });
+
+  it('a health.json that lowers the red threshold of tracker.plugin_missing (read through the rules schema, as the server does) cannot make it red', () => {
+    const rules = HealthRulesSchema.parse(JSON.parse('{"signals":{"tracker.plugin_missing":{"yellow":0,"red":0}}}')).signals;
+    const signal = signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status(), missingPlugins: ['a', 'b', 'c'] }) }, rules })).find((x) => x.id === 'tracker.plugin_missing')!;
+    // the threshold is the lowered one, the level is capped by the signal's maxLevel in evaluate()
+    expect(signal.thresholds).toMatchObject({ yellow: 0, red: 0 });
+    expect(signal.level).toBe('yellow');
   });
 
   it('a status without openLinks (an older server) is unavailable, not green', () => {
