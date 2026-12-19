@@ -100,26 +100,45 @@ describe('ordinary text that looks like marks', () => {
 });
 
 describe('hostile size', () => {
-  // Each of these took seconds at the size limit before the scans were bounded.
-  const shapes: Array<[string, string]> = [
-    ['stars after spaces', '*a '.repeat(33333)],
-    ['underscores after spaces', '_x '.repeat(33333)],
-    ['a log with globs', 'ls *.ts '.repeat(12500)],
-    ['a heading with a long run of spaces', '# a' + ' '.repeat(99996) + 'b'],
-    ['an address that ends in many brackets', 'http://a.test/' + ')'.repeat(30000)],
-    ['open square brackets', '['.repeat(99999)],
-    ['open code marks of growing length', Array.from({ length: 400 }, (_, i) => '`'.repeat(i + 1) + 'x').join(' ')],
-    ['a table row with a long run of spaces', '|' + ' '.repeat(50000) + 'x\n|' + ' '.repeat(40000) + 'y'],
-    ['many bullets', '- a\n'.repeat(20000)],
-    ['many quotes', '> a\n'.repeat(20000)],
+  // Each of these took seconds at the size limit before the scans were bounded (a quadratic scan). The check is a growth ratio, not a time: the same shape is parsed at a quarter of the
+  // size limit and at the limit, the best of several runs each. A linear parser takes about four times as long, a quadratic one sixteen times; a loaded machine slows both measures together,
+  // so the verdict does not move with the load. A floor on the small measure keeps timer noise on a very fast parse from reading as growth.
+  const shapes: Array<[string, (k: number) => string]> = [
+    ['stars after spaces', (k) => '*a '.repeat(k)],
+    ['underscores after spaces', (k) => '_x '.repeat(k)],
+    ['a log with globs', (k) => 'ls *.ts '.repeat(k)],
+    ['a heading with a long run of spaces', (k) => '# a' + ' '.repeat(k - 4) + 'b'],
+    ['an address that ends in many brackets', (k) => 'http://a.test/' + ')'.repeat(k)],
+    ['open square brackets', (k) => '['.repeat(k)],
+    ['open code marks of growing length', (k) => Array.from({ length: k }, (_, i) => '`'.repeat(i + 1) + 'x').join(' ')],
+    ['a table row with a long run of spaces', (k) => '|' + ' '.repeat(k) + 'x\n|' + ' '.repeat(Math.floor((4 * k) / 5)) + 'y'],
+    ['many bullets', (k) => '- a\n'.repeat(k)],
+    ['many quotes', (k) => '> a\n'.repeat(k)],
   ];
-  for (const [name, input] of shapes) {
-    it(name + ' parses in well under a second', () => {
-      const t0 = Date.now();
+  // The size of each shape at the limit is the original fixed size of this test: `k` is the count at a quarter of it.
+  // The marks of growing length make a text whose size grows with the square of the count, so that shape is measured at 200 and 400 marks (a size ratio of four) with a factor of 2.
+  const counts: number[] = [8333, 8333, 3125, 25000, 7500, 25000, 200, 12500, 5000, 5000];
+  const factor: number[] = [4, 4, 4, 4, 4, 4, 2, 4, 4, 4];
+  const best = (input: string): number => {
+    let min = Infinity;
+    for (let r = 0; r < 5; r++) {
+      const t0 = performance.now();
       M.parse(input);
-      expect(Date.now() - t0).toBeLessThan(1000);
+      min = Math.min(min, performance.now() - t0);
+    }
+    return min;
+  };
+  const FLOOR_MS = 5;
+  const MAX_RATIO = 8;
+  shapes.forEach(([name, make], n) => {
+    it(name + ' grows linearly with its size (a quarter of the limit against the limit)', () => {
+      const k = counts[n]!;
+      M.parse(make(k)); // warm up
+      const small = best(make(k));
+      const big = best(make(factor[n]! * k));
+      expect(big / Math.max(small, FLOOR_MS)).toBeLessThanOrEqual(MAX_RATIO);
     });
-  }
+  });
 });
 
 describe('blocks', () => {
