@@ -90,6 +90,23 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(json(again.stdout)).toMatchObject({ ok: false, reason: 'unknown-request' });
   });
 
+  it('kim grant reclaim: shows the reading, refuses an alive grant without --confirm-alive and changes nothing, then ends it as the owner with the reason; a reason is required', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    const noReason = await kim(home, ['grant', 'reclaim', 'ka', '--json']);
+    expect(noReason.code).not.toBe(0);
+    const first = await kim(home, ['grant', 'reclaim', 'ka', '--reason', 'the session is gone', '--json']);
+    // a grant just made reads alive (inside its first quiet window)
+    expect(first.code).toBe(1);
+    expect(json(first.stdout)).toMatchObject({ ok: false, reason: 'alive', readings: [{ liveness: 'alive' }] });
+    expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'held' });
+    const confirmed = await kim(home, ['grant', 'reclaim', 'ka', '--reason', 'the session is gone', '--confirm-alive', '--json']);
+    expect(confirmed.code, confirmed.stderr).toBe(0);
+    expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'ended', reason: 'owner-released' });
+    expect(json((await kim(home, ['grant', 'status', 'kb', '--json'])).stdout)).toMatchObject({ state: 'held' });
+  });
+
   it('a release without the contract protection check is refused: unreadable counts as needed', async () => {
     const home = fresh();
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);

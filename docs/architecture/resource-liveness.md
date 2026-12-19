@@ -116,9 +116,9 @@ Folded in on the lead's direction. The independent review is `reports/2000/m8-re
 | Automatic path | unchanged R11 sweep | only state `idle` may reclaim; `unknown` and `alive` never do |
 | Fence | the lease id is the generation; commands on an ended lease are refused `reclaimed` (R2) | none |
 
-So the same four words drive both paths: the sweep acts on `idle` only, the owner path ends on `gone` or on the owner's own confirmation, and `unknown` is never ended by code. Prerequisites stay as the review says: M4 (`unknown` run exit), M5 and M6 (done in U3). New lease event `owner-reclaim` and end reason `owner-reclaimed` are the one explicit exception to "no new enum" (R8); the chair approved owner reclaim on 12-15, the exception itself still needs the chair's word before code.
+So the same four words drive both paths: the sweep acts on `idle` only, the owner path shows the reading first and asks for confirmation on `alive`, and `unknown` is never ended by code on its own.
 
-Order of units: L1 liveness types and table, then U5a (owner-reclaim request and stage 1 with the directive, no new lease event yet), L2, U5b (stage 2 and the new lease event, after the chair accepts the exception).
+As built (decision of the coordination session, 12-19): no new enum and no new directive flow. The owner ends a grant with the existing `releaseAsOwner` (end reason `owner-released`, lease-reclaim.md 2), and the existing `directRelease` stays the way to ask a holder to give a resource back. The stage 1 / stage 2 split with `owner-reclaim` and `owner-reclaimed` is not built. The one addition is the front door `kim grant reclaim <key> --reason <text> [--confirm-alive]`: it reads the liveness of the request key's granted leases (a lease with no reading counts as `unknown`), refuses while any reads `alive` unless `--confirm-alive` and while any reads `unknown` unless `--confirm-unknown` (`idle` and `gone` go ahead), and then calls `releaseAsOwner` with the reason prefixed `owner-reclaim:`. `kim grant release --as-owner` stays for the emergency path without the reading.
 
 ## 7c. L2 as built
 

@@ -9,6 +9,7 @@ import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from 
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
+import { reclaimGate } from './reclaim-gate.js';
 import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
 import type { FileProblem, ImportOutcome, PreparedFile } from './import.js';
@@ -3227,6 +3228,51 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           emit(io, o.json, { requestKey: key, extended, refusals }, () => {
             for (const id of extended) io.out(`extended ${id} to ${eta} minutes`);
             for (const r of refusals) io.err(`refused ${r.leaseId}: ${r.refusal}`);
+          });
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  grantCmd
+    .command('reclaim')
+    .argument('<key>', 'the request id, or the plain id inside an imported key')
+    .requiredOption('--reason <text>', 'why; it stays on the lease event')
+    .option('--confirm-alive', 'go on although the grant reads as alive (the holder looks in use)')
+    .option('--confirm-unknown', 'go on although the reading could not be made (no observation, or the resource is inactive or missing)')
+    .option('--json', 'print one JSON document')
+    .description('the owner takes a grant back: shows what the holder looks like first (alive, idle, gone or unknown), refuses an alive grant unless --confirm-alive and an unread one (unknown) unless --confirm-unknown, then ends it as the owner (the same end as `release --as-owner`)')
+    .action(async (given: string, o: { reason: string; confirmAlive?: boolean; confirmUnknown?: boolean; json?: boolean }) => {
+      if (o.reason.trim() === '') {
+        io.err('error: --reason needs text');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const key = await keyFor(b, given, o.json);
+          if (key === null) return;
+          // The leases come from the request itself, the readings from the resource view: a lease the view does not show (an inactive or missing resource) has no reading, which counts as unknown.
+          const mine = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted');
+          const groups = await b.resources.machines({});
+          const shown = new Map(groups.flatMap((m) => m.held).map((l) => [l.id, l.liveness] as const));
+          const readings = mine.map((l) => ({ leaseId: l.id, resourceId: l.resourceId, holder: l.holder, liveness: (shown.get(l.id) ?? 'unknown') as 'alive' | 'idle' | 'gone' | 'unknown' }));
+          const gate = reclaimGate({ readings: mine.map((l) => shown.get(l.id) ?? null), confirmAlive: o.confirmAlive === true, confirmUnknown: o.confirmUnknown === true });
+          if (!gate.go) {
+            process.exitCode = 1;
+            const flag = gate.reason === 'alive' ? '--confirm-alive' : '--confirm-unknown';
+            const bad = readings.filter((r) => r.liveness === gate.reason);
+            emit(io, o.json, { requestKey: key, ok: false, reason: gate.reason, readings }, () => {
+              io.err(`refused: ${bad.map((r) => `${r.resourceId} held by ${r.holder}`).join(', ')} reads ${gate.reason === 'alive' ? 'as in use (alive)' : 'as unknown (no usable reading)'}. Nothing changed. If you still mean it, run again with ${flag}.`);
+            });
+            return;
+          }
+          const r = await b.resources.releaseAsOwner({ commandId: grantId(), actor: 'user', requestKey: key, reason: `owner-reclaim: ${o.reason.trim()}` });
+          if (!r.ok) process.exitCode = r.reason === 'not-owner' ? 1 : 2;
+          emit(io, o.json, { requestKey: key, ...r, readings }, () => {
+            for (const x of readings) io.out(`reading before: ${x.resourceId} held by ${x.holder}: ${x.liveness}`);
+            if (r.ok) for (const l of r.released) io.out(`released ${l.leaseId} (${l.resourceId}, was ${l.from}) as owner`);
+            else io.err(r.reason === 'not-owner' ? 'refused: only the owner or a coordinator may reclaim' : `no open request: ${key}`);
           });
         },
         { quiet: true, json: o.json ?? false },
