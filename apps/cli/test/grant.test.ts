@@ -74,6 +74,22 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'held' });
   });
 
+  it('kim grant release --as-owner: the owner ends a request of a holder that is gone, without its session id, with a reason; the next request is granted; the reason is required', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    const noReason = await kim(home, ['grant', 'release', 'ka', '--as-owner', '--json']);
+    expect(noReason.code).toBe(2);
+    const r = await kim(home, ['grant', 'release', 'ka', '--as-owner', '--reason', 'the holder session is gone', '--json']);
+    expect(r.code, r.stderr).toBe(0);
+    expect(json(r.stdout)).toMatchObject({ ok: true, released: [{ from: 'granted' }] });
+    expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout)).toMatchObject({ state: 'ended', event: 'released', reason: 'owner-released' });
+    expect(json((await kim(home, ['grant', 'status', 'kb', '--json'])).stdout)).toMatchObject({ state: 'held', event: 'granted' });
+    const again = await kim(home, ['grant', 'release', 'ka', '--as-owner', '--reason', 'again', '--json']);
+    expect(again.code).toBe(2);
+    expect(json(again.stdout)).toMatchObject({ ok: false, reason: 'unknown-request' });
+  });
+
   it('a release without the contract protection check is refused: unreadable counts as needed', async () => {
     const home = fresh();
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);

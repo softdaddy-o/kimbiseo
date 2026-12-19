@@ -1,0 +1,200 @@
+// lease-reclaim.md: a grant that nobody uses is taken back by the server, the queue of a dead holder is cancelled, the owner can release someone else's lease, and an idle machine shows.
+import { afterEach, describe, expect, it } from 'vitest';
+import { USER } from '@kimbiseo/contracts';
+import type { LeaseView, Principal } from '@kimbiseo/contracts';
+import { machineIdle } from '@kimbiseo/resources';
+import type { Booted } from './helpers.js';
+import { boot, cid, def, sync } from './helpers.js';
+
+const open: Booted[] = [];
+// The module defaults are the point here: no option switches the start limit off.
+const make = async (o: Parameters<typeof boot>[0] = {}) => {
+  const b = await boot({ ...o, options: { startWithinDefaultMin: undefined, ...o.options } });
+  open.push(b);
+  return b;
+};
+afterEach(async () => {
+  while (open.length) await open.pop()!.storage.close();
+});
+
+const ask = (b: Booted, key: string, resource: string, session: string, etaMin = 60) =>
+  b.c.request({
+    commandId: cid(),
+    requestKey: key,
+    holder: { key: session, taskId: `work-${key}`, kind: 'external', runId: null },
+    needs: [{ resource, mode: 'write' }],
+    priority: 0,
+    etaMin,
+    need: { memGiB: 0, diskGiB: 0 },
+    reference: null,
+    irreversible: false,
+    touchesOrphan: false,
+    leaseKind: 'normal',
+    note: '',
+    additional: false,
+  });
+const one = async (b: Booted, key: string, resource: string, session: string, etaMin?: number): Promise<LeaseView> => (await ask(b, key, resource, session, etaMin)).leases[0]!;
+const get = async (b: Booted, id: string): Promise<LeaseView> => (await b.c.lease({ leaseId: id }))!;
+const min = (n: number) => n * 60_000;
+const trace = async (b: Booted) => await b.c.traceOutbox({ afterSeq: 0, limit: 1000 });
+const session: Principal = { kind: 'session', id: '0f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c1' };
+
+describe('R8 default start limit, for every resource id', () => {
+  it('the machine itself (a plain id) gets a start limit of 30 minutes; an unstarted grant is revoked at it, after the warning', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    const l = await one(b, 'a', 'pc', 'session-a');
+    expect(l.startBy).toBe(b.at(30 * 60));
+    b.clock.advance(min(26));
+    await b.c.sweep({});
+    expect((await get(b, l.id)).notices.map((n) => n.kind)).toEqual(['unstarted']);
+    b.clock.advance(min(5));
+    await b.c.sweep({});
+    expect(await get(b, l.id)).toMatchObject({ state: 'revoked', endReason: 'not-started' });
+  });
+
+  it('a person or the owner as holder has no limit; a resource with its own limit keeps it', async () => {
+    const b = await make();
+    await sync(b, def('pc'), def('own', { startWithinMin: 7 }));
+    expect((await one(b, 'p', 'pc', 'person:anna')).startBy).toBeNull();
+    expect((await one(b, 'o', 'own', 'session-o')).startBy).toBe(b.at(7 * 60));
+  });
+});
+
+describe('the queue of a holder that the server found dead', () => {
+  it('a grant revoked as not-started cancels the other queued requests of the same holder, with an event that names the rule; other holders keep their place', async () => {
+    const b = await make();
+    await sync(b, def('pc'), def('other'));
+    const held = await one(b, 'a', 'pc', 'session-dead');
+    const q1 = await one(b, 'q1', 'pc', 'session-dead');
+    const live = await one(b, 'live', 'pc', 'session-live');
+    expect(held.state).toBe('granted');
+    expect([q1.state, live.state]).toEqual(['requested', 'requested']);
+    b.clock.advance(min(31));
+    const report = await b.c.sweep({});
+    expect(report.holderGone).toBe(1);
+    expect(await get(b, held.id)).toMatchObject({ state: 'revoked', endReason: 'not-started' });
+    expect(await get(b, q1.id)).toMatchObject({ state: 'released', endReason: 'holder-gone' });
+    // the live holder is granted in the same round
+    expect((await get(b, live.id)).state).toBe('granted');
+    const events = (await trace(b)).filter((r) => r.name === 'resources.lease.holder_gone');
+    expect(events).toHaveLength(1);
+    expect(JSON.stringify(events[0])).toContain('not-started');
+  });
+
+  it('a grant reclaimed for silence (inactive) cancels the queue of its holder too', async () => {
+    const b = await make({ options: { inactiveMin: 30 } });
+    await sync(b, def('pc'), def('pc2'));
+    const held = await one(b, 'a', 'pc', 'session-dead', 10);
+    await b.c.heartbeat({ leaseId: held.id, caller: { sessionId: 'session-dead' } });
+    const queued = await one(b, 'q', 'pc', 'session-dead', 10);
+    expect(queued.state).toBe('requested');
+    b.clock.advance(min(50));
+    await b.c.sweep({});
+    expect(await get(b, held.id)).toMatchObject({ state: 'released', endReason: 'inactive' });
+    expect(await get(b, queued.id)).toMatchObject({ state: 'released', endReason: 'holder-gone' });
+    expect(JSON.stringify((await trace(b)).filter((r) => r.name === 'resources.lease.holder_gone'))).toContain('inactive');
+  });
+
+  it('a queued request alone is never cancelled for waiting (fail open); a person holder is never cancelled by this rule', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    await one(b, 'a', 'pc', 'person:anna');
+    const q = await one(b, 'q', 'pc', 'session-waiting');
+    b.clock.advance(min(600));
+    await b.c.sweep({});
+    expect((await get(b, q.id)).state).toBe('requested');
+  });
+});
+
+describe('R11 reclaim is on unless the resource opts out', () => {
+  it('a resource without the flag is reclaimed after its estimate and silence; reclaimable false is never reclaimed', async () => {
+    const b = await make({ options: { inactiveMin: 30 } });
+    await sync(b, def('plain'), def('keep', { reclaimable: false }));
+    const a = await one(b, 'a', 'plain', 'session-a', 10);
+    await b.c.heartbeat({ leaseId: a.id, caller: { sessionId: 'session-a' } });
+    const k = await one(b, 'k', 'keep', 'session-k', 10);
+    await b.c.heartbeat({ leaseId: k.id, caller: { sessionId: 'session-k' } });
+    b.clock.advance(min(60));
+    const report = await b.c.sweep({});
+    expect(report.reclaimed).toBe(1);
+    expect((await get(b, a.id)).endReason).toBe('inactive');
+    expect((await get(b, k.id)).state).toBe('granted');
+  });
+});
+
+describe('releaseAsOwner', () => {
+  it('the owner ends another holder\'s granted and queued leases with a reason on the event; the next request is granted at once; a repeat of the command id writes nothing', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'session-gone');
+    const next = await one(b, 'n', 'pc', 'session-next');
+    const commandId = cid();
+    const r = await b.as(USER).releaseAsOwner({ commandId, requestKey: 'a', reason: 'the owner does not use the PC and the holder is gone' });
+    expect(r).toMatchObject({ ok: true, released: [{ leaseId: held.id, from: 'granted' }] });
+    expect(await get(b, held.id)).toMatchObject({ state: 'released', endReason: 'owner-released' });
+    expect((await get(b, next.id)).state).toBe('granted');
+    const ev = (await trace(b)).filter((x) => x.name === 'resources.lease.owner_released');
+    expect(ev).toHaveLength(1);
+    expect(JSON.stringify(ev[0])).toContain('the owner does not use the PC');
+    expect(JSON.stringify(ev[0])).toContain('user');
+    expect(await b.as(USER).releaseAsOwner({ commandId, requestKey: 'a', reason: 'the owner does not use the PC and the holder is gone' })).toMatchObject({ ok: true });
+    expect((await trace(b)).filter((x) => x.name === 'resources.lease.owner_released')).toHaveLength(1);
+    // a queued request is released the same way
+    const q = await one(b, 'q', 'pc', 'session-q');
+    expect(q.state).toBe('requested');
+    expect(await b.as(USER).releaseAsOwner({ commandId: cid(), requestKey: 'q', reason: 'not needed' })).toMatchObject({ ok: true, released: [{ from: 'requested' }] });
+    expect(await get(b, q.id)).toMatchObject({ state: 'released', endReason: 'owner-released' });
+  });
+
+  it('a session (even one that names the holder) is refused, nothing changes; an unknown or already ended key is unknown-request; a reason is required', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'session-gone');
+    expect(await b.as(session).releaseAsOwner({ commandId: cid(), requestKey: 'a', reason: 'mine now' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect((await get(b, held.id)).state).toBe('granted');
+    expect(await b.as(USER).releaseAsOwner({ commandId: cid(), requestKey: 'nope', reason: 'x' })).toMatchObject({ ok: false, reason: 'unknown-request' });
+    await expect(b.as(USER).releaseAsOwner({ commandId: cid(), requestKey: 'a', reason: '' })).rejects.toThrow();
+  });
+
+  it('a coordinator may release as well', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    await one(b, 'a', 'pc', 'session-gone');
+    const coordinator: Principal = { kind: 'coordinator', id: '1f8fad5b-d9cb-469f-a165-70867728950e', credentialId: 'c2' };
+    expect(await b.as(coordinator).releaseAsOwner({ commandId: cid(), requestKey: 'a', reason: 'gone' })).toMatchObject({ ok: true });
+  });
+});
+
+describe('machine idle (pure)', () => {
+  const H = 3_600_000;
+  const NOW = Date.parse('2030-01-02T00:00:00.000Z');
+  const at = (hoursAgo: number) => new Date(NOW - hoursAgo * H).toISOString();
+  const fact = (o: Partial<Parameters<typeof machineIdle>[0][number]> = {}) => ({ resourceId: 'pc', state: 'granted', holder: 'session-a', holderKind: 'external', grantedAt: at(12), startedAt: null, heartbeatAt: null, endedAt: null, ...o });
+
+  it('a machine held for 12 hours with no sign of use is idle and names the holder; a recent heartbeat is not idle; a machine with no lease is not listed', () => {
+    expect(machineIdle([fact()], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'warn', heldBy: { holder: 'session-a', resourceId: 'pc' } }]);
+    expect(machineIdle([fact({ heartbeatAt: at(1) })], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'ok' }]);
+    expect(machineIdle([], NOW, 6)).toEqual([]);
+  });
+
+  it('sub-resources count for their machine; a granted run holder means work; a free machine whose last use is old is idle and named free', () => {
+    expect(machineIdle([fact({ resourceId: 'pc.editor', startedAt: at(1), state: 'granted' })], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'ok' }]);
+    expect(machineIdle([fact({ holderKind: 'run', holder: 'run-1', resourceId: 'pc.ubt' })], NOW, 6)).toMatchObject([{ level: 'ok' }]);
+    expect(machineIdle([fact({ state: 'released', holderKind: 'run', endedAt: at(9) })], NOW, 6)).toMatchObject([{ machine: 'pc', level: 'warn', heldBy: null }]);
+    expect(machineIdle([fact({ state: 'released', holderKind: 'run', endedAt: at(2) })], NOW, 6)).toMatchObject([{ level: 'ok' }]);
+  });
+
+  it('the module signal resources.machine_idle names the machine and the holder', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    await one(b, 'a', 'pc', 'session-a');
+    expect((await b.c.healthSignals({})).find((s) => s.name === 'resources.machine_idle')).toMatchObject({ level: 'ok', value: 0 });
+    b.clock.advance(min(60 * 7));
+    // the grant is revoked by the sweep, so read the signal before it
+    const sig = (await b.c.healthSignals({})).find((s) => s.name === 'resources.machine_idle');
+    expect(sig).toMatchObject({ level: 'warn', value: 1 });
+    expect(sig?.reason).toContain('pc has had no running work for 7 hours');
+    expect(sig?.reason).toContain('session-a');
+  });
+});

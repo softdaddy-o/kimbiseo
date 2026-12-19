@@ -1,5 +1,5 @@
 import { nullLogger, resourcesContract, systemClock } from '@kimbiseo/contracts';
-import type { ContractClient, ResourceDef, ResourceObservation, ResourcePlugin, Storage } from '@kimbiseo/contracts';
+import type { ContractClient, Principal, ResourceDef, ResourceObservation, ResourcePlugin, Storage } from '@kimbiseo/contracts';
 import { client, createInprocTransport, createDatabaseStorage, createMemoryStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
 import { createResources } from '@kimbiseo/resources';
 import type { ResourcesOptions } from '@kimbiseo/resources';
@@ -27,6 +27,8 @@ export interface Booted {
   world: FakeWorld;
   storage: Storage;
   at(sec: number): string;
+  /** The same module as another caller (a principal the transport binds). */
+  as(p: Principal): ContractClient<typeof resourcesContract>;
 }
 
 let counter = 0;
@@ -64,12 +66,14 @@ export async function boot(o: { db?: boolean; dataDir?: string; ns?: string; sto
     plugins: { get: (kind) => (kind === 'fake' ? plugin : undefined) },
     clock,
     ids: sequentialIds('r'),
+    // the module default (a start limit for every grant) is switched off here; the tests of lease-reclaim.md ask for it
+    startWithinDefaultMin: null,
     ...o.options,
   });
   const t = createInprocTransport({ validateResponses: true });
   t.mount(resourcesContract, mod.handlers);
   const c = client(resourcesContract, t);
-  return { c, clock, world, storage, at: (sec) => new Date(Date.parse(START) + sec * 1000).toISOString() };
+  return { c, clock, world, storage, at: (sec) => new Date(Date.parse(START) + sec * 1000).toISOString(), as: (p) => client(resourcesContract, { call: (m, op, req) => t.call(m, op, req, { principal: p }) }) };
 }
 
 let cmd = 0;

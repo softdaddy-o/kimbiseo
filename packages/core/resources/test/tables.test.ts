@@ -47,6 +47,9 @@ describe('lease transition table (core 5.5)', () => {
         'granted:extend:granted',
         'granted:reclaim:released',
         'requested:deny:released',
+        'requested:holder-gone:released',
+        'granted:owner-release:released',
+        'requested:owner-release:released',
       ].sort(),
     );
   });

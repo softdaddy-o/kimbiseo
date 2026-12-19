@@ -97,7 +97,7 @@ export const LeaseView = z.object({
   /** Null for a lease that has no time limit of its own (a session grant): it ends by release or reclaim only. */
   ttlSec: z.number().int().nullable(),
   endedAt: z.string().nullable(),
-  endReason: z.enum(['not-started', 'expired', 'returned', 'withdrawn', 'superseded', 'denied', 'inactive']).nullable(),
+  endReason: z.enum(['not-started', 'expired', 'returned', 'withdrawn', 'superseded', 'denied', 'inactive', 'holder-gone', 'owner-released']).nullable(),
   /** The hold reason of the last decision, a code of the closed set; null when the lease is not held. */
   blockedReason: HoldReason.nullable(),
   holdDetail: HoldDetail.nullable(),
@@ -252,6 +252,8 @@ export const SweepReport = z.object({
   /** Overdue leases whose evidence of use could not be read: no reclaim, the round is unknown (R5). */
   reclaimUnknown: z.number().int().default(0),
   denied: z.number().int().default(0),
+  /** Queued requests cancelled because their holder's grant was just ended for silence (lease-reclaim.md 2). */
+  holderGone: z.number().int().default(0),
 });
 
 export const HealthSignal = z.object({
@@ -278,7 +280,7 @@ export type MachineView = z.infer<typeof MachineView>;
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.6.0',
+  version: '2.7.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -344,6 +346,18 @@ export const resourcesContract = defineContract({
         lease: LeaseView.nullable(),
         refusal: z.enum(['tuple-mismatch', 'not-holder', 'contract-needs-lease', 'caller-required']).nullable().default(null),
         alreadyReleased: z.boolean().default(false),
+      }),
+    },
+    /**
+     * The owner or a coordinator ends every open lease (`requested` or `granted`) of a request key that is not theirs, with a reason that stays on the lease's event
+     * (lease-reclaim.md 2). The caller is the connection's principal; any other caller gets `not-owner`. The contract-protection check of `release` is not applied: the owner overrides it.
+     */
+    releaseAsOwner: {
+      req: z.object({ commandId: z.string(), requestKey: z.string().min(1), reason: z.string().min(1).max(500) }),
+      res: z.object({
+        ok: z.boolean(),
+        reason: z.enum(['not-owner', 'unknown-request']).nullable().default(null),
+        released: z.array(z.object({ leaseId: z.string(), resourceId: z.string(), from: z.enum(['requested', 'granted']) })).default([]),
       }),
     },
     /** Changes a `requested` lease in place, keeping id and queue position (R9). */

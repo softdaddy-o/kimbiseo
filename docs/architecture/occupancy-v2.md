@@ -232,7 +232,7 @@ LG numbers are not reused. The event names of `tables.ts` are the canonical ids.
 | release retry | 10 tries at 30-second intervals, 5 minutes | dispatcher reconcile | Stays granted until confirmed, owner stuck |
 | stop/cancel acknowledgement | 300 seconds | sessions owner/coordinator | `pendingCancel` kept, not written as ended before confirmation |
 | resource probe | 30 seconds × 3, owner notice at 15 minutes | plugin/resources | New grants held, existing unknown kept |
-| grant never started (machine resource) | `startWithinMin` of the resource, else `startWithinDefaultMin` for a dotted id; warning 5 minutes before (at most half the window) | resources sweep, then holder | One notice on the lease, one trace event and a health signal, then LT-not-started at `startBy` |
+| grant never started (machine resource) | `startWithinMin` of the resource, else `startWithinDefaultMin` (30, every resource id; lease-reclaim.md); warning 5 minutes before (at most half the window) | resources sweep, then holder | One notice on the lease, one trace event and a health signal, then LT-not-started at `startBy` |
 | automatic-start executor check | at every candidate lookup, immediately at a repair ready transition | dispatcher/ledger repair, owner for held | Only `kim` goes to S1, `external` goes to CL1/DG1, an unclear repair goes to V15 held |
 
 The 24-hour wait is only a notice and does not change the lease. The owner runs an irreversible stop/reclaim/release with an existing command after checking the evidence.

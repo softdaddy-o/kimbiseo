@@ -337,7 +337,7 @@ describe('R7 approvals, presence and user leases', () => {
 describe('R8 from grant to first use', () => {
   it('R8-a / R8-b / R8-c: revoked at startBy without a heartbeat, kept with one, never revoked without a limit', async () => {
     const b = await make();
-    await sync(b, def('timed', { startWithinMin: 5, capacity: 2 }), def('free'));
+    await sync(b, def('timed', { startWithinMin: 5, capacity: 2 }), def('free', { reclaimable: false }));
     const never = await one(b, { key: 'never', resource: 'timed' });
     const beat = await one(b, { key: 'beat', resource: 'timed' });
     const unlimited = await one(b, { key: 'unl', resource: 'free' });
@@ -357,12 +357,12 @@ describe('R8 from grant to first use', () => {
   describe('a grant whose holder never starts (occupancy v2, #2000)', () => {
     const opts = { startWithinDefaultMin: 20, notStartedWarnMin: 5 };
 
-    it('a machine resource (a dotted id) with no limit of its own gets the default startBy; a resource of the same def with a limit keeps its own; a plain id has none', async () => {
+    it('a resource with no limit of its own gets the default startBy, dotted or plain id (lease-reclaim.md); a resource with a limit keeps its own', async () => {
       const b = await make({ options: opts });
       await sync(b, def('pc.ubt'), def('pc.editor', { startWithinMin: 7 }), def('plain'));
       expect((await one(b, { key: 'a', resource: 'pc.ubt' })).startBy).toBe(b.at(20 * 60));
       expect((await one(b, { key: 'b', resource: 'pc.editor' })).startBy).toBe(b.at(7 * 60));
-      expect((await one(b, { key: 'c', resource: 'plain' })).startBy).toBeNull();
+      expect((await one(b, { key: 'c', resource: 'plain' })).startBy).toBe(b.at(20 * 60));
       expect((await b.c.resources({})).find((r) => r.id === 'pc.ubt')?.startWithinMin).toBe(20);
     });
 
@@ -767,7 +767,7 @@ describe('R11 reclaim', () => {
 
   it('R11-g: user, fasttrack and service leases, and a resource that is not reclaimable, are never reclaimed', async () => {
     const b = await setup();
-    await sync(b, def('m', reclaimable), def('m2', reclaimable), def('m3', reclaimable), def('plain'));
+    await sync(b, def('m', reclaimable), def('m2', reclaimable), def('m3', reclaimable), def('plain', { reclaimable: false }));
     const leases = [await one(b, { key: 'u', resource: 'm', etaMin: 10, leaseKind: 'user' }), await one(b, { key: 'f', resource: 'm2', etaMin: 10, leaseKind: 'fasttrack' }), await one(b, { key: 's', resource: 'm3', etaMin: 10, leaseKind: 'service' }), await one(b, { key: 'p', resource: 'plain', etaMin: 10 })];
     b.clock.advance(min(100));
     expect((await b.c.sweep({})).reclaimed).toBe(0);
@@ -889,7 +889,7 @@ describe('R13 notices and no preemption, R14 hold events', () => {
 
   it('R13-b: a yield notice with no release is raised once after yieldIgnoredMin, and the lease stays', async () => {
     const b = await make({ options: { yieldIgnoredMin: 30 } });
-    await sync(b, def('m'));
+    await sync(b, def('m', { reclaimable: false }));
     const l = await one(b, { key: 'a', resource: 'm' });
     expect((await b.c.notice({ commandId: cid(), leaseId: l.id, kind: 'yield' })).lease?.notices).toHaveLength(1);
     b.clock.advance(min(29));

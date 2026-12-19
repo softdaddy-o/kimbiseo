@@ -3,7 +3,7 @@
 // every pair that is not a row.
 import type { DirectiveState, LeaseState } from '@kimbiseo/contracts';
 
-export type LeaseEvent = 'request' | 'grant' | 'withdraw' | 'not-started' | 'heartbeat' | 'expire' | 'return' | 'amend' | 'requeue' | 'supersede' | 'extend' | 'reclaim' | 'deny';
+export type LeaseEvent = 'request' | 'grant' | 'withdraw' | 'not-started' | 'heartbeat' | 'expire' | 'return' | 'amend' | 'requeue' | 'supersede' | 'extend' | 'reclaim' | 'deny' | 'holder-gone' | 'owner-release';
 
 export interface LeaseRow {
   from: LeaseState | null;
@@ -12,7 +12,7 @@ export interface LeaseRow {
   /** What must hold, in words. The tests name the same condition. */
   when: string;
   /** Set on the lease when this row is applied. */
-  endReason?: 'not-started' | 'expired' | 'returned' | 'withdrawn' | 'superseded' | 'denied' | 'inactive';
+  endReason?: 'not-started' | 'expired' | 'returned' | 'withdrawn' | 'superseded' | 'denied' | 'inactive' | 'holder-gone' | 'owner-released';
 }
 
 export const LEASE_TRANSITIONS: readonly LeaseRow[] = [
@@ -31,10 +31,14 @@ export const LEASE_TRANSITIONS: readonly LeaseRow[] = [
   { from: 'granted', event: 'extend', to: 'granted', when: 'the owner raises etaMin' },
   { from: 'granted', event: 'reclaim', to: 'released', when: 'overdue, no evidence of use for inactiveMin minutes and the conditions of reclaimDecision hold', endReason: 'inactive' },
   { from: 'requested', event: 'deny', to: 'released', when: 'the manager refuses: invalid request at entry, unknown resource, approval wait over', endReason: 'denied' },
+  // lease-reclaim.md: a queued request of a holder whose grant the server just ended for silence (`not-started` or `inactive`), and the owner's release of someone else's lease.
+  { from: 'requested', event: 'holder-gone', to: 'released', when: 'the same external holder had a granted lease ended by not-started or reclaim in the same transaction', endReason: 'holder-gone' },
+  { from: 'granted', event: 'owner-release', to: 'released', when: 'the owner or a coordinator releases it (releaseAsOwner)', endReason: 'owner-released' },
+  { from: 'requested', event: 'owner-release', to: 'released', when: 'the owner or a coordinator releases it (releaseAsOwner)', endReason: 'owner-released' },
 ];
 
 export const LEASE_STATES: readonly LeaseState[] = ['requested', 'granted', 'revoked', 'expired', 'released'];
-export const LEASE_EVENTS: readonly LeaseEvent[] = ['request', 'grant', 'withdraw', 'not-started', 'heartbeat', 'expire', 'return', 'amend', 'requeue', 'supersede', 'extend', 'reclaim', 'deny'];
+export const LEASE_EVENTS: readonly LeaseEvent[] = ['request', 'grant', 'withdraw', 'not-started', 'heartbeat', 'expire', 'return', 'amend', 'requeue', 'supersede', 'extend', 'reclaim', 'deny', 'holder-gone', 'owner-release'];
 /** States no event leaves. */
 export const LEASE_FINAL: readonly LeaseState[] = ['revoked', 'expired', 'released'];
 

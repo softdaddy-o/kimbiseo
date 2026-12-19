@@ -3201,9 +3201,33 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--session <id>', 'the full id of the releasing session (or KIM_SESSION_ID)')
     .option('--contract-protection <state>', 'needed or free: the check that the session no longer needs the grant; without it the check counts as unreadable')
     .option('--outcome <outcome>', 'ok, fail, invalid, aborted or partial')
+    .option('--as-owner', 'the owner or a coordinator ends a request that is not theirs (a holder that is gone); needs --reason, no session id')
+    .option('--reason <text>', 'why (with --as-owner); it stays on the lease event')
     .option('--json', 'print one JSON document')
-    .description('give back the grant of your own request; a lease that is not yours is refused and nothing changes')
-    .action(async (given: string, o: { session?: string; contractProtection?: string; outcome?: string; json?: boolean }) => {
+    .description('give back the grant of your own request; a lease that is not yours is refused and nothing changes. With --as-owner the owner or a coordinator ends someone else\'s request, with a reason')
+    .action(async (given: string, o: { session?: string; contractProtection?: string; outcome?: string; asOwner?: boolean; reason?: string; json?: boolean }) => {
+      if (o.asOwner) {
+        if (!o.reason || o.reason.trim() === '') {
+          io.err('error: --as-owner needs --reason <text>');
+          process.exitCode = 2;
+          return;
+        }
+        await withBackend(
+          io,
+          async (b) => {
+            const key = await keyFor(b, given, o.json);
+            if (key === null) return;
+            const r = await b.resources.releaseAsOwner({ commandId: grantId(), requestKey: key, reason: o.reason!.trim() });
+            if (!r.ok) process.exitCode = r.reason === 'not-owner' ? 1 : 2;
+            emit(io, o.json, { requestKey: key, ...r }, () => {
+              if (r.ok) for (const l of r.released) io.out(`released ${l.leaseId} (${l.resourceId}, was ${l.from}) as owner`);
+              else io.err(r.reason === 'not-owner' ? 'refused: only the owner or a coordinator may release another holder\'s lease' : `no open request: ${key}`);
+            });
+          },
+          { quiet: true, json: o.json ?? false },
+        );
+        return;
+      }
       const session = sessionOf(o);
       if (!session) {
         io.err('error: give --session <id> (or set KIM_SESSION_ID)');

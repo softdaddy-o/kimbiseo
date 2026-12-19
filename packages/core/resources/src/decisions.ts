@@ -279,6 +279,14 @@ export function unknownInput(kind: ReadKind, dependsOn: boolean): UnknownEffect 
 
 // ---- R8: from grant to first use --------------------------------------------------------------------------------------
 
+/** R8: minutes a grant of a holder that can show a sign of life may stay unused when its resource sets no limit of its own (lease-reclaim.md). */
+export const DEFAULT_START_WITHIN_MIN = 30;
+
+/** R11: a resource is reclaimable unless it says `reclaimable: false` (an explicit opt-out for a resource where an abrupt end loses work). */
+export function reclaimableOf(def: { reclaimable?: boolean } | null | undefined): boolean {
+  return def?.reclaimable !== false;
+}
+
 /** R8: `startBy` of a grant; null when the resource has no limit. */
 export function startByMs(grantedAtMs: number, startWithinMin: number | null): number | null {
   return startWithinMin === null ? null : grantedAtMs + startWithinMin * 60_000;
@@ -449,4 +457,70 @@ export function yieldIgnored(yieldAtMs: number, nowMs: number, released: boolean
 /** R10: the caller is the owner or a registered actor. Ids are compared whole, never shortened (G8). */
 export function isHolderOrActor(sessionId: string, lease: { owner: string; actors: readonly string[] }): boolean {
   return sessionId === lease.owner || lease.actors.some((a) => a === sessionId);
+}
+
+// ---- Idle machine (lease-reclaim.md 3) ------------------------------------------------------------------------------------
+
+export interface MachineLeaseFact {
+  resourceId: string;
+  state: string;
+  holder: string;
+  holderKind: string;
+  grantedAt: string | null;
+  startedAt: string | null;
+  heartbeatAt: string | null;
+  endedAt: string | null;
+}
+
+export interface MachineIdleRow {
+  machine: string;
+  /** ok: work was seen inside the window, or nothing was ever seen (not measured); warn: idle for longer than the window. */
+  level: 'ok' | 'warn';
+  idleHours: number | null;
+  /** The granted lease that holds the machine without a sign of use, when there is one. */
+  heldBy: { holder: string; resourceId: string } | null;
+  /** The newest sign of work, ISO; null when there is none. */
+  lastUseAt: string | null;
+}
+
+/** The machine of a resource id: the part before the first dot (`pc.ubt` is on `pc`, `pc` is `pc`). */
+export function machineOfResource(resourceId: string): string {
+  const i = resourceId.indexOf('.');
+  return i < 0 ? resourceId : resourceId.slice(0, i);
+}
+
+/**
+ * One row per machine that has any lease in its history. Work is seen when a lease has `startedAt` or `heartbeatAt`, or when a run holder's lease ended (the run used it).
+ * A machine with no lease at all is not listed (nothing is measured; fail open). A granted lease of a session holder is named as the holder when the machine is idle (the "wrongly held" case); its own `grantedAt` starts the silence when nothing was ever used.
+ */
+export function machineIdle(leases: readonly MachineLeaseFact[], nowMs: number, warnHours: number): MachineIdleRow[] {
+  const byMachine = new Map<string, MachineLeaseFact[]>();
+  for (const l of leases) {
+    const m = machineOfResource(l.resourceId);
+    byMachine.set(m, [...(byMachine.get(m) ?? []), l]);
+  }
+  const rows: MachineIdleRow[] = [];
+  for (const [machine, ls] of [...byMachine.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))) {
+    let last = Number.NEGATIVE_INFINITY;
+    let granted: MachineLeaseFact | null = null;
+    for (const l of ls) {
+      for (const t of [l.startedAt, l.heartbeatAt, l.holderKind === 'run' ? l.endedAt : null]) {
+        const ms = t ? Date.parse(t) : Number.NaN;
+        if (Number.isFinite(ms) && ms > last) last = ms;
+      }
+      if (l.state === 'granted' && l.holderKind !== 'run') granted = l;
+    }
+    const seen = Number.isFinite(last);
+    // Nothing was ever seen on this machine: the first lease time is the start of the silence only when a lease is held without use; otherwise no measure.
+    const sinceMs = seen ? last : granted && granted.grantedAt ? Date.parse(granted.grantedAt) : Number.NaN;
+    if (!Number.isFinite(sinceMs)) {
+      rows.push({ machine, level: 'ok', idleHours: null, heldBy: null, lastUseAt: null });
+      continue;
+    }
+    const idleHours = (nowMs - sinceMs) / 3_600_000;
+    const anyRunGranted = ls.some((l) => l.state === 'granted' && l.holderKind === 'run');
+    const warn = idleHours > warnHours && !anyRunGranted;
+    rows.push({ machine, level: warn ? 'warn' : 'ok', idleHours, heldBy: warn && granted ? { holder: granted.holder, resourceId: granted.resourceId } : null, lastUseAt: seen ? new Date(last).toISOString() : null });
+  }
+  return rows;
 }

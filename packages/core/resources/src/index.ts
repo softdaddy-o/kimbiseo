@@ -43,6 +43,9 @@ import {
   isHolderOrActor,
   needsApproval,
   notStarted,
+  DEFAULT_START_WITHIN_MIN,
+  reclaimableOf,
+  machineIdle,
   pathsOverlap,
   modesCompatible,
   confirmedAbsent,
@@ -147,7 +150,7 @@ export const resourcesSchema: CollectionSchema[] = [
       /** Seconds of the run-bound time limit; 0 for a lease that has none. */
       ttlSec: { type: 'int' },
       endedAt: { type: 'timestamp', nullable: true },
-      endReason: { type: 'string', nullable: true, enum: ['not-started', 'expired', 'returned', 'withdrawn', 'superseded', 'denied', 'inactive'] },
+      endReason: { type: 'string', nullable: true, enum: ['not-started', 'expired', 'returned', 'withdrawn', 'superseded', 'denied', 'inactive', 'holder-gone', 'owner-released'] },
       /** The hold reason code of the last decision (closed set); its typed detail is `holdDetail`. */
       blockedReason: { type: 'string', nullable: true },
       reclaim: { type: 'string', enum: ['none', 'pending', 'confirmed'] },
@@ -232,10 +235,12 @@ export interface ResourcesOptions {
   /** How long past expiry a lease may stay unreclaimed before `resources.lease_overrun` warns. */
   overrunGraceSec?: number;
   /**
-   * Minutes a grant on a machine resource may stay unused before it is revoked as `not-started`, for a resource whose own `startWithinMin` is null (R8, occupancy-v2.md 4).
-   * A machine resource is one whose id has a dot (`pc.ubt`: the part before the first dot is the machine). Absent: no default, as before.
+   * Minutes a grant may stay unused before it is revoked as `not-started`, for a resource whose own `startWithinMin` is null (R8, lease-reclaim.md). It applies to every
+   * resource id (the machine itself, `pc`, as well as `pc.ubt`) and to a holder that can show a sign of life. Absent: 30; null: no default.
    */
-  startWithinDefaultMin?: number;
+  startWithinDefaultMin?: number | null;
+  /** Hours without running work on a machine after which `resources.machine_idle` warns (lease-reclaim.md 3). Default 6. */
+  machineIdleWarnHours?: number;
   /** Minutes before `startBy` that an unstarted grant is warned (a notice on the lease, a trace event and the health signal `resources.lease_unstarted`); at most half of the window. Default 5. */
   notStartedWarnMin?: number;
   /** Minutes a reserving hold of the head of a queue keeps followers back (manager setting `reserveCapMin`). */
@@ -352,12 +357,13 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   const ttlDefaultSec = opts.ttlDefaultSec ?? 1800;
   const ackBySec = opts.ackBySec ?? 120;
   const overrunGraceSec = opts.overrunGraceSec ?? 60;
-  const startWithinDefaultMin = opts.startWithinDefaultMin ?? null;
+  const startWithinDefaultMin = opts.startWithinDefaultMin === undefined ? DEFAULT_START_WITHIN_MIN : opts.startWithinDefaultMin;
+  const machineIdleWarnHours = opts.machineIdleWarnHours ?? 6;
   const notStartedWarnMin = opts.notStartedWarnMin ?? 5;
   /** R8: the limit of a resource, or the default for a machine resource that has none. */
   const startWithinOf = (resourceId: string, own: number | null | undefined, l?: Rec): number | null => {
     if (own !== null && own !== undefined) return own;
-    if (startWithinDefaultMin === null || !resourceId.includes('.')) return null;
+    if (startWithinDefaultMin === null) return null;
     // The default is for a holder that can show a sign of life: a run (the dispatcher beats for it) or a normal session grant. A person, the owner and a user, fasttrack or service lease cannot, so they have no default limit.
     if (l && (l.holderKind !== 'run' && (l.leaseKind !== 'normal' || /^(person:|owner$)/.test(String(l.holder))))) return null;
     return startWithinDefaultMin;
@@ -711,6 +717,8 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
     if (!pre) return 'unknown-lease';
     if (pre.state !== 'granted') return 'not-granted';
     if (pre.etaMin === null || pre.etaMin === undefined) return 'exempt';
+    // A person or the owner cannot heartbeat: silence says nothing about them (lease-reclaim.md 1).
+    if (/^(person:|owner$)/.test(String(pre.holder))) return 'exempt';
     const def = await storage.transaction((tx) => tx.get('resource_defs', pre.resourceId as string));
     // The facts come from the plugin's own `liveness`, or from its `observe` (livenessFromObservation). The evidence is the activity of the processes in this lease's own
     // record (D6): the activity of the resource as a whole, which other leases make, says nothing about this one, so without a record no activity counts.
@@ -761,7 +769,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         etaMin: (l.etaMin as number | null) ?? Number.POSITIVE_INFINITY,
         liveness,
         kind: ((l.leaseKind as string | null) ?? 'normal') as LeaseKind,
-        reclaimable: rdef?.reclaimable === true,
+        reclaimable: reclaimableOf(rdef),
         phase: ((l.phase as string | null) ?? 'idle') as LeasePhase,
         jobOpen: l.jobOpen === true,
         machineHasUserLease,
@@ -771,8 +779,25 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       const patch: Rec = { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, outcome: 'aborted' };
       if (!(await tx.update('leases', leaseId, patch, { state: 'granted' }))) return 'not-granted';
       await recordLease(tx, 'resources.lease.reclaimed', l, { kind: 'decision', reason: d.endReason, inputs: { etaMin: l.etaMin, inactiveMin }, outcome: 'released' });
+      await cancelQueueOfDeadHolder(tx, l, 'inactive', now);
       return 'reclaimed';
     });
+  }
+
+  /**
+   * lease-reclaim.md 2: the server just ended a grant of an external holder for silence (`not-started` or `inactive`). The queued requests of that holder are cancelled in the same
+   * transaction (`holder-gone`), each with an event that names the rule. A person, the owner and a run holder are never cancelled this way; a holder is judged dead only by this act.
+   */
+  async function cancelQueueOfDeadHolder(tx: Tx, ended: Rec, rule: 'not-started' | 'inactive', at: Date): Promise<number> {
+    if (ended.holderKind !== 'external' || /^(person:|owner$)/.test(String(ended.holder))) return 0;
+    let n = 0;
+    for (const q of await tx.find('leases', { where: { holder: ended.holder as string, state: 'requested' } })) {
+      const step = stepLease('requested', 'holder-gone');
+      if (!(await tx.update('leases', q.id as string, { state: step.to, endedAt: iso(at), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null }, { state: 'requested' }))) continue;
+      await recordLease(tx, 'resources.lease.holder_gone', q, { kind: 'decision', reason: rule, inputs: { endedLeaseId: ended.id, holder: ended.holder, resourceId: q.resourceId }, outcome: 'released' });
+      n++;
+    }
+    return n;
   }
 
   async function denyLease(tx: Tx, l: Rec, reason: 'invalid-request' | 'unknown-resource' | 'approval-expired', at: Date, commandId?: string): Promise<void> {
@@ -786,7 +811,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   function sweep(nowIso?: string) {
     return serial(async () => {
       const now = nowIso ? new Date(nowIso) : clock.now();
-      const report = { granted: 0, revoked: 0, expired: 0, directivesDone: 0, directivesEscalated: 0, observeFailures: 0, reclaimed: 0, reclaimUnknown: 0, denied: 0 };
+      const report = { granted: 0, revoked: 0, expired: 0, directivesDone: 0, directivesEscalated: 0, observeFailures: 0, reclaimed: 0, reclaimUnknown: 0, denied: 0, holderGone: 0 };
 
       // 0. A request that has waited for an approval for `approvalWaitMin` minutes is denied (R7).
       await storage.transaction(async (tx) => {
@@ -839,6 +864,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
           if (!(await tx.update('leases', l.id as string, patch, { state: 'granted' }))) continue;
           if (never) {
             report.revoked++;
+            report.holderGone += await cancelQueueOfDeadHolder(tx, l, 'not-started', now);
             await record(tx, 'resources.lease.revoked', { kind: 'decision', leaseId: l.id as string, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, reason: 'not-started', inputs: { resourceId: l.resourceId, startBy: l.startBy }, outcome: 'revoked' });
           } else {
             report.expired++;
@@ -1424,6 +1450,47 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       return { lease: (await views([out.id]))[0] ?? null, refusal: out.refusal, alreadyReleased: out.already };
     },
 
+    async releaseAsOwner({ commandId, requestKey, reason }, ctx) {
+      const p = ctx?.principal;
+      const allowed = !p || p.kind === 'system' || p.kind === 'user' || p.kind === 'coordinator';
+      if (!allowed) return { ok: false, reason: 'not-owner' as const, released: [] };
+      const by = p ? principalString(p) : 'system';
+      const pre = await storage.transaction(async (tx) => (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested'));
+      // What still runs on a granted resource is read before the transaction (G7), as `release` does, and recorded as a leftover.
+      const pids = new Map<string, number[]>();
+      for (const l of pre) {
+        if (l.state !== 'granted') continue;
+        const def = await storage.transaction((tx) => tx.get('resource_defs', l.resourceId as string));
+        if (!def) continue;
+        const { obs, failure } = await observe(def);
+        if (failure) await traceObserveFailure(l.resourceId as string, failure);
+        const own = ((l.processes as Array<{ pid: number }> | null) ?? []).map((q) => q.pid);
+        pids.set(l.id as string, (obs?.pids ?? []).filter((q) => own.some((o) => o === q)));
+      }
+      const out = await once(commandId, async (tx) => {
+        const released: Array<{ leaseId: string; resourceId: string; from: 'requested' | 'granted' }> = [];
+        for (const l of (await tx.find('leases', { where: { requestKey } })).filter((x) => x.state === 'granted' || x.state === 'requested')) {
+          const from = l.state as 'requested' | 'granted';
+          const step = stepLease(from, 'owner-release');
+          const patch: Rec = { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null };
+          if (from === 'granted') patch.outcome = 'aborted';
+          const left = pids.get(l.id as string) ?? [];
+          if (left.length > 0) {
+            patch.leftover = { pids: left, at: iso(clock.now()) };
+            patch.leftoverOpen = true;
+          }
+          if (!(await tx.update('leases', l.id as string, patch, { state: from }))) continue;
+          await recordLease(tx, 'resources.lease.owner_released', l, { kind: 'action', commandId, reason, inputs: { by, holder: l.holder, resourceId: l.resourceId, from }, outcome: step.to });
+          if (left.length > 0) await recordLease(tx, 'resources.lease.leftover', l, { kind: 'decision', commandId, reason: 'leftover', inputs: { owner: l.holder, pids: left }, outcome: 'recorded' });
+          released.push({ leaseId: l.id as string, resourceId: l.resourceId as string, from });
+        }
+        return released;
+      });
+      if (out.length === 0) return { ok: false, reason: 'unknown-request' as const, released: [] };
+      await grantPass();
+      return { ok: true, reason: null, released: out };
+    },
+
     async amend({ commandId, leaseId, caller, changes }) {
       const out = await once(commandId, async (tx) => {
         const l = await leaseById(tx, leaseId);
@@ -1752,6 +1819,8 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       const level = ages.length === 0 ? 'ok' : oldest > graceMs * 10 ? 'critical' : 'warn';
       const leftovers = await storage.transaction((tx) => tx.find('leases', { where: { leftoverOpen: true } }));
       const pendingChecks = (await storage.pendingChecks?.()) ?? [];
+      const machineFacts = await storage.transaction(async (tx) => (await tx.find('leases', {})).filter((l) => l.state === 'granted' || l.startedAt || l.heartbeatAt || l.holderKind === 'run').map((l) => ({ resourceId: l.resourceId as string, state: l.state as string, holder: l.holder as string, holderKind: l.holderKind as string, grantedAt: (l.grantedAt as string | null) ?? null, startedAt: (l.startedAt as string | null) ?? null, heartbeatAt: (l.heartbeatAt as string | null) ?? null, endedAt: (l.endedAt as string | null) ?? null })));
+      const idleMachines = machineIdle(machineFacts, now.getTime(), machineIdleWarnHours).filter((m) => m.level === 'warn');
       const ignored = (await storage.transaction((tx) => tx.find('leases', { where: { state: 'granted' } }))).filter((l) => ((l.notices as Array<{ kind: string; ignoredAt: string | null }> | null) ?? []).some((n) => n.kind === 'yield' && n.ignoredAt !== null));
       return [
         {
@@ -1777,6 +1846,15 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           level: pendingChecks.length === 0 ? ('ok' as const) : ('warn' as const),
           value: pendingChecks.reduce((n, p) => n + p.rows, 0),
           reason: pendingChecks.length === 0 ? 'every enum check is validated' : pendingChecks.map((p) => `${p.collection}.${p.field}: ${p.rows} row(s) hold a value outside the list`).join('; '),
+        },
+        {
+          name: 'resources.machine_idle',
+          level: idleMachines.length === 0 ? ('ok' as const) : ('warn' as const),
+          value: idleMachines.length,
+          reason:
+            idleMachines.length === 0
+              ? 'no machine has been idle for longer than the limit'
+              : idleMachines.map((m) => `${m.machine} has had no running work for ${Math.floor(m.idleHours ?? 0)} hours${m.heldBy ? `; it is held by ${m.heldBy.holder} (${m.heldBy.resourceId}) with no sign of use${m.lastUseAt ? ` since ${m.lastUseAt}` : ''}` : '; it is free'}`).join('; '),
         },
         {
           name: 'resources.yield_ignored',
