@@ -1084,6 +1084,19 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('KIM_SESSION_ID must be a session GUID (or unset it to act as the owner)');
     return `declared:${id.toLowerCase()}`;
   };
+  /**
+   * What a refused claim, submit or handback tells the caller to do next (dual-execution.md section 6). The reasons name the rule, not the way out: a coordinator whose environment
+   * holds KIM_TOKEN is the credential's principal whatever KIM_SESSION_ID says, so it can neither claim (a long-lived coordinator would renew the claim for ever) nor submit another identity's claim.
+   */
+  const CLAIM_HINTS: Record<string, string> = {
+    'claimer-must-be-a-session': 'a claim is made by a session. A coordinator that does the work itself runs the claim and the submit with KIM_TOKEN unset and KIM_SESSION_ID set to its own session id; the owner claims with --as person:owner',
+    'autonomous-task': 'the dispatcher runs this task. To work it yourself, first set kim task executor <id> external (owner or coordinator), then claim it',
+    'not-assignee': 'the claimer is not among the assignees of the task (kim task assign shows and sets them)',
+    'no-claim': 'no live claim of the task is held by this caller. Submit with the identity that claimed: with KIM_TOKEN set the caller is the credential, whatever KIM_SESSION_ID says',
+    'not-claimer': 'another caller holds the claim. Submit with the identity that claimed it, or the owner or a coordinator ends it with kim unclaim <id> --force',
+  };
+  const refusedText = (reason: string | null): string => `refused: ${reason}${reason && CLAIM_HINTS[reason] ? ` (${CLAIM_HINTS[reason]})` : ''}`;
+
   program
     .command('claim')
     .argument('<taskId>', 'task number (123 or #123)')
@@ -1145,7 +1158,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           };
           if (!deferred)
             emit(io, o.json, r, () => {
-            if (!r.ok) return io.err(`refused: ${r.reason}`);
+            if (!r.ok) return io.err(refusedText(r.reason));
             io.out(`claimed ${formatTaskId(id)} as ${workerKind === 'session' ? 'a session' : (workerId ?? 'owner')}: run ${r.run?.id ?? '-'}`);
           });
           if (!r.ok) {
@@ -1252,7 +1265,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.dispatcher.submit({ commandId: newCommandId('submit'), taskId: id, actor: callerName(), outcome, text, summary: o.summary ?? '', ack: 'auto', resultKind: (['progress', 'blocked'].includes(o.kind ?? '') ? o.kind : 'done') as 'done' | 'progress' | 'blocked', verdict: (o.verdict as 'approve' | 'changes' | undefined) ?? null, usage: u.usage });
           // a result that waits for the owner's word keeps the task running: say so, as kim ls shows it ("review")
           const review = r.ok && r.state === 'running' && !o.json && (await b.ledger.asks({ taskId: id, status: 'open', limit: 50 }).catch(() => [])).some((a) => actionKindOfAsk(a.kind) === 'review'); // any assignee: the kind of act comes from the one table // only the wording depends on it: a failed read must not fail an accepted submit
-          emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
+          emit(io, o.json, r, () => (r.ok ? io.out(review ? `submitted ${formatTaskId(id)}: the result waits for the owner's review` : `submitted ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(refusedText(r.reason))));
           if (!r.ok) process.exitCode = 2;
           else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
         },
@@ -1289,7 +1302,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           return;
         }
         const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false, usage: u.usage, waitFor });
-        emit(io, o.json, r, () => (r.ok ? io.out(`${waitFor ? 'parked' : 'handed back'} ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(`refused: ${r.reason}`)));
+        emit(io, o.json, r, () => (r.ok ? io.out(`${waitFor ? 'parked' : 'handed back'} ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(refusedText(r.reason))));
         if (!r.ok) process.exitCode = 2;
         else await grantsAfterEnd(b, id, o.releaseGrants ?? false, o.json);
       },

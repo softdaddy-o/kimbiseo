@@ -150,3 +150,23 @@ describe('grants of a claimed worker (13.9)', () => {
   });
 });
 
+describe('a refused claim says what to do next', () => {
+  it('names the way out for a dispatcher task and for a claimer that is not a session', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const kimTask = await seedTask(h, 'for the dispatcher', { state: 'ready' });
+    h.env.KIM_SESSION_ID = '2f8fad5b-d9cb-469f-a165-70867728950e';
+    const a = await kim(h, ['claim', kimTask]);
+    expect(a.code).toBe(2);
+    expect(a.stderr).toMatch(/refused: autonomous-task \(.*kim task executor <id> external/);
+    const ext = await externalReady(h, 'outside work');
+    // The owner (no KIM_SESSION_ID) is not a session.
+    delete h.env.KIM_SESSION_ID;
+    const b = await kim(h, ['claim', ext]);
+    expect(b.code).toBe(2);
+    expect(b.stderr).toMatch(/refused: claimer-must-be-a-session \(.*KIM_TOKEN unset and KIM_SESSION_ID set/);
+    h.env.KIM_SESSION_ID = '2f8fad5b-d9cb-469f-a165-70867728950e';
+    const c = await kim(h, ['submit', ext, '--next', 'x']);
+    expect(c.stderr).toMatch(/refused: no-claim \(.*identity that claimed/);
+  });
+});
