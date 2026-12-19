@@ -652,7 +652,7 @@ The built-in definition is **generated** from the transition tables in code (`LE
 | `--contract-protection free` as a required flag, and `--session <holder>` impersonation | `kim grant release` | LG7 (`--session` must equal the caller; the protection value stays the holder's own statement) and LG5 `revoke` for an authority |
 | Judgment `extend` with `until: null` (V13r) | `core-schema.md` 5.2 | W1, W2: the existing rule is enforced by a clamp and a test |
 | X9 renew of claims at server start | `sessions` | SG9 for every occupancy that reads sighting |
-| `--release-grants` | `kim submit`, `kim unclaim` | the propagation default `release` and `--keep-grants` |
+| `--keep-grants` | `kim submit`, `kim handback`, `kim unclaim`, `kim handover` | keeps the session grants that the end of the claim would give back (replaces `--release-grants`) |
 | "Lapse and force release release nothing" (dual-execution 8) | doc rule | one row of 8.2 per end |
 | `busyCancelled` kept in memory after `workspace-busy` | dispatcher | the run row is `ended`/`refused`; the count of failed starts skips refused rows from the store, so a restart no longer counts it |
 | Silent S3 cancel of a claim | reconcile | CL8 with a notice |
@@ -736,7 +736,7 @@ Test plan. Every row of every table above is one scenario test with a fake clock
 
 ## 15. Open questions for the owner (decided by default as recommended unless the owner says otherwise)
 
-1. **Does a submit or unclaim release the grants taken for that claim?** Recommendation: yes. A lease bound to a claim ends with it, unless the session says `--keep-grants`. Today the session must remember `--release-grants`, and a forgotten one blocks a machine for hours (D2, D5).
+1. **Does a submit or unclaim release the grants taken for that claim?** Recommendation: yes. A lease bound to a claim ends with it, unless the session says `--keep-grants`. Before 12-20 the session had to remember `--release-grants` (removed in #2089 U8 item 5), and a forgotten one blocked a machine for hours (D2, D5).
 2. **May a coordinator revoke a lease whose holder is not alive without asking the owner, and does a revoke by an authority only record the contract-protection check instead of being refused by it?** Recommendation: yes to both, with a recorded reason. The refusal exists to protect a session that still needs the lease; a holder that is not alive does not, and the owner may always stop a lease. A holder that is alive is never revoked by a coordinator (`holder-alive`).
 3. **When a session claims a task whose workspace is in use, does the claim go on?** Recommendation: yes. The claim succeeds, the workspace lease waits (`resource-lock`), and the claim answer and the report name the holder. A refusal would stop work the owner may be supervising; the visible wait and the existing workspace guard (B5) cover the risk.
 
