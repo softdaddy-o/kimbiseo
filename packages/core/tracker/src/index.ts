@@ -901,7 +901,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       const links = await allLinks();
       const counts: Record<string, number> = { ok: 0, lagging: 0, conflict: 0, unlinked: 0 };
       let maxLag = 0;
-      const openConflictLinks: string[] = [];
+      const openLinks: Array<{ id: string; taskId: string; syncState: 'lagging' | 'conflict' }> = [];
       const reasons = new Set<string>();
       const missing = new Set<string>();
       // A link of a finished task has nothing left to synchronize: it adds neither lag nor a missing plugin. Only the links that could matter are looked at (failing, or without a plugin), one read of the task each.
@@ -916,10 +916,12 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         if (l.syncState === 'unlinked') continue;
         if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX) && readRetry(l, k.slice(RETRY_PREFIX.length)) !== null)) reasons.add('policy-unavailable');
         const noPlugin = !pluginFor(l.tracker);
-        // A conflict of a finished task needs nobody any more: only the conflicts of unfinished tasks are counted for the signal.
-        if (l.syncState === 'conflict' && !(await isFinished(l.taskId))) openConflictLinks.push(l.id);
-        if (!l.failingSince && !noPlugin) continue;
+        const attention = l.syncState === 'lagging' || l.syncState === 'conflict';
+        if (!attention && !l.failingSince && !noPlugin) continue;
+        // A link of a finished task needs nobody: it adds no lag, no missing plugin and no listed link (the one filter of this status).
         if (await isFinished(l.taskId)) continue;
+        if (l.syncState === 'lagging' || l.syncState === 'conflict') openLinks.push({ id: l.id, taskId: l.taskId, syncState: l.syncState });
+        if (!l.failingSince && !noPlugin) continue;
         // No configured plugin is a fault of the installation, said by its own signal; it is not lag.
         if (noPlugin) {
           missing.add(l.tracker);
@@ -934,7 +936,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         if (h.state === 'allowed' && String(h.reason ?? '').startsWith(RECHECK_MARK)) reasons.add('policy-recheck');
         if (h.state === 'denied' && nowMs() - Date.parse(String(h.at)) < T.overwriteWindowMs) reasons.add('policy-deny');
       }
-      return { links: counts, maxLagSec: maxLag, missingPlugins: [...missing].sort(), openConflictLinks: openConflictLinks.sort(), reasons: [...reasons].sort() };
+      return { links: counts, maxLagSec: maxLag, missingPlugins: [...missing].sort(), openLinks: openLinks.sort((a, b) => a.id.localeCompare(b.id)), reasons: [...reasons].sort() };
     },
   };
 

@@ -83,7 +83,6 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   );
   const external = d.external ? await safe(() => d.external!.list()) : null;
   const trackerStatus = await safe(() => host.tracker.status({}));
-  const trackerLinks = trackerStatus ? await safe(() => host.tracker.links({ limit: 1000 })) : null;
   const target = d.backupTarget();
   const last = lastBackupTime(target);
   const test = readRestoreTest(target);
@@ -99,7 +98,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     traceOutbox: outboxes.every((o) => o.rows === null)
       ? null
       : outboxes.filter((o) => o.rows && o.rows.length > 0).map((o) => ({ module: o.module, oldestAt: (o.rows as Array<{ at: string }>)[0]!.at })),
-    tracker: trackerStatus ? trackerInputOf(trackerStatus, trackerLinks ?? []) : null,
+    tracker: trackerStatus ? trackerInputOf(trackerStatus) : null,
     endpointProtection: d.endpointProtection(),
     external: external ? external.map((e) => ({ id: e.id, value: e.value, at: e.at, source: e.source })) : null,
     unknownSince,

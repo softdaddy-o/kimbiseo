@@ -225,8 +225,7 @@ describe('S5 row: fault injection, only the dispatcher round finishes the assign
 describe('a missing plugin is its own signal, not lag', () => {
   const signals = async (h: H, now: Date) => {
     const status = await h.tracker.status({});
-    const links = await h.tracker.links({});
-    const report = evaluate({ inputs: { now, tracker: trackerInputOf(status, links) } });
+    const report = evaluate({ inputs: { now, tracker: trackerInputOf(status) } });
     const by = (id: string) => report.modules.tracker!.signals.find((s) => s.id === id)!;
     return { lag: by('tracker.sync_lag'), missing: by('tracker.plugin_missing') };
   };
@@ -265,8 +264,7 @@ describe('a missing plugin is its own signal, not lag', () => {
 describe('release: the lag ends and a mark that could not be removed is removed later', () => {
   const lagOf = async (h: H) => {
     const status = await h.tracker.status({});
-    const links = await h.tracker.links({});
-    const report = evaluate({ inputs: { now: h.clock.now(), tracker: trackerInputOf(status, links) } });
+    const report = evaluate({ inputs: { now: h.clock.now(), tracker: trackerInputOf(status) } });
     return { level: report.modules.tracker!.signals.find((x) => x.id === 'tracker.sync_lag')!.level, status };
   };
   function switchable() {
