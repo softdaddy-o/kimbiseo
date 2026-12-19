@@ -34,7 +34,7 @@ export interface HealthInputs {
   /** Unresolved cross-module inconsistencies (core 4.14). */
   inconsistencies?: Array<{ taskId: string | null; runId: string | null; ageSec: number; assignmentId?: string | null }> | null;
   /** The tracker module (core 4.10): seconds the longest-failing link has been failing, the number of `conflict` links, why, and the links that are not fine. `undefined` when the module is not read here. */
-  tracker?: { maxLagSec: number; conflicts: number; reasons: string[]; links: Array<{ id: string; taskId: string; syncState: string }> } | null;
+  tracker?: { maxLagSec: number; conflicts: number; reasons: string[]; missingPlugins?: string[]; links: Array<{ id: string; taskId: string; syncState: string }> } | null;
   /** Whether server.json could be restricted to the current user (the token in it is the only guard of the local entrance on Windows). */
   endpointProtection?: { ok: boolean; reason?: string } | null;
   /** The latest external values (`health.external`): the disk family becomes the signals of module `machines`. `null`: they could not be read. */
@@ -47,13 +47,14 @@ export interface HealthInputs {
 
 /** What `HealthInputs.tracker` is made of: the answers of `tracker.status` and `tracker.links` (core 4.10), as plain data. */
 export function trackerInputOf(
-  status: { links: Record<string, number>; maxLagSec: number; reasons: string[] },
+  status: { links: Record<string, number>; maxLagSec: number; reasons: string[]; missingPlugins?: string[] },
   links: Array<{ id: string; taskId: string; syncState: string }>,
 ): NonNullable<HealthInputs['tracker']> {
   return {
     maxLagSec: status.maxLagSec,
     conflicts: status.links.conflict ?? 0,
     reasons: status.reasons,
+    missingPlugins: status.missingPlugins ?? [],
     links: links.filter((l) => l.syncState === 'lagging' || l.syncState === 'conflict').map((l) => ({ id: l.id, taskId: l.taskId, syncState: l.syncState })),
   };
 }
@@ -292,6 +293,23 @@ export const SIGNALS: SignalDef[] = [
       const bad = t.links.filter((l) => l.syncState === 'lagging' || l.syncState === 'conflict');
       const reasons: Reason[] = [...t.reasons.map((r) => ({ note: r })), ...top(bad).map((l) => ({ taskId: l.taskId, note: `link ${l.id} is ${l.syncState}` }))];
       return { value: t.maxLagSec / 60, reasons, ...(t.conflicts >= 1 ? { floor: 'red' as const } : {}) };
+    },
+  },
+  {
+    id: 'tracker.plugin_missing',
+    module: 'tracker',
+    unit: 'trackers',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    // A link of an unfinished task whose tracker has no configured plugin: the installation lacks something it needs. Yellow, never red (nothing is failing that a plugin could fix by itself).
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M5',
+    measure: (i) => {
+      if (i.tracker === undefined) return UNAVAILABLE('the tracker module is not read here');
+      if (!i.tracker) return NOT_MEASURED('tracker status could not be read');
+      const missing = i.tracker.missingPlugins ?? [];
+      return { value: missing.length, reasons: missing.map((t) => ({ note: `no plugin is configured for the tracker ${t}` })) };
     },
   },
   ...[

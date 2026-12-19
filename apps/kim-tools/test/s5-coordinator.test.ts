@@ -222,44 +222,43 @@ describe('S5 row: fault injection, only the dispatcher round finishes the assign
 
 });
 
-describe('tracker.sync_lag with the plugin off', () => {
-  const signalOf = async (h: H, now: Date) => {
+describe('a missing plugin is its own signal, not lag', () => {
+  const signals = async (h: H, now: Date) => {
     const status = await h.tracker.status({});
     const links = await h.tracker.links({});
     const report = evaluate({ inputs: { now, tracker: trackerInputOf(status, links) } });
-    return report.modules.tracker!.signals.find((s) => s.id === 'tracker.sync_lag')!;
+    const by = (id: string) => report.modules.tracker!.signals.find((s) => s.id === id)!;
+    return { lag: by('tracker.sync_lag'), missing: by('tracker.plugin_missing') };
   };
 
-  it('is green while the plugin works, yellow after 15 minutes without it, red after 2 hours, and green again after recovery', async () => {
+  it('with the plugin off, tracker.plugin_missing is yellow and names the tracker while sync_lag stays green; both are green again after recovery', async () => {
     let off = false;
     const h = await boot({ lookup: (base) => ({ get: (id) => (off ? undefined : base.get(id)), list: () => base.list() }) });
     const issue = h.world.addIssue();
     expect((await h.take(issue.id)).ok).toBe(true);
     await h.dispatcher.tick();
-    expect((await signalOf(h, new Date(Date.parse(T0)))).level).toBe('green');
+    const green = await signals(h, new Date(Date.parse(T0)));
+    expect([green.lag.level, green.missing.level]).toEqual(['green', 'green']);
 
     off = true;
     h.clock.advance(MIN);
-    await h.dispatcher.tick(); // the first failing round starts the lag
-    const startedAt = Date.parse(T0) + MIN;
-    h.clock.advance(20 * MIN);
     await h.dispatcher.tick();
-    const yellow = await signalOf(h, new Date(startedAt + 20 * MIN));
-    expect(yellow.level).toBe('yellow');
-    expect(yellow.reasons.some((r) => r.note === 'plugin-missing')).toBe(true);
-    expect(yellow.reasons.some((r) => r.taskId)).toBe(true);
-
-    h.clock.advance(2 * 60 * MIN);
+    h.clock.advance(3 * 60 * MIN);
     await h.dispatcher.tick();
-    expect((await signalOf(h, new Date(startedAt + 140 * MIN))).level).toBe('red');
-    // tasks keep running in KimBiseo meanwhile: the ledger is untouched by the failing plugin
+    const now = new Date(Date.parse(T0) + 181 * MIN);
+    const bad = await signals(h, now);
+    expect(bad.missing.level).toBe('yellow');
+    expect(bad.missing.reasons.some((r) => r.note?.startsWith('no plugin is configured for the tracker'))).toBe(true);
+    expect(bad.lag.level).toBe('green'); // however long it lasts: it is not lag, and it never turns red
+    // tasks keep running in KimBiseo meanwhile: the ledger is untouched by the missing plugin
     expect(await h.ledger.find({ limit: 10 })).toHaveLength(1);
 
     off = false;
     h.clock.advance(20 * MIN);
     await h.dispatcher.tick();
     await h.dispatcher.tick();
-    expect((await signalOf(h, new Date(startedAt + 160 * MIN))).level).toBe('green');
+    const back = await signals(h, new Date(now.getTime() + 20 * MIN));
+    expect([back.lag.level, back.missing.level]).toEqual(['green', 'green']);
   });
 });
 
@@ -275,7 +274,7 @@ describe('release: the lag ends and a mark that could not be removed is removed 
     return { sw, lookup: (base: TrackerLookup): TrackerLookup => ({ get: (id) => (sw.off ? undefined : base.get(id)), list: () => base.list() }) };
   }
 
-  it('a lagging link that is released leaves no lag behind: the signal is green and stays green after the plugin is back', async () => {
+  it('a link without its plugin that is released leaves nothing behind: the signals are green and stay green after the plugin is back', async () => {
     const { sw, lookup } = switchable();
     const h = await boot({ lookup });
     const issue = h.world.addIssue();
@@ -286,12 +285,13 @@ describe('release: the lag ends and a mark that could not be removed is removed 
     await h.dispatcher.tick();
     h.clock.advance(3 * 60 * MIN);
     await h.dispatcher.tick();
-    expect((await lagOf(h)).level).toBe('red');
+    // the plugin is missing: that is its own signal (a missing plugin is not lag), and releasing the link ends it
+    expect((await h.tracker.status({})).missingPlugins).toHaveLength(1);
     sw.off = false;
     expect((await h.tracker.release({ commandId: 'release:1', tracker: 'fake', externalId: issue.id })).ok).toBe(true);
     const after = await lagOf(h);
     expect(after.level).toBe('green');
-    expect(after.status).toEqual(expect.objectContaining({ maxLagSec: 0, reasons: [], links: expect.objectContaining({ unlinked: 1, lagging: 0 }) }));
+    expect(after.status).toEqual(expect.objectContaining({ maxLagSec: 0, reasons: [], missingPlugins: [], links: expect.objectContaining({ unlinked: 1, lagging: 0 }) }));
     h.clock.advance(3 * 60 * MIN);
     await h.dispatcher.tick();
     expect((await lagOf(h)).level).toBe('green');

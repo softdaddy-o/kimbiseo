@@ -46,4 +46,15 @@ describe('tracker.sync_lag', () => {
     expect(step(0).shown['tracker.sync_lag']).toBe('red');
     expect(step(0).shown['tracker.sync_lag']).toBe('green');
   });
+
+  it('tracker.plugin_missing: green with none, yellow (never red) with a tracker that has no plugin, unknown when unread', () => {
+    const missing = (tracker: HealthInputs['tracker']) => signalsOf(evaluate({ inputs: { now: NOW, ...(tracker !== undefined ? { tracker } : {}) } })).find((s) => s.id === 'tracker.plugin_missing')!;
+    expect(missing(trackerInputOf(status(), [])).level).toBe('green');
+    const bad = missing(trackerInputOf({ ...status(), missingPlugins: ['tracker-k'] }, []));
+    expect(bad.level).toBe('yellow');
+    expect(bad.reasons).toEqual([{ note: 'no plugin is configured for the tracker tracker-k' }]);
+    expect(missing(trackerInputOf({ ...status(), missingPlugins: ['a', 'b', 'c'] }, [])).level).toBe('yellow');
+    expect(missing(null).level).toBe('unknown');
+    expect(missing(undefined).unavailable).toBe(true);
+  });
 });

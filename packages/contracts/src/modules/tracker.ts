@@ -78,7 +78,7 @@ export const SyncReport = z.object({
 
 export const trackerContract = defineContract({
   module: 'tracker',
-  version: '1.1.0',
+  version: '1.2.0',
   commands: {
     /** Chat assignment (saga S5). `via` is the user entry that handed the issue over. */
     assign: {
@@ -121,8 +121,10 @@ export const trackerContract = defineContract({
       req: z.object({}).default({}),
       res: z.object({
         links: z.record(z.string(), z.number().int()),
-        /** Seconds the oldest failing link has been failing. */
+        /** Seconds the oldest failing link has been failing. A link of a finished task and a link whose plugin is not configured do not count (see `missingPlugins`). */
         maxLagSec: z.number().int(),
+        /** The trackers that have a link of an unfinished task but no configured plugin: a configuration fault, not a lag (input of `tracker.plugin_missing`). */
+        missingPlugins: z.array(z.string()).default([]),
         /** Why anything lags: `plugin-error`, `policy-ask`, `policy-deny`, `policy-recheck` (the user allowed a held write, but another policy still asks about it before sending), `policy-unavailable` (the policy could not judge a write and it is held for another try). */
         reasons: z.array(z.string()),
       }),

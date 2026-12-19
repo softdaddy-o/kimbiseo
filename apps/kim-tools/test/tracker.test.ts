@@ -277,12 +277,40 @@ describe('push: the current state, once', () => {
     }
     const st = await h.tracker.status({});
     expect(st.links.lagging).toBe(1);
-    expect(st.reasons).toContain('plugin-missing');
-    expect(st.maxLagSec).toBeGreaterThanOrEqual(10 * 60);
+    // a missing plugin is a fault of the installation, said by `missingPlugins`; it is not lag
+    expect(st.missingPlugins).toHaveLength(1);
+    expect(st.reasons).not.toContain('plugin-missing');
+    expect(st.maxLagSec).toBe(0);
     off = false;
     h.clock.advance(10 * MIN);
     await h.sync();
     expect((await h.tracker.status({})).links.ok).toBe(1);
+  });
+});
+
+describe('status ignores a link of a finished task', () => {
+  it('a link whose plugin is off adds neither lag nor a missing plugin once its task is done, and does again for an unfinished task', async () => {
+    let off = false;
+    const h = await boot({ lookup: (base) => ({ get: (id) => (off ? undefined : base.get(id)), list: () => base.list() }) });
+    const { ext, taskId } = await taken(h);
+    off = true;
+    for (let i = 0; i < 4; i += 1) {
+      h.clock.advance(10 * MIN);
+      await h.sync();
+    }
+    expect((await h.tracker.status({})).missingPlugins).toHaveLength(1);
+    // the task ends in KimBiseo (the external closure is pulled while the plugin works; here the task is closed by the owner)
+    off = false;
+    h.world.close(ext);
+    h.clock.advance(3 * MIN);
+    await h.sync();
+    expect(((await h.ledger.get({ id: taskId })) as { state: string }).state).toBe('done');
+    off = true;
+    h.clock.advance(10 * MIN);
+    await h.sync();
+    const st = await h.tracker.status({});
+    expect(st.missingPlugins).toEqual([]);
+    expect(st.maxLagSec).toBe(0);
   });
 });
 

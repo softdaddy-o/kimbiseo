@@ -902,15 +902,28 @@ export async function createTracker(opts: TrackerOptions): Promise<{
       const counts: Record<string, number> = { ok: 0, lagging: 0, conflict: 0, unlinked: 0 };
       let maxLag = 0;
       const reasons = new Set<string>();
+      const missing = new Set<string>();
+      // A link of a finished task has nothing left to synchronize: it adds neither lag nor a missing plugin. Only the links that could matter are looked at (failing, or without a plugin), one read of the task each.
+      const finished = new Map<string, boolean>();
+      const isFinished = async (taskId: string): Promise<boolean> => {
+        if (!finished.has(taskId)) finished.set(taskId, ((await ledger.get({ id: taskId }).catch(() => null)) as TaskView | null)?.state === 'done');
+        return finished.get(taskId) as boolean;
+      };
       for (const l of links) {
         counts[l.syncState] = (counts[l.syncState] ?? 0) + 1;
         // A link that was let go is not synchronized any more: it adds no lag and no reason.
         if (l.syncState === 'unlinked') continue;
         if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX) && readRetry(l, k.slice(RETRY_PREFIX.length)) !== null)) reasons.add('policy-unavailable');
-        if (l.failingSince) {
-          maxLag = Math.max(maxLag, Math.floor((nowMs() - Date.parse(l.failingSince)) / 1000));
-          reasons.add(l.error?.includes(PLUGIN_MISSING) ? 'plugin-missing' : 'plugin-error');
+        const noPlugin = !pluginFor(l.tracker);
+        if (!l.failingSince && !noPlugin) continue;
+        if (await isFinished(l.taskId)) continue;
+        // No configured plugin is a fault of the installation, said by its own signal; it is not lag.
+        if (noPlugin) {
+          missing.add(l.tracker);
+          continue;
         }
+        maxLag = Math.max(maxLag, Math.floor((nowMs() - Date.parse(l.failingSince as string)) / 1000));
+        reasons.add('plugin-error');
       }
       const holds = await storage.transaction((tx) => tx.find('policyHolds', {}));
       for (const h of holds) {
@@ -918,7 +931,7 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         if (h.state === 'allowed' && String(h.reason ?? '').startsWith(RECHECK_MARK)) reasons.add('policy-recheck');
         if (h.state === 'denied' && nowMs() - Date.parse(String(h.at)) < T.overwriteWindowMs) reasons.add('policy-deny');
       }
-      return { links: counts, maxLagSec: maxLag, reasons: [...reasons].sort() };
+      return { links: counts, maxLagSec: maxLag, missingPlugins: [...missing].sort(), reasons: [...reasons].sort() };
     },
   };
 
