@@ -1273,10 +1273,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         waitFor = { kind: 'time', on: { at } };
       }
     }
+    // --to: `kim` (the old spelling of kimbiseo:auto), `inherit`, or a comma list of actors (A5).
+    let assignTo: { assignees: string[] | null } | null = null;
     if (o.to !== undefined && o.to !== 'kim') {
-      io.err('error: --to must be kim');
-      process.exitCode = 2;
-      return;
+      const list = o.to === 'inherit' ? null : o.to.split(',').map((x) => x.trim()).filter((x) => x !== '');
+      const flaw = list === null ? null : assigneesFlaw(list);
+      if (flaw) {
+        io.err(`error: --to is kim, inherit, or actors separated by commas (${flaw})`);
+        process.exitCode = 2;
+        return;
+      }
+      assignTo = { assignees: list };
     }
     await withBackend(
       io,
@@ -1288,7 +1295,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           process.exitCode = 2;
           return;
         }
-        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, force: o.force ?? false, usage: u.usage, waitFor, keepGrants: o.keepGrants ?? false });
+        const r = await b.dispatcher.handback({ commandId: newCommandId('handback'), taskId: id, actor: callerName(), note: o.note ?? '', to: o.to === 'kim' ? 'kim' : null, assignTo, force: o.force ?? false, usage: u.usage, waitFor, keepGrants: o.keepGrants ?? false });
         emit(io, o.json, r, () => (r.ok ? io.out(`${waitFor ? 'parked' : 'handed back'} ${formatTaskId(id)}: the task is now ${r.state}`) : io.err(refusedText(r.reason))));
         if (!r.ok) process.exitCode = 2;
         else sayClaimGrants(r.grants, o.json);
@@ -1300,7 +1307,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('handback')
     .argument('<taskId>', 'task number (123 or #123)')
     .option('--note <text>', 'the next step for whoever takes the task next (default: released by <you>)')
-    .option('--to <worker>', 'kim: also set the executor to kim so that the dispatcher takes the task (owner or coordinator)')
+    .option('--to <actors>', 'who is asked next, set after the claim ends (owner or coordinator): kim, inherit, or actors separated by commas (kimbiseo:auto, session:*, llm:<label>, person:<name>)')
     .option('--force', 'release a claim someone else holds (owner or coordinator)')
     .option('--keep-grants', 'keep the machine and editor grants you hold for this task (the next step uses the same machine); by default they are given back when the claim ends')
     .option('--usage <in,cached,out>', 'the tokens your session used for this claim, as you report them')

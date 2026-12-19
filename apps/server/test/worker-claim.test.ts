@@ -356,6 +356,33 @@ describe('review fixes', () => {
     expect(await h.handback(COORD, id, { to: 'kim', force: true, note: 'kim can do this' })).toMatchObject({ ok: true });
   });
 
+  it('A5: handback --to actors sets the assignees in a second step, for the owner or a coordinator; a session, a wait or the old to kim at the same time are refused', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(S1, id, { assignTo: { assignees: ['person:mina'] } })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.handback(COORD, id, { force: true, to: 'kim', assignTo: { assignees: ['person:mina'] } })).toMatchObject({ ok: false, reason: 'to-conflict' });
+    // Nothing of the claim was touched by the refusals.
+    expect(await h.l.get({ id })).toMatchObject({ state: 'running' });
+    const res = await h.handback(COORD, id, { commandId: 'a5-1', force: true, note: 'mina knows this', assignTo: { assignees: ['person:mina'] } });
+    expect(res).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina']);
+    // A retry with the same command id resumes at the second step and answers ok without changing anything.
+    expect(await h.handback(COORD, id, { commandId: 'a5-1', force: true, note: 'mina knows this', assignTo: { assignees: ['person:mina'] } })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina']);
+  });
+
+  it('A5: --to inherit clears the assignees of the task', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await h.claim(S1, id);
+    expect(await h.handback(COORD, id, { force: true, assignTo: { assignees: ['person:mina'] } })).toMatchObject({ ok: true });
+    expect((await h.l.get({ id }))!.assignees).toEqual(['person:mina']);
+    expect(await h.claim(USER, id, { workerKind: 'person', workerId: 'person:mina' })).toMatchObject({ ok: true });
+    expect(await h.handback(USER, id, { assignTo: { assignees: null } })).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.l.get({ id }))!.assignees ?? null).toBeNull();
+  });
+
   it('a different submit after the run ended is refused, not reported as applied; a plain handback retry is answered ok', async () => {
     const h = await boot();
     const id = await h.mk();

@@ -1911,6 +1911,8 @@ ${history.text}` : basePrompt;
       const owner = who === 'user' || who === 'coordinator';
       if (req.waitFor && (req.to === 'kim' || req.force)) return { ok: false, reason: 'wait-excludes-to-and-force', state: task.state, rev: task.rev };
       if (req.to === 'kim' && !owner) return { ok: false, reason: 'not-owner', state: task.state, rev: task.rev };
+      // A5: `assignTo` and the old `to: 'kim'` are two spellings of one step; a wait parks the task and so excludes both.
+      if (req.assignTo && (req.to !== null || req.waitFor || !owner)) return { ok: false, reason: req.to !== null ? 'to-conflict' : req.waitFor ? 'wait-excludes-to-and-force' : 'not-owner', state: task.state, rev: task.rev };
       const externals = (await sessions.byTask({ taskId: task.id })).filter((r) => r.kind === 'external');
       let live = externals.find((r) => r.status === 'running');
       // A retry after the run was ended but before the executor step: the same call resumes there.
@@ -1959,6 +1961,12 @@ ${history.text}` : basePrompt;
         // The executor is set whatever state the task landed in (it only decides who may start the task next); the note says why.
         const ex = await ledger.setExecutor({ commandId: `handback:${live.id}:exec`, taskId: task.id, actor, executor: 'kim', reason: stepText('handed-back-to-kim', { note: req.note.trim() }) });
         if (!ex.ok) return { ok: false, reason: `executor-not-set:${ex.reason}`, state: after.state, rev: after.rev };
+        after = (await ledger.get({ id: task.id })) as TaskView;
+      }
+      if (req.assignTo) {
+        // A5 second step: a crash between the steps leaves the task `ready` with the old assignees, and the retry resumes here (the end step answered from its receipt).
+        const set = await ledger.setAssignees({ commandId: `release:${live.id}:assign`, taskId: task.id, actor, assignees: req.assignTo.assignees, reason: req.note.trim() || stepText('released-by', { subject: actor }) });
+        if (!set.ok) return { ok: false, reason: `assignees-not-set:${set.reason}`, state: after.state, rev: after.rev };
         after = (await ledger.get({ id: task.id })) as TaskView;
       }
       if (req.waitFor && after.state !== 'waiting') return { ok: false, reason: `wait-refused:${after.state}`, state: after.state, rev: after.rev };

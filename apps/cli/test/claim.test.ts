@@ -99,6 +99,16 @@ describe('a session that declares itself', () => {
   });
 });
 
+describe('handback --to (A5)', () => {
+  it('refuses actors that are not valid before anything is sent', async () => {
+    const h = makeHome();
+    homes.push(h);
+    const r = await kim(h, ['handback', '1', '--to', 'nonsense,person:mina']);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toMatch(/--to is kim, inherit, or actors separated by commas/);
+  });
+});
+
 describe('grants of a claimed worker (13.9)', () => {
   it('a request takes the claimed task by default, shows who works it, and submit reminds or releases', async () => {
     const h = makeHome();
