@@ -69,6 +69,50 @@ describe('M9 review regressions 2', () => {
     expect(jira.world.commentTexts(row.key).join('\n')).not.toContain('/secret/dir');
   });
 
+  it('a held write that could not be judged adds policy-unavailable, and not any more once its task is finished', async () => {
+    const jira = await startFakeJira();
+    open.push(jira);
+    const storage = await createMemoryStorage();
+    open.push(storage);
+    const clock = fixedClock('2030-01-01T00:00:00.000Z', 0);
+    const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('task') });
+    const slow = { schemaVersion: 1, rules: [{ id: 'slow', match: { kind: 'regex', value: String.raw`((a)+)+$` }, action: 'mask', replacement: 'x' }] };
+    const registry = await createTestRegistry({
+      plugins: [
+        { id: 'jira', package: '@kimbiseo/tracker-jira', options: { baseUrl: jira.url, write: true } },
+        { id: 'content-policy', package: '@kimbiseo/policy-content', options: { rules: slow, allowComplexPatterns: true, timeoutMs: 100 } },
+      ],
+    });
+    const events: string[] = [];
+    const t = createInprocTransport({ validateResponses: true });
+    t.mount(ledgerContract, ledger.handlers);
+    const tracker = await createTracker({
+      storage: storage.namespace('tracker'),
+      ledger: client(ledgerContract, t),
+      plugins: registry.trackers,
+      policy: createPolicyEngine({ plugins: () => registry.policies.plugins(), clock, record: (e) => void events.push(`${e.name}:${e.outcome}`) }),
+      clock,
+      logger: nullLogger,
+    } as never);
+    t.mount(trackerContract, tracker.handlers);
+    const tc = client(trackerContract, t);
+    const lc = client(ledgerContract, t);
+    const row = jira.world.addIssue({ summary: 'S', priority: 'High' });
+    const r = (await tc.assign({ commandId: 'a1', tracker: 'jira', externalId: row.key, via: 'e' })) as { taskId: string };
+    await lc.addThread({ commandId: 'x1', taskId: r.taskId, by: 'user', kind: 'comment', text: 'a'.repeat(40) + '!' });
+    const sent = () => jira.world.commentTexts(row.key).join('\n').includes('aaaa');
+    const trace = async () => (await tc.traceOutbox({ afterSeq: 0, limit: 1000 })).map((x) => `${x.name}:${x.reason ?? ''}`);
+    await tc.sync({});
+    expect(sent()).toBe(false);
+    expect((await tc.status({})).reasons).toContain('policy-unavailable');
+    expect(await trace()).toContain('tracker.write.held:policy-unavailable');
+    // a finished task's retry marker is no reason (a finished task's link adds nothing to the status)
+    const before = (await lc.get({ id: r.taskId })) as { rev: number };
+    const closed = await lc.transition({ commandId: 'close1', taskId: r.taskId, event: 'close', rev: before.rev, actor: 'user', evidence: { reason: 'done' } });
+    expect(closed.ok).toBe(true);
+    expect((await tc.status({})).reasons).not.toContain('policy-unavailable');
+  });
+
   it('a pattern that would run for ever is held and judged again, and denied only after three failures in a row; the process keeps running and nothing unchecked goes out', async () => {
     const jira = await startFakeJira();
     open.push(jira);

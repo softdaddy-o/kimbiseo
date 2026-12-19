@@ -45,7 +45,7 @@ export interface HealthInputs {
   unknownSince?: Record<string, string>;
 }
 
-/** What `HealthInputs.tracker` is made of: the answers of `tracker.status` and `tracker.links` (core 4.10), as plain data. */
+/** What `HealthInputs.tracker` is made of: the answer of `tracker.status` (core 4.10), as plain data: `openLinks` there is the one list of links that need somebody. */
 export function trackerInputOf(
   status: { links: Record<string, number>; maxLagSec: number; reasons: string[]; missingPlugins?: string[]; openLinks?: Array<{ id: string; taskId: string; syncState: string }> },
 ): NonNullable<HealthInputs['tracker']> {

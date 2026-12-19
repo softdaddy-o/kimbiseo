@@ -50,12 +50,12 @@ describe('tracker.sync_lag', () => {
   it('tracker.plugin_missing: green with none, yellow (never red) with a tracker that has no plugin, unknown when unread', () => {
     const missing = (tracker: HealthInputs['tracker']) => signalsOf(evaluate({ inputs: { now: NOW, ...(tracker !== undefined ? { tracker } : {}) } })).find((s) => s.id === 'tracker.plugin_missing')!;
     expect(missing(trackerInputOf(status())).level).toBe('green');
-    const bad = missing(trackerInputOf({ ...status(), missingPlugins: ['tracker-k'] }, []));
+    const bad = missing(trackerInputOf({ ...status(), missingPlugins: ['tracker-k'] }));
     expect(bad.level).toBe('yellow');
     expect(bad.reasons).toEqual([{ note: 'no plugin is configured for the tracker tracker-k' }]);
-    expect(missing(trackerInputOf({ ...status(), missingPlugins: ['a', 'b', 'c'] }, [])).level).toBe('yellow');
+    expect(missing(trackerInputOf({ ...status(), missingPlugins: ['a', 'b', 'c'] })).level).toBe('yellow');
     // a rule that lowers the red threshold cannot make it red
-    const lowered = signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status(), missingPlugins: ['a', 'b'] }, []) }, rules: { 'tracker.plugin_missing': { yellow: 1, red: 1 } } })).find((s) => s.id === 'tracker.plugin_missing')!;
+    const lowered = signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status(), missingPlugins: ['a', 'b'] }) }, rules: { 'tracker.plugin_missing': { yellow: 1, red: 1 } } })).find((s) => s.id === 'tracker.plugin_missing')!;
     expect(lowered.level).toBe('yellow');
     // links of finished tasks are not in openLinks: neither the level nor any reason comes from them
     const sync = (openLinks: Array<{ id: string; taskId: string; syncState: string }>, extra = {}) => signalsOf(evaluate({ inputs: { now: NOW, tracker: trackerInputOf({ ...status({ links: { conflict: 2, lagging: 3 }, openLinks }), ...extra }) } })).find((s) => s.id === 'tracker.sync_lag')!;

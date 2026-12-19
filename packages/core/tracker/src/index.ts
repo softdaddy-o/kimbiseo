@@ -914,12 +914,13 @@ export async function createTracker(opts: TrackerOptions): Promise<{
         counts[l.syncState] = (counts[l.syncState] ?? 0) + 1;
         // A link that was let go is not synchronized any more: it adds no lag and no reason.
         if (l.syncState === 'unlinked') continue;
-        if (Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX) && readRetry(l, k.slice(RETRY_PREFIX.length)) !== null)) reasons.add('policy-unavailable');
         const noPlugin = !pluginFor(l.tracker);
+        const retrying = Object.keys(l.fieldHashes).some((k) => k.startsWith(RETRY_PREFIX) && readRetry(l, k.slice(RETRY_PREFIX.length)) !== null);
         const attention = l.syncState === 'lagging' || l.syncState === 'conflict';
-        if (!attention && !l.failingSince && !noPlugin) continue;
-        // A link of a finished task needs nobody: it adds no lag, no missing plugin and no listed link (the one filter of this status).
+        if (!retrying && !attention && !l.failingSince && !noPlugin) continue;
+        // A link of a finished task needs nobody: it adds no reason, no lag, no missing plugin and no listed link. This skip comes before anything is computed from the link (the one filter of this status).
         if (await isFinished(l.taskId)) continue;
+        if (retrying) reasons.add('policy-unavailable');
         if (l.syncState === 'lagging' || l.syncState === 'conflict') openLinks.push({ id: l.id, taskId: l.taskId, syncState: l.syncState });
         if (!l.failingSince && !noPlugin) continue;
         // No configured plugin is a fault of the installation, said by its own signal; it is not lag.
