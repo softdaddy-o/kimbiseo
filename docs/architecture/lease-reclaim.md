@@ -25,7 +25,7 @@ Status: built (this document is the design and the record). Code: `packages/core
 | `lease.startBy`, `lease.heartbeatAt`, `lease.startedAt`, `lease.etaMin`, `lease.grantedAt` | stored (existing) | resources leases | unchanged |
 | `lease.endReason` | stored (existing enum) | resources leases | adds `holder-gone`, `owner-released` (contract `LeaseView.endReason`, storage enum, `LEASE_TRANSITIONS`) |
 | start limit of a lease | derived (stored as `startBy` at grant time when it exists) | `startByOfLease`: the stored `startBy`, else `grantedAt` + `startWithinOf(resource, lease)`, so a grant made before the default existed is judged by the same rule | resource `startWithinMin` if set; else the module default `startWithinDefaultMin` (30; the host environment `KIM_GRANT_START_WITHIN_MIN` overrides it) for a run holder or a normal session lease, whatever the resource id; none for a person, the owner, user, fast-track and service leases |
-| reclaimable | derived | resource definition | `reclaimable !== false` (before: `=== true`) |
+| reclaim mode | derived | resource definition `reclaimMode` | `off`, `warn` or `on`; absent is `on` (section 7; the earlier boolean `reclaimable` is removed, `reclaimable !== false` is `on`) |
 | machine of a resource | derived | resource id up to the first dot | `pc` for `pc`, `pc.editor` |
 | machine last-use time | derived | leases | the newest of `startedAt`, `heartbeatAt`, and, for a run holder, `endedAt`, over the leases of the machine's resources |
 | idle hours | derived | leases | now minus the machine last-use time; 0 while a run holds the machine; unknown when nothing was ever seen |
@@ -36,7 +36,7 @@ Status: built (this document is the design and the record). Code: `packages/core
 | From | Event | To | Who | Condition | End reason | Notes |
 |---|---|---|---|---|---|---|
 | granted | `not-started` (existing) | revoked | sweep (server) | `now >= startBy`, no `startedAt` and no `heartbeatAt` | `not-started` | now fires for every resource (limit 30 min), after the existing warning notice 5 min before; one event `resources.lease.revoked` with reason `not-started` |
-| granted | `reclaim` (existing) | released | sweep (server) | past `grantedAt + etaMin`, liveness `idle` or `gone`, resource not `reclaimable: false`, no user lease on the machine, phase not critical, no open job | `inactive` | now reachable for every normal session lease; `unknown` and `alive` never reclaim |
+| granted | `reclaim` (existing) | released | sweep (server) | past `grantedAt + etaMin`, liveness `idle` or `gone`, resource `reclaimMode` not `off` (section 7), no user lease on the machine, phase not critical, no open job | `inactive` | now reachable for every normal session lease; `unknown` and `alive` never reclaim |
 | requested | `holder-gone` (new) | released | sweep (server) | (changed 12-19, section 6) the request's own waiter has been silent for `queueMaxSilentMin`; not because of another lease of the same holder string | `holder-gone` | one event `resources.lease.holder_gone` (reason `queue-silent`) |
 | granted | `owner-release` (new) | released | owner or coordinator (`releaseAsOwner`) | any granted lease | `owner-released` | event `resources.lease.owner_released` with `reason` (required, 1 to 500 characters) and the acting principal; a leftover process is recorded as in `release`; the contract-protection check of `release` is not applied (the owner overrides it) |
 | requested | `owner-release` (new) | released | owner or coordinator | any requested lease | `owner-released` | same event |
@@ -159,3 +159,40 @@ Transition table (one run of one command):
 | 11 | this process gets SIGINT or SIGTERM while it waits for the grant, or at the moment the grant arrives | the wait is cancelled, the request is withdrawn (its open leases are given back with outcome `aborted`, tried again like step 8), the command is never started | end, exit = 130 / 143 |
 
 If this process is killed hard, the beating stops and R11 reclaims the lease after `inactiveMin`; an orphaned command cannot be prevented from here and is not hidden: the lease event says `inactive`. The existing `kim grant keepalive --pid` stays for a process that already runs; `grant run` is for work that starts under the grant.
+
+## 7. `reclaimMode`: a resource can warn before it reclaims (12-20)
+
+Why: switching R11 on for a resource that has never been reclaimed (the editor, whose log decides `idle`) must first show what it would end, on real leases, without ending any. A boolean cannot say that.
+
+### 7.1 Schema
+
+| Name | Kind | Source of truth | Value |
+|---|---|---|---|
+| `reclaimMode` | config | resource file (`ResourceDef.reclaimMode`) | `off` (never reclaimed), `warn` (the sweep computes the real R11 decision and only says what it would do), `on` (the sweep reclaims). Absent: `on` |
+| `reclaimable` | removed | | A resource file that still has it is a configuration error: `reclaimable was replaced by reclaimMode ("off" for false, "on" for true)`. One fact, one field: no second spelling is read |
+| lease notice `would-end` | stored (existing `notices` list, new kind) | resources leases | `{kind: 'would-end', at, ignoredAt: null}`, written once per lease in `warn` mode |
+| trace event `resources.lease.would_end` | event | trace | inputs `resourceId`, `holder`, `liveness`, `etaMin`; written with the notice |
+| health signal `resources.would_end` | derived | granted leases with a `would-end` notice | the count; informational: always level ok (a warn period is intended), so it cannot turn `kim health` yellow by itself. It could turn yellow only when a would-end lease's holder is later confirmed alive (a wrong idle); that is not computable today, so it stays informational |
+
+The contract `resources` goes to 2.10.0 (notice kind, `ResourceDef.reclaimMode`).
+
+### 7.2 Transitions
+
+| Mode | Who | Condition | Result |
+|---|---|---|---|
+| `off` | any | | `exempt`: never reclaimed, never warned (as `reclaimable: false` was) |
+| `on` | sweep | R11 holds (`reclaimDecision` answers reclaim) | the lease ends `inactive`, as before |
+| `warn` | sweep | the same R11 predicate answers reclaim | nothing ends; once per lease the notice `would-end` and the event `resources.lease.would_end` are written; the lease stays granted; the sweep report counts it in `wouldEnd` |
+| `warn` | sweep | R11 does not hold | nothing is written |
+| `warn` | the inactive warning (section 6) | | not written: the holder is not about to lose the lease; `would-end` is the only notice |
+| any but `off` | an explicit `reclaim` command (a coordinator or the owner) | R11 holds | the lease ends: a person asked for it, the mode governs only what the sweep does by itself |
+
+One predicate (`decideReclaimAt`) serves `on` and `warn`, so a `would-end` trace says exactly what `on` would have done.
+
+### 7.3 Migration of the configuration (same unit)
+
+Resource files with `reclaimable` are rewritten when this change is deployed, after a copy of the configuration folder is saved: `true` becomes `on`, `false` becomes `off`. The loader refuses a leftover `reclaimable` with the message above, so no file is silently ignored.
+
+### 7.4 Tests
+
+Each row of 7.2 (including `warn` with a holder that is alive: no notice; the notice is written once over two sweeps; the explicit `reclaim` ends a `warn` lease), the loader error for `reclaimable`, and the health signal (count, level ok).
