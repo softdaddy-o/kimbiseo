@@ -14,6 +14,7 @@
     "apps/cli/test/list.test.ts",
     "apps/cli/test/migrate-task-ids.test.ts",
     "apps/cli/test/milestone-cli.test.ts",
+    "apps/cli/test/edit-cli.test.ts",
     "apps/cli/test/ops.test.ts",
     "apps/cli/test/plugins.test.ts",
     "apps/cli/test/report-attach.test.ts",

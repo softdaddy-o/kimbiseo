@@ -3,7 +3,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ACTION_KIND_NAMES, actionKindOfAsk, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -27,8 +27,8 @@ import { awayDocument, machineLinesOf, parseReportSince, progressDocument, rende
 import type { ReportSource } from '@kimbiseo/reports';
 import { sourceFromBackend, sourceFromHttp } from './report.js';
 import { attachFiles } from './report-docs.js';
-import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
-import type { GoalChange, GroupBy, ListOptions, ListSort } from './roadmap.js';
+import { GROUP_BY_KEYS, LIST_SORT_KEYS, OPEN_TASK_STATES, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines, TASK_STATES } from './roadmap.js';
+import type { GroupBy, ListOptions, ListSort } from './roadmap.js';
 import { PlacementEditError, editMachinesFile, mapWorkspace, parseOptions, placementLines, placementSummary, setMachineMax, setProviderMax, unmapWorkspace } from './placement.js';
 import type { Backend, OpenOptions } from './backend.js';
 
@@ -679,6 +679,39 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .action(async (taskId: string, o: WaitOpts & { at?: string }) => runWait(taskId, { ...o, until: o.at }, 'wake'));
 
   // `kim task after` (held-and-waiting.md): blockedBy (V21) and the task wait (V34) in one transition; --clear drops the precedence (V35u, or V21).
+  // V37: the owner (or a coordinator) sets the description of a local task. The text is read here as the value the write compares with (`expect`).
+  taskCmd
+    .command('body')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .argument('<text...>', 'the new description (the words are joined with spaces; at most 20000 characters)')
+    .option('--reason <text>', 'why (kept on the task thread; at most 500 characters)')
+    .option('--json', 'print one JSON document')
+    .description('set the description of a task (owner or coordinator); refused for a tracker-owned task and while a run holds the task')
+    .action(async (taskId: string, words: string[], o: { reason?: string; json?: boolean }) => {
+      const description = words.join(' ');
+      if (description.length > 20000) {
+        io.err('error: the description must be at most 20000 characters');
+        process.exitCode = 2;
+        return;
+      }
+      taskId = await resolveTaskId(null, taskId);
+      await withBackend(
+        io,
+        async (b) => {
+          const t = await b.ledger.get({ id: taskId });
+          if (!t) {
+            io.err(`refused: no task ${taskId}`);
+            process.exitCode = 2;
+            return;
+          }
+          const have = (t.body !== null && typeof t.body === 'object' && !Array.isArray(t.body) && typeof (t.body as { description?: unknown }).description === 'string' ? (t.body as { description: string }).description : '');
+          const r = await b.ledger.setBody({ commandId: newCommandId('body'), taskId, actor: 'user', description, expect: have, ...(o.reason?.trim() ? { reason: o.reason.trim() } : {}) });
+          emit(io, o.json, r, () => (r.ok ? io.out(`description of ${formatTaskId(taskId)} ${have === description ? 'unchanged' : 'set'} (${description.length} characters)`) : io.err(`refused: ${r.reason}`)));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
   taskCmd
     .command('after')
     .argument('<taskId>', 'task number (123 or #123)')
@@ -1576,27 +1609,31 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   projectCmd
     .command('set')
     .argument('<id>', 'the project id')
+    .option('--title <text>', 'the project name (one line, 1 to 200 characters)')
+    .option('--text <text>', 'the goal text of the project (at most 8000 characters; empty removes it)')
     .option('--group <name>', 'the category the roadmap list groups by, or none')
     .option('--tag <tag>', 'add a tag (repeatable)', (v: string, all: string[] = []) => [...all, v])
     .option('--untag <tag>', 'remove a tag (repeatable)', (v: string, all: string[] = []) => [...all, v])
     .option('--rank <n>', 'the position among the roadmaps, smaller first, or none')
     .option('--json', 'print one JSON document')
-    .description('set the grouping and the order of a project in the roadmap list (docs/architecture/roadmap-view.md); only those keys of its goal change')
-    .action(async (id: string, o: { group?: string; tag?: string[]; untag?: string[]; rank?: string; json?: boolean }) => {
-      const change: GoalChange = {};
-      if (o.group !== undefined) change.group = o.group === 'none' ? null : o.group;
-      if (o.tag) change.addTags = o.tag;
-      if (o.untag) change.removeTags = o.untag;
+    .description('set the name, the text, the grouping and the order of a project in the roadmap list (docs/architecture/roadmap-view.md, web-edit.md); only those keys change (owner)')
+    .action(async (id: string, o: { title?: string; text?: string; group?: string; tag?: string[]; untag?: string[]; rank?: string; json?: boolean }) => {
+      const set: { title?: string; text?: string; group?: string | null; addTags?: string[]; removeTags?: string[]; rank?: number | null } = {};
+      if (o.title !== undefined) set.title = o.title;
+      if (o.text !== undefined) set.text = o.text;
+      if (o.group !== undefined) set.group = o.group === 'none' ? null : o.group;
+      if (o.tag) set.addTags = o.tag;
+      if (o.untag) set.removeTags = o.untag;
       if (o.rank !== undefined) {
         if (o.rank !== 'none' && !/^-?\d{1,9}$/.test(o.rank.trim())) {
           io.err('error: --rank needs a whole number (or none)');
           process.exitCode = 2;
           return;
         }
-        change.rank = o.rank === 'none' ? null : Number(o.rank.trim());
+        set.rank = o.rank === 'none' ? null : Number(o.rank.trim());
       }
-      if (Object.keys(change).length === 0) {
-        io.err('error: give at least one of --group, --tag, --untag, --rank');
+      if (Object.keys(set).length === 0) {
+        io.err('error: give at least one of --title, --text, --group, --tag, --untag, --rank');
         process.exitCode = 2;
         return;
       }
@@ -1609,14 +1646,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             process.exitCode = 2;
             return;
           }
-          const changed = applyGoalChange((p.goal ?? {}) as Record<string, unknown>, change);
-          if ('error' in changed) {
-            io.err(`error: ${changed.error}`);
-            process.exitCode = 2;
-            return;
-          }
-          const r = await b.ledger.putProject({ commandId: newCommandId('pset'), id, title: p.title, status: p.status, goal: changed.goal as never, settings: p.settings });
-          emit(io, o.json, r, () => (r.ok ? io.out(`project ${id}: ${['group', 'tags', 'order'].map((k) => `${k === 'order' ? 'rank' : k} ${JSON.stringify(changed.goal[k] ?? null)}`).join(', ')}`) : io.err(`refused: ${r.reason}`)));
+          // The values read here are the ones the write compares with: a change made between the read and the write is refused, never overwritten (web-edit.md 5).
+          const have = editableOfProject(p);
+          const expect = { ...(set.title !== undefined ? { title: have.title } : {}), ...(set.text !== undefined ? { text: have.text } : {}), ...(set.group !== undefined ? { group: have.group } : {}), ...(set.rank !== undefined ? { rank: have.rank } : {}) };
+          const r = await b.ledger.editProject({ commandId: newCommandId('pset'), id, actor: 'user', expect, set });
+          emit(io, o.json, r, () => (r.ok ? io.out(r.changed.length === 0 ? `project ${id}: unchanged` : `project ${id}: changed ${r.changed.join(', ')}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },
@@ -1695,6 +1729,42 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             if (r.ok) io.out(`milestone ${m.id}: ${m.status} -> ${status}`);
             else io.err(`refused: ${r.reason}`);
           });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  roadmapCmd
+    .command('edit')
+    .argument('<project>', 'the project id')
+    .argument('<milestone>', 'a milestone id (the project prefix may be left out)')
+    .option('--title <text>', 'the milestone title (one line, 1 to 200 characters)')
+    .option('--goal <text>', 'the goal text')
+    .option('--deliverable <text>', 'the deliverable text')
+    .option('--success <text>', 'the definition of success')
+    .option('--json', 'print one JSON document')
+    .description('change the title or the texts of one milestone (owner); status, order, dependencies and the specification stay; the values read here are compared when written (web-edit.md)')
+    .action(async (project: string, milestoneId: string, o: { title?: string; goal?: string; deliverable?: string; success?: string; json?: boolean }) => {
+      const set: Record<string, string> = {};
+      for (const k of ['title', 'goal', 'deliverable', 'success'] as const) if (o[k] !== undefined) set[k] = o[k] as string;
+      if (Object.keys(set).length === 0) {
+        io.err('error: give at least one of --title, --goal, --deliverable, --success');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const ms = await b.ledger.milestones({ projectId: project });
+          const m = ms.find((x) => x.id === milestoneId) ?? ms.find((x) => x.id === `${project}/${milestoneId}`);
+          if (!m) {
+            emit(io, o.json, { ok: false, reason: 'no-such-milestone', project, milestone: milestoneId }, () => io.err(`refused: no milestone ${milestoneId} in ${project}`));
+            process.exitCode = 2;
+            return;
+          }
+          const expect = Object.fromEntries(Object.keys(set).map((k) => [k, milestoneTextOf(m.goal, k as 'title')]));
+          const r = await b.ledger.editMilestone({ commandId: newCommandId('medit'), id: m.id, actor: 'user', expect, set });
+          emit(io, o.json, r, () => (r.ok ? io.out(r.changed.length === 0 ? `milestone ${m.id}: unchanged` : `milestone ${m.id}: changed ${r.changed.join(', ')}`) : io.err(`refused: ${r.reason}`)));
           if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },

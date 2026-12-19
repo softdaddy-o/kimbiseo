@@ -530,6 +530,18 @@ export const SetTitleReq = z.object({
   actor: z.string(),
   title: z.string(),
   reason: z.string().optional(),
+  /** The title the caller started from; a different stored title refuses the write (`stale`). */
+  expect: z.string().optional(),
+});
+
+/** V37: the owner or a coordinator sets the description of the request text of a local task. `expect` is the description the caller started from. */
+export const SetBodyReq = z.object({
+  commandId: z.string(),
+  taskId: z.string(),
+  actor: z.string(),
+  description: z.string(),
+  expect: z.string().optional(),
+  reason: z.string().optional(),
 });
 
 /** V25: the owner sets who works a task (`kim`, `external`, or null to inherit the project's value). */
@@ -662,6 +674,8 @@ export const ledgerContract = defineContract({
     setPriority: { req: SetPriorityReq, res: TransitionRes },
     /** V36: sets `title` for the owner or a coordinator; a thread note and an event keep the old and the new title. `rev` is neither compared nor raised. */
     setTitle: { req: SetTitleReq, res: TransitionRes },
+    /** V37: sets `body.description` of a local task for the owner or a coordinator; refused for a tracker-owned task (`tracker-owned`) and while a run holds the task; a thread note and an event keep the change. `rev` is neither compared nor raised. */
+    setBody: { req: SetBodyReq, res: TransitionRes },
     /** V25 in the old wording of `setAssignees` (`kim` is `[kimbiseo:auto]`, `external` and `session` are the class set, null inherits), for the owner or a coordinator; refused while a run holds the task. `rev` is neither compared nor raised. The CLI goes through `dispatcher.setExecutor`, which also refuses when a session run is live. */
     setExecutor: { req: SetExecutorReq, res: TransitionRes },
     /** A1 (V25 generalised): sets `assignees` for the owner or a coordinator; refused while a run holds the task or when the set breaks I14. `rev` is neither compared nor raised. */
@@ -767,6 +781,44 @@ export const ledgerContract = defineContract({
         actor: z.string().default('user'),
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected]),
+    },
+    /**
+     * The owner edits the name, the text and the place keys of a project (web-edit.md). `set` carries only the keys to change; every other key of the project and of its
+     * `goal` stays. `expect` carries the values the caller started from for `title`, `text`, `group` and `rank`: a different stored value refuses with `stale` and writes
+     * nothing (`current` holds the stored values of those keys). Tags are added and removed, so two edits of tags never collide. One `project.edited` event keeps the old
+     * and the new values. The same values again change nothing.
+     */
+    editProject: {
+      req: z.object({
+        commandId: z.string(),
+        id: z.string().min(1),
+        actor: z.string().default('user'),
+        expect: z.object({ title: z.string().optional(), text: z.string().optional(), group: z.string().nullable().optional(), rank: z.number().int().nullable().optional() }).default({}),
+        set: z.object({
+          title: z.string().optional(),
+          text: z.string().optional(),
+          group: z.string().nullable().optional(),
+          addTags: z.array(z.string()).optional(),
+          removeTags: z.array(z.string()).optional(),
+          rank: z.number().int().nullable().optional(),
+        }),
+      }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), changed: z.array(z.string()) }), Rejected.extend({ current: json.optional() })]),
+    },
+    /**
+     * The owner edits the four texts of a milestone (title, goal, deliverable, success; web-edit.md). Status, order, dependencies and the specification are untouched and the import
+     * mark is cleared (an edit ends the import's hold). `expect` carries the texts the caller started from; a different stored text refuses with `stale` (`current`). One
+     * `milestone.edited` event keeps the old and the new texts.
+     */
+    editMilestone: {
+      req: z.object({
+        commandId: z.string(),
+        id: z.string().min(1),
+        actor: z.string().default('user'),
+        expect: z.object({ title: z.string().optional(), goal: z.string().optional(), deliverable: z.string().optional(), success: z.string().optional() }).default({}),
+        set: z.object({ title: z.string().optional(), goal: z.string().optional(), deliverable: z.string().optional(), success: z.string().optional() }),
+      }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), changed: z.array(z.string()) }), Rejected.extend({ current: json.optional() })]),
     },
     /**
      * Writes several milestones in one transaction (the roadmap import). Each write is a `putMilestone`; the order of every touched project is checked once at the end (I13),

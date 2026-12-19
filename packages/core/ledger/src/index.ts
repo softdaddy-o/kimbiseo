@@ -2,7 +2,7 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
+import { MILESTONE_TEXT_KEYS, applyGoalChange, applyMilestoneText, checkTitle, editableOfProject, milestoneTextOf, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
@@ -1142,7 +1142,9 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return { total: tasks.length, rows: out } as never;
     },
 
-    setTitle: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-title', rev: 0, actor: req.actor, evidence: { title: req.title, ...(req.reason !== undefined ? { reason: req.reason } : {}) } }) as never,
+    setTitle: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-title', rev: 0, actor: req.actor, evidence: { title: req.title, ...(req.reason !== undefined ? { reason: req.reason } : {}), ...(req.expect !== undefined ? { expect: req.expect } : {}) } }) as never,
+
+    setBody: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-body', rev: 0, actor: req.actor, evidence: { description: req.description, ...(req.expect !== undefined ? { expect: req.expect } : {}), ...(req.reason !== undefined ? { reason: req.reason } : {}) } }) as never,
 
     setTier: (req) => transitionCore({ commandId: req.commandId, taskId: req.taskId, event: 'set-tier', rev: 0, actor: req.actor, evidence: { tier: req.tier, reason: req.reason } }) as never,
 
@@ -1579,6 +1581,79 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return r;
       });
       return out as never;
+    },
+
+    async editProject(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev as never;
+        const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
+        // The owner only: a project is the owner's roadmap (the bound principal is written into `actor`).
+        if (req.actor !== 'user') return bad('not-owner');
+        const stored = await tx.get('projects', req.id);
+        if (!stored) return bad('unknown');
+        const before = editableOfProject({ title: stored.title as string, goal: stored.goal });
+        const stale: Rec = {};
+        for (const k of ['title', 'text', 'group', 'rank'] as const) {
+          if (req.expect[k] !== undefined && req.expect[k] !== before[k]) stale[k] = before[k];
+        }
+        if (Object.keys(stale).length > 0) return bad('stale', { current: stale });
+        let title = stored.title as string;
+        if (req.set.title !== undefined) {
+          const t = checkTitle(req.set.title);
+          if (!t.ok) return bad(`evidence-invalid:title`);
+          title = t.title;
+        }
+        const { title: _t, ...goalChange } = req.set;
+        const changed = applyGoalChange((stored.goal ?? {}) as Rec, goalChange);
+        if ('error' in changed) return bad(`evidence-invalid:${changed.error.slice(0, 80)}`);
+        const after = editableOfProject({ title, goal: changed.goal });
+        const diff: Record<string, { from: unknown; to: unknown }> = {};
+        for (const k of ['title', 'text', 'group', 'rank'] as const) if (before[k] !== after[k]) diff[k] = { from: before[k], to: after[k] };
+        const tagsBefore = JSON.stringify(((stored.goal as Rec | null)?.tags as unknown[] | undefined) ?? []);
+        const tagsAfter = JSON.stringify((changed.goal.tags as unknown[] | undefined) ?? []);
+        if (tagsBefore !== tagsAfter) diff.tags = { from: JSON.parse(tagsBefore), to: JSON.parse(tagsAfter) };
+        if (Object.keys(diff).length > 0) {
+          await tx.update('projects', req.id, { title, goal: changed.goal });
+          await tx.append('events', { v: ROW_V, type: 'project.edited', taskId: `project:${req.id}`, actor: req.actor, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
+        }
+        const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result as never;
+      });
+    },
+
+    async editMilestone(req) {
+      return storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev as never;
+        const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
+        if (req.actor !== 'user') return bad('not-owner');
+        const stored = await tx.get('milestones', req.id);
+        if (!stored) return bad('unknown');
+        const stale: Rec = {};
+        for (const k of MILESTONE_TEXT_KEYS) {
+          const want = req.expect[k];
+          if (want !== undefined && want !== milestoneTextOf(stored.goal, k)) stale[k] = milestoneTextOf(stored.goal, k);
+        }
+        if (Object.keys(stale).length > 0) return bad('stale', { current: stale });
+        const changed = applyMilestoneText((stored.goal ?? {}) as Rec, req.set);
+        if ('error' in changed) return bad(`evidence-invalid:${'field' in changed ? changed.field : 'text'}`);
+        const diff: Record<string, { from: string; to: string }> = {};
+        for (const k of MILESTONE_TEXT_KEYS) {
+          const from = milestoneTextOf(stored.goal, k);
+          const to = milestoneTextOf(changed.goal, k);
+          if (req.set[k] !== undefined && from !== to) diff[k] = { from, to };
+        }
+        if (Object.keys(diff).length > 0) {
+          // An edit ends the import's hold on the milestone (J4 may draft its specification), as every other write that is not the import does.
+          await tx.update('milestones', req.id, { goal: changed.goal, importedBy: null });
+          await tx.append('events', { v: ROW_V, type: 'milestone.edited', taskId: `milestone:${req.id}`, actor: req.actor, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
+        }
+        const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result as never;
+      });
     },
 
     async putMilestones(req) {

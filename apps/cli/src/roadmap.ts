@@ -232,38 +232,4 @@ export function listLines(a: { groups: ListGroup[]; shown: number; hidden: numbe
   return out;
 }
 
-/** The change `kim project set` makes to a project's `goal` (roadmap-view.md 2): only the three keys, every other key untouched; null on a value that breaks the table. */
-export interface GoalChange {
-  group?: string | null;
-  addTags?: string[];
-  removeTags?: string[];
-  rank?: number | null;
-}
-export function applyGoalChange(goal: Record<string, unknown>, c: GoalChange): { goal: Record<string, unknown> } | { error: string } {
-  const next: Record<string, unknown> = { ...goal };
-  if (c.group !== undefined) {
-    const group = c.group === null ? null : c.group.trim();
-    if (group === null) delete next.group;
-    else if (group === '' || group === '-' || group.length > 40) return { error: '--group needs 1 to 40 characters, not "-" (or none)' };
-    else next.group = group;
-  }
-  if (c.addTags !== undefined || c.removeTags !== undefined) {
-    let tags = strings(next.tags);
-    for (const raw of c.addTags ?? []) {
-      const t = raw.trim();
-      if (t === '' || t === '-' || t.length > 30) return { error: 'a tag needs 1 to 30 characters, not "-"' };
-      if (!tags.includes(t)) tags.push(t);
-    }
-    const drop = (c.removeTags ?? []).map((t) => t.trim());
-    tags = tags.filter((t) => !drop.includes(t));
-    if (tags.length > 10) return { error: 'a project has at most 10 tags' };
-    if (tags.length === 0) delete next.tags;
-    else next.tags = tags;
-  }
-  if (c.rank !== undefined) {
-    if (c.rank === null) delete next.order;
-    else if (!Number.isInteger(c.rank)) return { error: '--rank needs a whole number (or none)' };
-    else next.order = c.rank;
-  }
-  return { goal: next };
-}
+

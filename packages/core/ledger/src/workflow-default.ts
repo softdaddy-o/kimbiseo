@@ -43,7 +43,7 @@ export function engineFacts(): WorkflowEngineFacts {
   // The ledger's class `user` is every caller that is not a dispatcher, judgment run or tracker; `decide` then applies the owner, coordinator and
   // session checks. A definition may narrow an event to one of those finer classes, so the table lists them under the class the code accepts.
   // Events that `decide` restricts further (isOwnerActor, or the V16 caller rule) accept only the finer classes that pass that check.
-  const ownerOnly: readonly EventName[] = ['set-priority', 'set-assignees', 'set-project', 'set-tier', 'release-import-hold', 'set-wait', 'clear-wait', 'set-title'];
+  const ownerOnly: readonly EventName[] = ['set-priority', 'set-assignees', 'set-project', 'set-tier', 'release-import-hold', 'set-wait', 'clear-wait', 'set-title', 'set-body'];
   // `assignee` and `reviewer` stay out until landing 4 resolves them in the dispatcher saga: a route narrowed to them could not be enforced.
   const finer = (e: EventName): WorkflowActorClass[] => (ownerOnly.includes(e) ? ['user', 'owner', 'coordinator'] : ['user', 'owner', 'coordinator', 'any-session']);
   const eventActors: Record<string, readonly WorkflowActorClass[]> = {};

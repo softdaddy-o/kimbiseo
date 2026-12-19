@@ -286,11 +286,11 @@ async function resumeHeld(env: Env, task: TaskView): Promise<Plan | Reject> {
 export async function decide(env: Env, task: TaskView, req: Request): Promise<Plan | Reject> {
   const { event, actor } = req;
   if (event === ('create' as string)) return reject('create-is-not-a-transition');
-  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-assignees' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-title' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
+  if (event !== 'sync-update' && event !== 'set-priority' && event !== 'set-assignees' && event !== 'set-project' && event !== 'set-tier' && event !== 'release-import-hold' && event !== 'set-title' && event !== 'set-body' && event !== 'set-wake' && event !== 'wake' && event !== 'claim-unit' && event !== 'release-unit' && task.rev !== req.rev) return reject('rev-mismatch');
   const cls = actorClass(actor);
   if (!cls || !EVENT_ACTORS[event].includes(cls)) return reject('actor-not-allowed');
   // V24: the actor is the bound principal, so this reads a proven identity; a session or a declared name is not the owner.
-  if ((event === 'set-priority' || event === 'set-assignees' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait' || event === 'set-title') && !isOwnerActor(actor)) return reject('not-owner');
+  if ((event === 'set-priority' || event === 'set-assignees' || event === 'set-project' || event === 'set-tier' || event === 'release-import-hold' || event === 'set-wait' || event === 'clear-wait' || event === 'set-title' || event === 'set-body') && !isOwnerActor(actor)) return reject('not-owner');
 
   const schema = EVIDENCE[event];
   let ev: Rec = req.evidence;
@@ -592,10 +592,27 @@ export async function decide(env: Env, task: TaskView, req: Request): Promise<Pl
       // V36: an absolute set like V24. A linked task keeps the new title until the tracker's own title changes (the three-way pull, core-schema I8).
       const to = ev.title as string;
       const from = task.title;
+      // A page that started from another title than the stored one is told so and nothing is written (the compare of the web edit, web-edit.md section 5).
+      if (typeof ev.expect === 'string' && ev.expect !== from) return reject('stale');
       if (from === to) return plan('V36', 'V36:same', task.state, {}, { bump: false, extra: { title: { from, to } } });
       const reason = (ev.reason as string) ?? '';
       const p = plan('V36', 'V36', task.state, { title: to }, { bump: false, extra: { title: { from, to } }, events: [{ type: 'task.title.changed', payload: { from, to, reason } }] });
       p.thread.push({ by: actor, kind: 'note', text: stepText('title-changed', { from, to, reason: reason || undefined }) });
+      return p;
+    }
+
+    case 'set-body': {
+      // V37: an absolute set like V24 of `body.description`; the other keys of the body stay. A tracker owns the request text of a linked task, and a run was started from the text it holds.
+      if (task.origin !== 'local') return reject('tracker-owned');
+      if (task.state === 'running' || task.runId !== null) return reject('running-task');
+      const to = ev.description as string;
+      const body = (isObj(task.body) ? task.body : {}) as Rec;
+      const from = typeof body.description === 'string' ? body.description : '';
+      if (typeof ev.expect === 'string' && ev.expect !== from) return reject('stale');
+      if (from === to) return plan('V37', 'V37:same', task.state, {}, { bump: false });
+      const reason = (ev.reason as string) ?? '';
+      const p = plan('V37', 'V37', task.state, { body: { ...body, description: to } }, { bump: false, events: [{ type: 'task.body.changed', payload: { from, to, reason } }] });
+      p.thread.push({ by: actor, kind: 'note', text: stepText('body-changed', { from, to, reason: reason || undefined }) });
       return p;
     }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyGoalChange, arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines } from '../src/roadmap.js';
+import { arrangeList, buildList, buildRoadmap, FIND_LIMIT, listLines, roadmapLines } from '../src/roadmap.js';
 import type { ListOptions } from '../src/roadmap.js';
 
 const project = (id: string, goalText = ''): never => ({ id, title: `T ${id}`, status: 'active', goal: goalText ? { text: goalText } : {}, settings: {} }) as never;
@@ -102,23 +102,5 @@ describe('the list (roadmap-view.md)', () => {
     expect(lines).toContain('   5  a  [active]  T a  1/3  now: Two  2 open  #x #y');
     expect(lines.at(-1)).toBe('4 project(s), 1 ended hidden (--all shows them); kim roadmap show <id> opens one');
     expect(listLines(arrangeList([], opt()), opt())).toEqual(['no project']);
-  });
-});
-
-describe('applyGoalChange', () => {
-  it('changes only the three keys, keeps the rest, and refuses values that break the table', () => {
-    const g = { text: 'goal', track: 'team', order: 3 };
-    expect(applyGoalChange(g, { group: 'G', addTags: ['a', 'a', 'b'], rank: 1 })).toEqual({ goal: { text: 'goal', track: 'team', order: 1, group: 'G', tags: ['a', 'b'] } });
-    expect(applyGoalChange({ ...g, group: 'G', tags: ['a', 'b'] }, { group: null, removeTags: ['a', 'b'], rank: null })).toEqual({ goal: { text: 'goal', track: 'team' } });
-    expect(applyGoalChange(g, { group: '  ' })).toHaveProperty('error');
-    expect(applyGoalChange(g, { group: 'x'.repeat(41) })).toHaveProperty('error');
-    expect(applyGoalChange(g, { addTags: ['x'.repeat(31)] })).toHaveProperty('error');
-    expect(applyGoalChange(g, { addTags: Array.from({ length: 11 }, (_, i) => `t${i}`) })).toHaveProperty('error');
-    expect(applyGoalChange(g, { rank: 1.5 })).toHaveProperty('error');
-    expect(applyGoalChange(g, { group: '-' })).toHaveProperty('error');
-    expect(applyGoalChange(g, { addTags: [' - '] })).toHaveProperty('error');
-    expect(applyGoalChange(g, { group: ' Work ' })).toEqual({ goal: { ...g, group: 'Work' } });
-    expect(applyGoalChange({ ...g, tags: ['x'] }, { addTags: ['x'], removeTags: [' x '] })).toEqual({ goal: g });
-    expect(g).toEqual({ text: 'goal', track: 'team', order: 3 });
   });
 });
