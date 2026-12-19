@@ -102,6 +102,23 @@ export type RunView = z.infer<typeof RunView>;
 export const workerOf = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'workerKind' | 'workerId'>): { kind: 'kimbiseo' | WorkerKind; id: string } =>
   run.kind !== 'external' ? { kind: 'kimbiseo', id: run.id } : run.workerKind === 'session' || run.workerKind === null ? { kind: 'session', id: run.claimedBy ?? run.id } : { kind: run.workerKind, id: run.workerId ?? run.id };
 
+/**
+ * The actor reference of a run (assignee-model.md 1.3): `kimbiseo:<profile>` for a run the dispatcher started, `session:<guid>`, `llm:<label>`, `person:<name>`, or `person:owner`.
+ * One reading for the review rule, the listings and the screens; nothing of it is stored.
+ */
+export const actorOfRun = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'workerKind' | 'workerId' | 'profile'>): string =>
+  run.kind !== 'external'
+    ? `kimbiseo:${run.profile}`
+    : run.workerKind === 'owner'
+      ? 'person:owner'
+      : run.workerKind === 'person' || run.workerKind === 'llm'
+        ? (run.workerId ?? run.id)
+        : `session:${run.claimedBy ? run.claimedBy.slice(run.claimedBy.indexOf(':') + 1) : run.id}`;
+
+/** The `--by` filter of the listings: `kim` (the dispatcher), `elsewhere` (every other actor), `<kind>:*` (every actor of a kind), or one actor (its reference, or the worker id the listings print). */
+export const runMatchesBy = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'workerKind' | 'workerId' | 'profile'>, by: string): boolean =>
+  by === 'kim' ? run.kind !== 'external' : by === 'elsewhere' ? run.kind === 'external' : by.endsWith(':*') ? actorOfRun(run).startsWith(by.slice(0, -1)) : actorOfRun(run) === by || workerOf(run).id === by;
+
 export const sessionsContract = defineContract({
   module: 'sessions',
   version: '1.7.0',

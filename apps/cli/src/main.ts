@@ -4,7 +4,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -268,7 +268,7 @@ function workerText(r: RunView, now: Date = new Date()): string {
   if (r.kind !== 'external') return 'by KimBiseo';
   const w = workerOf(r);
   const when = r.due ? `${r.due < now.toISOString() ? 'overdue since' : 'due'} ${r.due}` : r.leaseTtlSec === null ? 'no lease' : `lease ${Math.round(r.leaseTtlSec / 60)} min`;
-  return `by ${w.id} (${w.kind}, ${when})`;
+  return `by ${actorOfRun(r)} (${w.kind}, ${when})`;
 }
 
 async function showTask(b: Backend, id: string, io: Io, json?: boolean): Promise<boolean> {
@@ -360,7 +360,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--sort <key>', `order by ${LIST_SORTS.join(', ')} (default updated; highest or newest first, --asc turns it round)`)
     .option('--asc', 'with --sort: the other way round')
     .option('--recent <n>', 'read only the n most recently changed tasks of each state, then filter and sort them (the web board reads 20 done tasks this way)')
-    .option('--by <worker>', 'only running tasks of this worker: kim (the dispatcher), elsewhere (a session, a person or the owner), or a worker id (person:<name> or a session principal)')
+    .option('--by <worker>', 'only running tasks of this actor: kim (the dispatcher), elsewhere (every other actor), a kind (session:*, llm:*, person:*) or one actor (person:<name>, llm:<label>, session:<id>)')
     .option('--limit <n>', 'at most this many tasks', '100')
     .option('--json', 'print one JSON document')
     .action(async (o: { state?: string; project?: string; limit: string; json?: boolean; search?: string; minPriority?: string; asked?: boolean; unasked?: boolean; withoutProject?: boolean; recent?: string; sort?: string; asc?: boolean; by?: string }) => {
@@ -402,12 +402,11 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             return;
           }
           // Running tasks show who works them (read from the live runs, nothing is stored on the task). With --by the run query decides the set.
-          let workers = new Map<string, { kind: string; id: string }>();
+          let workers = new Map<string, { kind: string; id: string; actor: string }>();
           let rows = r.rows;
           if (o.by !== undefined || rows.some((t) => t.shown === 'running')) {
-            const filter = o.by === undefined ? {} : o.by === 'kim' ? { workerKind: 'kimbiseo' as const } : o.by === 'elsewhere' ? { kinds: ['external' as const] } : { workerId: o.by };
-            const runs = await b.sessions.active(filter);
-            workers = new Map(runs.filter((x) => x.taskId !== null).map((x) => [x.taskId as string, workerOf(x)]));
+            const runs = (await b.sessions.active({})).filter((x) => o.by === undefined || runMatchesBy(x, o.by));
+            workers = new Map(runs.filter((x) => x.taskId !== null).map((x) => [x.taskId as string, { ...workerOf(x), actor: actorOfRun(x) }]));
             if (o.by !== undefined) rows = rows.filter((t) => workers.has(t.id)).slice(0, limit);
           }
           if (r.capped.length > 0) io.err(`note: ${r.capped.join(', ')} hold${r.capped.length === 1 ? 's' : ''} more than 1000 tasks; only the 1000 most recently changed were searched`);
@@ -418,7 +417,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             if (rows.length === 0) io.out('no tasks');
             // The wake column is there only when a listed task has a wake, so a list without wakes reads as before.
             const wakes = rows.some((t) => t.wakeAt !== null);
-            for (const t of rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${wakes ? `${t.wakeAt !== null ? `wake ${formatLocal(t.wakeAt)}${t.wakeEverySec !== null ? ` /${formatEvery(t.wakeEverySec)}` : ''}` : ''}`.padEnd(26) + '  ' : ''}${oneLine(t.title, 80)}${workers.has(t.id) ? `  [by ${workers.get(t.id)!.kind === 'kimbiseo' ? 'kimbiseo' : workers.get(t.id)!.id}]` : ''}${status.has(t.id) ? `  [${oneLine(status.get(t.id)!, 100)}]` : ''}`);
+            for (const t of rows) io.out(`${formatTaskId(t.id).padEnd(6)}  ${t.shown.padEnd(8)}  ${(t.project ?? '-').padEnd(12)}  ${t.openQuestions > 0 ? `?${t.openQuestions}` : '  '}  ${wakes ? `${t.wakeAt !== null ? `wake ${formatLocal(t.wakeAt)}${t.wakeEverySec !== null ? ` /${formatEvery(t.wakeEverySec)}` : ''}` : ''}`.padEnd(26) + '  ' : ''}${oneLine(t.title, 80)}${workers.has(t.id) ? `  [by ${workers.get(t.id)!.kind === 'kimbiseo' ? 'kimbiseo' : workers.get(t.id)!.actor}]` : ''}${status.has(t.id) ? `  [${oneLine(status.get(t.id)!, 100)}]` : ''}`);
             if (rows.length > 0) io.out('(kim show <n> shows one task; the number is the one printed here)');
           });
         },
@@ -1883,15 +1882,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   program
     .command('sessions')
     .description('the runs that are active now (read-only): which task, who works it, which provider and account, where it runs, when it started and its last sign of life')
-    .option('--by <worker>', 'only this worker: kim (the dispatcher), elsewhere (a session, a person or the owner), or a worker id')
+    .option('--by <worker>', 'only this actor: kim (the dispatcher), elsewhere (every other actor), a kind (session:*, llm:*, person:*) or one actor (person:<name>, llm:<label>, session:<id>)')
     .option('--json', 'print one JSON document')
     .action(async (o: { json?: boolean; by?: string }) => {
       await withBackend(
         io,
         async (b) => {
-          const filter = o.by === undefined ? {} : o.by === 'kim' ? { workerKind: 'kimbiseo' as const } : o.by === 'elsewhere' ? { kinds: ['external' as const] } : { workerId: o.by };
-          const runs = await b.sessions.active(filter);
-          emit(io, o.json, runs.map((x) => ({ ...x, worker: workerOf(x) })), () => {
+          const runs = (await b.sessions.active({})).filter((x) => o.by === undefined || runMatchesBy(x, o.by));
+          emit(io, o.json, runs.map((x) => ({ ...x, worker: workerOf(x), actor: actorOfRun(x) })), () => {
             if (runs.length === 0) io.out('no run is active');
             for (const r of runs) io.out(`${r.id}  ${r.taskId ? formatTaskId(r.taskId).padEnd(6) : '-'.padEnd(6)}  ${r.status.padEnd(10)}  ${r.provider}/${r.model}${r.account ? ` (${r.account})` : ''}  ${r.kind === 'external' ? workerText(r) : r.machine ? `on ${r.machine}${r.step ? ` [${r.step}]` : ''}` : 'local'}  started ${r.startedAt ?? r.reservedAt}  heartbeat ${r.heartbeatAt ?? '-'}${r.pendingCancel ? '  cancel pending' : ''}${r.linkState === 'unreachable' ? '  machine unreachable' : ''}`);
           });

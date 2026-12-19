@@ -3,7 +3,7 @@ import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient,
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, actorMatches, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancelConfirmed, cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -1524,9 +1524,6 @@ ${history.text}` : basePrompt;
   }
 
   /** True when the review a task waits for would be done by the worker who did the work under review. */
-  /** The actor reference of the worker of an external run: `session:<guid>`, `llm:<label>`, `person:<name>`; the owner is `person:owner`. */
-  const actorOfRun = (r: RunView): string | null =>
-    r.workerKind === 'session' ? (r.claimedBy ? `session:${r.claimedBy.slice(r.claimedBy.indexOf(':') + 1)}` : null) : r.workerKind === 'owner' ? 'person:owner' : (r.workerId ?? null);
   /** R1: the author of a result is the actor of the run that wrote it (named by the review step); a claim of the review by that same actor is a self-review. `who` is the claiming actor reference, when it is known. */
   async function isOwnReview(task: TaskView, actor: string, who: string | null): Promise<boolean> {
     const author = (task.nextStep as { authorRunId?: string } | null)?.authorRunId;
