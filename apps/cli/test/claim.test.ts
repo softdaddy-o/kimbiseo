@@ -27,7 +27,7 @@ describe('kim claim / submit / handback', () => {
     expect(JSON.parse((await kim(h, ['show', id, '--json'])).stdout).task.state).toBe('running');
     const ls = JSON.parse((await kim(h, ['ls', '--state', 'running', '--by', 'person:min', '--json'])).stdout) as { tasks: Array<{ id: string; worker: { kind: string; id: string } }> };
     expect(ls.tasks.map((t) => t.id)).toEqual([id]);
-    expect(ls.tasks[0]!.worker).toEqual({ kind: 'person', id: 'person:min' });
+    expect(ls.tasks[0]!.worker).toEqual({ kind: 'person', id: 'person:min', actor: 'person:min' });
     const none = JSON.parse((await kim(h, ['ls', '--state', 'running', '--by', 'kim', '--json'])).stdout) as { tasks: unknown[] };
     expect(none.tasks).toEqual([]);
     const sess = JSON.parse((await kim(h, ['sessions', '--by', 'elsewhere', '--json'])).stdout) as unknown[];
