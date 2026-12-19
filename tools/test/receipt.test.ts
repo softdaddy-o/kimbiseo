@@ -58,7 +58,7 @@ describe('receipt writer', () => {
     const unitOnly = { ...r, steps: r.steps.filter((s: { name: string }) => s.name !== 'test-2') };
     expect(verifyReceipt(unitOnly, { commit: COMMIT, tree: TREE })[0]).toMatch(/without the changed integration tests/);
     // a full run counts as integration
-    const full = { ...r, steps: [...r.steps.slice(0, 5), { ...r.steps[5], command: 'npm run test' }] };
+    const full = { ...r, steps: [...r.steps.slice(0, GATE_STEPS.length), { ...r.steps[GATE_STEPS.length], command: 'npm run test' }] };
     expect(verifyReceipt(full, { commit: COMMIT, tree: TREE })).toEqual([]);
   });
 
@@ -131,7 +131,7 @@ describe('receipt writer', () => {
     const r = await makeReceipt({ base: 'origin/main', tests: [], allowDirty: false, git: fakeGit().git, run: fakeRun().run });
     expect(verifyReceipt(r, { commit: 'd'.repeat(40), tree: TREE })[0]).toMatch(/is for commit cccccccc, not dddddddd/);
     expect(verifyReceipt(r, { commit: COMMIT, tree: 'e'.repeat(40) })[0]).toMatch(/tree tttttttt is not the tree eeeeeeee/);
-    const noGate = { ...r, steps: r.steps.filter((s: { name: string }) => s.name !== 'gate-history' && !s.name.startsWith('test-')) };
+    const noGate = { ...r, steps: r.steps.filter((s: { name: string }) => s.name !== 'gate-history' && !/^test-\d+$/.test(s.name)) };
     expect(verifyReceipt(noGate, { commit: COMMIT, tree: TREE })).toEqual([`the gate step gate-history is missing or is not \`node tools/public-gate.mjs --history ${BASE}..HEAD\``, 'no test command was run']);
     // a gate command replaced by another command that exits 0 does not verify
     const swapped = { ...r, steps: r.steps.map((s: { name: string }) => (s.name === 'gate-commits' ? { ...s, command: 'node -e 0' } : s)) };
@@ -139,7 +139,7 @@ describe('receipt writer', () => {
     // a receipt whose base was edited no longer matches its own gate commands
     expect(verifyReceipt({ ...r, base: { ref: 'x', sha: 'a'.repeat(40) } }, { commit: COMMIT, tree: TREE }).length).toBe(2);
     const misnamed = { ...r, steps: r.steps.map((s: { name: string }) => (s.name === 'test-1' ? { ...s, name: 'test-7' } : s)) };
-    expect(verifyReceipt(misnamed, { commit: COMMIT, tree: TREE })).toEqual(['step 6 is not test-1 with a command']);
+    expect(verifyReceipt(misnamed, { commit: COMMIT, tree: TREE })).toEqual([`step ${GATE_STEPS.length + 1} is not test-1 with a command`]);
     expect(verifyReceipt({ formatVersion: 99 }, { commit: COMMIT, tree: TREE })).toEqual(['unknown receipt format 99']);
   });
 });

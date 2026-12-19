@@ -20,7 +20,7 @@ async function boot() {
   const host = client(ledgerContract, t);
   const cid = () => `cmd-${++n}`;
   const as = (p: Principal) => client(ledgerContract, { call: (m, op, req) => t.call(m, op, req, { principal: p }) });
-  const mk = async (origin = 'local', body: unknown = { description: 'Old text', keep: 1 }): Promise<string> => {
+  const mk = async (origin = 'local', body: Record<string, unknown> = { description: 'Old text', keep: 1 }): Promise<string> => {
     const r = await host.create({ commandId: cid(), title: 'T', body, lane: 'normal', actor: origin === 'local' ? 'user' : origin, ack: 'auto', state: 'ready', project: null, blockedBy: [], origin });
     if (!r.ok) throw new Error(r.reason);
     return r.id;

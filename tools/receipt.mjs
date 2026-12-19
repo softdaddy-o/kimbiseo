@@ -5,7 +5,7 @@
 //   node tools/receipt.mjs [--base <ref>] [--test "<command>"]... [--out <file>] [--allow-dirty]
 //   node tools/receipt.mjs --verify <file> [--commit <ref>]
 //
-// The gate is the type check (`tsc -b`), the import boundary check and the public gate in its three modes: the working tree,
+// The gate is the type check (`tsc -b`), the type check of the test files against a baseline (tools/check-test-types.mjs), the import boundary check and the public gate in its three modes: the working tree,
 // and the commit messages and the history of `<base>..HEAD` (base defaults to origin/main). Without --test the changed-package
 // unit tests against the base run. A test command is split on spaces and started without a shell; `node` and `npm` run
 // through the current Node. Every step runs even when an earlier one fails, so the receipt shows all results.
@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 export const FORMAT_VERSION = 1;
 
 /** The gate steps every receipt must hold, by name. */
-export const GATE_STEPS = ['typecheck', 'boundaries', 'gate-tree', 'gate-commits', 'gate-history'];
+export const GATE_STEPS = ['typecheck', 'test-types', 'boundaries', 'gate-tree', 'gate-commits', 'gate-history'];
 
 /** Lines of output kept per step. */
 const TAIL_LINES = 30;
@@ -63,6 +63,8 @@ export function planSteps({ baseSha, tests }) {
     // --force: every build output is written again from this commit. `tsc -b` alone trusts its build info and never reads the
     // outputs, so an ignored `dist` left by another commit or edited by hand would be tested as if it were this one.
     { name: 'typecheck', command: 'node node_modules/typescript/bin/tsc -b --force' },
+    // The test files are type-checked against the baseline (tools/check-test-types.mjs): a test that no longer fits the source it calls fails here, which `tsc -b` (only `src`) and vitest (no type check) never say.
+    { name: 'test-types', command: 'node tools/check-test-types.mjs' },
     { name: 'boundaries', command: 'node tools/check-boundaries.mjs' },
     { name: 'gate-tree', command: 'node tools/public-gate.mjs --tree' },
     { name: 'gate-commits', command: `node tools/public-gate.mjs --commits ${range}` },
