@@ -352,9 +352,20 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
   const before = changesOf(await tx.find('artifacts', { where: { kind: 'change' } }), meta.ref);
   const prev = before.length > 0 ? (before[before.length - 1]!.meta as Rec) : undefined;
   // The author of a registration is the one who made the change list: `meta.author` when the owner or a coordinator registered it for a worker, else the registrant.
+  let replaced: string[] = [];
   const authorOf = (m: Rec): string => String(m.author ?? m.by ?? 'unknown');
   if (meta.author !== undefined && (typeof meta.author !== 'string' || meta.author.trim() === '' || (meta.author !== by && !isIntentJudge(by)))) return { ok: false, reason: 'change-author-invalid' };
-  const authors = new Set(before.filter((r) => ['opened', 'shelved'].includes((r.meta as Rec).state as string)).map((r) => authorOf(r.meta as Rec)));
+  // The author set: the registrants of the `opened` and `shelved` registrations. A registration that names an `author` and was made by the owner or a coordinator supersedes every earlier author: from then on the named author is the author source (the replaced ones are kept in `replacedAuthors` of that registration and in the thread).
+  const authors = new Set<string>();
+  const regs: Array<{ m: Rec; current: boolean }> = [...before.map((x) => ({ m: x.meta as Rec, current: false })), { m: { ...meta, by }, current: true }];
+  for (const { m, current } of regs) {
+    if (!['opened', 'shelved'].includes(m.state as string)) continue;
+    if (typeof m.author === 'string' && isIntentJudge(String(m.by ?? 'unknown'))) {
+      if (current) replaced = [...authors].filter((x) => x !== m.author);
+      authors.clear();
+    }
+    authors.add(authorOf(m));
+  }
   const intent = (meta.intent as string | undefined) ?? (prev?.intent as string | undefined) ?? 'prototype';
   if (intent === 'deliverable' && prev?.intent !== 'deliverable') {
     // A run may register a deliverable from the first time with the task record that says so; a prototype already registered is changed only by the user or the coordinator.
@@ -373,7 +384,7 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
     if (unreadable) return { ok: false, reason: 'change-exclude-unreadable' };
     if (isExcluded(String(meta.description ?? prev.description ?? ''), excluded)) return { ok: false, reason: 'change-description-excluded' };
   }
-  return { ok: true, meta: { ...meta, intent, by, rev: before.length + 1, description: meta.description ?? prev?.description ?? '' } };
+  return { ok: true, meta: { ...meta, intent, by, rev: before.length + 1, description: meta.description ?? prev?.description ?? '', ...(replaced.length > 0 ? { replacedAuthors: replaced } : {}) } };
 }
 
 /** The effective assignees of a task row (its own set, else its project's, else the default), the one copy: `ledger.todo` (work items) and `ledger.readyQueue` both use it. `cache` holds the project sets already read in this transaction. */
@@ -1363,6 +1374,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         await assertArtifact(tx, id);
         // The events log is keyed by a subject text, as for a milestone (`milestone:<id>`): a project report has no task.
         await tx.append('events', { v: ROW_V, type: 'artifact.registered', taskId: req.taskId ?? `project:${req.projectId}`, actor: req.origin ?? 'ledger', payload: { artifactId: id, kind: req.kind }, at });
+        if (req.taskId && Array.isArray(stored.replacedAuthors) && stored.replacedAuthors.length > 0) await tx.append('thread', { v: ROW_V, taskId: req.taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'change.author', ref: stored.ref, author: stored.author, by: stored.by, replaced: stored.replacedAuthors }), runId: null, ref: null });
         const result = { ok: true as const, id };
         await remember(tx, req.commandId, result, at);
         return result;

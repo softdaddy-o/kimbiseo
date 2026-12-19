@@ -59,6 +59,30 @@ describe('p4 change lists', () => {
     expect(await reg(h, u.id, 'coordinator', { ref: '101', state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-self-review' });
   });
 
+  it('a later registration that names an author (owner or coordinator) replaces the earlier registrants as the author source, and the replaced ones are recorded', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    // the coordinator first registered it without an author: it is the author, so it cannot review
+    await reg(h, t.id, 'coordinator', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    expect(await reg(h, t.id, 'coordinator', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    // a later registration naming the worker replaces it
+    expect(await reg(h, t.id, 'coordinator', { state: 'shelved', author: 'worker' })).toMatchObject({ ok: true });
+    const thread = await h.c.thread({ taskId: t.id });
+    const line = thread.map((e) => e.text).find((x) => x.includes('change.author'));
+    expect(JSON.parse(line as string)).toEqual({ event: 'change.author', ref: '100', author: 'worker', by: 'coordinator', replaced: ['coordinator'] });
+    expect(await reg(h, t.id, 'coordinator', { state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker' } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'coordinator', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+    // an author named by a plain caller (itself) does not replace anybody; without an author the registrant counts as before
+    const u = await mk(h, { title: 'y' });
+    await reg(h, u.id, 'worker', { ref: '102', state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    await reg(h, u.id, 'worker2', { ref: '102', state: 'shelved', author: 'worker2' });
+    expect(await reg(h, u.id, 'reviewer', { ref: '102', state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker' } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, u.id, 'reviewer', { ref: '102', state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker2' } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    // a coordinator naming worker3 as the author replaces both
+    await reg(h, u.id, 'coordinator', { ref: '102', state: 'shelved', author: 'worker3' });
+    expect(await reg(h, u.id, 'reviewer', { ref: '102', state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker' } })).toMatchObject({ ok: true });
+  });
+
   it('the latest state per change list decides; submitted or demoted lists leave the requests', async () => {
     const h = await boot();
     const t = await mk(h, { title: 'x' });
