@@ -1538,6 +1538,7 @@ ${history.text}` : basePrompt;
     const authorRun = author ? await sessions.get({ runId: author }) : null;
     const authorActor = authorRun && authorRun.kind === 'external' ? actorOfRun(authorRun) : null;
     if (authorActor === null) return false;
+    // An empty set cannot exist (I14 refuses it in the ledger and in the project settings); if it did, only the owner could claim the review, and the owner is the author here, so `every` on it would be true for the right reason.
     return authorActor === 'person:owner' && effectiveAssignees(task, project).every((e) => !e.endsWith(':*') && e === authorActor);
   }
   /** Whether the end of `runId` was applied to the task (V5/V6/V7/V8..: a run-end transition naming it). */

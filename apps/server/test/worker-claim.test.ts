@@ -432,6 +432,14 @@ describe('review fixes', () => {
     expect(await h.handback(S1, id2, { commandId: 'hb-crash', note: 'n' })).toMatchObject({ ok: true, state: 'ready' });
   });
 
+  it('R1: an empty assignee set cannot be stored, so the no-eligible-reviewer flag never reads one', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    await expect(h.call(USER).setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: [], reason: '' } as never)).rejects.toThrow();
+    expect(await h.l.setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: [], reason: '' } as never)).toMatchObject({ ok: false });
+    expect((await h.l.get({ id }))!.assignees ?? null).toBeNull();
+  });
+
   it('A5: an invalid assignee set is refused before the run is touched', async () => {
     const h = await boot();
     const id = await h.mk();
