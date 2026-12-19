@@ -3,10 +3,10 @@ import { connect } from 'node:net';
 import { gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ContractError, client, defineContract } from '@kimbiseo/contracts';
+import { ContractError, REPORT_ATTACH_BODY_MAX_BYTES, REPORT_HTML_MAX_BYTES, client, defineContract } from '@kimbiseo/contracts';
 import type { Transport } from '@kimbiseo/contracts';
 import { createInprocTransport, createTestRegistry, runCases, runGolden, transportCases } from '@kimbiseo/sdk/testing';
-import { checkBindAddress, dialHttp, listenHttp, parseHttpAddress, sameOrigin } from '@kimbiseo/transport-http';
+import { bodyLimit, checkBindAddress, dialHttp, listenHttp, parseHttpAddress, sameOrigin } from '@kimbiseo/transport-http';
 
 const TOKEN = 'a-long-enough-test-token-0123456789';
 
@@ -523,5 +523,68 @@ describe('http transport: fixed pages', () => {
         expect(JSON.parse(r.body)).toMatchObject({ ok: false, error: { name: 'BadRequest' } });
       }
     });
+  });
+});
+
+describe('http transport: documents in a frame', () => {
+  const frames = { read: async (key: string) => (key === 'doc:1' ? '<p>one</p>' : null) };
+  const withFrames = async <T>(fn: (endpoint: string) => Promise<T>): Promise<T> => {
+    const server = await listenHttp({ bind: '127.0.0.1', port: 0, env, contractMajor, frames }, service());
+    try {
+      return await fn(server.endpoint);
+    } finally {
+      await server.close();
+    }
+  };
+  const ticket = (endpoint: string, key: unknown, token: string | null = TOKEN) =>
+    fetch(`${endpoint}/frame-ticket`, { method: 'POST', headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json' }, body: JSON.stringify({ key }) });
+
+  it('gives a signed address to the holder of the token and serves the document at it, with a policy of its own', async () => {
+    await withFrames(async (endpoint) => {
+      const { res } = (await (await ticket(endpoint, 'doc:1')).json()) as { res: { url: string } };
+      const r = await fetch(`${endpoint}${res.url}`);
+      expect(r.status).toBe(200);
+      expect(await r.text()).toBe('<p>one</p>');
+      const csp = r.headers.get('content-security-policy')!;
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("style-src 'unsafe-inline'");
+      expect(csp).toMatch(/(^|; )sandbox$/);
+      expect(csp).not.toMatch(/script-src|connect-src|allow-/);
+      expect(r.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(r.headers.get('referrer-policy')).toBe('no-referrer');
+    });
+  });
+
+  it('refuses a ticket without the token or with a bad key, and an address that was changed, has expired, or names a document that is not there', async () => {
+    await withFrames(async (endpoint) => {
+      expect((await ticket(endpoint, 'doc:1', null)).status).toBe(401);
+      expect((await ticket(endpoint, 'doc:1', 'wrong-wrong-wrong-wrong-wrong-wrong')).status).toBe(401);
+      expect((await ticket(endpoint, 5)).status).toBe(400);
+      expect((await ticket(endpoint, 'x'.repeat(301))).status).toBe(400);
+      const { res } = (await (await ticket(endpoint, 'doc:1')).json()) as { res: { url: string } };
+      const u = new URL(`${endpoint}${res.url}`);
+      for (const [name, value] of [['k', 'doc:2'], ['e', String(Number(u.searchParams.get('e')) + 1)], ['s', 'AAAA']] as const) {
+        const c = new URL(u);
+        c.searchParams.set(name, value);
+        expect((await fetch(c)).status, name).toBe(403);
+      }
+      const gone = (await (await ticket(endpoint, 'doc:2')).json()) as { res: { url: string } };
+      expect((await fetch(`${endpoint}${gone.res.url}`)).status).toBe(404);
+      expect((await fetch(`${endpoint}/frame`)).status).toBe(403);
+    });
+  });
+
+  it('serves no frame route when no document source is given', async () => {
+    await withServer(async (endpoint) => {
+      expect((await fetch(`${endpoint}/frame`)).status).toBe(401);
+      expect((await ticket(endpoint, 'doc:1')).status).toBe(404);
+    });
+  });
+
+  it('the body limit is 1 MiB for every call but the one that carries a report', () => {
+    expect(bodyLimit('ledger', 'addInbox')).toBe(1024 * 1024);
+    expect(bodyLimit('server', 'reportDocument')).toBe(1024 * 1024);
+    expect(bodyLimit('server', 'reportAttach')).toBe(REPORT_ATTACH_BODY_MAX_BYTES);
+    expect(REPORT_ATTACH_BODY_MAX_BYTES).toBeGreaterThan(REPORT_HTML_MAX_BYTES * 6);
   });
 });

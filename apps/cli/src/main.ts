@@ -2002,7 +2002,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
   // Documents attached to a task (reports.md, section 7): the one write of this group, and it only adds a file and an artifact; no task state changes.
   reportCmd
     .command('attach <task> <file...>')
-    .description('attach documents (.md, .txt, .html) to a task as reports; the task page opens them')
+    .description('attach documents (.md, .txt, .html) to a task as reports; the task page opens them. Limits: 500000 bytes, 5000000 for an html report. An html report shows its pictures only when they are embedded in it (<img src="data:image/png;base64,...">); a file path or web address is not loaded')
     .option('--title <text>', 'the title of the report (one file only; default: its first heading or line)')
     .option('--json', 'print one JSON document')
     .action(async (taskId: string, files: string[], o: { title?: string; json?: boolean }) => {

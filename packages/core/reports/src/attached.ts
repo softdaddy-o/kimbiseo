@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { REPORT_FORMATS, REPORT_MAX_BYTES } from '@kimbiseo/contracts';
+import { REPORT_FORMATS, reportMaxBytes } from '@kimbiseo/contracts';
 import type { ContractClient, ledgerContract } from '@kimbiseo/contracts';
 
 /**
@@ -73,7 +73,7 @@ export async function attachReport(deps: { home: string; ledger: Ledger; by: str
   if (info === 'bad-format') return { ok: false, reason: 'bad-format' };
   const bytes = Buffer.byteLength(req.content, 'utf8');
   if (req.content.trim() === '') return { ok: false, reason: 'empty' };
-  if (bytes > REPORT_MAX_BYTES) return { ok: false, reason: 'too-large' };
+  if (bytes > reportMaxBytes(info.format)) return { ok: false, reason: 'too-large' };
   if (req.content.includes('\u0000')) return { ok: false, reason: 'not-text' };
   if (!TASK.test(req.taskId) || !(await deps.ledger.get({ id: req.taskId }))) return { ok: false, reason: 'no-such-task' };
   const hash = sha256(Buffer.from(req.content, 'utf8'));
@@ -151,7 +151,7 @@ export async function readReport(deps: { home: string; ledger: Pick<Ledger, 'art
   try {
     const st = lstatSync(file);
     if (!st.isFile()) return { ok: false, reason: 'unopenable' };
-    if (st.size > REPORT_MAX_BYTES) return { ok: false, reason: 'too-large' };
+    if (st.size > reportMaxBytes(info.format)) return { ok: false, reason: 'too-large' };
     const real = realpathSync(file);
     const realBase = realpathSync(base);
     if (!real.toLowerCase().startsWith((realBase + sep).toLowerCase())) return { ok: false, reason: 'unopenable' };

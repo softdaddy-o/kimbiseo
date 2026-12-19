@@ -136,21 +136,7 @@ nav { display: flex; gap: var(--sp-1); align-items: center; flex-wrap: wrap; }
 .kw-rmrow__num { color: var(--muted); font-size: .85rem; white-space: nowrap; }
 .kw-toolbar--open .kw-rmmore { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--sp-2); }
 @media (max-width: 600px) { .kw-rmrow { flex-wrap: wrap; } .kw-rmrow__side { max-width: none; justify-content: flex-start; flex-basis: 100%; padding-left: 2.2em; } }
-.htmldoc { overflow-wrap: anywhere; }
-.htmldoc h1, .htmldoc h2, .htmldoc h3, .htmldoc h4, .htmldoc h5, .htmldoc h6 { margin: var(--sp-3) 0 var(--sp-1); color: var(--fg); line-height: 1.3; }
-.htmldoc h1 { font-size: 1.15rem; } .htmldoc h2 { font-size: 1.05rem; } .htmldoc h3, .htmldoc h4, .htmldoc h5, .htmldoc h6 { font-size: .95rem; }
-.htmldoc p, .htmldoc ul, .htmldoc ol, .htmldoc blockquote, .htmldoc pre, .htmldoc table { margin: 0 0 var(--sp-2); }
-.htmldoc ul, .htmldoc ol { padding-left: 1.4rem; list-style: revert; }
-.htmldoc code, .htmldoc pre { font-family: ui-monospace, SFMono-Regular, Consolas, Menlo, monospace; font-size: .88em; }
-.htmldoc pre { white-space: pre-wrap; padding: var(--sp-2) var(--sp-3); border-radius: 8px; background: var(--surface-2); }
-.htmldoc blockquote { padding: 0 var(--sp-3); border-left: 3px solid var(--line-strong); }
-.htmldoc table { border-collapse: collapse; font-size: .88rem; display: block; overflow-x: auto; }
-.htmldoc th, .htmldoc td { border: 1px solid var(--line); padding: 4px 8px; vertical-align: top; text-align: left; }
-.htmldoc th { background: var(--surface-2); font-weight: 600; }
-.htmldoc { contain: paint; }
-.htmldoc svg:not(svg svg) { display: block; max-width: 100%; height: auto; margin: var(--sp-2) 0; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
-.htmldoc img { display: block; max-width: 100%; height: auto; margin: var(--sp-2) 0; border-radius: 8px; }
-.htmldoc svg text { font-family: var(--font); }
+.htmlframe { display: block; width: 100%; height: 80vh; min-height: 24rem; border: 1px solid var(--line); border-radius: 8px; background: #fff; color-scheme: light; }
 .doc-plain{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:8px 0}
 .md { overflow-wrap: anywhere; }
 .md > :last-child { margin-bottom: 0; }

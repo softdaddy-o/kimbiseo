@@ -72,6 +72,16 @@ export interface ListenOptions {
    * the host: it asks for the token itself and calls the API with it. Other transports ignore it.
    */
   pages?: Record<string, HttpPage>;
+  /**
+   * Documents the http transport shows inside a frame of a page (the stored html of a report). The document is a page of its own, served
+   * with its own policy (no script, no request but embedded pictures, `sandbox`), so the page's policy does not reach it. Other transports ignore it.
+   */
+  frames?: HttpFrames;
+}
+
+/** Where the http transport reads a frame document. `key` is what the page asked a ticket for; null says there is no such document (or it is not for a frame). */
+export interface HttpFrames {
+  read(key: string): Promise<string | null>;
 }
 
 /** One page of the http entrance. `body` is called for each request with a fresh nonce for the inline script and style (the page puts it in the nonce attribute). */

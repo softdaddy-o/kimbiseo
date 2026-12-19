@@ -32,6 +32,16 @@ export type ReportDocument = z.infer<typeof ReportDocument>;
 export const REPORT_FORMATS = ['md', 'txt', 'html'] as const;
 /** Below the 1 MiB body of the http entrance even when every line break and quote of a text is escaped, so one limit holds on every entrance. */
 export const REPORT_MAX_BYTES = 500_000;
+/**
+ * The limit of an html report: it carries its screenshots inside itself as data: images, which a text report does not. One setting, kept apart from the limit of the other formats.
+ * The body of the one call that carries it (`reportAttach`) is allowed to be as large as its worst case: every byte of the limit written as a six-byte JSON escape.
+ */
+export const REPORT_HTML_MAX_BYTES = 5_000_000;
+export const REPORT_ATTACH_BODY_MAX_BYTES = REPORT_HTML_MAX_BYTES * 6 + 65_536;
+/** The size limit of a report of this format (`REPORT_FORMATS`). */
+export function reportMaxBytes(format: (typeof REPORT_FORMATS)[number]): number {
+  return format === 'html' ? REPORT_HTML_MAX_BYTES : REPORT_MAX_BYTES;
+}
 
 /** The refusals of `reportAttach` and `reportDocument`: a name for each, so a caller can tell the cause. */
 const ReportAttachRefusal = z.enum(['no-such-task', 'bad-name', 'bad-format', 'empty', 'too-large', 'not-text', 'write-failed', 'register-failed']);
@@ -50,7 +60,7 @@ export const serverContract = defineContract({
      * (the answer says `duplicate`); the same name with other content is stored under a name that ends in the first 8 characters of the hash. No task state changes.
      */
     reportAttach: {
-      req: z.object({ commandId: z.string(), taskId: z.string().min(1), name: z.string().min(1).max(200), title: z.string().max(200).optional(), content: z.string().max(REPORT_MAX_BYTES * 4), runId: z.string().nullable().default(null) }),
+      req: z.object({ commandId: z.string(), taskId: z.string().min(1), name: z.string().min(1).max(200), title: z.string().max(200).optional(), content: z.string().max(REPORT_HTML_MAX_BYTES), runId: z.string().nullable().default(null) }),
       res: z.union([z.object({ ok: z.literal(true), artifactId: z.string(), path: z.string(), hash: z.string(), bytes: z.number().int(), format: z.enum(REPORT_FORMATS), title: z.string(), duplicate: z.boolean() }), z.object({ ok: z.literal(false), reason: ReportAttachRefusal })]),
     },
     /** Stops starting new runs; running runs keep going and a new server re-attaches to them. */

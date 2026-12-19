@@ -292,3 +292,69 @@ describe('the server secrets file', () => {
     expect(process.env.KIM_HTTP_TOKEN === TOKEN).toBe(false);
   });
 });
+
+describe('an html report in a frame of the page', () => {
+  it('takes a report above the old 1 MiB body limit, gives a signed frame address, and serves the stored html there under a policy that allows no script and no request; every other address is refused', async () => {
+    const port = await freePort();
+    const home = makeHome();
+    homes.push(home);
+    const host = await createHost({ home: home.home, env: home.env });
+    let taskId = '';
+    try {
+      const created = await host.ledger.create({ commandId: 'seed', title: 'a report', body: { prompt: 'x' }, lane: 'fast', actor: 'user', ack: 'auto' });
+      if (!created.ok) throw new Error('seed refused');
+      taskId = created.id;
+    } finally {
+      await host.close();
+    }
+    withTopology(home, { http: `127.0.0.1:${port}` });
+    await start(home, { ...home.env, KIM_HTTP_TOKEN: TOKEN });
+    const base = `http://127.0.0.1:${port}`;
+    const registry = await createTestRegistry({ plugins: [{ id: 'http', package: '@kimbiseo/transport-http' }] });
+    const http = (await registry.openTransport('http')).kit;
+    const owner = client(serverContract, await (http.dial as NonNullable<typeof http.dial>)({ endpoint: base, token: TOKEN, contractMajor: contractMajors([serverContract]) }));
+
+    // 2 MB of embedded picture data: over the 1 MiB body limit of every other call, under the 5 MB of an html report
+    const html = '<!doctype html><html><head><style>.g{display:grid;grid-template-columns:1fr 1fr}</style></head><body><div class=g><img src="data:image/png;base64,' + 'A'.repeat(2_000_000) + '"></div></body></html>';
+    const attached = await owner.reportAttach({ commandId: 'big-html', taskId, name: 'big.html', content: html, runId: null });
+    if (!attached.ok) throw new Error(attached.reason);
+    const md = await owner.reportAttach({ commandId: 'md', taskId, name: 'a.md', content: '# note', runId: null });
+    if (!md.ok) throw new Error(md.reason);
+    // another call keeps the 1 MiB limit
+    const inbox = await fetch(`${base}/api/server/v${contractMajors([serverContract])('server')}/reportDocument`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ taskId, artifactId: 'x'.repeat(1_100_000) }) });
+    expect(inbox.status).toBe(413);
+
+    const ticket = async (key: string, token: string | null = TOKEN) =>
+      fetch(`${base}/frame-ticket`, { method: 'POST', headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), 'content-type': 'application/json' }, body: JSON.stringify({ key }) });
+    expect((await ticket(`report:${taskId}/${attached.artifactId}`, null)).status).toBe(401);
+    expect((await ticket('has a space\n')).status).toBe(400);
+    const issued = (await (await ticket(`report:${taskId}/${attached.artifactId}`)).json()) as { ok: boolean; res: { url: string } };
+    expect(issued.res.url).toMatch(/^\/frame\?k=report%3A.+&e=\d+&s=[\w-]+$/);
+
+    // the signed address is the credential: no token header is sent
+    const frame = await fetch(`${base}${issued.res.url}`);
+    expect(frame.status).toBe(200);
+    const csp = frame.headers.get('content-security-policy')!;
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain('img-src data:');
+    expect(csp).toMatch(/(^|; )sandbox$/);
+    expect(csp).not.toContain('script-src');
+    expect(csp).not.toContain('allow-');
+    expect(frame.headers.get('content-type')).toContain('text/html');
+    expect(await frame.text()).toBe(html);
+
+    // a changed key, end time or signature, an expired address and another format are refused
+    const u = new URL(`${base}${issued.res.url}`);
+    const variant = (f: (p: URLSearchParams) => void) => { const c = new URL(u); f(c.searchParams); return fetch(c); };
+    expect((await variant((p) => p.set('k', `report:${taskId}/other`))).status).toBe(403);
+    expect((await variant((p) => p.set('e', String(Number(p.get('e')) + 1)))).status).toBe(403);
+    expect((await variant((p) => p.set('s', 'x'))).status).toBe(403);
+    expect((await variant((p) => p.delete('s'))).status).toBe(403);
+    const mdTicket = (await (await ticket(`report:${taskId}/${md.artifactId}`)).json()) as { res: { url: string } };
+    expect((await fetch(`${base}${mdTicket.res.url}`)).status).toBe(404);
+    const noSuch = (await (await ticket('anything-else')).json()) as { res: { url: string } };
+    expect((await fetch(`${base}${noSuch.res.url}`)).status).toBe(404);
+    // the page itself may frame only this server's documents
+    expect((await (await fetch(`${base}/`)).headers.get('content-security-policy'))).toContain("frame-src 'self'");
+  }, 150_000);
+});

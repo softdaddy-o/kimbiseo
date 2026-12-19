@@ -116,6 +116,13 @@ describe('the rule behind attach and read', () => {
       expect(await attachReport(deps, { commandId: 'nt', taskId: 'no-such', name: 'a.md', content: 'text' })).toEqual({ ok: false, reason: 'no-such-task' });
       expect(await attachReport(deps, { commandId: 'nt2', taskId: '../x', name: 'a.md', content: 'text' })).toEqual({ ok: false, reason: 'no-such-task' });
       expect(await attachReport(deps, { commandId: 'big', taskId: id, name: 'a.md', content: 'x'.repeat(2_000_001) })).toEqual({ ok: false, reason: 'too-large' });
+      // one limit for text, a larger one for html (its pictures are inside it)
+      expect(await attachReport(deps, { commandId: 'big-md', taskId: id, name: 'b.md', content: 'x'.repeat(500_001) })).toEqual({ ok: false, reason: 'too-large' });
+      expect(await attachReport(deps, { commandId: 'big-txt', taskId: id, name: 'b.txt', content: 'x'.repeat(500_001) })).toEqual({ ok: false, reason: 'too-large' });
+      expect(await attachReport(deps, { commandId: 'big-html', taskId: id, name: 'b.html', content: 'x'.repeat(5_000_001) })).toEqual({ ok: false, reason: 'too-large' });
+      const bigHtml = await attachReport(deps, { commandId: 'ok-html', taskId: id, name: 'b.html', content: '<p>' + 'x'.repeat(4_999_000) });
+      if (!bigHtml.ok) throw new Error(bigHtml.reason);
+      expect(await readReport({ home: h.home, ledger: b.ledger }, { taskId: id, artifactId: bigHtml.artifactId })).toMatchObject({ ok: true, format: 'html', bytes: 4_999_003 });
 
       const put = await attachReport(deps, { commandId: 'ok1', taskId: id, name: 'a.md', content: '# Title\n\nbody' });
       if (!put.ok) throw new Error(put.reason);

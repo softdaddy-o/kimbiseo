@@ -1,11 +1,11 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { CredentialLookup, HttpPage, Principal, ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
-import { ContractError, USER, httpTokenProblem } from '@kimbiseo/contracts';
+import type { CredentialLookup, HttpFrames, HttpPage, Principal, ListenOptions, ListeningServer, Logger, PluginContext, RemoteTransport, Transport, TransportKit, TransportPlugin } from '@kimbiseo/contracts';
+import { ContractError, REPORT_ATTACH_BODY_MAX_BYTES, USER, httpTokenProblem } from '@kimbiseo/contracts';
 import { checkBindAddress, parseHttpAddress } from './address.js';
 
 export { checkBindAddress, isPrivateBindAddress, parseHttpAddress } from './address.js';
@@ -25,6 +25,13 @@ export const manifest: TransportPlugin['manifest'] = {
 /** The environment variable that holds the token when the settings name no other. The value is never in a file. */
 export const DEFAULT_TOKEN_ENV = 'KIM_HTTP_TOKEN';
 const MAX_BODY_BYTES = 1024 * 1024;
+/** Only the call that carries a report has a larger body (the contract sets its limit). */
+export const bodyLimit = (module: string, op: string): number => (module === 'server' && op === 'reportAttach' ? REPORT_ATTACH_BODY_MAX_BYTES : MAX_BODY_BYTES);
+/** A frame address works this long: long enough to load the frame and reload it, short enough that a copied address is dead soon. */
+const FRAME_TTL_MS = 10 * 60_000;
+const FRAME_KEY = /^[\x21-\x7e]{1,300}$/;
+/** The policy of a frame document: the report's own style, pictures embedded in it and nothing else; no script, form, popup, frame, base or request; the frame has no origin (sandbox). */
+const FRAME_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox";
 const REQUEST_TIMEOUT_MS = 30_000;
 const HEADERS_TIMEOUT_MS = 10_000;
 /** How long a stop waits for calls in flight before it closes their connections. */
@@ -41,6 +48,8 @@ export interface HttpListenSettings {
   contractMajor(module: string): number | undefined;
   /** Pages served with GET without a token (see `ListenOptions.pages`). */
   pages?: Record<string, HttpPage>;
+  /** Documents shown in frames (see `ListenOptions.frames`). */
+  frames?: HttpFrames;
   /** Resolves a bearer value that is not the entrance token to a credential's principal. */
   credentials?: CredentialLookup;
   /** Receives what a failed call hides from the response. */
@@ -84,15 +93,15 @@ function send(res: ServerResponse, status: number, body: unknown, extra: Record<
 const refuse = (res: ServerResponse, status: number, name: string, message: string, extra?: Record<string, string>) => send(res, status, { ok: false, error: { name, message } }, extra);
 
 /** The body as text, or null when it is larger than the limit. */
-async function readBody(req: IncomingMessage): Promise<string | null> {
+async function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<string | null> {
   const chunks: Buffer[] = [];
   let size = 0;
   // Past the limit the rest is read and dropped (not kept), so the sender can finish and receive the 413.
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size <= MAX_BODY_BYTES) chunks.push(chunk as Buffer);
+    if (size <= limit) chunks.push(chunk as Buffer);
   }
-  return size > MAX_BODY_BYTES ? null : Buffer.concat(chunks).toString('utf8');
+  return size > limit ? null : Buffer.concat(chunks).toString('utf8');
 }
 
 const ROUTE = /^\/api\/([^/]+)\/v(\d+)\/([^/]+)$/;
@@ -103,13 +112,16 @@ interface Started {
   inflight: Set<Promise<void>>;
 }
 
-async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>, pages: Record<string, HttpPage> = {}, credentials?: CredentialLookup, hostNames: string[] = []): Promise<Started> {
+async function startServer(rawBind: string, port: number, token: string, contractMajor: (module: string) => number | undefined, transport: Transport, logger?: Pick<Logger, 'warn'>, pages: Record<string, HttpPage> = {}, credentials?: CredentialLookup, hostNames: string[] = [], frames?: HttpFrames): Promise<Started> {
   const bind = checkBindAddress(rawBind);
   // The Host header may name the bound address or one of the configured names; anything else is a DNS-rebinding page.
   const DNS_NAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
   for (const n of hostNames) if (!DNS_NAME.test(n.toLowerCase())) throw new ContractError(`"${n}" is not a DNS host name`);
   const names = new Set([bind, ...hostNames.map((n) => n.toLowerCase())]);
   const inflight = new Set<Promise<void>>();
+  // A frame address is signed with a key that exists only in this process: it names one document and an end time, and nothing else gives access without the token.
+  const frameKey = randomBytes(32);
+  const frameSig = (key: string, expires: number): string => createHmac('sha256', frameKey).update(`${expires}|${key}`).digest('base64url');
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     // A fixed page is the one thing served without the token (it holds no data; the page asks for the token and calls the API with it). The same address checks apply.
     // A path that does not parse is no page: it falls through to the token check below (401 without the token), never to an error.
@@ -122,6 +134,24 @@ async function startServer(rawBind: string, port: number, token: string, contrac
       }
     }
     const page = pagePath !== undefined && Object.hasOwn(pages, pagePath) ? pages[pagePath] : undefined;
+    // The document of a frame: the signed address is the credential (the frame cannot send a header), so it is checked here, with the same address checks as a page.
+    if (pagePath === '/frame' && frames) {
+      const hostHeader = (req.headers.host ?? '').toLowerCase();
+      const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
+      if (!names.has(hostName) || (req.socket.localAddress !== undefined && req.socket.localAddress.toLowerCase() !== bind)) return refuse(res, 403, 'Forbidden', 'the request did not arrive on the bound address');
+      const q = new URL(req.url ?? '/', 'http://x').searchParams;
+      const key = q.get('k') ?? '';
+      const expires = Number(q.get('e'));
+      const sig = Buffer.from(q.get('s') ?? '');
+      const want = Buffer.from(FRAME_KEY.test(key) && Number.isSafeInteger(expires) ? frameSig(key, expires) : '');
+      if (want.length === 0 || sig.length !== want.length || !timingSafeEqual(sig, want) || expires < Date.now()) return refuse(res, 403, 'Forbidden', 'the frame address is not valid or has expired');
+      const html = await frames.read(key).catch(() => null);
+      if (html === null) return refuse(res, 404, 'NotFound', 'there is no such document');
+      const packed = await encodeBody(req, html);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', ...packed.headers, 'cache-control': 'no-store', 'content-security-policy': FRAME_CSP, 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+      res.end(packed.body);
+      return;
+    }
     if (page) {
       const hostHeader = (req.headers.host ?? '').toLowerCase();
       const hostName = hostHeader.startsWith('[') ? hostHeader.slice(1, hostHeader.indexOf(']')) : (hostHeader.split(':')[0] ?? '');
@@ -134,7 +164,7 @@ async function startServer(rawBind: string, port: number, token: string, contrac
         ...packed.headers,
         'cache-control': 'no-store',
         // No external request of any kind: scripts and styles only with this response's nonce, calls only to this origin, images only from this origin or embedded (data:).
-        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; img-src data:; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'no-referrer',
       });
@@ -164,6 +194,20 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     } catch {
       return refuse(res, 400, 'BadRequest', 'the request path is not valid');
     }
+    // The address of a frame document, for a caller that holds the token (the page asks, then puts the address in a frame).
+    if (pathname === '/frame-ticket' && frames) {
+      if (req.method !== 'POST') return refuse(res, 405, 'MethodNotAllowed', 'use POST', { allow: 'POST' });
+      const asked = await readBody(req);
+      let key: unknown;
+      try {
+        key = (JSON.parse(asked ?? '') as { key?: unknown }).key;
+      } catch {
+        return refuse(res, 400, 'BadRequest', 'the body is not JSON');
+      }
+      if (typeof key !== 'string' || !FRAME_KEY.test(key)) return refuse(res, 400, 'BadRequest', 'key is a short printable text');
+      const expires = Date.now() + FRAME_TTL_MS;
+      return send(res, 200, { ok: true, res: { url: `/frame?k=${encodeURIComponent(key)}&e=${expires}&s=${frameSig(key, expires)}` } }, { 'cache-control': 'no-store' });
+    }
     const route = ROUTE.exec(pathname);
     let module: string;
     let op: string;
@@ -175,8 +219,9 @@ async function startServer(rawBind: string, port: number, token: string, contrac
     }
     if (!route || contractMajor(module) !== Number(route[2])) return refuse(res, 404, 'NotFound', 'no such route; use /api/<module>/v<major>/<op> with the major of the module contract');
     if (req.method !== 'POST') return refuse(res, 405, 'MethodNotAllowed', 'use POST', { allow: 'POST' });
-    const text = await readBody(req);
-    if (text === null) return refuse(res, 413, 'PayloadTooLarge', `the body is larger than ${MAX_BODY_BYTES} bytes`, { connection: 'close' });
+    const limit = bodyLimit(module, op);
+    const text = await readBody(req, limit);
+    if (text === null) return refuse(res, 413, 'PayloadTooLarge', `the body is larger than ${limit} bytes`, { connection: 'close' });
     let body: unknown;
     try {
       body = text === '' ? {} : JSON.parse(text);
@@ -257,7 +302,7 @@ export async function listenHttp(settings: HttpListenSettings, transport: Transp
   const bind = checkBindAddress(settings.bind);
   const name = settings.tokenEnv ?? DEFAULT_TOKEN_ENV;
   const token = checkToken((settings.env ?? process.env)[name], `the environment variable ${name}`);
-  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger, settings.pages, settings.credentials, settings.hostNames);
+  const started = await startServer(bind, settings.port, token, settings.contractMajor, transport, settings.logger, settings.pages, settings.credentials, settings.hostNames, settings.frames);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
 }
 
@@ -317,7 +362,7 @@ function listenWith(logger: Logger | undefined) {
   }
   if (u.protocol !== 'http:' || u.port === '') throw new ContractError('the http transport listens on an endpoint like http://127.0.0.1:8787');
   const { bind, port } = parseHttpAddress(`${u.hostname}:${u.port}`);
-  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger, o.pages, o.credentials, o.hostNames);
+  const started = await startServer(bind, port, checkToken(o.token, 'the token'), o.contractMajor, transport, logger, o.pages, o.credentials, o.hostNames, o.frames);
   return { endpoint: endpointOf(bind, started.port), close: () => stop(started) };
   };
 }

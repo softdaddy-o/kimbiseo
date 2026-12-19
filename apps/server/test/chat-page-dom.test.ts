@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { afterEach, describe, expect, it } from 'vitest';
 import { chatPageHtml } from '../src/chat-page.js';
@@ -64,6 +61,7 @@ function boot(fake: Fake, hash = '') {
         else if (op === 'thread') res = fake.thread?.[req.taskId] ?? [];
         else if (op === 'artifactsList') res = fake.artifacts?.[req.taskId] ?? [];
         else if (op === 'reportDocument') res = fake.docs?.[req.artifactId] ?? { ok: false, reason: 'not-found' };
+        else if (op === 'frame-ticket') res = { url: '/frame?k=' + encodeURIComponent(req.key) + '&e=1&s=sig' };
         else if (op === 'byTask') res = fake.byTask?.[req.taskId] ?? [];
         else if (op === 'transition') res = { ok: true, taskId: req.taskId, state: 'done' };
         else if (op === 'addInbox') res = { ok: true, id: 'i1' };
@@ -504,130 +502,47 @@ describe('the chat page in a DOM', () => {
       expect(fake.calls.filter((c) => c.op === 'reportDocument')[0]!.req).toEqual({ taskId: 't1', artifactId: 'r1' });
     });
 
-    it('shows an html report rebuilt from a short list of elements: no script, style, frame, handler or unsafe link reaches the page', async () => {
+    it('shows an html report in a frame that can do nothing, at the signed address the server gave, and puts none of its markup in the page', async () => {
       const fake = fresh();
-      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><head><style>p{color:red}</style><script>window.hacked=1</script></head><body><div onclick="window.hacked=2"><h1 id="x">Hello</h1><p style="color:red">world <a href="javascript:window.hacked=3">bad</a> <a href="https://ok.invalid/p" onclick="window.hacked=4">good</a></p><table><tr><th>A</th><td>1</td></tr></table></div><iframe src="http://x.invalid"></iframe><img src="http://x.invalid/i.png"><svg><script>window.hacked=5</script></svg></body></html>' }) };
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><head><style>p{color:red}</style><script>window.hacked=1</script></head><body><h1 onclick="window.hacked=2">Hello</h1><img src="data:image/png;base64,AA"></body></html>' }) };
       const dom = boot(fake, '#/doc/t1/r1');
       await signIn(dom);
       const d = dom.window.document;
       const box = d.getElementById('doc')!;
-      const out = box.querySelector('.htmldoc')!;
-      expect(out.querySelector('script, style, iframe, img, div')).toBeNull();
-      expect(out.querySelector('svg')!.childNodes.length).toBe(0);
-      expect(out.querySelector('h1')!.textContent).toBe('Hello');
-      expect(out.querySelector('h1')!.getAttribute('id')).toBeNull();
-      expect(out.querySelector('p')!.getAttribute('style')).toBeNull();
-      expect(out.querySelector('table th')!.textContent).toBe('A');
-      const links = Array.from(out.querySelectorAll('a'));
-      expect(links.map((a) => a.getAttribute('href'))).toEqual([null, 'https://ok.invalid/p']);
-      expect(links[1]!.getAttribute('rel')).toBe('noopener noreferrer');
-      expect(links.every((a) => a.getAttribute('onclick') === null)).toBe(true);
-      expect(out.textContent).not.toContain('hacked');
-      expect(out.textContent).not.toContain('color:red');
+      const frames = Array.from(box.querySelectorAll('iframe'));
+      expect(frames).toHaveLength(1);
+      const f = frames[0]!;
+      // an empty sandbox: no script, no same origin, no forms, no popups, no top navigation
+      expect(f.getAttribute('sandbox')).toBe('');
+      expect(f.getAttribute('referrerpolicy')).toBe('no-referrer');
+      expect(f.getAttribute('srcdoc')).toBeNull();
+      expect(f.getAttribute('src')).toBe('/frame?k=report%3At1%2Fr1&e=1&s=sig');
+      expect(fake.calls.filter((c) => c.op === 'frame-ticket').map((c) => c.req)).toEqual([{ key: 'report:t1/r1' }]);
+      // nothing of the report is inserted into the page itself
+      expect(box.querySelector('h1, img, script, style')).toBeNull();
+      expect(box.textContent).not.toContain('Hello');
+      expect(box.textContent).toContain('with its own style, without scripts');
       expect((dom.window as any).hacked).toBeUndefined();
     });
 
-    it('shows an embedded raster image of an html report (data: png/jpeg/gif/webp) and nothing else that loads', async () => {
-      const png = 'data:image/png;base64,iVBORw0KGgo=';
-      const jpg = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
-      const html = '<body><p>shots</p><img src="' + png + '" alt="a shot" onerror="window.hacked=1" style="position:fixed"><img src="' + jpg + '">'
-        + '<img src="https://x.invalid/i.png"><img src="//x.invalid/i.png"><img src="shot.png"><img src="javascript:window.hacked=2"><img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">'
-        + '<img src="data:image/JPG;base64,/9j/\n4AAQ">'
-        + '<img src="data:text/html;base64,PGI+"><img src="data:image/png;base64,AA" srcset="https://x.invalid/a.png 2x"><picture><source srcset="https://x.invalid/b.png"><img src="https://x.invalid/c.png"></picture></body>';
+    it('says why when the server gives no frame address, and shows no frame', async () => {
       const fake = fresh();
-      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: html }) };
+      fake.failOps.add('frame-ticket');
+      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<p>x</p>' }) };
       const dom = boot(fake, '#/doc/t1/r1');
       await signIn(dom);
-      const out = dom.window.document.querySelector('#doc .htmldoc')!;
-      const imgs = Array.from(out.querySelectorAll('img'));
-      expect(imgs.map((i) => i.getAttribute('src'))).toEqual([png, jpg, 'data:image/JPG;base64,/9j/4AAQ', 'data:image/png;base64,AA']);
-      expect(imgs[0]!.getAttribute('alt')).toBe('a shot');
-      for (const i of imgs) expect(i.getAttributeNames().filter((n) => !['src', 'alt', 'loading'].includes(n))).toEqual([]);
-      expect(out.querySelector('source, picture')).toBeNull();
-      expect((dom.window as any).hacked).toBeUndefined();
+      const box = dom.window.document.getElementById('doc')!;
+      expect(box.querySelector('iframe')).toBeNull();
+      expect(box.querySelector('.note.bad')!.textContent).toBe('boom');
     });
 
-    it('redraws the inline svg diagrams of the real review report (anonymised text) with the viewer theme and nothing unsafe', async () => {
+    it('does not ask for a frame address for a markdown or text report', async () => {
       const fake = fresh();
-      const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'report-with-diagrams.html'), 'utf8');
-      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text }) };
+      fake.docs = { r1: doc() };
       const dom = boot(fake, '#/doc/t1/r1');
       await signIn(dom);
-      const out = dom.window.document.querySelector('#doc .htmldoc')!;
-      const svgs = Array.from(out.querySelectorAll('svg'));
-      expect(svgs).toHaveLength(10);
-      expect(out.querySelectorAll('svg text').length).toBe(205);
-      expect(out.querySelectorAll('svg line, svg path, svg rect').length).toBe(123 + 100 + 78);
-      expect(out.querySelector('style, script, foreignObject')).toBeNull();
-      expect(svgs[0]!.getAttribute('viewBox')).toBe('0 0 940 676');
-      // the report's class rules became attributes with the viewer's colours
-      const bold = out.querySelector('svg text[font-weight="bold"]')!;
-      expect(bold.getAttribute('fill')).toBe('var(--fg)');
-      expect(bold.getAttribute('class')).toBeNull();
-      const arrow = out.querySelector('svg path[fill="var(--accent)"]');
-      expect(arrow).not.toBeNull();
-      expect(out.querySelector('svg line[stroke="var(--accent)"]')!.getAttribute('fill')).toBe('none');
-      for (const e of Array.from(out.querySelectorAll('svg, svg *'))) {
-        for (const a of Array.from(e.attributes)) {
-          expect(a.name.startsWith('on')).toBe(false);
-          expect(['class', 'style', 'href', 'xlink:href']).not.toContain(a.name);
-          expect(a.value).not.toMatch(/url\(|javascript|expression/i);
-        }
-      }
-      expect(Array.from(out.querySelectorAll('svg text')).some((t) => /^t\d+$/.test(t.textContent ?? ''))).toBe(true);
-    });
-
-    it('keeps no script, handler, external reference, foreignObject, image or unknown colour name in an svg', async () => {
-      const fake = fresh();
-      const svg =
-        '<svg viewBox="0 0 10 10" width="500" onload="window.hacked=1" style="position:fixed"><script>window.hacked=2</script><style>.a{fill:var(--fg);stroke:url(javascript:1);font:bold 12px x}.b{fill:var(--nope)}</style>' +
-        '<foreignObject><div>html</div></foreignObject><image href="http://x.invalid/i.png"/><a href="javascript:window.hacked=3"><rect x="9" y="9" width="1" height="1"/></a><rect class="a" x="1" y="1" width="5" height="5" onclick="window.hacked=4" fill="url(http://x.invalid/f)"/>' +
-        '<use href="#x"/><g><circle class="b" cx="5" cy="5" r="2" fill="red"/><text x="1" y="2" onmouseover="window.hacked=5">hi<tspan>there</tspan><script>window.hacked=6</script></text></g>' +
-        '<marker id="m" markerWidth="4"><path d="M0 0 L4 2" marker-end="url(#m)" stroke="url(#evil)"/></marker></svg>';
-      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><body>' + svg + '</body></html>' }) };
-      const dom = boot(fake, '#/doc/t1/r1');
-      await signIn(dom);
-      const out = dom.window.document.querySelector('#doc .htmldoc')!;
-      expect(out.querySelector('script, foreignObject, image, use, a, div, style')).toBeNull();
-      const root = out.querySelector('svg')!;
-      expect(root.getAttribute('onload')).toBeNull();
-      expect(root.getAttribute('style')).toBeNull();
-      expect(root.getAttribute('width')).toBeNull();
-      expect(out.querySelectorAll('rect')).toHaveLength(1);
-      const rect = out.querySelector('rect')!;
-      expect(rect.getAttribute('onclick')).toBeNull();
-      expect(rect.getAttribute('fill')).toBe('var(--fg)');
-      expect(rect.getAttribute('stroke')).toBeNull();
-      expect(rect.getAttribute('font-weight')).toBe('bold');
-      const circle = out.querySelector('circle')!;
-      expect(circle.getAttribute('fill')).toBe('red');
-      expect(out.querySelector('text')!.textContent).toBe('hithere');
-      expect(out.querySelector('text')!.getAttribute('onmouseover')).toBeNull();
-      expect(out.querySelector('marker')!.getAttribute('id')).toMatch(/^svg0-m$/);
-      const path = out.querySelector('path')!;
-      expect(path.getAttribute('marker-end')).toBe('url(#svg0-m)');
-      expect(path.getAttribute('stroke')).toBeNull();
-      expect((dom.window as any).hacked).toBeUndefined();
-    });
-
-    it('keeps a drawing in its box and refuses odd var() forms, unclosed comments and wrong rule order', async () => {
-      const fake = fresh();
-      const svg = '<svg viewBox="0 0 9 9" transform="translate(-900 -900) scale(40)" aria-label="ok label"><style>/* never closed .q{fill:red} .h{fill:var(--surface-2)} .f{fill:var(--fg,red)}</style><rect class="q" width="1" height="1"/></svg>' +
-        '<svg viewBox="0 0 9 9"><style>.a{fill:var(--fg)} rect{fill:var(--bad)} .h{fill:var(--surface-2)} .f{fill:var(--fg,red)}</style><rect class="a" width="1" height="1"/><rect class="h" width="1" height="1"/><rect class="f" width="1" height="1"/><svg transform="scale(9)" viewBox="0 0 1 1"/></svg>';
-      fake.docs = { r1: doc({ format: 'html', name: 'a.html', text: '<html><body>' + svg + '</body></html>' }) };
-      const dom = boot(fake, '#/doc/t1/r1');
-      await signIn(dom);
-      const out = dom.window.document.querySelector('#doc .htmldoc')!;
-      const svgs = Array.from(out.querySelectorAll('svg'));
-      expect(svgs.every((s) => s.getAttribute('transform') === null)).toBe(true);
-      expect(svgs[0]!.getAttribute('aria-label')).toBe('ok label');
-      const rects = Array.from(out.querySelectorAll('rect'));
-      // the unclosed comment hides the rest of the first style: its .q rule (red) never applies, only the tag rule of the other style does
-      expect(rects[0]!.getAttribute('fill')).toBe('var(--bad)');
-      // class beats tag whatever the order; var() forms outside the table drop the declaration
-      expect(rects[1]!.getAttribute('fill')).toBe('var(--fg)');
-      expect(rects[2]!.getAttribute('fill')).toBe('var(--bad)');
-      expect(rects[3]!.getAttribute('fill')).toBe('var(--bad)');
+      expect(dom.window.document.querySelector('#doc iframe')).toBeNull();
+      expect(fake.calls.some((c) => c.op === 'frame-ticket')).toBe(false);
     });
 
     it('asks for the text of an open report once, not at each refresh', async () => {

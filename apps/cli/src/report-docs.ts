@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
-import { REPORT_MAX_BYTES } from '@kimbiseo/contracts';
-import { attachReport } from '@kimbiseo/reports';
+import { REPORT_HTML_MAX_BYTES, REPORT_MAX_BYTES, reportMaxBytes } from '@kimbiseo/contracts';
+import { attachReport, reportNameInfo } from '@kimbiseo/reports';
 import type { AttachResult } from '@kimbiseo/reports';
 import type { Backend } from './backend.js';
 
@@ -11,7 +11,7 @@ export const ATTACH_REFUSAL: Record<string, string> = {
   'bad-name': 'the file name may hold only letters, digits and . _ - (at most 100 characters)',
   'bad-format': 'a report is a .md, .markdown, .txt, .html or .htm file',
   empty: 'the file is empty',
-  'too-large': `the file is larger than ${REPORT_MAX_BYTES} bytes`,
+  'too-large': `the file is larger than ${REPORT_MAX_BYTES} bytes (${REPORT_HTML_MAX_BYTES} for an html report)`,
   'not-text': 'the file is not text',
   'write-failed': 'the file could not be stored',
   'register-failed': 'the ledger refused the registration',
@@ -28,7 +28,9 @@ export async function attachFiles(b: Backend, taskId: string, files: string[], o
   const read: Array<{ file: string; name: string; content: string }> = [];
   for (const file of files) {
     try {
-      if (statSync(file).size > REPORT_MAX_BYTES) return { ok: false, error: `${file}: ${ATTACH_REFUSAL['too-large']}`, attached: [] };
+      const info = reportNameInfo(basename(file));
+      // a name that is no report name is refused by the attach itself, with its own reason
+      if (statSync(file).size > (info !== null && info !== 'bad-format' ? reportMaxBytes(info.format) : REPORT_MAX_BYTES)) return { ok: false, error: `${file}: ${ATTACH_REFUSAL['too-large']}`, attached: [] };
       // bytes that are not UTF-8 are refused, not changed: the stored hash is the hash of the file as it was
       read.push({ file, name: basename(file), content: new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file)) });
     } catch (e) {

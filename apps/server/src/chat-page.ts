@@ -8,7 +8,6 @@ import { PAGES_VIEW_SCRIPT } from './web/pages-view.js';
 import { TODO_LOGIC_SCRIPT } from './web/todo-logic.js';
 import { TODO_VIEW_SCRIPT } from './web/todo-view.js';
 import { REPORT_LOGIC_SCRIPT } from './web/report-logic.js';
-import { SVG_REPORT_SCRIPT } from './web/svg-report.js';
 import { PAGE_STYLE } from './web/style.js';
 import { WIDGETS_SCRIPT } from './web/widgets.js';
 
@@ -69,6 +68,14 @@ export const CHAT_SCRIPT = `
       throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
     }
     function call(op, req) { return callMod('ledger', env.major, op, req); }
+    /** The address of a document that is shown in a frame (the frame cannot send the token, so the server signs an address that works for a few minutes). */
+    async function frameAddress(key) {
+      var res = await env.fetch('/frame-ticket', { method: 'POST', headers: { authorization: 'Bearer ' + env.token, 'content-type': 'application/json' }, body: JSON.stringify({ key: key }) });
+      var msg = null;
+      try { msg = await res.json(); } catch (e) { msg = null; }
+      if (res.ok && msg && msg.ok && msg.res && typeof msg.res.url === 'string') return msg.res.url;
+      throw new Error((msg && msg.error && msg.error.message) || ('the server answered ' + res.status));
+    }
     /** One query of any module the page reads (the module pages): the contract major of the module is given by the server. */
     function mod(name, op, req) {
       var major = name === 'ledger' ? env.major : name === 'sessions' ? env.sessionsMajor : (env.majors || {})[name];
@@ -218,7 +225,7 @@ export const CHAT_SCRIPT = `
     function takeChanged() { var c = changed; changed = false; return c; }
     /** V36: renames a task (kim task title); the server binds the caller, so only the owner or a coordinator gets ok. */
     function rename(taskId, title) { return call('setTitle', { commandId: newCommandId(), taskId: taskId, actor: 'user', title: title }); }
-    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
+    return { newCommandId: newCommandId, takeChanged: takeChanged, call: call, mod: mod, reportDoc: reportDoc, frameAddress: frameAddress, send: send, rename: rename, answer: answer, answerFor: answerFor, load: load, detail: detail, cleanSummary: cleanSummary, MAX_ENTRY_CHARS: MAX_ENTRY_CHARS, STATES: STATES, GROUPS: GROUPS };
   }
 
   root.KimChat = { makeCore: makeCore, T: T };
@@ -527,40 +534,17 @@ ${TODO_VIEW_SCRIPT}
 
   function sizeText(n) { return n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB'; }
   var DOC_REFUSAL = { 'not-found': 'This report is not on the task.', 'not-a-report': 'This is not an attached report.', unopenable: 'The stored file cannot be opened safely.', 'missing-file': 'The stored file is gone.', 'too-large': 'The report is too large to show.', unavailable: 'The report could not be loaded.' };
-  /** An HTML report is rebuilt from a short list of elements (headings, paragraphs, lists, tables, code, quotes, links): the page runs no document of its own, so its script, style, frames, forms and every attribute but a web link are left out; an image is kept only when it is a png, jpeg, gif or webp embedded as a data: address. */
-  var HTML_KEEP = { h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, h6: 1, p: 1, ul: 1, ol: 1, li: 1, table: 1, thead: 1, tbody: 1, tfoot: 1, tr: 1, th: 1, td: 1, pre: 1, code: 1, blockquote: 1, strong: 1, b: 1, em: 1, i: 1, br: 1, hr: 1, a: 1 };
-  var HTML_DROP = { script: 1, style: 1, template: 1, noscript: 1, iframe: 1, frame: 1, object: 1, embed: 1, math: 1, head: 1, title: 1, meta: 1, link: 1, form: 1, input: 1, button: 1, select: 1, textarea: 1, audio: 1, video: 1, canvas: 1, picture: 1 };
-  /** The one image a report may show: a raster picture embedded in the report itself (an svg image can hold script, and any other address would be a request). */
-  var IMG_DATA = /^data:image[/](?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/]+=*$/i;
-  function htmlInto(parent, src, st, depth) {
-    Array.prototype.slice.call(src.childNodes).forEach(function (n) {
-      if (st.left <= 0) return;
-      st.left--;
-      if (n.nodeType === 3) { parent.appendChild(document.createTextNode(n.nodeValue)); return; }
-      if (n.nodeType !== 1) return;
-      var tag = n.tagName.toLowerCase();
-      if (tag === 'svg' && window.KimSvg && n.namespaceURI === window.KimSvg.NS) { window.KimSvg.svgInto(parent, n, st, depth); return; }
-      if (tag === 'img') {
-        var isrc = (n.getAttribute('src') || '').replace(/\\s+/g, '');
-        if (IMG_DATA.test(isrc)) { var im = document.createElement('img'); im.src = isrc; im.alt = (n.getAttribute('alt') || '').slice(0, 300); im.loading = 'lazy'; parent.appendChild(im); }
-        return;
-      }
-      if (HTML_DROP[tag]) return;
-      if (depth > 40) { parent.appendChild(document.createTextNode(n.textContent)); return; }
-      if (HTML_KEEP[tag]) {
-        var out = document.createElement(tag);
-        if (tag === 'a') { var h = n.getAttribute('href') || ''; if (/^https?:/i.test(h)) { out.href = h; out.target = '_blank'; out.rel = 'noopener noreferrer'; } }
-        parent.appendChild(out);
-        htmlInto(out, n, st, depth + 1);
-      } else htmlInto(parent, n, st, depth + 1); // any other element (div, section, span ...) only carries its content
-    });
-  }
-  function htmlDoc(src) {
-    var inert = new DOMParser().parseFromString(src, 'text/html');
-    var box = el('div', 'htmldoc');
-    // The report's style blocks (head and inside diagrams) are read as data for the diagrams only; nothing of them is inserted.
-    var rules = window.KimSvg ? window.KimSvg.readStyle(Array.prototype.map.call(inert.querySelectorAll('style'), function (x) { return x.textContent; })) : [];
-    htmlInto(box, inert.body, { left: 20000, rules: rules, n: 0 }, 0);
+  /** An HTML report is shown as the report wrote it, in a frame that cannot do anything: the server serves it as a page of its own (no script, no form, no popup, no origin; the report's own style and the pictures embedded in it as data: addresses only, nothing is requested), so this page's token and policy are out of its reach. */
+  function htmlFrame(core, d) {
+    var frame = el('iframe', 'htmlframe');
+    frame.setAttribute('sandbox', '');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.setAttribute('title', d.title);
+    var note = el('p', 'note', T('Opening the report...'));
+    core.frameAddress('report:' + d.taskId + '/' + d.artifactId).then(function (url) { note.remove(); frame.src = url; }, function (e) { note.className = 'note bad'; note.textContent = e.message; frame.remove(); });
+    var box = el('div', 'htmlbox');
+    box.appendChild(note);
+    box.appendChild(frame);
     return box;
   }
   function renderDoc(box, d, r) {
@@ -572,8 +556,8 @@ ${TODO_VIEW_SCRIPT}
     box.appendChild(el('p', 'meta', d.name + ' · ' + d.format + ' · ' + sizeText(d.bytes) + ' · ' + ref(d.taskId) + ' · ' + when(d.registeredAt) + (d.by ? ' · ' + d.by : '')));
     if (!d.hashOk) box.appendChild(el('p', 'note bad', T('The stored file changed after it was attached; what is shown is not what was attached.')));
     if (d.format === 'html') {
-      box.appendChild(el('p', 'note', T('An HTML report is shown without its own style and scripts, and with only the images embedded in it; diagrams are redrawn from a safe subset.')));
-      box.appendChild(htmlDoc(d.text));
+      box.appendChild(el('p', 'note', T('An HTML report is shown with its own style, without scripts, and with only the images embedded in it (data: pictures); a picture by file path or web address is not loaded.')));
+      box.appendChild(htmlFrame(core, d));
     } else if (d.format === 'txt') {
       var plain = el('pre', 'doc-plain'); plain.textContent = d.text; box.appendChild(plain);
     } else {
@@ -819,7 +803,6 @@ export function chatPageHtml(nonce: string, ledgerMajor: number, sessionsMajor =
 <script nonce="${nonce}">${PAGES_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${TODO_LOGIC_SCRIPT}</script>
 <script nonce="${nonce}">${REPORT_LOGIC_SCRIPT}</script>
-<script nonce="${nonce}">${SVG_REPORT_SCRIPT}</script>
 <script nonce="${nonce}">${MARKDOWN_SCRIPT}</script>
 <script nonce="${nonce}">${CHAT_SCRIPT}</script></body></html>`;
 }

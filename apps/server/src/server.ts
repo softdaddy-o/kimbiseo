@@ -1,7 +1,7 @@
 import { attachReport, readReport } from '@kimbiseo/reports';
 import { chatPagesFor } from './chat-page.js';
 import { ContractError, SYSTEM_CONTEXT, StorageLockedError, isProven, principalString, contractMajors, httpTokenProblem, pidExists, percentileOf, healthContract, ledgerContract, serverContract } from '@kimbiseo/contracts';
-import type { ContractDef, CredentialLookup, Handlers, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
+import type { ContractDef, CredentialLookup, Handlers, HttpFrames, ListeningServer, ServerInfo, Transport, TransportKit } from '@kimbiseo/contracts';
 import { appVersion, createHost, openCredentialStore, loadTopologyFile, defaultHome, newServerToken, previousExitOf, readServerInfo, removeServerInfo, removeStarting, serverEndpoint, takeExitMarker, takePendingServerEvents, writeExitMarker, writeServerInfo, writeStarting } from '@kimbiseo/host';
 import type { Host, ServerInfoFile } from '@kimbiseo/host';
 import { existsSync, readFileSync } from 'node:fs';
@@ -93,10 +93,22 @@ function planHttpEntrance(host: Host, opts: ServerOptions, secret: (name: string
   return { endpoint: `http://${listen.http}`, token: token as string, hostNames: listen.httpHostNames ?? [] };
 }
 
+/** The html of an attached report for a frame of the report page: the key is `report:<task>/<artifact>`; any other key, a report that is not html or one that cannot be opened is no document. */
+function reportFrames(host: Host): HttpFrames {
+  return {
+    async read(key) {
+      const m = /^report:([^/]+)\/([^/]+)$/.exec(key);
+      if (!m) return null;
+      const r = await readReport({ home: host.home, ledger: host.ledger }, { taskId: m[1]!, artifactId: m[2]! });
+      return r.ok && r.format === 'html' ? r.text : null;
+    },
+  };
+}
+
 /** Binds the http entrance with the transport loaded earlier. The path major of a module is the major of the contract that is mounted for it. */
 async function openHttpEntrance(host: Host, plan: HttpPlan, kit: TransportKit, served: Transport, mounted: () => readonly ContractDef[], credentials: CredentialLookup): Promise<ListeningServer> {
   if (!kit.listen) throw new ContractError('the http transport cannot listen');
-  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames }, served);
+  const server = await kit.listen({ endpoint: plan.endpoint, token: plan.token, contractMajor: (module) => contractMajors(mounted())(module), pages: chatPagesFor(() => readWebStrings(join(host.configDir, 'web-strings.json'))), credentials, hostNames: plan.hostNames, frames: reportFrames(host) }, served);
   host.logger.info('http transport listening', { event: 'server.http_listening', endpoint: server.endpoint });
   return server;
 }
