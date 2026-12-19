@@ -199,6 +199,18 @@ describe('releaseAsOwner', () => {
     await expect(b.as(USER).releaseAsOwner({ actor: 'user', commandId: cid(), requestKey: 'a', reason: '' })).rejects.toThrow();
   });
 
+  it('a coordinator with an empty id is not a coordinator', async () => {
+    const b = await make();
+    await sync(b, def('pc'));
+    const held = await one(b, 'a', 'pc', 'session-gone');
+    expect(await b.c.releaseAsOwner({ commandId: cid(), actor: 'coordinator:', requestKey: 'a', reason: 'empty id' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    for (const actor of ['coordinator:   ', 'coordinator:\t', 'coordinator: x']) {
+      expect(await b.c.releaseAsOwner({ commandId: cid(), actor, requestKey: 'a', reason: 'blank id' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    }
+    expect((await get(b, held.id)).state).toBe('granted');
+    expect(await b.c.releaseAsOwner({ commandId: cid(), actor: 'coordinator:1f8fad5b', requestKey: 'a', reason: 'with id' })).toMatchObject({ ok: true });
+  });
+
   it('a coordinator may release as well', async () => {
     const b = await make();
     await sync(b, def('pc'));

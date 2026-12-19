@@ -1469,7 +1469,7 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       // CLI without a server, where no connection exists) keeps the name it gives; it must be the owner (`user`) or a coordinator. Nothing of the host itself sends this command.
       const p = ctx?.principal;
       const by = p && p.kind !== 'system' ? principalString(p) : actor;
-      if (by !== 'user' && !/^coordinator:/.test(by)) return { ok: false, reason: 'not-owner' as const, released: [] };
+      if (by !== 'user' && !/^coordinator:\S+$/.test(by)) return { ok: false, reason: 'not-owner' as const, released: [] };
       const pre = await storage.transaction(async (tx) => (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested'));
       // What still runs on a granted resource is read before the transaction (G7), as `release` does, and recorded as a leftover.
       const pids = new Map<string, number[]>();
