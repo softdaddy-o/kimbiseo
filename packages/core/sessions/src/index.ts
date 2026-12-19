@@ -56,6 +56,8 @@ export const SESSIONS_MIGRATIONS: ReadonlyArray<DbMigration> = [
   // 3 -> 4: runs of kind `external` (dual-execution.md section 13): the kind value and the columns `claimedBy`, `workerKind` and `workerId` are added by `define`;
   // a row written before reads as a process run with no worker.
   { from: 3, to: 4, name: 'external runs: kind, claimedBy, workerKind, workerId', run: async () => {} },
+  // 4 -> 5: the column `endCause` (a cancel that is not a failed start) is added by `define`; a row written before reads as null.
+  { from: 4, to: 5, name: 'runs: endCause', run: async () => {} },
 ];
 
 export const sessionsSchema: CollectionSchema[] = [
@@ -94,6 +96,7 @@ export const sessionsSchema: CollectionSchema[] = [
       machine: { type: 'string', nullable: true },
       step: { type: 'string', nullable: true, enum: ['staging', 'spawning', 'awaiting-receipt', 'collecting', 'finalizing'] },
       pendingCancel: { type: 'bool', nullable: true },
+      endCause: { type: 'string', nullable: true, enum: ['workspace-busy', 'workspace-lease-ended', 'start-refused'] },
     },
     unique: [['runKey']],
     indexes: [['status'], ['taskId']],
@@ -165,7 +168,7 @@ const baseToView = (r: Rec): RunView => {
   const ext = r.kind === 'external' ? ((r.spec ?? {}) as { leaseTtlSec?: number | null; due?: string | null }) : {};
   // A row written before the columns of linked machines reads as a local run with no step.
   const ws = (r.spec as { workspace?: { plugin: string; project?: string | null; units?: unknown[] } | null } | null | undefined)?.workspace;
-  return { ...rest, workspace: ws ? { plugin: ws.plugin, project: ws.project ?? null, units: ws.units ?? [] } : null, leaseTtlSec: ext.leaseTtlSec ?? null, due: ext.due ?? null, claimedBy: r.claimedBy ?? null, workerKind: r.workerKind ?? null, workerId: r.workerId ?? null, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, linkState: null, lastSeenAt: null } as unknown as RunView;
+  return { ...rest, workspace: ws ? { plugin: ws.plugin, project: ws.project ?? null, units: ws.units ?? [] } : null, leaseTtlSec: ext.leaseTtlSec ?? null, due: ext.due ?? null, claimedBy: r.claimedBy ?? null, workerKind: r.workerKind ?? null, workerId: r.workerId ?? null, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, endCause: r.endCause ?? null, linkState: null, lastSeenAt: null } as unknown as RunView;
 };
 
 /** The latest status poll of one linked machine (kept in memory; machine-transport.md, 4.5). */
@@ -1898,10 +1901,19 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       return { run: toView(await refreshRow(row)) };
     },
 
-    async cancel({ runId, reason }) {
-      const row = await getRow(runId);
+    async cancel({ runId, reason, cause }) {
+      let row = await getRow(runId);
       if (!row) return { run: null };
       if (!ACTIVE_RUN_STATUSES.includes(row.status)) return { run: toView(row) };
+      // The cause is stored before the branches below, so it survives a cancel that needs a later status call (a linked machine) and a restart.
+      // First write wins: a later or concurrent cancel with another cause never replaces it (checked and written in one transaction).
+      if (cause && (row.endCause ?? null) === null) {
+        await storage.transaction(async (tx: Tx) => {
+          const cur = (await tx.get('runs', runId)) as RunRow | null;
+          if (cur && ACTIVE_RUN_STATUSES.includes(cur.status) && (cur.endCause ?? null) === null) await tx.update('runs', runId, { endCause: cause }, { status: cur.status });
+        });
+        row = (await getRow(runId)) ?? row;
+      }
       if (row.kind === 'external') {
         const cur = await advance(runId, ACTIVE_RUN_STATUSES, { status: 'cancelled', endedAt: iso(clock.now()) }, traceFor(row, { kind: 'action', name: 'sessions.run.cancelled', reason, outcome: 'cancelled' }));
         return { run: toView((cur ?? (await getRow(runId)) ?? row) as Rec) };

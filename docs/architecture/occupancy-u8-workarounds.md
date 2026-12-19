@@ -37,7 +37,7 @@ Status: proposal (design only; no code in this commit). Part of #2089. Each row 
 
 ## Order of work
 
-1. Item 3 (stored `endCause`): a restart no longer changes the start counter. Sessions storage version bump (adds a nullable column), contract minor bump, tests with a restart in the middle.
+1. Item 3 (stored `endCause`): built. The run stores the cause with the cancel (`cancel` takes an optional `cause`; sessions schema 5, contract 1.7.0); the dispatcher reads it from the stored run, so the start counter no longer depends on memory. The closed set is `workspace-busy`, `workspace-lease-ended`, `start-refused`.
 2. Items 1 and 2: module refusal carries `next`; the CLI default for the holder's release. Needs the direction decision below.
 3. Item 5: server-side release at the claim end. Needs the direction decision below.
 4. Item 4: `occupancyOf` claim state, `heldRun` reads it.

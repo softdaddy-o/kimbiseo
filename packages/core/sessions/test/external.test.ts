@@ -115,4 +115,15 @@ describe('external runs', () => {
     expect((await h.c.cancel({ commandId: 'x', runId: a.run.id, reason: 'owner' })).run).toMatchObject({ status: 'cancelled' });
     expect((await h.c.active({})).length).toBe(1);
   });
+
+  it('a cancel with a cause stores it on the run (a cancel that is not a failed start); one without leaves it null', async () => {
+    const h = await boot();
+    const a = await h.open();
+    const b = await h.open({ taskId: '2', runKey: '2:1:external:1' });
+    expect((await h.c.cancel({ commandId: 'c1', runId: a.run.id, reason: 'workspace-busy', cause: 'workspace-busy' })).run).toMatchObject({ status: 'cancelled', endCause: 'workspace-busy' });
+    expect((await h.c.cancel({ commandId: 'c2', runId: b.run.id, reason: 'owner' })).run).toMatchObject({ status: 'cancelled', endCause: null });
+    expect((await h.c.get({ runId: a.run.id }))).toMatchObject({ endCause: 'workspace-busy' });
+    // first write wins: a later cancel with another cause does not replace it
+    expect((await h.c.cancel({ commandId: 'c3', runId: a.run.id, reason: 'again', cause: 'start-refused' })).run).toMatchObject({ endCause: 'workspace-busy' });
+  });
 });

@@ -36,6 +36,10 @@ export const RunWorkspaceSchema = z.object({ plugin: z.string().min(1), options:
 export const WorkerKind = z.enum(['session', 'person', 'owner', 'llm']);
 export type WorkerKind = z.infer<typeof WorkerKind>;
 
+/** Why a run was cancelled when the cause is not a failure of the run to start (occupancy-u8-workarounds.md item 3). Null: no such cause; the run counts as a failed start if it never started. */
+export const RunEndCause = z.enum(['workspace-busy', 'workspace-lease-ended', 'start-refused']);
+export type RunEndCause = z.infer<typeof RunEndCause>;
+
 export const RunView = z.object({
   id: z.string(),
   taskId: z.string().nullable(),
@@ -83,6 +87,8 @@ export const RunView = z.object({
   step: RunStep.nullable().default(null),
   /** A cancel was asked for a run that cannot be confirmed stopped yet (a linked machine); the run is cancelled only when a reachable status shows it gone. */
   pendingCancel: z.boolean().default(false),
+  /** Stored with the cancel: a cancel that is not a failed start (the workspace was taken, the ledger refused the start). Null otherwise. */
+  endCause: RunEndCause.nullable().default(null),
   /** Where the run works, from its own start record: the workspace plugin, the project and the units the task owned when it started (vcs-conflicts.md 5). Null for a run with no workspace. */
   workspace: z.object({ plugin: z.string(), project: z.string().nullable(), units: z.array(OwnedUnitSchema).default([]) }).nullable().default(null),
   /** Whether the last status poll of the run's machine was answered. Null for a local run, or before the first poll of this server process. */
@@ -98,7 +104,7 @@ export const workerOf = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'worke
 
 export const sessionsContract = defineContract({
   module: 'sessions',
-  version: '1.6.0',
+  version: '1.7.0',
   commands: {
     reserveRun: {
       req: z.object({
@@ -145,7 +151,7 @@ export const sessionsContract = defineContract({
       naturallyIdempotent: true,
     },
     cancel: {
-      req: z.object({ commandId: z.string(), runId: z.string(), reason: z.string() }),
+      req: z.object({ commandId: z.string(), runId: z.string(), reason: z.string(), cause: RunEndCause.optional() }),
       res: z.object({ run: RunView.nullable() }),
     },
     /**

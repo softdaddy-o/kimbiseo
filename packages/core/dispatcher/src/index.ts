@@ -417,8 +417,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   /** A run whose V4 the ledger refused for the executor: cancelled, its token and workspace lease given back (the same compensation as S1 step 5). */
   async function undoRefusedStart(run: RunView, reason: string): Promise<void> {
     // Not a failed start: it must not count toward `maxStartFailures`.
-    busyCancelled.add(run.id);
-    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${reason}` });
+    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${reason}`, cause: 'start-refused' });
     if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
     await releaseWorkspaceLease(run.id, 'returned');
   }
@@ -493,13 +492,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
     // `open`: another holder has part of the bundle (WL2). `ended`: nothing of it is held. Either way the run must not start.
     if (state === 'open') {
-      busyCancelled.add(run.id);
       if (run.taskId) workspaceBusyAt.set(run.taskId, clock.now().getTime());
       await releaseWorkspaceLease(run.id, 'withdrawn');
     }
-    busyCancelled.add(run.id);
     if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
-    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended' });
+    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended', cause: state === 'open' ? 'workspace-busy' : 'workspace-lease-ended' });
     return false;
   }
 
@@ -734,7 +731,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // One key per start attempt of this task revision, counted from the stored runs (never from memory).
       const sameRev = runs.filter((r) => r.taskRev === task.rev);
       const runKey = `${task.id}:${task.rev}:${sameRev.length}`;
-      const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled') && !busyCancelled.has(r.id)).length;
+      const neverStarted = sameRev.filter((r) => r.pid === null && (r.status === 'lost' || r.status === 'cancelled') && !r.endCause).length;
       // WL0: a workspace that another holder uses or waits for is not started in. Read only; nothing is reserved yet.
       const wsResource = machine === null && opts.resources ? workspaceResource(workspace) : null;
       if (wsResource && opts.resources) {
@@ -862,11 +859,10 @@ ${history.text}` : basePrompt;
         const { leased, why } = await requestWorkspaceBundle(run.id, runKey, task.id, (atomicBundle() ? startResourceSet(workspace?.options).filter((id) => !badStartIds.includes(id)) : [wsResource]), profile.timeoutSec + 600);
         if (leased === 'busy') {
           // WL2: another holder took the workspace between the check and the request. The run is undone; it is not a failed start.
-          busyCancelled.add(run.id);
           workspaceBusyAt.set(task.id, clock.now().getTime());
           await releaseWorkspaceLease(run.id, 'withdrawn');
           if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
-          await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy' });
+          await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'workspace-busy', cause: 'workspace-busy' });
           countSkip('workspace-busy');
           stalled = `workspace ${wsResource} was taken while the run was starting`;
           passOver(task.id, 'workspace-busy', stalled);
@@ -908,7 +904,7 @@ ${history.text}` : basePrompt;
       });
       if (!v4.ok) {
         // The task changed while the run was starting (S1 step 5 rejected): undo the run.
-        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
+        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}`, cause: 'start-refused' });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
         await releaseWorkspaceLease(run.id, 'returned');
         stalled = `task changed while starting (${v4.reason})`;
@@ -934,8 +930,6 @@ ${history.text}` : basePrompt;
    */
   // ---- Workspace lease (docs/architecture/workspace-lease.md): a workspace entry may name the resource that guards it ----------------
 
-  /** Runs that were cancelled because the workspace was taken between the check and the request: they are not failed starts. */
-  const busyCancelled = new Set<string>();
   /** When a start of a task last found the workspace taken after the check (a hold the check does not see, such as a lease on a parent path): the task waits a minute before the next try, so no run is made and cancelled every round. */
   const workspaceBusyAt = new Map<string, number>();
   /** The granted and the requested leases of a resource (two reads by state: a read of all of them is cut at a page and misses the open ones once the history is long). */
@@ -1506,7 +1500,7 @@ ${history.text}` : basePrompt;
     if (fresh.state === 'ready' && fresh.rev === run.taskRev) {
       const v4 = await ledger.transition({ commandId: `v4:${run.runKey}`, taskId: task.id, event: 'run-start', rev: fresh.rev, actor: ACTOR, evidence: { runId: run.id, claimedBy: actor } });
       if (!v4.ok) {
-        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}` });
+        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}`, cause: 'start-refused' });
         return refusedClaim(v4.reason);
       }
       return { ok: true, reason: null, run, state: v4.state, rev: v4.rev };

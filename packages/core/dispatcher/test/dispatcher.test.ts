@@ -173,8 +173,9 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
       w.runs = w.runs.map((r) => (r.id === req.runId ? res.run : r));
       return res;
     },
-    cancel: async (req: { commandId: string; runId: string }) => {
+    cancel: async (req: { commandId: string; runId: string; cause?: string }) => {
       log(`cancel ${req.commandId}`);
+      if (req.cause) log(`cause ${req.commandId} ${req.cause}`);
       return { run: null };
     },
     reserveRun: async (req: { runKey: string; taskId: string; taskRev: number; attempt: number }) => {
@@ -265,6 +266,7 @@ describe('dispatcher saga recovery', () => {
       const r = await d.tick();
       expect(r.stalled).toMatch(/executor-external/);
       expect(w.calls).toContain('cancel cancel:new-1');
+      expect(w.calls).toContain('cause cancel:new-1 start-refused');
       expect(w.calls).toContain('release release:new-1');
       expect(w.tasks.get('t1')?.state).toBe('ready');
     });
@@ -284,8 +286,9 @@ describe('dispatcher saga recovery', () => {
       const d = await build(w, 2);
       await d.tick();
       expect(w.calls).toContain('cancel cancel:r1');
-      // the fake cancel leaves the run as it was: a real cancel ends it. The task is for kim again; its first real start fails.
-      w.runs = [{ ...reserved, status: 'cancelled' } as RunView];
+      expect(w.calls).toContain('cause cancel:r1 start-refused');
+      // the fake cancel leaves the run as it was: a real cancel ends it and stores the cause. The task is for kim again; its first real start fails.
+      w.runs = [{ ...reserved, status: 'cancelled', endCause: 'start-refused' } as RunView];
       w.tasks.set('t1', task());
       w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'lost', pid: null }) };
       await d.tick();
@@ -316,6 +319,19 @@ describe('dispatcher saga recovery', () => {
     expect(w.reserveRunKeys.at(-1)).toBe('t1:1:2');
     expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(true);
     expect(w.calls.some((c) => c.startsWith('transition hold'))).toBe(false);
+  });
+});
+
+describe('dispatcher: a cancel that is not a failed start is read from the stored run, not from memory', () => {
+  it('runs cancelled with a stored endCause do not count toward the start failures; plain lost runs do', async () => {
+    const stored = (i: number, endCause: 'workspace-busy' | null) => run({ id: `old${i}`, runKey: `t1:1:${i}`, status: 'cancelled', pid: null, childPid: null, bornAt: null, childBornAt: null, endCause });
+    const w = world({ tasks: [task()], runs: [stored(0, 'workspace-busy'), stored(1, 'workspace-busy'), stored(2, 'workspace-busy')] });
+    w.startResult = { ok: false, reason: 'no such program', run: run({ status: 'lost', pid: null }) };
+    const d = await build(w, 3);
+    await d.tick();
+    // three busy cancels are not three failed starts: the key counts them (t1:1:3) but the task is not failed
+    expect(w.reserveRunKeys).toEqual(['t1:1:3']);
+    expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
   });
 });
 
@@ -826,6 +842,7 @@ describe('dispatcher placement (machines.json)', () => {
         expect(first.stalled).toMatch(/was taken while the run was starting/);
         expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
         expect(w.calls).toContain('cancel cancel:new-1');
+        expect(w.calls).toContain('cause cancel:new-1 workspace-busy');
         expect(w.calls).toContain('release release:new-1');
         expect(all.filter((l) => l.state === 'granted')).toHaveLength(0);
         expect(all.filter((l) => l.state === 'released')).toHaveLength(3);
@@ -889,12 +906,14 @@ describe('dispatcher placement (machines.json)', () => {
           const { w, r } = await go({ requestStatus: status('open') });
           expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
           expect(w.calls).toContain('cancel cancel:r1');
+          expect(w.calls).toContain('cause cancel:r1 workspace-busy');
           expect(r.calls).toContain('release wl1 withdrawn');
         });
         it('request ended: no start, the run is cancelled', async () => {
           const { w } = await go({ requestStatus: status('ended') });
           expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
           expect(w.calls).toContain('cancel cancel:r1');
+          expect(w.calls).toContain('cause cancel:r1 workspace-lease-ended');
         });
         it('no request at all (unknown-request): the run starts as before', async () => {
           const { w } = await go({ requestStatus: status(null, 'unknown-request') });
