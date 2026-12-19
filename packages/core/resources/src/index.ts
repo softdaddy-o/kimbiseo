@@ -1577,6 +1577,49 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       return { ok: true, reason: null, released: out };
     },
 
+    async releaseBundle({ commandId, requestKey, reason, outcome }) {
+      // The same pre-read as `release` (G7): what still runs on a granted resource of this key is recorded as a leftover. Only the processes in each lease's own record count.
+      const pre = await storage.transaction(async (tx) => (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested'));
+      const pids = new Map<string, number[]>();
+      for (const l of pre) {
+        if (l.state !== 'granted') continue;
+        const def = await storage.transaction((tx) => tx.get('resource_defs', l.resourceId as string));
+        if (!def) continue;
+        const { obs, failure } = await observe(def);
+        if (failure) await traceObserveFailure(l.resourceId as string, failure);
+        const own = ((l.processes as Array<{ pid: number }> | null) ?? []).map((q) => q.pid);
+        pids.set(l.id as string, (obs?.pids ?? []).filter((q) => own.some((o) => o === q)));
+      }
+      const out = await once(commandId, async (tx) => {
+        const open = (await tx.find('leases', { where: { requestKey } })).filter((l) => l.state === 'granted' || l.state === 'requested');
+        // One holder that is not a run refuses the whole call before anything is changed: the bundle is never half-ended.
+        if (open.some((l) => l.holderKind !== 'run')) {
+          await recordLease(tx, 'resources.lease.refused', open.find((l) => l.holderKind !== 'run') as Rec, { kind: 'decision', commandId, reason: 'not-run-holder', inputs: { requestKey }, outcome: 'refused' });
+          return { refusal: 'not-run-holder' as const, released: [] as Array<{ leaseId: string; resourceId: string; from: 'requested' | 'granted' }> };
+        }
+        const released: Array<{ leaseId: string; resourceId: string; from: 'requested' | 'granted' }> = [];
+        for (const l of open) {
+          const from = l.state as 'requested' | 'granted';
+          const step = stepLease(from, from === 'granted' ? 'return' : 'withdraw');
+          const patch: Rec = { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null };
+          if (from === 'granted') patch.outcome = outcome ?? 'ok';
+          const left = pids.get(l.id as string) ?? [];
+          if (left.length > 0) {
+            patch.leftover = { pids: left, at: iso(clock.now()) };
+            patch.leftoverOpen = true;
+          }
+          // A lease that changed since the read makes the transaction fail as a whole, so the bundle ends together or not at all.
+          if (!(await tx.update('leases', l.id as string, patch, { state: from }))) throw new Error(`lease ${String(l.id)} changed during releaseBundle`);
+          await record(tx, 'resources.lease.released', { leaseId: l.id as string, commandId, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, reason, inputs: { resourceId: l.resourceId, from, bundle: requestKey }, outcome: step.to });
+          if (left.length > 0) await recordLease(tx, 'resources.lease.leftover', l, { kind: 'decision', commandId, reason: 'leftover', inputs: { owner: l.holder, pids: left }, outcome: 'recorded' });
+          released.push({ leaseId: l.id as string, resourceId: l.resourceId as string, from });
+        }
+        return { refusal: null, released };
+      });
+      if (!out.refusal && out.released.length > 0) await grantPass();
+      return { ok: out.refusal === null, refusal: out.refusal, released: out.released };
+    },
+
     async amend({ commandId, leaseId, caller, changes }) {
       const out = await once(commandId, async (tx) => {
         const l = await leaseById(tx, leaseId);

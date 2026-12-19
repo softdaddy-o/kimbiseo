@@ -293,7 +293,7 @@ export type ReleaseNext = z.infer<typeof ReleaseNext>;
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.11.0',
+  version: '2.12.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -373,6 +373,19 @@ export const resourcesContract = defineContract({
       res: z.object({
         ok: z.boolean(),
         reason: z.enum(['not-owner', 'unknown-request']).nullable().default(null),
+        released: z.array(z.object({ leaseId: z.string(), resourceId: z.string(), from: z.enum(['requested', 'granted']) })).default([]),
+      }),
+    },
+    /**
+     * The module's own return of a whole run-bound request (the start bundle `ws:<runId>`): every open lease of the key ends in one transaction, a granted one by `return`, a requested one by `withdraw`,
+     * so no state exists in which a smaller bundle is held or granted (occupancy-v2.md 8b M3). No caller: only leases held by a run are touched, any other holder kind refuses the whole call and changes nothing.
+     * A key with no open lease answers `ok` with an empty list (a repeat is harmless).
+     */
+    releaseBundle: {
+      req: z.object({ commandId: z.string(), requestKey: z.string().min(1), reason: z.string().default('returned'), outcome: Outcome.optional() }),
+      res: z.object({
+        ok: z.boolean(),
+        refusal: z.enum(['not-run-holder']).nullable().default(null),
         released: z.array(z.object({ leaseId: z.string(), resourceId: z.string(), from: z.enum(['requested', 'granted']) })).default([]),
       }),
     },

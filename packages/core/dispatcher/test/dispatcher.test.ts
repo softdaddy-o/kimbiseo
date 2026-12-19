@@ -492,6 +492,15 @@ describe('dispatcher placement (machines.json)', () => {
             leases.push(l);
             return { leases: [l], rejected: [], errors: [], refusal: null, reply: null };
           },
+          releaseBundle: async (req: { requestKey: string; reason: string }) => {
+            const open = leases.filter((x) => x.requestKey === req.requestKey && (x.state === 'granted' || x.state === 'requested'));
+            for (const l of open) {
+              calls.push(`release ${l.id} ${req.reason}`);
+              l.state = 'released';
+            }
+            calls.push(`bundle ${req.requestKey} ${open.length}`);
+            return { ok: true, refusal: null, released: open.map((l) => ({ leaseId: l.id, resourceId: l.resourceId, from: 'granted' })) };
+          },
           heartbeat: async (req: { leaseId: string }) => { calls.push(`heartbeat ${req.leaseId}`); return { ok: true, state: 'granted', refusal: null }; },
           release: async (req: { leaseId: string; reason: string }) => {
             calls.push(`release ${req.leaseId} ${req.reason}`);

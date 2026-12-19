@@ -989,13 +989,13 @@ ${history.text}` : basePrompt;
     }
     return v.bad;
   }
-  /** Gives back the lease request of a run (WL5, WL2); a failure is logged, the round goes on (WL6 finds what is left). */
+  /** Gives back the whole lease request of a run in one call (WL5, WL2); a failure is logged, the round goes on (WL6 finds what is left). */
   async function releaseWorkspaceLease(runId: string, reason: string): Promise<void> {
     if (!opts.resources) return;
     try {
-      for (const l of await opts.resources.leases({ requestKey: `ws:${runId}` })) {
-        if (l.state === 'granted' || l.state === 'requested') await opts.resources.release({ commandId: `ws-release:${l.id}`, leaseId: l.id, reason });
-      }
+      // The whole bundle ends in one resources transaction (occupancy-v2.md 8b M3): there is no moment at which a smaller bundle is held or granted.
+      const r = await opts.resources.releaseBundle({ commandId: `ws-release:${runId}:${reason}`, requestKey: `ws:${runId}`, reason });
+      if (!r.ok) opts.logger?.warn?.('workspace lease bundle not released', { runId, reason: r.refusal ?? 'refused' });
     } catch (e) {
       opts.logger?.warn?.('workspace lease release failed', { runId, reason: e instanceof Error ? e.message : String(e) });
     }
