@@ -83,6 +83,31 @@ describe('p4 change lists', () => {
     expect(await reg(h, u.id, 'reviewer', { ref: '102', state: 'submit_ready', checks: { ...checks, reviewedBy: 'worker' } })).toMatchObject({ ok: true });
   });
 
+  it('an author is named only by an opened or shelved registration: any other state with an author is refused and changes nothing', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'coordinator', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd', author: 'worker' });
+    for (const state of ['submit_ready', 'submitted', 'withdrawn']) {
+      expect(await reg(h, t.id, 'coordinator', { state, author: 'other', ...(state === 'submit_ready' ? { checks } : {}) })).toMatchObject({ ok: false, reason: 'change-author-state' });
+    }
+    // the author set is still {worker}: the coordinator that registered the shelved list may record the review, the worker may not
+    expect(await reg(h, t.id, 'worker', { state: 'submit_ready', checks })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'coordinator', { state: 'submit_ready', checks })).toMatchObject({ ok: true });
+  });
+
+  it('the same command replayed gives the same answer and writes no second registration or thread line', async () => {
+    const h = await boot();
+    const t = await mk(h, { title: 'x' });
+    await reg(h, t.id, 'coordinator', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' });
+    const commandId = h.cid();
+    const send = () => h.c.registerArtifact({ commandId, taskId: t.id, kind: 'change', path: 'cl', by: 'coordinator', meta: { vcs: 'p4', ref: '100', state: 'shelved', author: 'worker' } });
+    const first = await send();
+    expect(first).toMatchObject({ ok: true });
+    expect(await send()).toEqual(first);
+    expect((await h.c.artifactsList({ taskId: t.id, kind: 'change' }))).toHaveLength(2);
+    expect((await h.c.thread({ taskId: t.id })).filter((e) => e.text.includes('change.author'))).toHaveLength(1);
+  });
+
   it('the latest state per change list decides; submitted or demoted lists leave the requests', async () => {
     const h = await boot();
     const t = await mk(h, { title: 'x' });

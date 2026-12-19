@@ -68,6 +68,17 @@ describe('caller identity in the ledger', () => {
     const stored = (await h.host.artifactsList({ taskId: id, kind: 'change' })).map((a) => (a.meta as { by: string }).by);
     expect(stored).toEqual([`declared:${GUID}`, `coordinator:${GUID}`]);
   });
+  it('an author is named by the bound principal, not by the claimed name: a session or a declared caller cannot name another author, a coordinator can', async () => {
+    const h = await boot();
+    const task = await h.host.create({ commandId: h.cid(), title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' });
+    const id = (task as { id: string }).id;
+    const reg = (p: Principal, meta: Record<string, unknown>) => h.as(p).registerArtifact({ commandId: h.cid(), taskId: id, kind: 'change', path: 'cl', by: 'user', meta: { vcs: 'p4', ref: '100', state: 'shelved', intent: 'prototype', ...meta } });
+    // `by: 'user'` is the claimed name; the bound principal decides
+    expect(await reg(session, { author: 'worker' })).toMatchObject({ ok: false, reason: 'change-author-invalid' });
+    expect(await reg(declared, { author: 'worker' })).toMatchObject({ ok: false, reason: 'change-author-invalid' });
+    expect(await reg(coordinator, { author: 'worker' })).toMatchObject({ ok: true });
+    expect((await h.host.artifactsList({ taskId: id, kind: 'change' })).map((a) => (a.meta as { author?: string }).author)).toEqual(['worker']);
+  });
   it('the answer of a question names the caller in asks.answeredBy, not the name in its evidence', async () => {
     const h = await boot();
     const made = (await h.host.create({ commandId: h.cid(), title: 't', lane: 'normal', actor: 'user', ack: 'auto', state: 'ready', project: null, blockedBy: [], origin: 'local' })) as { id: string; rev: number };

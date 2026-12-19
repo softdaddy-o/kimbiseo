@@ -354,6 +354,7 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
   // The author of a registration is the one who made the change list: `meta.author` when the owner or a coordinator registered it for a worker, else the registrant.
   let replaced: string[] = [];
   const authorOf = (m: Rec): string => String(m.author ?? m.by ?? 'unknown');
+  if (meta.author !== undefined && !['opened', 'shelved'].includes(meta.state as string)) return { ok: false, reason: 'change-author-state' };
   if (meta.author !== undefined && (typeof meta.author !== 'string' || meta.author.trim() === '' || (meta.author !== by && !isIntentJudge(by)))) return { ok: false, reason: 'change-author-invalid' };
   // The author set: the registrants of the `opened` and `shelved` registrations. A registration that names an `author` and was made by the owner or a coordinator supersedes every earlier author: from then on the named author is the author source (the replaced ones are kept in `replacedAuthors` of that registration and in the thread).
   const authors = new Set<string>();
