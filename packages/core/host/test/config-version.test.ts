@@ -130,6 +130,27 @@ describe('machines.json', () => {
   });
 });
 
+describe('kim config migrate: reclaimable became reclaimMode (lease-reclaim.md 7.3)', () => {
+  const res = (extra: Record<string, unknown>) => ({ schemaVersion: 1, id: 'r', plugin: 'machine', capacity: 1, readCapacity: 1, startWithinMin: null, ...extra });
+
+  it('the loader refuses a leftover reclaimable and says to run the migration; migrate rewrites true to on and false to off after a copy; the files then load', () => {
+    const h = home({ 'kimbiseo.json': { schemaVersion: 1 }, 'resources.d/a.json': res({ id: 'a', reclaimable: true }), 'resources.d/b.json': res({ id: 'b', reclaimable: false }), 'resources.d/c.json': res({ id: 'c', reclaimMode: 'warn' }) });
+    expect(reasons(() => loadConfig({ home: h })).join('\n')).toMatch(/kim config migrate/);
+    const dir = join(h, 'config', 'resources.d');
+    const dry = migrateConfigFiles({ home: h, dryRun: true });
+    expect(dry.migrated).toEqual([join(dir, 'a.json'), join(dir, 'b.json')]);
+    expect(JSON.parse(readFileSync(join(dir, 'a.json'), 'utf8')).reclaimable).toBe(true);
+    const r = migrateConfigFiles({ home: h, now: () => new Date('2030-01-01T00:00:00Z') });
+    expect(JSON.parse(readFileSync(join(r.backupDir as string, 'resources.d', 'a.json'), 'utf8')).reclaimable).toBe(true);
+    const a = JSON.parse(readFileSync(join(dir, 'a.json'), 'utf8'));
+    expect(a).toMatchObject({ reclaimMode: 'on' });
+    expect('reclaimable' in a).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, 'b.json'), 'utf8'))).toMatchObject({ reclaimMode: 'off' });
+    expect(loadConfig({ home: h }).resources.map((x) => [x.id, x.reclaimMode])).toEqual([['a', 'on'], ['b', 'off'], ['c', 'warn']]);
+    expect(migrateConfigFiles({ home: h }).migrated).toEqual([]);
+  });
+});
+
 describe('topology listen.http', () => {
   const body = (listen: unknown) => ({ schemaVersion: 1, hosts: { main: { modules: ['a'], listen } }, modules: { a: { path: 'x' } } });
   const load = (listen: unknown) => {

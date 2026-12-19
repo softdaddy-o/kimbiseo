@@ -249,6 +249,19 @@ export const SIGNALS: SignalDef[] = [
     measure: (i) => fromResources('resources.yield_ignored', i),
   },
   {
+    id: 'resources.would_end',
+    module: 'resources',
+    unit: 'leases',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    // Informational: a warn period is intended, so no threshold is reachable (lease-reclaim.md 7.1).
+    defaults: { yellow: 1_000_000, red: 2_000_000 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => fromResources('resources.would_end', i),
+  },
+  {
     id: 'ledger.stalled_waits',
     module: 'ledger',
     unit: 'waits',

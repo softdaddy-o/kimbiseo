@@ -173,7 +173,7 @@ describe('a queued request is judged by its own liveness (lease-reclaim.md 6)', 
 describe('the warning before an inactive reclaim (lease-reclaim.md 6)', () => {
   it('an overdue silent grant is warned once, 5 minutes before R11 can reclaim it; a grant with a fresh heartbeat or a reclaimable false resource is not warned', async () => {
     const b = await make({ options: { inactiveMin: 30 } });
-    await sync(b, def('pc'), def('keep', { reclaimable: false }));
+    await sync(b, def('pc'), def('keep', { reclaimMode: 'off' }));
     const held = await one(b, 'a', 'pc', 'session-a', 10);
     await b.c.heartbeat({ leaseId: held.id, caller: { sessionId: 'session-a' } });
     const kept = await one(b, 'k', 'keep', 'session-k', 10);
@@ -243,7 +243,7 @@ describe('the warning follows R11 and unreadable times keep a request (lease-rec
 describe('R11 reclaim is on unless the resource opts out', () => {
   it('a resource without the flag is reclaimed after its estimate and silence; reclaimable false is never reclaimed', async () => {
     const b = await make({ options: { inactiveMin: 30 } });
-    await sync(b, def('plain'), def('keep', { reclaimable: false }));
+    await sync(b, def('plain'), def('keep', { reclaimMode: 'off' }));
     const a = await one(b, 'a', 'plain', 'session-a', 10);
     await b.c.heartbeat({ leaseId: a.id, caller: { sessionId: 'session-a' } });
     const k = await one(b, 'k', 'keep', 'session-k', 10);

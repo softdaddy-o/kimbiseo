@@ -322,7 +322,7 @@ describe('R11 reclaim', () => {
     etaMin: 60,
     liveness: 'idle',
     kind: 'normal',
-    reclaimable: true,
+    reclaimMode: 'on' as const,
     phase: 'idle',
     jobOpen: false,
     machineHasUserLease: false,
@@ -350,7 +350,8 @@ describe('R11 reclaim', () => {
   });
   it('R11-g: fasttrack, user, service leases and resources that are not reclaimable are never reclaimed', () => {
     for (const kind of ['fasttrack', 'user', 'service'] as const) expect(reclaimDecision({ ...base, kind }), kind).toEqual({ action: 'none', why: 'exempt' });
-    expect(reclaimDecision({ ...base, reclaimable: false })).toEqual({ action: 'none', why: 'exempt' });
+    expect(reclaimDecision({ ...base, reclaimMode: 'off' as const })).toEqual({ action: 'none', why: 'exempt' });
+    expect(reclaimDecision({ ...base, reclaimMode: 'warn' as const, liveness: 'gone' })).toEqual({ action: 'reclaim', endReason: 'inactive' }); // the caller decides what warn does with it
   });
   it('R11-h: a user lease on the machine stops every reclaim there', () => {
     expect(reclaimDecision({ ...base, machineHasUserLease: true })).toEqual({ action: 'none', why: 'user-lease' });

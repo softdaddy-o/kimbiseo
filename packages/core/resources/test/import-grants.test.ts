@@ -52,7 +52,7 @@ describe('importGrants', () => {
 
   it('a grant is not reclaimed or revoked right after the import', async () => {
     const b = await make();
-    await sync(b, def('m1', { startWithinMin: 5, reclaimable: true }));
+    await sync(b, def('m1', { startWithinMin: 5, reclaimMode: 'on' }));
     await imp(b, [held('a', 'm1', { requestedAt: '2029-12-30T09:00:00.000Z', grantedAt: '2029-12-30T10:00:00.000Z' })]);
     await b.c.sweep({});
     expect(await status(b, 'a')).toMatchObject({ state: 'held' });

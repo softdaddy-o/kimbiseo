@@ -41,7 +41,7 @@ Default for a plugin without `liveness` (`livenessFromObservation`, pure): `proc
 
 ## 2. Schema
 
-No stored field. `quietMin` is an optional number in the resource file. Absent: the manager's `inactiveMin` (30), so a resource that sets nothing behaves as R11 did before this design; the chair's 5 minutes is the value the editor resource file sets in L5 next to the existing `reclaimable`, `startWithinMin`. IE1's `activityEvidence` is dropped as a separate config: its `processes` and `files` become the signals of the generic `process` plugin's `liveness`, and `quietAfterMin` is `quietMin`.
+No stored field. `quietMin` is an optional number in the resource file. Absent: the manager's `inactiveMin` (30), so a resource that sets nothing behaves as R11 did before this design; the chair's 5 minutes is the value the editor resource file sets in L5 next to the existing `reclaimMode`, `startWithinMin`. IE1's `activityEvidence` is dropped as a separate config: its `processes` and `files` become the signals of the generic `process` plugin's `liveness`, and `quietAfterMin` is `quietMin`.
 
 ## 3. State derivation (the one table)
 
@@ -101,7 +101,7 @@ Result by availability: with the call log (`options.editorLog`), `useReadable` i
 | L2 | R11 reclaim and directive close read the derived state; warn mode trace `would-end` | L1 |
 | L3 | `occupancyOf` lease rows carry `resourceLiveness`; machines view shows `idle`/`gone` | L1, U2 |
 | L4 | Editor plugin `liveness`: process birth match and the call-log reader (`editor-call-log.md`; built). The cpu proxy is not built | L1; no change in the game client or the engine |
-| L5 | Config: `quietMin` 5 and `reclaimable` for the editor resource, only after `warn` traces; absorb IE1 | L2, L4 |
+| L5 | Config: `quietMin` 5 and `reclaimMode` (`warn`, then `on`) for the editor resource, only after `would-end` traces; absorb IE1 | L2, L4 |
 U5 (owner reclaim) is section 7b and uses `gone` as evidence, so L1 comes before it. Placement in the roadmap: a new milestone after M8, depending on the U1 to U3 results and before U5.
 
 ## 7b. Owner reclaim (M8, former U5) decided by the liveness result

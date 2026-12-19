@@ -337,7 +337,7 @@ describe('R7 approvals, presence and user leases', () => {
 describe('R8 from grant to first use', () => {
   it('R8-a / R8-b / R8-c: revoked at startBy without a heartbeat, kept with one, never revoked without a limit', async () => {
     const b = await make();
-    await sync(b, def('timed', { startWithinMin: 5, capacity: 2 }), def('free', { reclaimable: false }));
+    await sync(b, def('timed', { startWithinMin: 5, capacity: 2 }), def('free', { reclaimMode: 'off' as const }));
     const never = await one(b, { key: 'never', resource: 'timed' });
     const beat = await one(b, { key: 'beat', resource: 'timed' });
     const unlimited = await one(b, { key: 'unl', resource: 'free' });
@@ -641,7 +641,7 @@ describe('R10 holder and actors', () => {
 });
 
 describe('R11 reclaim', () => {
-  const reclaimable = { reclaimable: true };
+  const reclaimable = { reclaimMode: 'on' as const };
   const setup = async () => {
     const b = await make({ options: { inactiveMin: 30 } });
     await sync(b, def('m', reclaimable), def('locked'));
@@ -657,6 +657,55 @@ describe('R11 reclaim', () => {
     expect(report).toMatchObject({ reclaimed: 1, granted: 1 });
     expect(await get(b, l.id)).toMatchObject({ state: 'released', outcome: 'aborted', endReason: 'inactive' });
     expect((await get(b, waiting.id)).state).toBe('granted');
+  });
+
+  describe('reclaimMode warn (lease-reclaim.md 7)', () => {
+    const warn = async () => {
+      const b = await make({ options: { inactiveMin: 30 } });
+      await sync(b, def('w', { reclaimMode: 'warn' }));
+      return b;
+    };
+
+    it('R11 holds: the lease stays, the notice and the trace event are written once over two sweeps, and the report counts it', async () => {
+      const b = await warn();
+      const l = await one(b, { key: 'a', resource: 'w', etaMin: 10 });
+      b.clock.advance(min(50));
+      expect(await b.c.sweep({})).toMatchObject({ reclaimed: 0, wouldEnd: 1 });
+      b.clock.advance(min(5));
+      expect(await b.c.sweep({})).toMatchObject({ reclaimed: 0, wouldEnd: 0 });
+      expect(await get(b, l.id)).toMatchObject({ state: 'granted' });
+      expect((await get(b, l.id)).notices.filter((n) => n.kind === 'would-end')).toHaveLength(1);
+      expect((await traceNames(b)).filter((n) => n === 'resources.lease.would_end')).toHaveLength(1);
+      expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.would_end')).toMatchObject({ level: 'ok', value: 1 });
+    });
+
+    it('R11 does not hold (a recent heartbeat): nothing is written; the inactive warning is not written either', async () => {
+      const b = await warn();
+      const l = await one(b, { key: 'a', resource: 'w', etaMin: 10 });
+      b.clock.advance(min(50));
+      await b.c.heartbeat({ leaseId: l.id, caller: { sessionId: 'session-a' }, phase: 'working', jobOpen: false });
+      expect(await b.c.sweep({})).toMatchObject({ wouldEnd: 0 });
+      expect((await get(b, l.id)).notices).toEqual([]);
+      expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.would_end')).toMatchObject({ level: 'ok', value: 0 });
+    });
+
+    it('after warn -> off the old notice is not counted', async () => {
+      const b = await warn();
+      await one(b, { key: 'a', resource: 'w', etaMin: 10 });
+      b.clock.advance(min(50));
+      await b.c.sweep({});
+      expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.would_end')).toMatchObject({ value: 1 });
+      await sync(b, def('w', { reclaimMode: 'off' }));
+      expect((await b.c.healthSignals({})).find((x) => x.name === 'resources.would_end')).toMatchObject({ value: 0 });
+    });
+
+    it('an explicit reclaim ends a warn lease: the mode governs only what the sweep does by itself', async () => {
+      const b = await warn();
+      const l = await one(b, { key: 'a', resource: 'w', etaMin: 10 });
+      b.clock.advance(min(50));
+      expect(await b.c.reclaim({ commandId: cid(), leaseId: l.id })).toMatchObject({ reclaimed: true });
+      expect(await get(b, l.id)).toMatchObject({ state: 'released', endReason: 'inactive' });
+    });
   });
 
   it('R11-b: a recent heartbeat keeps the lease', async () => {
@@ -726,7 +775,7 @@ describe('R11 reclaim', () => {
 
   it('activity of the lease\'s own processes counts as evidence; the activity of another lease\'s process does not (D6)', async () => {
     const b = await make({ options: { inactiveMin: 30 } });
-    await sync(b, def('m', { reclaimable: true, capacity: 2 }));
+    await sync(b, def('m', { reclaimMode: 'on' as const, capacity: 2 }));
     const mine = await one(b, { key: 'mine', resource: 'm', etaMin: 10 });
     const other = await one(b, { key: 'other', resource: 'm', etaMin: 10 });
     await record(b, mine, [11]);
@@ -741,7 +790,7 @@ describe('R11 reclaim', () => {
     expect((await get(b, other.id)).state).toBe('granted');
     // the lease whose own process is busy is not reclaimed
     const b2 = await make({ options: { inactiveMin: 30 } });
-    await sync(b2, def('m', { reclaimable: true }));
+    await sync(b2, def('m', { reclaimMode: 'on' as const }));
     const l = await one(b2, { key: 'a', resource: 'm', etaMin: 10 });
     await record(b2, l, [11]);
     b2.clock.advance(min(100));
@@ -752,7 +801,7 @@ describe('R11 reclaim', () => {
   it('M-3: a recycled pid (same pid, later bornAt) is not the lease\'s process; the same bornAt, or none reported, is', async () => {
     const run = async (bornAt: string | undefined) => {
       const b = await make({ options: { inactiveMin: 30 } });
-      await sync(b, def('m', { reclaimable: true }));
+      await sync(b, def('m', { reclaimMode: 'on' as const }));
       const l = await one(b, { key: 'a', resource: 'm', etaMin: 10 });
       await record(b, l, [11]);
       b.clock.advance(min(100));
@@ -767,7 +816,7 @@ describe('R11 reclaim', () => {
 
   it('R11-g: user, fasttrack and service leases, and a resource that is not reclaimable, are never reclaimed', async () => {
     const b = await setup();
-    await sync(b, def('m', reclaimable), def('m2', reclaimable), def('m3', reclaimable), def('plain', { reclaimable: false }));
+    await sync(b, def('m', reclaimable), def('m2', reclaimable), def('m3', reclaimable), def('plain', { reclaimMode: 'off' as const }));
     const leases = [await one(b, { key: 'u', resource: 'm', etaMin: 10, leaseKind: 'user' }), await one(b, { key: 'f', resource: 'm2', etaMin: 10, leaseKind: 'fasttrack' }), await one(b, { key: 's', resource: 'm3', etaMin: 10, leaseKind: 'service' }), await one(b, { key: 'p', resource: 'plain', etaMin: 10 })];
     b.clock.advance(min(100));
     expect((await b.c.sweep({})).reclaimed).toBe(0);
@@ -776,7 +825,7 @@ describe('R11 reclaim', () => {
 
   it('R11-h: a user lease on the machine stops reclaim of the other leases there', async () => {
     const b = await make({ options: { authorityId: 'a', inactiveMin: 30 } });
-    await sync(b, def('editor', { machine: 'pc1', reclaimable: true }), def('build', { machine: 'pc1', reclaimable: true }));
+    await sync(b, def('editor', { machine: 'pc1', reclaimMode: 'on' as const }), def('build', { machine: 'pc1', reclaimMode: 'on' }));
     await b.c.claimAuthority({ commandId: cid(), machineId: 'pc1', authorityId: 'a' });
     const auto = await one(b, { key: 'auto', resource: 'build', etaMin: 10 });
     await one(b, { key: 'user', resource: 'editor', leaseKind: 'user', etaMin: 600 });
@@ -889,7 +938,7 @@ describe('R13 notices and no preemption, R14 hold events', () => {
 
   it('R13-b: a yield notice with no release is raised once after yieldIgnoredMin, and the lease stays', async () => {
     const b = await make({ options: { yieldIgnoredMin: 30 } });
-    await sync(b, def('m', { reclaimable: false }));
+    await sync(b, def('m', { reclaimMode: 'off' as const }));
     const l = await one(b, { key: 'a', resource: 'm' });
     expect((await b.c.notice({ commandId: cid(), leaseId: l.id, kind: 'yield' })).lease?.notices).toHaveLength(1);
     b.clock.advance(min(29));
@@ -943,7 +992,7 @@ describe('R13 notices and no preemption, R14 hold events', () => {
 describe('G9 progress and the lifecycle of the success definition', () => {
   it('a request is granted when free, queued in order when held, and released on release or on holder death (reclaim)', async () => {
     const b = await make({ options: { inactiveMin: 30 } });
-    await sync(b, def('m', { reclaimable: true }));
+    await sync(b, def('m', { reclaimMode: 'on' as const }));
     const first = await one(b, { key: 'first', resource: 'm', etaMin: 10 });
     const second = await one(b, { key: 'second', resource: 'm', etaMin: 10 });
     const third = await one(b, { key: 'third', resource: 'm', etaMin: 10 });

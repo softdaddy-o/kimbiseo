@@ -594,6 +594,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | `resources.lease_leftover` | resources | number of released leases that left a process running | ≥ 1 | — | resource ids | M7 |
 | `resources.enum_check_pending` | resources | number of rows holding a value outside the list of an enum check that is not validated yet | ≥ 1 | — | collection and field | M7 |
 | `resources.yield_ignored` | resources | number of granted leases that did not release after a `yield` notice | ≥ 1 | — | lease ids | M7 |
+| `resources.would_end` | resources | number of granted leases of `reclaimMode: warn` resources that R11 would have ended (informational: no reachable threshold) | none | none | lease ids | M7 |
 | `ledger.stalled_waits` | ledger | number of unresolved waits past `escalateAfter` | ≥ 1 | ≥ 5 | wait and task ids | M4 |
 | `sessions.failure_rate` | sessions | (failures + timeouts) ÷ finished runs (24 hours, samples ≥ 5) | > 10% | > 25% | run ids | M4 |
 | `tokens.budget_blocked` | tokens | number of tasks that could not start for more than 30 min because of a budget refusal | ≥ 1 | oldest > 2 h | refusal events | M4 |
@@ -609,6 +610,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | `resources.lease_leftover` | resources | released leases whose process still runs (grant-decisions.md R12) | leases ≥ 1 | none | lease ids and pids | M7 |
 | `resources.enum_check_pending` | resources | a storage enum check still NOT VALID because a row holds a value outside the list; such a row cannot be updated until it is rewritten | rows ≥ 1 | none | collection, field, row count | M7 |
 | `resources.yield_ignored` | resources | granted leases that did not release after a `yield` notice (R13) | leases ≥ 1 | none | lease ids | M7 |
+| `resources.would_end` | resources | granted leases of `reclaimMode: warn` resources that R11 would have ended (lease-reclaim.md 7); informational | none | none | lease ids | M7 |
 | `context.base_tokens` | sessions | per-profile p50 of first-turn input (24 hours) ÷ that profile's `startBudget` (4.2) | > 80% | > 100% | run ids | M4 |
 | `context.after_mandatory_reads` | sessions | (first-turn input + estimated size of `mandatoryReads`) ÷ provider compaction limit | > 50% | > 75% | run ids, files | M4 |
 | `context.compactions_per_run` | sessions | p50 of context compactions per run (24 hours). `unknown` for providers that emit no compaction event | ≥ 1 | ≥ 3 | run ids | M4 |

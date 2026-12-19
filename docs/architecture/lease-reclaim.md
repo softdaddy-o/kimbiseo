@@ -191,7 +191,7 @@ One predicate (`decideReclaimAt`) serves `on` and `warn`, so a `would-end` trace
 
 ### 7.3 Migration of the configuration (same unit)
 
-Resource files with `reclaimable` are rewritten when this change is deployed, after a copy of the configuration folder is saved: `true` becomes `on`, `false` becomes `off`. The loader refuses a leftover `reclaimable` with the message above, so no file is silently ignored.
+`kim config migrate` (the existing command, with `--dry-run`) rewrites a `reclaimable` in `resources.d/*.json`: `true` becomes `on`, `false` becomes `off`, and a `reclaimMode` already in the file wins. Every changed file is copied to `<home>/config-backups/<time>/` first, then written beside itself and renamed over the original. The loader refuses a leftover `reclaimable` with a message that names the replacement and the command, so no file is silently ignored and no machine (another checkout, a restored backup) is left on a hand edit. A deploy runs the command right after the build, in the same shell command, so the window in which `kim` refuses the old files is the time of that one command. The health signal `resources.would_end` counts only leases whose resource is `warn` now.
 
 ### 7.4 Tests
 

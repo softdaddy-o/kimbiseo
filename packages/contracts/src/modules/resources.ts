@@ -119,7 +119,7 @@ export const LeaseView = z.object({
   /** Free text, stored and shown, never read by a decision (G4). */
   note: z.string(),
   /** Notices recorded on the lease (R13). */
-  notices: z.array(z.object({ kind: z.enum(['hold', 'yield', 'unstarted', 'inactive']), at: z.string(), ignoredAt: z.string().nullable() })),
+  notices: z.array(z.object({ kind: z.enum(['hold', 'yield', 'unstarted', 'inactive', 'would-end']), at: z.string(), ignoredAt: z.string().nullable() })),
   /** A process that was still running at release; it keeps counting an instance until it ends (R12). */
   leftover: z.object({ pids: z.array(z.number().int()), at: z.string() }).nullable(),
   /** Reclaim of an expired lease: `pending` until the owner of the process confirms. */
@@ -254,6 +254,8 @@ export const SweepReport = z.object({
   denied: z.number().int().default(0),
   /** Queued requests cancelled because their holder's grant was just ended for silence (lease-reclaim.md 2). */
   holderGone: z.number().int().default(0),
+  /** Leases of a `reclaimMode: warn` resource that R11 would have ended in this round and were first noted (lease-reclaim.md 7). */
+  wouldEnd: z.number().int().default(0),
 });
 
 export const HealthSignal = z.object({
@@ -280,7 +282,7 @@ export type MachineView = z.infer<typeof MachineView>;
 
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.9.0',
+  version: '2.10.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -401,7 +403,7 @@ export const resourcesContract = defineContract({
       res: z.object({
         lease: LeaseView.nullable(),
         reclaimed: z.boolean(),
-        why: z.enum(['reclaimed', 'unknown-lease', 'not-granted', 'exempt', 'user-lease', 'not-overdue', 'unknown', 'protected', 'active']),
+        why: z.enum(['reclaimed', 'unknown-lease', 'not-granted', 'exempt', 'user-lease', 'not-overdue', 'unknown', 'protected', 'active', 'would-end']),
       }),
     },
     /** The manager refuses a `requested` lease (R1, R7). A sweep denies a request whose approval wait is over. */

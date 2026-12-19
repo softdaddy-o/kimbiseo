@@ -282,9 +282,11 @@ export function unknownInput(kind: ReadKind, dependsOn: boolean): UnknownEffect 
 /** R8: minutes a grant of a holder that can show a sign of life may stay unused when its resource sets no limit of its own (lease-reclaim.md). */
 export const DEFAULT_START_WITHIN_MIN = 30;
 
-/** R11: a resource is reclaimable unless it says `reclaimable: false` (an explicit opt-out for a resource where an abrupt end loses work). */
-export function reclaimableOf(def: { reclaimable?: boolean } | null | undefined): boolean {
-  return def?.reclaimable !== false;
+export type ReclaimMode = 'off' | 'warn' | 'on';
+
+/** R11: the mode of a resource (lease-reclaim.md 7). `off` is the explicit opt-out for a resource where an abrupt end loses work, `warn` shows what `on` would end without ending it; absent is `on`. */
+export function reclaimModeOf(def: { reclaimMode?: ReclaimMode } | null | undefined): ReclaimMode {
+  return def?.reclaimMode ?? 'on';
 }
 
 /** R8: `startBy` of a grant; null when the resource has no limit. */
@@ -312,8 +314,8 @@ export interface ReclaimInput {
   /** The liveness state of the holder (`livenessState`, computed by the caller from the plugin's reading, the holder's keepalive and the quiet window). */
   liveness: LivenessState;
   kind: LeaseKind;
-  /** A property of the resource: false for a resource that is never reclaimed. */
-  reclaimable: boolean;
+  /** The mode of the resource: `off` is never reclaimed. `warn` and `on` give the same answer here; what the caller does with it is the difference (lease-reclaim.md 7). */
+  reclaimMode: ReclaimMode;
   phase: LeasePhase;
   jobOpen: boolean;
   machineHasUserLease: boolean;
@@ -323,7 +325,7 @@ export type ReclaimDecision = { action: 'reclaim'; endReason: 'inactive' } | { a
 
 /** R11: all conditions of a reclaim, in a fixed order so the answer says the first thing that stops it. */
 export function reclaimDecision(i: ReclaimInput): ReclaimDecision {
-  if (i.kind !== 'normal' || !i.reclaimable) return { action: 'none', why: 'exempt' };
+  if (i.kind !== 'normal' || i.reclaimMode === 'off') return { action: 'none', why: 'exempt' };
   if (i.machineHasUserLease) return { action: 'none', why: 'user-lease' };
   if (i.nowMs <= i.grantedAtMs + i.etaMin * 60_000) return { action: 'none', why: 'not-overdue' };
   if (i.liveness === 'unknown') return { action: 'none', why: 'unknown' };

@@ -44,7 +44,7 @@ import {
   needsApproval,
   notStarted,
   DEFAULT_START_WITHIN_MIN,
-  reclaimableOf,
+  reclaimModeOf,
   machineIdle,
   queueSilentMs,
   inactiveReclaimAtMs,
@@ -731,7 +731,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
 
   // ---- reclaim, deny, release -------------------------------------------------------------------
 
-  type ReclaimWhy = 'reclaimed' | 'unknown-lease' | 'not-granted' | 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active';
+  type ReclaimWhy = 'reclaimed' | 'unknown-lease' | 'not-granted' | 'exempt' | 'user-lease' | 'not-overdue' | 'unknown' | 'protected' | 'active' | 'would-end';
 
   /** The plugin's reading of one lease (G7: each read has its own failure handling). The same reading serves the reclaim and the warning before it. */
   async function readReclaimLiveness(pre: Rec, def: Rec | null | undefined): Promise<LivenessReading> {
@@ -788,7 +788,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
         etaMin: (l.etaMin as number | null) ?? Number.POSITIVE_INFINITY,
         liveness,
         kind: ((l.leaseKind as string | null) ?? 'normal') as LeaseKind,
-        reclaimable: reclaimableOf(rdef),
+        reclaimMode: reclaimModeOf(rdef),
         phase: ((l.phase as string | null) ?? 'idle') as LeasePhase,
         jobOpen: l.jobOpen === true,
         machineHasUserLease,
@@ -797,7 +797,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   }
 
   /** R11 for one lease. The reads happen first, each with its own failure handling (G7); the decision and the event share one transaction. */
-  async function tryReclaim(leaseId: string, now: Date): Promise<ReclaimWhy> {
+  async function tryReclaim(leaseId: string, now: Date, bySweep = false): Promise<ReclaimWhy> {
     const pre = await storage.transaction((tx) => leaseById(tx, leaseId));
     if (!pre) return 'unknown-lease';
     if (pre.state !== 'granted') return 'not-granted';
@@ -812,6 +812,14 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       if (l.state !== 'granted') return 'not-granted';
       const d = await decideReclaimAt(tx, l, def, reading, now.getTime());
       if (d.action === 'none') return d.why;
+      // `warn` governs only what the sweep does by itself (lease-reclaim.md 7.2): it says once what `on` would end. An explicit reclaim is a person's decision and ends the lease.
+      if (bySweep && reclaimModeOf(def ? defOf(def) : null) === 'warn') {
+        const notices = (l.notices as Array<{ kind: string; at: string; ignoredAt: string | null }> | null) ?? [];
+        if (notices.some((n) => n.kind === 'would-end')) return 'active';
+        await tx.update('leases', leaseId, { notices: [...notices, { kind: 'would-end', at: iso(now), ignoredAt: null }] });
+        await recordLease(tx, 'resources.lease.would_end', l, { kind: 'decision', reason: 'inactive', inputs: { resourceId: l.resourceId, holder: l.holder, etaMin: l.etaMin, inactiveMin }, outcome: 'granted' });
+        return 'would-end';
+      }
       const step = stepLease('granted', 'reclaim');
       const patch: Rec = { state: step.to, endedAt: iso(now), endReason: step.endReason ?? null, outcome: 'aborted' };
       if (!(await tx.update('leases', leaseId, patch, { state: 'granted' }))) return 'not-granted';
@@ -831,7 +839,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
   function sweep(nowIso?: string) {
     return serial(async () => {
       const now = nowIso ? new Date(nowIso) : clock.now();
-      const report = { granted: 0, revoked: 0, expired: 0, directivesDone: 0, directivesEscalated: 0, observeFailures: 0, reclaimed: 0, reclaimUnknown: 0, denied: 0, holderGone: 0 };
+      const report = { granted: 0, revoked: 0, expired: 0, directivesDone: 0, directivesEscalated: 0, observeFailures: 0, reclaimed: 0, reclaimUnknown: 0, denied: 0, holderGone: 0, wouldEnd: 0 };
 
       // 0. A request that has waited for an approval for `approvalWaitMin` minutes is denied (R7).
       await storage.transaction(async (tx) => {
@@ -904,8 +912,9 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       for (const l of candidates) {
         if (l.etaMin === null || l.etaMin === undefined) continue;
         if (now.getTime() <= Date.parse(l.grantedAt as string) + (l.etaMin as number) * 60_000) continue;
-        const why = await tryReclaim(l.id as string, now);
+        const why = await tryReclaim(l.id as string, now, true);
         if (why === 'reclaimed') report.reclaimed++;
+        else if (why === 'would-end') report.wouldEnd++;
         else if (why === 'unknown') report.reclaimUnknown++;
       }
 
@@ -917,7 +926,7 @@ export async function createResources(opts: ResourcesOptions): Promise<{ handler
       for (const l of grantedNow) {
         if (l.etaMin === null || l.etaMin === undefined || l.leaseKind !== 'normal' || /^(person:|owner$)/.test(String(l.holder))) continue;
         const rd = await storage.transaction((tx) => tx.get('resource_defs', l.resourceId as string));
-        if (!rd || !reclaimableOf(defOf(rd))) continue;
+        if (!rd || reclaimModeOf(defOf(rd)) !== 'on') continue; // `warn` says `would-end` instead; `off` never
         const at = inactiveReclaimAtMs({ grantedAt: l.grantedAt as string, etaMin: l.etaMin as number, heartbeatAt: (l.heartbeatAt as string | null) ?? null, startedAt: (l.startedAt as string | null) ?? null }, defOf(rd).quietMin ?? inactiveMin);
         if (!Number.isFinite(at)) continue;
         if (now.getTime() < at - inactiveWarnLeadMin * 60_000 || now.getTime() >= at) continue;
@@ -1905,6 +1914,16 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       const leftovers = await storage.transaction((tx) => tx.find('leases', { where: { leftoverOpen: true } }));
       const pendingChecks = (await storage.pendingChecks?.()) ?? [];
       const ignored = (await storage.transaction((tx) => tx.find('leases', { where: { state: 'granted' } }))).filter((l) => ((l.notices as Array<{ kind: string; ignoredAt: string | null }> | null) ?? []).some((n) => n.kind === 'yield' && n.ignoredAt !== null));
+      // Only a resource that is `warn` now: after warn -> off or on the old notice says nothing about what the sweep does.
+      const wouldEnd = await storage.transaction(async (tx) => {
+        const out: Rec[] = [];
+        for (const l of await tx.find('leases', { where: { state: 'granted' } })) {
+          if (!((l.notices as Array<{ kind: string }> | null) ?? []).some((n) => n.kind === 'would-end')) continue;
+          const rd = await tx.get('resource_defs', l.resourceId as string);
+          if (rd && reclaimModeOf(defOf(rd)) === 'warn') out.push(l);
+        }
+        return out;
+      });
       return [
         {
           name: 'resources.lease_overrun',
@@ -1929,6 +1948,13 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           level: pendingChecks.length === 0 ? ('ok' as const) : ('warn' as const),
           value: pendingChecks.reduce((n, p) => n + p.rows, 0),
           reason: pendingChecks.length === 0 ? 'every enum check is validated' : pendingChecks.map((p) => `${p.collection}.${p.field}: ${p.rows} row(s) hold a value outside the list`).join('; '),
+        },
+        {
+          // Informational (lease-reclaim.md 7.1): a warn period is intended, so the level is always ok; the count says how many leases R11 would end if the mode were on.
+          name: 'resources.would_end',
+          level: 'ok' as const,
+          value: wouldEnd.length,
+          reason: wouldEnd.length === 0 ? 'no lease of a warn-mode resource would be reclaimed' : `${wouldEnd.length} lease(s) of warn-mode resources would be reclaimed if reclaim were on: ${wouldEnd.map((l) => `${l.resourceId as string} (holder ${l.holder as string})`).join(', ')}`,
         },
         {
           name: 'resources.yield_ignored',

@@ -34,13 +34,23 @@ export const ResourceDefSchema = z
     gatedBy: z.array(z.string().min(1)).default([]),
     /** The registered minimums that admission keeps free after a request's declared need (R4). Absent: admission does not look at memory and disk of this resource. */
     minimum: z.object({ memGiB: z.number().min(0), diskGiB: z.number().min(0) }).strict().optional(),
-    /** True for a resource whose overdue, silent leases may be reclaimed (R11). Absent means false: never reclaimed. */
-    reclaimable: z.boolean().optional(),
+    /** R11 for this resource (lease-reclaim.md 7): `off` never reclaims, `warn` computes the decision and only says what it would do, `on` reclaims. Absent: `on`. */
+    reclaimMode: z.enum(['off', 'warn', 'on']).optional(),
+    /** Removed: one fact, one field. A file that still has it is refused with the replacement named. */
+    reclaimable: z.never({ error: 'reclaimable was replaced by reclaimMode ("off" for false, "on" for true); run `kim config migrate` to rewrite the files' }).optional(),
     /** Minutes without evidence of use after which a present holder reads `idle` (resource-liveness.md). Absent: 5. */
     quietMin: z.number().int().min(1).optional(),
     options: z.record(z.string(), z.unknown()).default({}),
   })
   .strict();
+/** Rewrites the removed `reclaimable` of a resource file to `reclaimMode` (true: on, false: off); null when the file has none. `reclaimMode` already present wins (lease-reclaim.md 7.3). */
+export function migrateReclaimable(doc: unknown): Record<string, unknown> | null {
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !('reclaimable' in doc)) return null;
+  const { reclaimable, ...rest } = doc as Record<string, unknown>;
+  if (typeof reclaimable !== 'boolean') return null; // not a boolean: the schema names the problem
+  return 'reclaimMode' in rest ? rest : { ...rest, reclaimMode: reclaimable ? 'on' : 'off' };
+}
+
 export type ResourceDef = Omit<z.infer<typeof ResourceDefSchema>, 'schemaVersion'>;
 
 export interface ResourceObservation {

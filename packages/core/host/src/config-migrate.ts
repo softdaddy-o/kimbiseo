@@ -1,6 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { ConfigError, FORMAT_VERSIONS, parseJsonFile, upgradeConfigDoc, upgradeMachinesDoc } from '@kimbiseo/contracts';
+import { ConfigError, FORMAT_VERSIONS, migrateReclaimable, parseJsonFile, upgradeConfigDoc, upgradeMachinesDoc } from '@kimbiseo/contracts';
 import { defaultConfigDir, defaultHome } from './config.js';
 
 export interface MigrateOptions {
@@ -52,7 +52,11 @@ export function migrateConfigFiles(opts: MigrateOptions = {}): MigrateResult {
     try {
       // machines.json has a version of its own (FORMAT_VERSIONS.machines), upgraded by its own steps.
       const upgrade = relative(configDir, file) === 'machines.json' ? upgradeMachinesDoc : upgradeConfigDoc;
-      const { doc, migrated } = upgrade(file, parseJsonFile(file, readFileSync(file, 'utf8')));
+      const upgraded = upgrade(file, parseJsonFile(file, readFileSync(file, 'utf8')));
+      // A resource file's removed `reclaimable` becomes `reclaimMode` (lease-reclaim.md 7.3).
+      const reclaim = relative(configDir, file).split(/[\\/]/)[0] === 'resources.d' ? migrateReclaimable(upgraded.doc) : null;
+      const doc = reclaim ?? upgraded.doc;
+      const migrated = upgraded.migrated || reclaim !== null;
       if (migrated) plan.push({ file, doc });
       else result.current++;
     } catch (e) {
@@ -68,7 +72,12 @@ export function migrateConfigFiles(opts: MigrateOptions = {}): MigrateResult {
     mkdirSync(dirname(to), { recursive: true });
     copyFileSync(file, to);
   }
-  for (const { file, doc } of plan) writeFileSync(file, JSON.stringify(doc, null, 2) + '\n');
+  // Each file is written beside itself and renamed over the original, so a reader never sees half a file.
+  for (const { file, doc } of plan) {
+    const tmp = `${file}.migrating`;
+    writeFileSync(tmp, JSON.stringify(doc, null, 2) + '\n');
+    renameSync(tmp, file);
+  }
   result.backupDir = backupDir;
   return result;
 }

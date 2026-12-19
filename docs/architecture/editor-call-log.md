@@ -43,9 +43,9 @@ The plugin builds a `LivenessReading`; the module's one table (`livenessState`) 
 | the log is this process's, newest call at or after the grant time | `present` | true | that call | `alive` inside the quiet window, else `idle` |
 | the log is this process's, no call, or only calls before the grant | `present` | true | none | `idle` after the grant's first window |
 
-`idle` is what the sweep may reclaim, and only for a resource with `reclaimable` (L5 switches it on after `warn` traces). Reading never writes anything.
+`idle` is what the sweep may reclaim, and only for a resource whose `reclaimMode` is `on` (L5 sets `warn` first, then `on` after the `would-end` traces show no wrong idle). Reading never writes anything.
 
 ## 3. Order of work
 
 1. This document and the reader with tests (`packages/plugins/resource/editor/test/editor.test.ts`), checked against real logs: done.
-2. L5: `options.editorLog`, `quietMin` 5 and `reclaimable` in the editor resource file, only after `warn` traces show no wrong `idle` reading. The path of the current log is project data and stays in the machine's own config, not in this repository.
+2. L5: `options.editorLog`, `quietMin` 5 and `reclaimMode` (`warn`, then `on`) in the editor resource file, only after `would-end` traces show no wrong `idle` reading. The path of the current log is project data and stays in the machine's own config, not in this repository.
