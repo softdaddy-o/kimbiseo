@@ -98,6 +98,8 @@ interface World {
   raceAfterWrite?: { holds: boolean };
   /** A transition event the scripted ledger refuses with this reason (the wake tests). */
   refuseEvent?: { event: string; reason: string };
+  /** What the fake `sessions.cancel` answers as the run (a linked machine answers a run with `pendingCancel`). */
+  cancelAnswer?: RunView | null;
   /** Calls of `setExecutor` that reached the ledger. */
   executorWrites?: Array<Record<string, unknown>>;
 }
@@ -176,7 +178,7 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
     cancel: async (req: { commandId: string; runId: string; cause?: string }) => {
       log(`cancel ${req.commandId}`);
       if (req.cause) log(`cause ${req.commandId} ${req.cause}`);
-      return { run: null };
+      return { run: w.cancelAnswer ?? null };
     },
     reserveRun: async (req: { runKey: string; taskId: string; taskRev: number; attempt: number }) => {
       log(`reserveRun ${req.runKey}`);
@@ -995,6 +997,42 @@ describe('dispatcher placement (machines.json)', () => {
           expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
           expect(w.calls).toContain('cancel cancel:r1');
         });
+      });
+    });
+
+    describe('M2: the lease of a cancelled run is returned only when the cancel is confirmed', () => {
+      it('a failed start whose run is still there on a linked machine (pendingCancel): the lease stays held and the trace says why', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };
+        w.cancelAnswer = run({ id: 'new-1', status: 'launching', pid: null, pendingCancel: true });
+        const r = fakeResources([]);
+        const d = await build(w, 3, { placement: placement(), resources: r.client });
+        await d.tick();
+        expect(w.calls).toContain('cancel cancel:new-1');
+        expect(r.calls.some((c) => c.startsWith('release '))).toBe(false);
+        expect(r.leases.find((l) => l.requestKey === 'ws:new-1')?.state).toBe('granted');
+      });
+
+      it('a cancel that answers a finished run returns the lease at once', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'launching', pid: null }) };
+        w.cancelAnswer = run({ id: 'new-1', status: 'cancelled', pid: null, pendingCancel: true });
+        const r = fakeResources([]);
+        const d = await build(w, 3, { placement: placement(), resources: r.client });
+        await d.tick();
+        expect(r.calls).toContain('release l-ws:new-1 returned');
+      });
+
+      it('a V4 refusal after the start with a cancel still pending keeps the lease; the cancel comes before any release', async () => {
+        const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+        w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+        w.refuseEvent = { event: 'run-start', reason: 'rev-mismatch' };
+        w.cancelAnswer = run({ id: 'new-1', status: 'running', pendingCancel: true });
+        const r = fakeResources([]);
+        const d = await build(w, 3, { placement: placement(), resources: r.client });
+        await d.tick();
+        expect(w.calls).toContain('cancel cancel:new-1');
+        expect(r.calls.some((c) => c.startsWith('release '))).toBe(false);
       });
     });
 

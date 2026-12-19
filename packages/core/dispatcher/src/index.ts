@@ -5,7 +5,7 @@ import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
 import { ACTIVE_RUN_STATUSES, actorMatches, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
-import { cancellableAfterFailedStart, classify, due } from './reconcile.js';
+import { cancelConfirmed, cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
 import type { TaskContextMeta } from './run-context.js';
 import { parseCron, planCron, planSchedule } from './schedules.js';
@@ -417,9 +417,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   /** A run whose V4 the ledger refused for the executor: cancelled, its token and workspace lease given back (the same compensation as S1 step 5). */
   async function undoRefusedStart(run: RunView, reason: string): Promise<void> {
     // Not a failed start: it must not count toward `maxStartFailures`.
-    await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${reason}`, cause: 'start-refused' });
+    const out = await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${reason}`, cause: 'start-refused' });
     if (run.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: run.reservationId });
-    await releaseWorkspaceLease(run.id, 'returned');
+    await returnLeaseAfterCancel(run.id, out.run, 'returned');
   }
 
   /**
@@ -878,8 +878,9 @@ ${history.text}` : basePrompt;
         const n = neverStarted + 1;
         await trace({ kind: 'failure', name: 'dispatcher.run.start_failed', taskId: task.id, runId: run.id, reason: started.reason ?? 'start-failed', inputs: { failures: n }, outcome: 'failed' });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
-        await releaseWorkspaceLease(run.id, 'returned');
-        if (cancellableAfterFailedStart(sRun.status)) await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' });
+        // Cancel first, then give the lease back: a run that may still be running on a linked machine keeps it until the cancel is confirmed (M2).
+        const failedCancel = cancellableAfterFailedStart(sRun.status) ? await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'start-failed' }) : null;
+        await returnLeaseAfterCancel(run.id, failedCancel ? failedCancel.run : sRun, 'returned');
         if (n >= maxStartFailures) {
           const cur = await ledger.get({ id: task.id });
           if (cur && cur.state === 'ready') {
@@ -904,9 +905,9 @@ ${history.text}` : basePrompt;
       });
       if (!v4.ok) {
         // The task changed while the run was starting (S1 step 5 rejected): undo the run.
-        await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}`, cause: 'start-refused' });
+        const refusedCancel = await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: `v4-rejected:${v4.reason}`, cause: 'start-refused' });
         if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
-        await releaseWorkspaceLease(run.id, 'returned');
+        await returnLeaseAfterCancel(run.id, refusedCancel.run, 'returned');
         stalled = `task changed while starting (${v4.reason})`;
         passOver(task.id, 'task-changed', stalled);
         continue;
@@ -988,6 +989,14 @@ ${history.text}` : basePrompt;
       await trace({ kind: 'failure', name: 'dispatcher.workspace.config_invalid', taskId, reason: 'busyOn-unregistered', inputs: { resource: all[0] ?? '', ids: v.bad }, outcome: startCheck() === 'block' ? 'passed-over' : 'warned' });
     }
     return v.bad;
+  }
+  /** M2: the workspace lease of a cancelled run is given back only when the cancel is confirmed; while a linked machine still runs the process, the lease stays held and WL6 returns it when the run is gone. */
+  async function returnLeaseAfterCancel(runId: string, run: RunView | null | undefined, reason: string): Promise<void> {
+    if (cancelConfirmed(run)) {
+      await releaseWorkspaceLease(runId, reason);
+      return;
+    }
+    await trace({ kind: 'decision', name: 'dispatcher.workspace.lease_kept', runId, reason: 'cancel-pending', inputs: {}, outcome: 'held-until-run-gone' });
   }
   /** Gives back the whole lease request of a run in one call (WL5, WL2); a failure is logged, the round goes on (WL6 finds what is left). */
   async function releaseWorkspaceLease(runId: string, reason: string): Promise<void> {

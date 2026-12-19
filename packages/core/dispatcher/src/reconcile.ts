@@ -53,6 +53,12 @@ export interface RowDef {
  * The only statuses a failed start may cancel: a run this call may have launched on this machine. An `unknown` run (a linked machine that cannot
  * be reached) is never cancelled by a clean-up, because a process may exist there and nothing about it is known.
  */
+/**
+ * M2 (occupancy-v2.md 8b): a cancel is confirmed when the answer shows the run finished or shows no run. A run on a linked machine answers a cancel with `pendingCancel` while its process is
+ * still there, and its workspace lease then stays held; the round that finds the run gone returns it (WL6).
+ */
+export const cancelConfirmed = (run: RunView | null | undefined): boolean => !run || run.pendingCancel !== true || !ACTIVE_RUN_STATUSES.includes(run.status);
+
 export const cancellableAfterFailedStart = (status: RunView['status']): boolean => status === 'launching' || status === 'running';
 
 const live = (f: ReconcileFacts) => f.run !== null && LIVE_RUN.includes(f.run.status);
