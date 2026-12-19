@@ -97,6 +97,32 @@ Removed: the holder-wide cancellation (`cancelQueueOfDeadHolder` by holder strin
 
 `kim grant wait` beats the requested leases of its snapshot, about once per 60 s. The snapshot is re-read at every poll and all leases of one request are created together, so a lease missing from one snapshot is beaten on the next; this is accepted, no server-side beat by request key is added.
 
-### 6.3 Contract for a long job (the machine resource shows no process)
+### 6.3 Contract for a long job (the machine resource shows no process): `kim grant keepalive`
 
-A machine resource has no process evidence of its own, so a build that runs for an hour is invisible to the server unless something beats for it. The caller starts the job with a keepalive tied to the job process: `kim grant keepalive <request> --pid <job pid>` beats the lease every minute while that process exists and stops when it ends (or when the lease ends), without an agent turn. A lease whose job has no keepalive and no heartbeat is reclaimed after `inactiveMin` past its estimate, after the warning above; a caller that expects a longer job says so in `etaMin` at request time. (The command is proposed in this section and built in its own unit.)
+A machine resource has no process evidence of its own, so a build that runs for an hour is invisible to the server unless something beats for it. The caller starts the job and then `kim grant keepalive <request> --pid <job pid> --detach`: a small background process beats the granted leases of the request every minute while the job process exists, and stops when it ends. No agent turn is needed and no console window opens (the background process is started detached and hidden, `windowsHide`). A lease whose job has no keepalive and no heartbeat is reclaimed after `inactiveMin` past its estimate, after the warning above; a caller that expects a longer job still says so in `etaMin` at request time.
+
+Schema (nothing is stored on the server; the keepalive is a client that speaks the existing `heartbeat`):
+
+| fact | kind | source | value range |
+|---|---|---|---|
+| `--pid` | argument | the caller | positive integer; the job process |
+| job birth | derived once at start | `processStartTime(pid)` | epoch ms, or unreadable (null) |
+| job state | derived each tick | `processState(pid, birth)` | `alive`, `dead`, `unknown` (a pid that exists but whose birth could not be read or compared) |
+| `--interval` | argument | the caller | seconds, 10 to 300, default 60 (the quiet window is `inactiveMin`, 30 min by default, so a minute is far inside it) |
+| `--max-minutes` | argument | the caller | 1 to 1440, default 720: the longest the keepalive runs on a job it cannot read (unknown) |
+| heartbeat | existing command | resources `heartbeat` | the same caller rule as `kim grant heartbeat`: the owner or a registered actor of the lease; `--phase` and `--job-open` are not touched |
+
+Transition table (one tick, in order; the loop starts with a tick at once):
+
+| step | condition | action | next |
+|---|---|---|---|
+| 1 | the request has no granted lease (ended, released, revoked) | stop, reason `lease-ended` | end, exit 0 |
+| 2 | job state `dead` | no beat, stop, reason `job-exited` | end, exit 0 |
+| 3 | job state `alive` | beat every granted lease of the request | sleep `interval`, tick |
+| 4 | job state `unknown` | beat as in 3 (fail-open: a job that cannot be read is not declared dead, and the lease is not left to be reclaimed because of it) until `max-minutes` since the start, then stop, reason `unreadable-job-limit`; the sleep is clamped to that limit, so the stop is at the limit and not one interval after it | as 3, or end, exit 0 |
+| 5 | a beat is refused by the server (`not-owner` and the like, not a missing lease) | stop, reason `refused` | end, exit 1 |
+| 6 | the status read or a beat fails by transport (server down, timeout) | ignore, keep the schedule (the server's silence is not the job's) | tick again after `interval` |
+
+Pid reuse: the birth read at start is compared at each tick, so a pid taken by another process after the job ended reads `dead`. When no birth can be read the state is `unknown` and step 4 bounds it. Without `--detach` the same loop runs in the foreground (for a caller that backgrounds it itself). `--detach` checks once, before it detaches, that the request has a granted lease and the pid exists, and beats every granted lease once in the caller's own name, so the caller rule (owner or registered actor) is enforced there and a refusal is an error with nothing started. It then starts the program again (the built program of the same package, not whatever process runs the command), detached and hidden with no stdio, and prints the keepalive's own pid; a failure there is an error, not a detached process that exits at once.
+
+One keepalive per request: the keepalive takes a file `<home>/keepalive/<hash of the request>.json` (`{pid, born, jobPid}`) with an exclusive create, so two starts at once end with one owner. A second `--detach`, or a foreground run, finds the owner and reports it (`existing: true`) instead of starting another; a file whose owner is dead, was replaced by another process (the start time differs) or cannot be read is stale and is replaced; a file with no readable start time (`born` null), or one whose recorded start time cannot be read now (unknown), counts as live only while its pid exists and the file is younger than a day (the largest `--max-minutes`), so an unknown never locks for ever; when `--detach` is not answered by the new process within 20 s, that process is ended and its file removed, so a failed start leaves nothing behind; the process is touched only when its pid and the start time read right after the start both still match (a recycled pid is left alone, and so is a child whose start time could not be read), and a file is removed only when it names that same pid and start time (the owner's own release too); the owner removes its file when it ends. Nothing kills a process. The loop keeps no backend open between beats: each read and each beat opens one and lets go, so a sleeping keepalive holds nothing and a server that is restarted meanwhile is there again at the next beat (row 6).

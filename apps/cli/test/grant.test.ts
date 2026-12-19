@@ -349,6 +349,59 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect((await kim(home, ['grant', 'heartbeat', 'ka', '--session', 'sess-a', '--phase', 'nope'])).code).toBe(2);
   });
 
+  it('keepalive: beats the lease while the job process exists and ends when it is gone; refuses a request with no grant, a missing process and a bad interval; --detach starts a background process (lease-reclaim.md 6.3)', async () => {
+    const home = fresh();
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
+    await kim(home, ['grant', 'request', 'm1', '--session', 'sess-b', '--key', 'kb']);
+    const job = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { stdio: 'ignore', windowsHide: true });
+    try {
+      const done = await kim(home, ['grant', 'keepalive', 'ka', '--pid', String(job.pid), '--session', 'sess-a', '--interval', '10', '--json']);
+      expect(done.code, done.stderr).toBe(0);
+      expect(done.stdout, done.stderr).toContain('job-exited'); expect(json(done.stdout)).toMatchObject({ end: 'job-exited', beats: 1 });
+      expect(json((await kim(home, ['grant', 'status', 'ka', '--json'])).stdout).leases[0].heartbeatAt).not.toBeNull();
+    } finally {
+      job.kill();
+    }
+    expect((await kim(home, ['grant', 'keepalive', 'kb', '--pid', String(process.pid), '--session', 'sess-b', '--json'])).code).toBe(2); // queued: no granted lease
+    expect((await kim(home, ['grant', 'keepalive', 'ka', '--pid', String(process.pid), '--session', 'sess-a', '--interval', '5'])).code).toBe(2);
+    expect((await kim(home, ['grant', 'keepalive', 'ka', '--pid', '2147483646', '--session', 'sess-a', '--detach', '--json'])).code).toBe(2); // no such process
+    const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+    const started: number[] = [];
+    // no server runs here, so the program of the keepalive holds the database while it beats (a moment, once a minute): a command that meets it tries again
+    const again = async (args: string[]) => {
+      let r = await kim(home, args);
+      for (let i = 0; i < 20 && /database is in use/.test(r.stderr); i++) r = await kim(home, args);
+      return r;
+    };
+    try {
+      // the caller rule is checked before anything is started
+      const refused = await kim(home, ['grant', 'keepalive', 'ka', '--pid', String(live.pid), '--session', 'sess-other', '--detach', '--json']);
+      expect(refused.code, refused.stdout + refused.stderr).toBe(1);
+      expect(json(refused.stdout).refusals[0].refusal).toBe('not-holder');
+      // one keepalive per request: the second start names the first
+      const d1 = await kim(home, ['grant', 'keepalive', 'ka', '--pid', String(live.pid), '--session', 'sess-a', '--detach', '--json']);
+      const d2 = await again(['grant', 'keepalive', 'ka', '--pid', String(live.pid), '--session', 'sess-a', '--detach', '--json']);
+      expect(d1.stdout, d1.stderr).not.toBe('');
+      expect(d2.stdout, d2.stderr).not.toBe('');
+      const [i1, i2] = [json(d1.stdout), json(d2.stdout)];
+      started.push(i1.keepalivePid, i2.keepalivePid);
+      expect(i1.jobPid).toBe(live.pid);
+      expect(i1.keepalivePid).toBeGreaterThan(0);
+      expect(i2).toMatchObject({ keepalivePid: i1.keepalivePid, existing: true });
+      const third = json((await again(['grant', 'keepalive', 'ka', '--pid', String(live.pid), '--session', 'sess-a', '--detach', '--json'])).stdout);
+      expect(third).toMatchObject({ keepalivePid: i1.keepalivePid, existing: true });
+    } finally {
+      for (const pid of new Set(started)) {
+        try {
+          process.kill(pid);
+        } catch {
+          // already gone
+        }
+      }
+      live.kill();
+    }
+  });
+
   it('extend: the owner raises the estimate; a lower one, another session and a bad number are refused', async () => {
     const home = fresh();
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka', '--eta', '30']);

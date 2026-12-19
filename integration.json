@@ -12,6 +12,8 @@
     "apps/cli/test/import-roadmap-cli.test.ts",
     "apps/cli/test/import-verify.test.ts",
     "apps/cli/test/import.test.ts",
+    "apps/cli/test/keepalive-lock.test.ts",
+    "apps/cli/test/keepalive-process.test.ts",
     "apps/cli/test/list.test.ts",
     "apps/cli/test/migrate-task-ids.test.ts",
     "apps/cli/test/milestone-cli.test.ts",

@@ -3,12 +3,14 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
+import { CLI_ENTRY, jobStateReader, runKeepalive, spawnKeepalive } from './keepalive.js';
+import { acquireKeepalive, awaitKeepaliveOwner, liveKeepalive, releaseKeepalive } from './keepalive-lock.js';
 import { reclaimGate } from './reclaim-gate.js';
 import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
@@ -298,7 +300,7 @@ function renderTrace(events: Awaited<ReturnType<typeof traceEvents>>, io: Io): v
 
 const newCommandId = (prefix: string) => `${prefix}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
 
-export async function main(argv: string[], io: Io = stdio, deps: { openBackend?: typeof openBackend; packCommands?: PackCommandDeps } = {}): Promise<void> {
+export async function main(argv: string[], io: Io = stdio, deps: { openBackend?: typeof openBackend; packCommands?: PackCommandDeps; spawnKeepalive?: (args: string[]) => number | null } = {}): Promise<void> {
   openImpl = deps.openBackend ?? openBackend;
   const program = new Command();
   program.name('kim').description('KimBiseo: run supervised agent CLI sessions from a task ledger').exitOverride();
@@ -3202,6 +3204,121 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         },
         { quiet: true, json: o.json ?? false },
       );
+    });
+  grantCmd
+    .command('keepalive')
+    .argument('<key>', 'the request id, or the plain id inside an imported key')
+    .requiredOption('--pid <pid>', 'the process of the job; the lease is beaten while it exists and the beating stops when it ends')
+    .option('--session <id>', 'the full id of the owner or a registered actor (or KIM_SESSION_ID)')
+    .option('--interval <sec>', 'seconds between beats (10 to 300)', '60')
+    .option('--max-minutes <min>', 'the longest to go on when the job process cannot be read (1 to 1440)', '720')
+    .option('--detach', 'start the beating as a hidden background process and return at once (no console window, no agent turn)')
+    .option('--json', 'print one JSON document')
+    .description('keep a grant alive for a long job that the machine resource cannot see (lease-reclaim.md 6.3): beats the granted leases of the request every minute while --pid exists, stops when it ends or the lease ends')
+    .action(async (given: string, o: { pid: string; session?: string; interval: string; maxMinutes: string; detach?: boolean; json?: boolean }) => {
+      const st: { v: { child: number; lockDir: string; key: string } | null; loop: { key: string; lockDir: string; jobState: () => Promise<'alive' | 'dead' | 'unknown'> } | null } = { v: null, loop: null };
+      const session = sessionOf(o);
+      const pid = Number(o.pid);
+      const interval = Number(o.interval);
+      const maxMin = Number(o.maxMinutes);
+      if (!session) {
+        io.err('error: give --session <id> (or set KIM_SESSION_ID)');
+        process.exitCode = 2;
+        return;
+      }
+      if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(interval) || interval < 10 || interval > 300 || !Number.isInteger(maxMin) || maxMin < 1 || maxMin > 1440) {
+        io.err('error: --pid is a process id, --interval is 10 to 300 seconds, --max-minutes is 1 to 1440');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const key = await keyFor(b, given, o.json);
+          if (key === null) return;
+          const leases = (await b.resources.requestStatus({ requestKey: key })).leases.filter((l) => l.state === 'granted');
+          if (leases.length === 0) {
+            process.exitCode = 2;
+            emit(io, o.json, { requestKey: key, refusals: ['no-granted-lease'] }, () => io.err(`no granted lease for request ${key}`));
+            return;
+          }
+          const jobState = await jobStateReader(pid);
+          const lockDir = join(loadConfig().home, 'keepalive');
+          if (o.detach) {
+            if ((await jobState()) === 'dead') {
+              process.exitCode = 2;
+              emit(io, o.json, { requestKey: key, refusals: ['job-not-running'] }, () => io.err(`process ${pid} is not running`));
+              return;
+            }
+            // The caller rule is the heartbeat's own: one beat here, before anything is started, so a caller that may not beat this lease learns it now and not from a background process.
+            const refusals: Array<{ leaseId: string; refusal: string }> = [];
+            for (const l of leases) {
+              const r = await b.resources.heartbeat({ leaseId: l.id, caller: { sessionId: session } });
+              if (!r.ok) refusals.push({ leaseId: l.id, refusal: r.refusal ?? `not-${r.state ?? 'found'}` });
+            }
+            if (refusals.length > 0) {
+              process.exitCode = 1;
+              emit(io, o.json, { requestKey: key, refusals }, () => refusals.forEach((r) => io.err(`refused ${r.leaseId}: ${r.refusal}`)));
+              return;
+            }
+            // One keepalive per request: a second start names the one that exists.
+            const held = await liveKeepalive(lockDir, key);
+            if (held) {
+              emit(io, o.json, { requestKey: key, keepalivePid: held.pid, jobPid: held.jobPid, existing: true }, () => io.out(`keepalive ${held.pid} already beats ${key} while process ${held.jobPid} runs`));
+              return;
+            }
+            const args = ['grant', 'keepalive', key, '--pid', String(pid), '--session', session, '--interval', String(interval), '--max-minutes', String(maxMin)];
+            const child = deps.spawnKeepalive ? deps.spawnKeepalive(args) : spawnKeepalive(CLI_ENTRY, args);
+            if (child === null) {
+              process.exitCode = 1;
+              io.err('error: the keepalive process could not be started');
+              return;
+            }
+            st.v = { child, lockDir, key };
+            return;
+          }
+          st.loop = { key, lockDir, jobState };
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+      if (st.loop) {
+        // The loop keeps no backend open between beats: each call opens one and lets go, so the program holds nothing while it sleeps and a server that is restarted meanwhile is simply there again at the next beat.
+        const { key, lockDir, jobState } = st.loop;
+        const once = async <T>(fn: (b: Backend) => Promise<T>): Promise<T> => {
+          const opened = await openImpl({});
+          if (!opened.ok) throw new Error(opened.reason);
+          try {
+            return await fn(opened.backend);
+          } finally {
+            await opened.backend.close();
+          }
+        };
+        const res = { requestStatus: (x: { requestKey: string }) => once((b) => b.resources.requestStatus(x)), heartbeat: (x: Parameters<Backend['resources']['heartbeat']>[0]) => once((b) => b.resources.heartbeat(x)) };
+        const taken = await acquireKeepalive(lockDir, key, pid);
+        if (!taken.ok) {
+          emit(io, o.json, { requestKey: key, keepalivePid: taken.owner.pid, jobPid: taken.owner.jobPid, existing: true }, () => io.out(`keepalive ${taken.owner.pid} already beats ${key}`));
+          return;
+        }
+        try {
+          const r = await runKeepalive(res as never, { key, session, intervalMs: interval * 1000, maxUnknownMs: maxMin * 60_000, now: () => Date.now(), sleep, jobState });
+          if (r.end === 'refused') process.exitCode = 1;
+          emit(io, o.json, { requestKey: key, ...r }, () => (r.end === 'refused' ? io.err(`refused: ${r.refusal} (${r.beats} beats)`) : io.out(`keepalive ended: ${r.end} (${r.beats} beats)`)));
+        } finally {
+          releaseKeepalive(lockDir, key, { pid: process.pid, born: taken.born });
+        }
+        return;
+      }
+      if (st.v) {
+        // The background process takes the request's file itself (exclusively), after this process has let go of the backend it opened; two starts at once end with one owner, and both callers are told that one.
+        const { child, lockDir, key } = st.v;
+        const owner = await awaitKeepaliveOwner(lockDir, key, { pid: child, born: await processStartTime(child) }, { waitMs: 20_000 });
+        if (!owner) {
+          process.exitCode = 1;
+          io.err('error: the keepalive process did not take the request (it was ended)');
+          return;
+        }
+        emit(io, o.json, { requestKey: key, keepalivePid: owner.pid, jobPid: owner.jobPid, existing: owner.pid !== child }, () => io.out(`keepalive ${owner!.pid} beats ${key} while process ${owner!.jobPid} runs`));
+      }
     });
   grantCmd
     .command('extend')
