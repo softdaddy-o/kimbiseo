@@ -23,7 +23,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.16.0',
+  version: '1.17.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -157,6 +157,8 @@ export const dispatcherContract = defineContract({
             reason: z.string().nullable(),
             detail: z.string().nullable(),
             since: z.string().nullable(),
+            /** R1: the task waits for a review that nobody can give (the owner wrote the result and is the only asked actor); the owner clears it by adding an assignee. Derived on every read, never stored. */
+            noEligibleReviewer: z.boolean().default(false),
           }),
         ),
         total: z.number().int(),

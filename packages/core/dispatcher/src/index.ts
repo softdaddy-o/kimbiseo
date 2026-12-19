@@ -1524,11 +1524,24 @@ ${history.text}` : basePrompt;
   }
 
   /** True when the review a task waits for would be done by the worker who did the work under review. */
-  async function isOwnReview(task: TaskView, actor: string, personId: string | null): Promise<boolean> {
+  /** The actor reference of the worker of an external run: `session:<guid>`, `llm:<label>`, `person:<name>`; the owner is `person:owner`. */
+  const actorOfRun = (r: RunView): string | null =>
+    r.workerKind === 'session' ? (r.claimedBy ? `session:${r.claimedBy.slice(r.claimedBy.indexOf(':') + 1)}` : null) : r.workerKind === 'owner' ? 'person:owner' : (r.workerId ?? null);
+  /** R1: the author of a result is the actor of the run that wrote it (named by the review step); a claim of the review by that same actor is a self-review. `who` is the claiming actor reference, when it is known. */
+  async function isOwnReview(task: TaskView, actor: string, who: string | null): Promise<boolean> {
     const author = (task.nextStep as { authorRunId?: string } | null)?.authorRunId;
     const authorRun = author ? await sessions.get({ runId: author }) : null;
     if (!authorRun || authorRun.kind !== 'external') return false;
-    return authorRun.claimedBy === actor || (personId !== null && workerOf(authorRun).id === personId);
+    return authorRun.claimedBy === actor || (who !== null && actorOfRun(authorRun) === who);
+  }
+  /** R1: true when nobody can review the result of a task waiting for a review: every asked actor is the author (or the set is the author alone) and the owner is the author too. A class form (`kind:*`) always has someone else. A task of an autonomous actor is reviewed by the dispatcher itself. */
+  async function noEligibleReviewer(task: TaskView, project: ProjectSet | null): Promise<boolean> {
+    if (task.nextStep?.kind !== 'review' || autonomousOf(task, project) !== null) return false;
+    const author = (task.nextStep as { authorRunId?: string }).authorRunId;
+    const authorRun = author ? await sessions.get({ runId: author }) : null;
+    const authorActor = authorRun && authorRun.kind === 'external' ? actorOfRun(authorRun) : null;
+    if (authorActor === null) return false;
+    return authorActor === 'person:owner' && effectiveAssignees(task, project).every((e) => !e.endsWith(':*') && e === authorActor);
   }
   /** Whether the end of `runId` was applied to the task (V5/V6/V7/V8..: a run-end transition naming it). */
   async function wasApplied(taskId: string, runId: string): Promise<boolean> {
@@ -1557,7 +1570,7 @@ ${history.text}` : basePrompt;
     const mine = live && live.kind === 'external' && live.claimedBy === actor && live.workerKind === req.workerKind && ((req.workerKind !== 'person' && req.workerKind !== 'llm') || live.workerId === req.workerId);
     if (live && !mine) return refusedClaim('task-has-live-run');
     if (!live && task.state !== 'ready') return refusedClaim(`not-ready:${task.state}`);
-    if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, req.workerKind === 'person' ? req.workerId : null))) return refusedClaim('self-review');
+    if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, claimingActor(actor, req.workerKind, req.workerId)))) return refusedClaim('self-review');
     // A kind with a lease (session, llm: the session driving the model keeps it alive) lapses when its calls stop; a person or the owner has a due time instead.
     const leased = req.workerKind === 'session' || req.workerKind === 'llm';
     const ttl = leased ? (req.ttlSec ?? 3600) : null;
@@ -1609,6 +1622,8 @@ ${history.text}` : basePrompt;
       const ready = await ledger.find({ states: ['ready'], limit: 500 });
       const projects = await projectsById(ready);
       const nowIso = iso(clock.now());
+      const noReviewer = new Set<string>();
+      for (const t of ready) if (await noEligibleReviewer(t, t.project ? (projects.get(t.project) as ProjectSet | undefined) ?? null : null)) noReviewer.add(t.id);
       const rows = ready.map((t) => {
         const executor = effectiveExecutor(t, t.project ? projects.get(t.project) : null);
         const notBefore = t.nextRunAt !== null && t.nextRunAt > nowIso ? t.nextRunAt : null;
@@ -1637,6 +1652,7 @@ ${history.text}` : basePrompt;
           reason: status === 'skipped' ? (passed?.reason ?? null) : null,
           detail: status === 'skipped' ? (passed?.detail ?? null) : null,
           since: status === 'skipped' ? (passed?.at ?? null) : null,
+          noEligibleReviewer: noReviewer.has(t.id),
         })),
       };
     },
@@ -1815,7 +1831,7 @@ ${history.text}` : basePrompt;
       // What step 2 would refuse is checked before step 1, so a refusal never costs the claimer its run.
       const notEligible = await claimEligibility(task, actor, toOwner ? 'owner' : 'person', toOwner ? null : req.to);
       if (notEligible) return refusedClaim(notEligible);
-      if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? null : req.to))) return refusedClaim('self-review');
+      if (task.nextStep?.kind === 'review' && (await isOwnReview(task, actor, toOwner ? 'person:owner' : req.to))) return refusedClaim('self-review');
       const prevText = task.nextStep && 'text' in task.nextStep && task.nextStep.text ? `\n(next step before the handover: ${task.nextStep.text.split('\n')[0]!.slice(0, 300)})` : '';
       const note = stepText('handed-over', { subject: req.to, note: req.note.trim(), reason: prevText });
       const endIt = (r: RunView, usage: typeof req.usage = null) => sessions.endExternal({ commandId: endId, runId: r.id, outcome: 'next', result: { summary: note.split('\n')[0]!, text: note, artifact: null, ack: 'auto' } as never, usage });
@@ -1879,7 +1895,7 @@ ${history.text}` : basePrompt;
         if (!reviewing && req.verdict !== null) return { ok: false, reason: 'verdict-not-allowed', state: task.state, rev: task.rev };
       } else if (req.verdict !== null) return { ok: false, reason: 'verdict-not-allowed', state: task.state, rev: task.rev };
       if (reviewing && req.outcome === 'result') {
-        if (await isOwnReview(task, run.claimedBy ?? actor, run.workerKind === 'person' ? run.workerId : null)) return { ok: false, reason: 'self-review', state: task.state, rev: task.rev };
+        if (await isOwnReview(task, run.claimedBy ?? actor, actorOfRun(run))) return { ok: false, reason: 'self-review', state: task.state, rev: task.rev };
         // The review artifact is registered here, with the verdict, before the result is applied; the apply registers the same command id and gets this one back.
         const reviewed = (task.nextStep as { resultArtifact: string }).resultArtifact;
         const art = await ledger.registerArtifact({ commandId: `artifact:${run.id}`, taskId: task.id, runId: run.id, kind: 'review', path: `run:${run.id}`, meta: { verdict: req.verdict, of: reviewed, notes: req.text, summary: req.summary || req.text.slice(0, 200) } });

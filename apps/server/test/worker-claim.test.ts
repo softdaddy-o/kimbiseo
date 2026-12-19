@@ -72,7 +72,7 @@ async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boole
   const submit = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).submit({ commandId: cid(), taskId, actor: 'user', outcome: 'result', text: 'done it', ...over } as never);
   const handover = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handover({ commandId: cid(), taskId, actor: 'user', ...over } as never);
   const handback = (ctx: CallContext, taskId: string, over: Record<string, unknown> = {}) => call(ctx).handback({ commandId: cid(), taskId, actor: 'user', ...over } as never);
-  return { l, s, d, clock, mk, claim, submit, handback, handover, cid };
+  return { l, s, d, clock, mk, claim, submit, handback, handover, cid, call };
 }
 
 describe('claim', () => {
@@ -345,6 +345,29 @@ describe('review fixes', () => {
     await h.submit(S1, id);
     expect(await h.claim(S1, id)).toMatchObject({ ok: false, reason: 'self-review' });
     expect(await h.claim(S2, id)).toMatchObject({ ok: true });
+  });
+
+  it('R1: an llm author is the actor of its run: the same llm cannot review its own result, another session or llm can', async () => {
+    const h = await boot();
+    await h.l.putProject({ commandId: h.cid(), id: 'rev', title: 'rev', status: 'active', goal: {}, settings: { executor: 'external', requireReview: true } } as never);
+    const id = await h.mk('rev');
+    expect(await h.claim(S1, id, { workerKind: 'llm', workerId: 'llm:codex' })).toMatchObject({ ok: true });
+    expect(await h.submit(S1, id)).toMatchObject({ ok: true, state: 'ready' });
+    // Another session driving the same llm is the same actor.
+    expect(await h.claim(S2, id, { workerKind: 'llm', workerId: 'llm:codex' })).toMatchObject({ ok: false, reason: 'self-review' });
+    expect(await h.claim(S2, id, { workerKind: 'llm', workerId: 'llm:other' })).toMatchObject({ ok: true });
+  });
+
+  it('R1: a task whose only asked actor is the owner, who wrote the result, shows no-eligible-reviewer until an assignee is added', async () => {
+    const h = await boot();
+    await h.l.putProject({ commandId: h.cid(), id: 'rev', title: 'rev', status: 'active', goal: {}, settings: { executor: 'external', requireReview: true } } as never);
+    const id = await h.mk('rev');
+    expect(await h.call(USER).setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: ['person:owner'], reason: 'mine' } as never)).toMatchObject({ ok: true });
+    expect(await h.claim(USER, id, { workerKind: 'owner' })).toMatchObject({ ok: true });
+    expect(await h.submit(USER, id)).toMatchObject({ ok: true, state: 'ready' });
+    expect((await h.call(USER).queue({ limit: 10 } as never)).rows.find((r: { taskId: string }) => r.taskId === id)).toMatchObject({ noEligibleReviewer: true });
+    expect(await h.call(USER).setAssignees({ commandId: h.cid(), taskId: id, actor: 'user', assignees: ['person:owner', 'person:mina'], reason: 'review please' } as never)).toMatchObject({ ok: true });
+    expect((await h.call(USER).queue({ limit: 10 } as never)).rows.find((r: { taskId: string }) => r.taskId === id)).toMatchObject({ noEligibleReviewer: false });
   });
 
   it('handback --to kim keeps the note on the executor change and a retry is answered ok', async () => {

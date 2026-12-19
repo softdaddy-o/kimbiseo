@@ -21,7 +21,7 @@ const oneLine = (s: string, max: number): string => {
 // ---- the rows read from other modules -----------------------------------------------------------------------------------------
 
 export interface QueueView {
-  rows: Array<{ taskId: string; title: string; project: string | null; priority: number; executor: 'kim' | 'external'; notBefore: string | null; status: 'next' | 'skipped' | 'external' | 'not-due'; reason: string | null; detail: string | null; since: string | null }>;
+  rows: Array<{ taskId: string; title: string; project: string | null; priority: number; executor: 'kim' | 'external'; notBefore: string | null; status: 'next' | 'skipped' | 'external' | 'not-due'; reason: string | null; noEligibleReviewer?: boolean; detail: string | null; since: string | null }>;
   total: number;
 }
 export interface HoldView {
@@ -80,6 +80,8 @@ export interface QueueRow {
   detail: string | null;
   since: string | null;
   notBefore: string | null;
+  /** R1: the task waits for a review that nobody can give; the owner clears it by adding an assignee. */
+  noEligibleReviewer?: boolean;
 }
 export interface WakeRow {
   taskId: string;
@@ -216,7 +218,7 @@ function buildNext(data: OverviewData, tasks: TaskView[] | undefined, waits: Wai
   const out: NextSection = {};
   if (data.queue) {
     out.queue = list(
-      data.queue.rows.map((r): QueueRow => ({ taskId: r.taskId, title: r.title, priority: r.priority, project: r.project, executor: r.executor, status: r.status, reason: r.reason, detail: r.detail, since: r.since, notBefore: r.notBefore })),
+      data.queue.rows.map((r): QueueRow => ({ taskId: r.taskId, title: r.title, priority: r.priority, project: r.project, executor: r.executor, status: r.status, reason: r.reason, detail: r.detail, since: r.since, notBefore: r.notBefore, ...(r.noEligibleReviewer ? { noEligibleReviewer: true } : {}) })),
       limit,
     );
     out.queue.total = data.queue.total;
@@ -279,6 +281,7 @@ export const PASS_OVER: Record<string, string> = {
   'workspace-unmapped': 'The project has no workspace on this machine (machines file).',
   'machine-full': 'The machine is at its limit of live runs.',
   'workspace-busy': 'The workspace is in use by another holder (grant).',
+  'workspace-queued': 'An earlier task for the same workspace asked first and is waiting for it.',
   'workspace-config': 'The workspace names a resource that no resource file defines (machines file).',
   'no-profile': 'No worker profile exists for the tier of the task.',
   'no-provider-with-required-capabilities': 'No provider offers what the profile needs.',

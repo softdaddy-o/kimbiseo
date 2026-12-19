@@ -28,7 +28,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   function sec(key, title, parts, extra) { var s = { key: key, title: title, parts: parts, lead: null, emptyNote: null, read: parts.some(function (p) { return !!p.list; }) }; Object.keys(extra || {}).forEach(function (k) { s[k] = extra[k]; }); return s; }
 
   /** What each pass-over code of the dispatcher means (a copy of PASS_OVER in overview.ts, so the texts the server writes are known and translated). */
-  var PASS_OVER = { 'workspace-unmapped': 'The project has no workspace on this machine (machines file).', 'machine-full': 'The machine is at its limit of live runs.', 'workspace-busy': 'The workspace is in use by another holder (grant).', 'workspace-config': 'The workspace names a resource that no resource file defines (machines file).', 'no-profile': 'No worker profile exists for the tier of the task.', 'no-provider-with-required-capabilities': 'No provider offers what the profile needs.', 'provider-at-limit': 'Every fitting provider is at its limit of live runs (machines file).', 'task-has-live-run': 'The task already has a live run.', 'start-failed': 'The run did not start.', 'task-changed': 'The task changed while the run was starting.' };
+  var PASS_OVER = { 'workspace-unmapped': 'The project has no workspace on this machine (machines file).', 'machine-full': 'The machine is at its limit of live runs.', 'workspace-busy': 'The workspace is in use by another holder (grant).', 'workspace-queued': 'An earlier task for the same workspace asked first and is waiting for it.', 'workspace-config': 'The workspace names a resource that no resource file defines (machines file).', 'no-profile': 'No worker profile exists for the tier of the task.', 'no-provider-with-required-capabilities': 'No provider offers what the profile needs.', 'provider-at-limit': 'Every fitting provider is at its limit of live runs (machines file).', 'task-has-live-run': 'The task already has a live run.', 'start-failed': 'The run did not start.', 'task-changed': 'The task changed while the run was starting.' };
   /** A text of the server: a known English text is a message to translate, any other text is shown as it is. */
   var SERVER_TEXT = ['Held by the system.', 'The round passed the task over.'];
   function known(text) { var k = SERVER_TEXT.indexOf(text) >= 0 || Object.keys(PASS_OVER).some(function (c) { return PASS_OVER[c] === text; }); return k ? m(text) : m('{r}', { r: text || '' }); }
@@ -60,7 +60,9 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
         : q.status === 'not-due' ? m('not before {t}', { t: at(q.notBefore) })
         : q.since ? m('passed over since {t}: {why}', { t: at(q.since), why: PASS_OVER[q.reason] ? m(PASS_OVER[q.reason]) : q.detail || q.reason || 'unknown' })
         : m('passed over: {why}', { why: PASS_OVER[q.reason] ? m(PASS_OVER[q.reason]) : q.detail || q.reason || 'unknown' });
-      return row(q.taskId, q.title, { lines: [m('priority {p}', { p: q.priority }), status] });
+      var lines = [m('priority {p}', { p: q.priority }), status];
+      if (q.noEligibleReviewer) lines.push(m('No one can review this result: add an assignee.'));
+      return row(q.taskId, q.title, { lines: lines });
     });
     var wakes = mapList(nx.wakes, function (w) {
       var lines = [m(WAKE_TEXT[w.effect] || '{e}', { e: w.effect })];
