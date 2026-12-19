@@ -48,9 +48,11 @@ export interface HealthInputs {
 /** What `HealthInputs.tracker` is made of: the answer of `tracker.status` (core 4.10), as plain data: `openLinks` there is the one list of links that need somebody. */
 export function trackerInputOf(
   status: { links: Record<string, number>; maxLagSec: number; reasons: string[]; missingPlugins?: string[]; openLinks?: Array<{ id: string; taskId: string; syncState: string }> },
-): NonNullable<HealthInputs['tracker']> {
+): HealthInputs['tracker'] {
+  // A status without `openLinks` (an older server) cannot say which links need somebody: the tracker signals are `unavailable`, never a silent green.
+  if (status.openLinks === undefined) return undefined;
   // `openLinks` (finished tasks already left out, by `tracker.status`) is the one source for the conflict count and the listed links; `status.links` is a raw count for display and is not read here.
-  const open = status.openLinks ?? [];
+  const open = status.openLinks;
   return {
     maxLagSec: status.maxLagSec,
     conflicts: open.filter((l) => l.syncState === 'conflict').length,

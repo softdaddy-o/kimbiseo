@@ -34,6 +34,14 @@ describe('tracker.sync_lag', () => {
     expect(off.unavailable).toBe(true);
   });
 
+  it('a status without openLinks (an older server) is unavailable, not green', () => {
+    const { openLinks: _omit, ...old } = status({ links: { ok: 0, conflict: 3 }, maxLagSec: 3 * 3600 });
+    expect(trackerInputOf(old)).toBeUndefined();
+    const s = sig(trackerInputOf(old));
+    expect(s.level).toBe('unknown');
+    expect(s.unavailable).toBe(true);
+  });
+
   it('a healthy tracker with no links is green with value 0', () => {
     const s = sig(trackerInputOf(status({ links: { ok: 0 } })));
     expect(s).toMatchObject({ level: 'green', value: 0, module: 'tracker' });

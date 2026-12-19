@@ -2,7 +2,7 @@
 // Type-checks the test files (tsconfig.tests.json). The package builds (`tsc -b`) only include `src`, and vitest strips types without checking them,
 // so a test that calls a changed function with the old arguments used to pass every gate. This is a ratchet: the errors that existed when the check
 // was added are listed in tools/test-types-baseline.txt; any error beyond that list (a new key, or more of one key) fails. Fix errors and shrink the
-// baseline with `node tools/check-test-types.mjs --update`. Needs the packages built first (`npx tsc -b`), because tests import the packages' declarations.
+// baseline with `node tools/check-test-types.mjs --update`. It runs `tsc -b` first, because tests import the packages' declarations.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -12,6 +12,12 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const baselinePath = join(root, 'tools', 'test-types-baseline.txt');
 const tsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
+// The tests read the declarations the build writes (dist): build first, so a stale declaration cannot hide a new error.
+const build = spawnSync(process.execPath, [tsc, '-b'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+if (build.status !== 0) {
+  console.error('check-test-types: the build (tsc -b) failed:\n' + (build.stdout || '') + (build.stderr || ''));
+  process.exit(1);
+}
 const r = spawnSync(process.execPath, [tsc, '-p', 'tsconfig.tests.json', '--pretty', 'false'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const lines = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split(/\r?\n/).filter((l) => /error TS\d+/.test(l));
 // A key has no line or column, so editing a test file does not move it; the message is kept as a short hash (it can name local paths, which the baseline file must not hold).
