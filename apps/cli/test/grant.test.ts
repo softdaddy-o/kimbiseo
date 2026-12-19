@@ -108,19 +108,16 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect(json((await kim(home, ['grant', 'status', 'kb', '--json'])).stdout)).toMatchObject({ state: 'held' });
   });
 
-  it('a release without the contract protection check is refused: unreadable counts as needed', async () => {
+  it('a plain release by the holder is the statement that the grant is no longer needed; --contract-protection needed keeps the grant and says what to pass', async () => {
     const home = fresh();
     await kim(home, ['grant', 'request', 'm1', '--session', 'sess-a', '--key', 'ka']);
-    const r = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--json']);
-    expect(r.code).toBe(1);
-    expect(json(r.stdout).refusals[0].refusal).toBe('contract-needs-lease');
-    // the refusal says exactly what to pass
-    const plain = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a']);
-    expect(plain.stderr).toMatch(/kim grant release ka --session sess-a --contract-protection free/);
-    expect(json(r.stdout).refusals[0].hint).toMatch(/--contract-protection free/);
-    // and what it says works
-    const ok = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'free', '--json']);
-    expect(ok.code).toBe(0);
+    const refused = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--contract-protection', 'needed', '--json']);
+    expect(refused.code).toBe(1);
+    expect(json(refused.stdout).refusals[0].refusal).toBe('contract-needs-lease');
+    expect(json(refused.stdout).refusals[0].hint).toMatch(/--contract-protection free/);
+    const plain = await kim(home, ['grant', 'release', 'ka', '--session', 'sess-a', '--json']);
+    expect(plain.code, plain.stderr).toBe(0);
+    expect(json(plain.stdout).released).toHaveLength(1);
   });
 
   it('a release by another session names the holder and the flags to pass', async () => {

@@ -9,6 +9,7 @@ import {
   approvalWaitOver,
   decideAccess,
   decideRelease,
+  releaseNextOf,
   confirmedAbsent,
   livenessFromObservation,
   livenessState,
@@ -375,6 +376,12 @@ describe('R12 release', () => {
   it('R12-d: contract protection needed or unreadable refuses', () => {
     expect(decideRelease({ caller: { requestId: 'r1', sessionId: 's1' }, lease, contractProtection: 'needed' })).toEqual({ ok: false, reason: 'contract-needs-lease' });
     expect(decideRelease({ caller: { requestId: 'r1', sessionId: 's1' }, lease, contractProtection: 'unreadable' })).toEqual({ ok: false, reason: 'contract-needs-lease' });
+  });
+  it('R12-f: what a refused caller can do next is data: pass free, ask the holder, or leave a run-owned lease to its run', () => {
+    expect(releaseNextOf('contract-needs-lease', 'external', 's1')).toEqual({ kind: 'pass-contract-protection', value: 'free' });
+    expect(releaseNextOf('not-holder', 'external', 's1')).toEqual({ kind: 'ask-holder', holder: 's1' });
+    expect(releaseNextOf('not-holder', 'run', 'run-7')).toEqual({ kind: 'run-owns-lease', run: 'run-7' });
+    expect(releaseNextOf('tuple-mismatch', 'external', 's1')).toBeNull();
   });
   it('R12-e: a second release answers already-released, and only for a holder', () => {
     expect(decideRelease({ caller: { requestId: 'r1', sessionId: 's1' }, lease, contractProtection: 'free', alreadyReleased: true })).toEqual({ ok: true, alreadyReleased: true });

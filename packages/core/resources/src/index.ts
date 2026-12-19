@@ -24,6 +24,7 @@ import type {
   Tx,
   resourcesContract,
 } from '@kimbiseo/contracts';
+import type { ReleaseNext } from '@kimbiseo/contracts';
 import { CREDENTIAL_SESSION, ContractError, SYSTEM_CONTEXT, createOutbox, principalString, iso, newId, nullLogger, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import { DIRECTIVE_OPEN, directiveNext, escalationOptions, leaseNext } from './tables.js';
 import type { DirectiveEvent, LeaseEvent } from './tables.js';
@@ -35,6 +36,7 @@ import {
   approvalWaitOver,
   decideAccess,
   decideRelease,
+  releaseNextOf,
   decideRepeat,
   evaluateRequest,
   headBlocksFollower,
@@ -1495,12 +1497,12 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
       }
       const out = await once(commandId, async (tx) => {
         const l = await leaseById(tx, leaseId);
-        if (!l) return { id: null as string | null, refusal: null as 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' | 'caller-required' | null, already: false };
+        if (!l) return { id: null as string | null, refusal: null as 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' | 'caller-required' | null, next: null as ReleaseNext | null, already: false };
         const already = l.state !== 'granted' && l.state !== 'requested';
         // R10, R12: only a lease that a run started is returned by the module itself; a session grant needs its caller.
         if (!caller && l.holderKind !== 'run') {
           await recordLease(tx, 'resources.lease.refused', l, { kind: 'decision', commandId, reason: 'caller-required', outcome: 'refused' });
-          return { id: leaseId, refusal: 'caller-required' as 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' | 'caller-required' | null, already: false };
+          return { id: leaseId, refusal: 'caller-required' as 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease' | 'caller-required' | null, next: null as ReleaseNext | null, already: false };
         }
         if (caller) {
           const d = decideRelease({
@@ -1511,11 +1513,11 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
           });
           if (!d.ok) {
             await recordLease(tx, 'resources.lease.refused', l, { kind: 'decision', commandId, reason: d.reason, outcome: 'refused' });
-            return { id: leaseId, refusal: d.reason, already: false };
+            return { id: leaseId, refusal: d.reason, next: releaseNextOf(d.reason, l.holderKind as string, l.holder as string), already: false };
           }
         }
         const event: LeaseEvent | null = l.state === 'granted' ? 'return' : l.state === 'requested' ? 'withdraw' : null;
-        if (!event) return { id: leaseId, refusal: null, already };
+        if (!event) return { id: leaseId, refusal: null, next: null as ReleaseNext | null, already };
         const step = stepLease(l.state as LeaseState, event);
         const patch: Rec = { state: step.to, endedAt: iso(clock.now()), endReason: step.endReason ?? null, blockedReason: null, holdDetail: null, holdSince: null };
         if (l.state === 'granted') patch.outcome = outcome ?? 'ok';
@@ -1526,11 +1528,11 @@ ${e.priority}`)).size > 1) { refuse('mixed-holder'); continue; }
         await tx.update('leases', leaseId, patch, { state: l.state });
         await record(tx, 'resources.lease.released', { leaseId, commandId, taskId: (l.taskId as string | null) ?? null, runId: (l.runId as string | null) ?? null, reason, inputs: { resourceId: l.resourceId, from: l.state }, outcome: step.to });
         if (patch.leftover) await recordLease(tx, 'resources.lease.leftover', l, { kind: 'decision', commandId, reason: 'leftover', inputs: { owner: l.holder, pids }, outcome: 'recorded' });
-        return { id: leaseId, refusal: null, already: false };
+        return { id: leaseId, refusal: null, next: null as ReleaseNext | null, already: false };
       });
-      if (!out.id) return { lease: null, refusal: null, alreadyReleased: false };
+      if (!out.id) return { lease: null, refusal: null, next: null, alreadyReleased: false };
       if (!out.refusal) await grantPass();
-      return { lease: (await views([out.id]))[0] ?? null, refusal: out.refusal, alreadyReleased: out.already };
+      return { lease: (await views([out.id]))[0] ?? null, refusal: out.refusal, next: out.next, alreadyReleased: out.already };
     },
 
     async releaseAsOwner({ commandId, actor, requestKey, reason }, ctx) {

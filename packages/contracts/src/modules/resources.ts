@@ -280,9 +280,20 @@ export const MachineView = z.object({
 });
 export type MachineView = z.infer<typeof MachineView>;
 
+/** The typed next action of a refused release. */
+export const ReleaseNext = z.discriminatedUnion('kind', [
+  /** Send `contractProtection: free`: the session says it no longer needs the grant. */
+  z.object({ kind: z.literal('pass-contract-protection'), value: z.literal('free') }),
+  /** The lease belongs to another session; only it (or an actor of the request) or the owner can release it. */
+  z.object({ kind: z.literal('ask-holder'), holder: z.string() }),
+  /** The lease belongs to a run; the module gives it back when the run ends. */
+  z.object({ kind: z.literal('run-owns-lease'), run: z.string() }),
+]);
+export type ReleaseNext = z.infer<typeof ReleaseNext>;
+
 export const resourcesContract = defineContract({
   module: 'resources',
-  version: '2.10.0',
+  version: '2.11.0',
   commands: {
     /** Loads the resource list (a repeat of the same or an older list applies again; `commandId` is not kept) (the `resources.d` files). Disabled or removed files turn the resource inactive; leases stay. */
     syncDefs: { req: z.object({ commandId: z.string(), defs: z.array(ResourceDefSchema.omit({ schemaVersion: true })) }), res: z.object({ active: z.number().int(), inactive: z.number().int() }) },
@@ -347,6 +358,8 @@ export const resourcesContract = defineContract({
       res: z.object({
         lease: LeaseView.nullable(),
         refusal: z.enum(['tuple-mismatch', 'not-holder', 'contract-needs-lease', 'caller-required']).nullable().default(null),
+        /** What the refused caller can do about it, as data: every client renders it, none keeps its own table of refusal codes (occupancy-u8-workarounds.md item 1). Null when nothing is refused or nothing helps. */
+        next: ReleaseNext.nullable().default(null),
         alreadyReleased: z.boolean().default(false),
       }),
     },

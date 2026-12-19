@@ -38,7 +38,7 @@ Status: proposal (design only; no code in this commit). Part of #2089. Each row 
 ## Order of work
 
 1. Item 3 (stored `endCause`): built. The run stores the cause with the cancel (`cancel` takes an optional `cause`; sessions schema 5, contract 1.7.0); the dispatcher reads it from the stored run, so the start counter no longer depends on memory. The closed set is `workspace-busy`, `workspace-lease-ended`, `start-refused`.
-2. Items 1 and 2: module refusal carries `next`; the CLI default for the holder's release. Needs the direction decision below.
+2. Items 1 and 2: built (owner decision 12-20: a plain release counts as the statement). The module's `release` answer carries `next` (`ReleaseNext`, contract 2.11.0); the CLI renders it and keeps no table of refusal codes; `kim grant release` sends `free` unless `--contract-protection needed`.
 3. Item 5: server-side release at the claim end. Needs the direction decision below.
 4. Item 4: `occupancyOf` claim state, `heldRun` reads it.
 5. Item 6: stays with the label above; no code.

@@ -2,6 +2,8 @@
 // Nothing here reads a store, a clock or a plugin: the caller passes what it observed (G7). Nothing here reads text (G4):
 // every input is a code, a number, a boolean, an id or a timestamp, and the decision files are scanned for text matching in the tests.
 
+import type { ReleaseNext } from '@kimbiseo/contracts';
+
 // ---- R3: access ---------------------------------------------------------------------------------------------------
 
 /** The three modes of a lease (G3). The contract's `shared` is `read`. */
@@ -431,6 +433,13 @@ export function decideRelease(i: ReleaseInput): ReleaseDecision {
   if (i.alreadyReleased) return { ok: true, alreadyReleased: true };
   if (i.contractProtection !== 'free') return { ok: false, reason: 'contract-needs-lease' };
   return { ok: true };
+}
+
+/** What a refused caller can do next (occupancy-u8-workarounds.md item 1): data, so no client keeps its own table of refusal codes. */
+export function releaseNextOf(reason: 'tuple-mismatch' | 'not-holder' | 'contract-needs-lease', holderKind: string, holder: string): ReleaseNext | null {
+  if (reason === 'contract-needs-lease') return { kind: 'pass-contract-protection', value: 'free' };
+  if (reason === 'not-holder') return holderKind === 'run' ? { kind: 'run-owns-lease', run: holder } : { kind: 'ask-holder', holder };
+  return null;
 }
 
 // ---- R9 and R13: replies and notices ------------------------------------------------------------------------------------

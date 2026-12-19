@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
-import type { HealthScoreSignal, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
+import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
 import { openBackend } from './backend.js';
 import { waitForGrant } from './grant-wait.js';
@@ -3106,14 +3106,15 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       if (!reached) io.err('hint: start the server first (kim server start), then wait again; without a server use kim grant status <key> to look once');
     });
   /** What the refused caller must pass to release the grant (the refusal code alone does not say). */
-  const releaseHint = (refusal: string, key: string, session: string, holder: string, holderKind: string): string => {
-    switch (refusal) {
-      case 'contract-needs-lease':
-        return `Your release needs the statement that this session no longer needs the grant: run \`kim grant release ${key} --session ${session} --contract-protection free\` (add \`--outcome ok|fail|invalid|aborted|partial\` to record how the work ended; the default is ok). Without the flag the check counts as unreadable and the grant is kept.`;
-      case 'not-holder':
-        return holderKind === 'run' ? `This grant belongs to a run (${holder}); the module gives it back when the run ends.` : `Session ${session} is not the holder; the holder is ${holder}. Only the holder (or an actor named on the request) can release it: ask that session, or the owner, to run the release with its own session id.`;
-      default:
-        return '';
+  const releaseHint = (next: ReleaseNext | null, key: string, session: string): string => {
+    if (next === null) return '';
+    switch (next.kind) {
+      case 'pass-contract-protection':
+        return `Your release needs the statement that this session no longer needs the grant: run \`kim grant release ${key} --session ${session} --contract-protection free\` (add \`--outcome ok|fail|invalid|aborted|partial\` to record how the work ended; the default is ok).`;
+      case 'run-owns-lease':
+        return `This grant belongs to a run (${next.run}); the module gives it back when the run ends.`;
+      case 'ask-holder':
+        return `Session ${session} is not the holder; the holder is ${next.holder}. Only the holder (or an actor named on the request) can release it: ask that session, or the owner, to run the release with its own session id.`;
     }
   };
   grantCmd
@@ -3524,7 +3525,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .command('release')
     .argument('<key>', 'the request id, or the plain id inside an imported key (refused as ambiguous-request when it names more than one open request)')
     .option('--session <id>', 'the full id of the releasing session (or KIM_SESSION_ID)')
-    .option('--contract-protection <state>', 'needed or free: the check that the session no longer needs the grant; without it the check counts as unreadable')
+    .option('--contract-protection <state>', 'free (the default: releasing is the statement that this session no longer needs the grant) or needed (the work still needs it; the release is refused and the grant is kept)')
     .option('--outcome <outcome>', 'ok, fail, invalid, aborted or partial')
     .option('--as-owner', 'the owner or a coordinator ends a request that is not theirs (a holder that is gone); needs --reason, no session id')
     .option('--reason <text>', 'why (with --as-owner); it stays on the lease event')
@@ -3590,10 +3591,10 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               leaseId: l.id,
               reason: 'returned',
               caller: { sessionId: session },
-              ...(o.contractProtection ? { contractProtection: o.contractProtection as 'needed' | 'free' } : {}),
+              contractProtection: (o.contractProtection ?? 'free') as 'needed' | 'free',
               ...(o.outcome ? { outcome: o.outcome as 'ok' } : {}),
             });
-            if (r.refusal) refusals.push({ leaseId: l.id, refusal: r.refusal, hint: releaseHint(r.refusal, given, session, l.holder, l.holderKind) });
+            if (r.refusal) refusals.push({ leaseId: l.id, refusal: r.refusal, hint: releaseHint(r.next, given, session) });
             else released.push(l.id);
           }
           if (refusals.length > 0) process.exitCode = 1;

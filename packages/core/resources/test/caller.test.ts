@@ -114,7 +114,8 @@ describe('caller identity on grants', () => {
     const lease = asked.leases[0]!;
     expect(lease).toMatchObject({ state: 'granted', holder: GUID });
     const stolen = await b.release({ commandId: 'r1', leaseId: lease.id, reason: 'x', caller: { sessionId: CREDENTIAL_SESSION }, contractProtection: 'free' });
-    expect(stolen).toMatchObject({ refusal: 'not-holder' });
+    expect(stolen).toMatchObject({ refusal: 'not-holder', next: { kind: 'ask-holder', holder: GUID } });
+    expect(await a.release({ commandId: 'r1b', leaseId: lease.id, reason: 'x', caller: { sessionId: CREDENTIAL_SESSION }, contractProtection: 'needed' })).toMatchObject({ refusal: 'contract-needs-lease', next: { kind: 'pass-contract-protection', value: 'free' } });
     expect((await client(resourcesContract, t).lease({ leaseId: lease.id }))?.state).toBe('granted');
     const own = await a.release({ commandId: 'r2', leaseId: lease.id, reason: 'x', caller: { sessionId: CREDENTIAL_SESSION }, contractProtection: 'free' });
     expect(own.lease).toMatchObject({ state: 'released' });
