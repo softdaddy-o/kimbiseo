@@ -40,8 +40,25 @@ export function reportNameInfo(name: string): { name: string; format: ReportForm
 
 const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
 
-/** The title of a document: the first markdown heading or non-empty line, else the file name. */
+/** The visible text of an html document: its own title element, else the first heading, else the first line of the body. A style or script block, a comment and the head are never text (a report that opens with a style block used to take the css as its title). */
+function htmlTitleOf(content: string): string | null {
+  const text = (s: string): string => s.replace(/<[^>]*>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/\s+/g, ' ').trim();
+  const bare = content.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<(style|script|template|noscript)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+  const title = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(bare);
+  if (title !== null && text(title[1] ?? '') !== '') return text(title[1] ?? '');
+  const body = bare.replace(/<head\b[\s\S]*?<\/head\s*>/gi, ' ');
+  const heading = /<h[1-6]\b[^>]*>([\s\S]*?)<\/h[1-6]\s*>/i.exec(body);
+  if (heading !== null && text(heading[1] ?? '') !== '') return text(heading[1] ?? '');
+  for (const line of body.split(/\r?\n/)) { const t = text(line); if (t !== '') return t; }
+  return null;
+}
+
+/** The title of a document: the first markdown heading or non-empty line (html: its title element or first heading), else the file name. */
 export function reportTitleOf(content: string, name: string): string {
+  if (/\.html?$/i.test(name)) {
+    const t = htmlTitleOf(content);
+    return t === null ? name : t.slice(0, 120);
+  }
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.replace(/^\s{0,3}#{1,6}\s+/, '').replace(/<[^>]*>/g, '').trim();
     if (line !== '') return line.slice(0, 120);
