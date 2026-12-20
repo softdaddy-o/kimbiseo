@@ -9,7 +9,7 @@ describe('operational audit', () => {
       projects: [{ id: 'p', status: 'planned' }], milestones: [], leases: [{ id: 'l', state: 'granted', createdAt: '2029-12-31T20:00:00.000Z' }],
     }, { now });
     expect(f.map(x => x.kind)).toEqual(expect.arrayContaining(['stalled-task', 'result-unsubmitted', 'empty-roadmap', 'grant-held-too-long']));
-    expect(detectAuditFindings({ tasks: [{ id: '7', state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }], findings: [{ id: f[0]!.id, firstSeenAt: '2029-12-01T00:00:00.000Z' }] }, { now })[0]!.firstSeenAt).toBe('2029-12-01T00:00:00.000Z');
+    expect(detectAuditFindings({ tasks: [{ id: '7', state: 'running', updatedAt: '2030-01-01T00:00:00.000Z' }], findings: [{ id: f[0]!.id, firstSeenAt: '2029-12-01T00:00:00.000Z', state: 'open' }] }, { now })[0]!.firstSeenAt).toBe('2029-12-01T00:00:00.000Z');
   });
   it('records remediation as ledger chat/system entries, never session edits', async () => {
     const calls: unknown[] = [];
@@ -18,3 +18,4 @@ describe('operational audit', () => {
   });
   it('runs windowlessly on a deterministic 30-minute slot', () => expect(auditSchedule).toMatchObject({ key: 'system/audit', everyMs: 1_800_000, missedPolicy: 'skip' }));
 });
+
