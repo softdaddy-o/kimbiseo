@@ -9,7 +9,7 @@ export interface MilestoneWriteFacts {
   projectId: string;
   order: number;
   goal: unknown;
-  dependsOn: readonly string[];
+  dependsOn: readonly string[] | null | undefined;
   origin?: string | undefined;
 }
 
@@ -20,8 +20,11 @@ export interface MilestoneWriteFacts {
 export function isStatusOnlyWrite(stored: Rec | null, req: MilestoneWriteFacts): boolean {
   if (stored === null || (req.origin !== undefined && req.origin !== null)) return false;
   if (req.projectId !== stored.projectId || req.order !== stored.order) return false;
-  if (canonicalJson(req.goal ?? {}) !== canonicalJson(stored.goal ?? {})) return false;
-  const have = new Set(((stored.dependsOn as string[] | undefined) ?? []).map(String));
-  const want = new Set(req.dependsOn);
+  // Strict on both sides: a goal or a dependency list that is null, absent or not the stored kind is a change, never "the same as empty".
+  if (req.goal === null || req.goal === undefined || stored.goal === null || stored.goal === undefined) return false;
+  if (canonicalJson(req.goal) !== canonicalJson(stored.goal)) return false;
+  if (!Array.isArray(req.dependsOn) || !Array.isArray(stored.dependsOn)) return false;
+  const have = new Set((stored.dependsOn as unknown[]).map(String));
+  const want = new Set((req.dependsOn as unknown[]).map(String));
   return have.size === want.size && [...want].every((d) => have.has(d));
 }

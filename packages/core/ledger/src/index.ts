@@ -1309,7 +1309,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
    */
   const milestoneCallerRefusal = async (tx: Tx, req: { id: string; projectId: string; order: number; goal?: unknown; dependsOn?: readonly string[]; origin?: string | undefined }, ctx: CallContext | undefined): Promise<{ ok: false; reason: string; state: null; rev: null } | null> => {
     if (!ctx || ctx.principal.kind === 'system' || isOwnerActor(principalString(ctx.principal)) || (req.origin !== undefined && req.origin !== null)) return null;
-    if (isStatusOnlyWrite(await tx.get('milestones', req.id), { projectId: req.projectId, order: req.order, goal: req.goal ?? {}, dependsOn: req.dependsOn ?? [], origin: req.origin })) return null;
+    if (isStatusOnlyWrite(await tx.get('milestones', req.id), { projectId: req.projectId, order: req.order, goal: req.goal, dependsOn: req.dependsOn, origin: req.origin })) return null;
     return { ok: false, reason: 'not-owner', state: null, rev: null };
   };
 

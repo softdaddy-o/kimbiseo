@@ -58,6 +58,25 @@ describe('isStatusOnlyWrite', () => {
     expect(isStatusOnlyWrite(stored, facts({ dependsOn: ['p/M0', 'p/M9'] }))).toBe(false);
     expect(isStatusOnlyWrite(stored, facts({ origin: 'import:roadmap' }))).toBe(false);
   });
+  it('refuses what is not the same value: a null, an extra key, a missing field, and the stored null against an empty value', () => {
+    const empty = { ...stored, goal: {}, dependsOn: [] as string[] };
+    // a null or an absent goal or dependency list is not "empty"
+    expect(isStatusOnlyWrite(empty, facts({ goal: null, dependsOn: [] }))).toBe(false);
+    expect(isStatusOnlyWrite(empty, facts({ goal: {}, dependsOn: null }))).toBe(false);
+    expect(isStatusOnlyWrite(empty, facts({ goal: undefined, dependsOn: [] }))).toBe(false);
+    expect(isStatusOnlyWrite(empty, facts({ goal: {}, dependsOn: undefined }))).toBe(false);
+    expect(isStatusOnlyWrite(empty, facts({ goal: {}, dependsOn: [] }))).toBe(true);
+    // an extra key, or a key missing, in the goal
+    expect(isStatusOnlyWrite(stored, facts({ goal: { ...goal, extra: 'x' } }))).toBe(false);
+    expect(isStatusOnlyWrite(stored, facts({ goal: { title: 'First', goal: 'g', deliverable: 'd' } }))).toBe(false);
+    expect(isStatusOnlyWrite(stored, facts({ goal: {} }))).toBe(false);
+    // a stored null (a damaged row) is never the same as an empty value
+    expect(isStatusOnlyWrite({ ...stored, goal: null }, facts({ goal: {} }))).toBe(false);
+    expect(isStatusOnlyWrite({ ...stored, dependsOn: null }, facts({ dependsOn: [] }))).toBe(false);
+    // a dependency missing from the call, or one added
+    expect(isStatusOnlyWrite(stored, facts({ dependsOn: [] }))).toBe(false);
+    expect(isStatusOnlyWrite(stored, facts({ dependsOn: ['p/M0', 'p/M5'] }))).toBe(false);
+  });
   it('compares the goal as canonical JSON (key order does not matter) and the dependencies as a set', () => {
     expect(isStatusOnlyWrite(stored, facts({ goal: { success: 's', deliverable: 'd', goal: 'g', title: 'First' } }))).toBe(true);
     expect(isStatusOnlyWrite({ ...stored, dependsOn: ['a', 'b'] }, facts({ dependsOn: ['b', 'a'] }))).toBe(true);
