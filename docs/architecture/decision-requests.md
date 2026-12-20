@@ -16,8 +16,8 @@ Status: design, no code. Written against main `4aeed2e`.
 2. **The item reuses the kind `decide`.** `ACTION_KINDS.decide` (input `choice`, bucket `decide`) already says "the owner picks an option"; the owner report and `kim todo` list it with no change. Only the source differs: `origin = {source: 'decision', decisionId, by, taskId}`.
 3. **Option ids are letters the ledger assigns (A, B, C, ...).** The chair clicks "B"; a session cannot invent an id that collides or is hard to type. The CLI and the web show the letter next to the label.
 4. **One decide path.** `kim decision decide`, `kim todo answer decision:<id>` and the web button all end in `ledger.decideDecision`. The web has no logic of its own (core.md NOD 25: the CLI is 1:1 with the web).
-5. **Choosing writes the choice, not the consequence.** The ledger cannot know what "B" means for a task. It stores `chosen`, `by`, `at` and one structured thread line on the task (`{event: 'decision.decided', decisionId, choice, by}`); a session reads it with `kim show`. Automatic follow-up (wake the requester, promote the task) is an open point, not hidden behaviour.
-6. **The owner decides; a coordinator does not.** A decision request exists so that the choice is the owner's. This is the opposite of `REQUEST_ACTORS.resolve`, where a coordinator may apply. Changing it is one constant (open point D-1).
+5. **Choosing writes the choice, not the consequence.** The ledger cannot know what "B" means for a task. It stores `chosen`, `decidedBy` and `decidedAt` in the artifact `meta`, the only place they live, and appends one thread line and one event that carry only the decision id; a session reads the choice with `kim decision show`. Automatic follow-up (wake the requester, promote the task) is an open point, not hidden behaviour.
+6. **The owner decides; a coordinator does not.** A decision request exists so that the choice is the owner's. This is the opposite of `REQUEST_ACTORS.resolve`, where a coordinator may apply. "Owner" is one rule, `callerOf(...) = user` (section 4), and the named assignee never decides. Changing it is one constant (open point D-1).
 
 ## 1. Facts this design is built on (main 4aeed2e)
 
@@ -67,22 +67,27 @@ Derived item (nothing stored): `ActionItem` with `id = decision:<artifactId>`, `
 
 | Row | From | To | When | Who | Conditions | Effect |
 |---|---|---|---|---|---|---|
-| D1 file | none | open | `fileDecision` | `user`, `coordinator`, `session`, `declared` | the task exists; `DecisionMeta` valid; 2 to 6 options; `recommend` is an option id; `by` is the principal; the requester holds fewer than `MAX_OPEN_DECISIONS`; no open decision on the same task has the same question (a repeat answers the open one, `outcome: exists`) | artifact row; event `decision.filed`; the item appears |
-| D2 decide | open | decided | `decideDecision` | the assignee actors of the item, and `user` (owner); never a coordinator, a session or a declared caller | `state = open`; `choice` is an option id (or `acceptRecommended` and a recommendation exists); written conditionally on `state` (a concurrent decide loses with `not-open`) | `chosen`, `note`, `decidedBy`, `decidedAt`; event `decision.decided`; one structured thread line on the task; the item disappears |
-| D3 withdraw | open | withdrawn | `withdrawDecision` | the requester (`meta.by`), or `user` | `state = open` | `closedAt`; event `decision.withdrawn`; the item disappears |
-| D4 replay | any | unchanged | the same command id | the same caller | the caller is judged first, then the command id is looked up (the stored result is the answer to its own caller only) | the first result |
+| D1 file | none | open | `fileDecision` | `user`, `coordinator`, `session`, `declared` (the bound principal; `unknown` is refused `identity-required`) | the task exists and is not `done` (`task-closed`); `DecisionMeta` valid; 2 to 6 options; `recommend` is an option id; the task has no other open decision (`open-decision-exists`); the requester holds fewer than `MAX_OPEN_DECISIONS` (`too-many-open`) | artifact row with `meta.by` = the principal; event `decision.filed`; the item appears; result `{ok: true, id}` |
+| D2 decide | open | decided | `decideDecision` | the owner: the caller whose name resolves to `user` (see 4) | `state = open`; `choice` is an option id, or `acceptRecommended` and a recommendation exists; the write is conditional on `state = open` (a concurrent decide loses with `not-open`) | `meta` gets `chosen`, `note`, `decidedBy`, `decidedAt` (the only place the choice is stored); event `decision.decided` and one thread line, both only a reference `{decisionId}`; the item disappears; result `{ok: true, id, chosen}` |
+| D3 withdraw | open | withdrawn | `withdrawDecision` | the requester (`meta.by`), or the owner | `state = open` | `meta.closedAt`; event `decision.withdrawn`; the item disappears; result `{ok: true, id}` |
+| D4 replay | any | unchanged | the same command id | the same caller | the caller is judged first, then the command id is looked up (`judgedThenReplayed`): a stored result is the answer to its own caller only | the first result, nothing written |
+
+A duplicate filing (D1 with an open decision on the task) writes nothing and changes nothing: the result is the refusal `{ok: false, reason: 'open-decision-exists', existing: <id of the open decision>}`, so a session shows the owner the link of the one that is open. It may file again after that one is decided or withdrawn (D-4).
+
+History is not state. The event and the thread line of D2 carry only the decision id; the choice, who chose and when are read from `meta` and nowhere else. A reader that wants the choice reads the artifact (`kim decision show`). The thread line exists so that a session reading the task sees that a decision was made and where to read it.
 
 Refusals are `RequestRefused`-style: thrown inside the transaction, nothing written, not remembered. A closed task does not cancel its decision: the choice is still the owner's to make (as a request). A decision on a `done` task is refused at D1 (`task-closed`).
 
 ## 4. Permission table
 
+The owner is one rule that code can decide: the caller `callerOf(request.by, ctx)` equals `user`. That is the principal of the owner's credential and of the web entrance, and the name the command line uses without a server (local mode is the owner); a coordinator is not `user`, and neither are a session, a declared session, `unknown` or a host name such as `dispatcher`. It is the same rule the owner-only roadmap edits use (`editProject`). The assignee of the item (who sees it in `todoOf`) is for display only: it never grants the right to decide.
+
 | Caller | file | decide | withdraw | read |
 |---|---|---|---|---|
-| host (`system`, no connection) | yes | yes | yes | yes |
-| owner (`user`) | yes | yes | yes | yes |
-| coordinator | yes | no | no (its own only) | yes |
+| owner (`callerOf` = `user`; the host in local mode) | yes | yes | yes | yes |
+| coordinator | yes | no | its own only | yes |
 | session, declared session | yes | no | its own only | yes |
-| the named assignee (a person) | no | yes | no | yes |
+| host with another name (`dispatcher`, `judgment`) | no | no | no | yes |
 | unnamed (`unknown`) | no (`identity-required`) | no | no | yes |
 
 Reads are not restricted by caller. The caller is checked before the command id is looked up.
@@ -103,18 +108,18 @@ Web: the existing `#/todo` lists the item; its row links to `#/decision/<id>`, w
 ## 6. Tests the code must have
 
 - Contract: `DecisionMeta` accepts a full decision; refuses 1 or 7 options, a `recommend` that is not an option, `recommend` with no `recommendWhy`, an unknown key, texts over the bounds.
-- Transition rows: D1 (valid, exists-repeat, closed task, flood guard, forged `by` replaced by the principal), D2 (owner, assignee person, coordinator refused, session refused, not-open, stale concurrent decide, accept-recommended with and without a recommendation), D3 (requester, owner, another session refused), D4 (a session repeating an owner's command id is refused, the owner gets its answer back).
-- `todoOf`: an open decision is one `decide` item with the options and the recommendation; a decided and a withdrawn one are not listed; an item of another assignee is not shown to a different actor.
+- Transition rows: D1 (valid, a second filing while one is open is refused and names the open one, a new filing after a decision or a withdrawal works, closed task, flood guard, forged `by` replaced by the principal), D2 (owner, a named assignee refused, coordinator refused, session refused, host name refused, not-open, stale concurrent decide, accept-recommended with and without a recommendation), D3 (requester, owner, another session refused), D4 (a session repeating an owner's command id is refused, the owner gets its answer back).
+- `todoOf`: an open decision is one `decide` item with the options and the recommendation; a decided and a withdrawn one are not listed; an item of another assignee is not shown to a different actor; the thread line and the event of a decision hold no choice.
 - CLI: file from a JSON file, show, list, decide, `todo answer decision:<id>`, withdraw; the Korean text round-trips.
 - Web: the page renders the options; the click calls the answer path (a logic test of the page state table, as `todo-logic.ts`).
 - The three real decisions (#2139, #2136, #2092) are filed with this CLI as the first use.
 
 ## 7. Open points (the owner may change them; defaults taken)
 
-- D-1 Who may decide: default the owner and the named assignee; a coordinator may not. The other choice (the coordinator may decide like it applies a request) is one constant, but it lets a session chain decide for the owner.
+- D-1 Who may decide: default the owner only (`callerOf` = `user`); a coordinator and the named assignee may not. The other choice (the coordinator may decide like it applies a request) is one constant, but it lets a session chain decide for the owner.
 - D-2 Follow-up after a choice: default none (a thread line only). The other choices: wake the requesting session, or move the task to `ready`. Each is one more transition row and needs the owner's direction.
 - D-3 A decision with no deadline: default none; a due time and a default option (`onDue`, as the asks have) is a later unit.
-- D-4 Several tasks one decision: default one decision per task; a decision about the project, not a task, is a later unit.
+- D-4 How many decisions a task may have: at most one open at a time. A task may file again after its decision is decided or withdrawn (decisions in sequence, for example the settings first and then the scope). A repeat filing while one is open is refused `open-decision-exists` and names the open one. A decision about a project instead of a task is a later unit.
 
 ## 8. Alternatives
 
