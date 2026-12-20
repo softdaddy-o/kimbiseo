@@ -137,3 +137,40 @@ describe('insertMilestone (kim roadmap add-milestone) by caller', () => {
     });
   }
 });
+
+describe('releaseImported by caller (clearing the import mark is for the owner and a coordinator)', () => {
+  for (const caller of callers) {
+    it(`${caller.name}: releaseImported is ${caller.owner ? 'allowed' : 'refused not-owner'}`, async () => {
+      const h = await seed();
+      await ok(h.c.putMilestone({ commandId: h.cid(), id: 'p/M3', projectId: 'p', order: 3, goal, dependsOn: [], origin: 'import:roadmap' }));
+      const c = caller.principal === null ? h.c : h.as(caller.principal);
+      const r = await c.releaseImported({ commandId: h.cid(), actor: 'user', projectIds: ['p'] });
+      const marked = async () => (await h.c.milestones({ projectId: 'p' })).filter((m) => m.importedBy !== null && m.importedBy !== undefined).length;
+      if (caller.owner) {
+        expect(r).toMatchObject({ ok: true, released: 1 });
+        expect(await marked()).toBe(0);
+      } else {
+        expect(r).toMatchObject({ ok: false, reason: 'not-owner' });
+        // a refused call writes nothing: the mark stays and no event is appended
+        expect(await marked()).toBe(1);
+        expect((await h.c.events({ afterSeq: 0, limit: 1000 })).filter((e) => e.type === 'milestones.released')).toEqual([]);
+      }
+    });
+  }
+  it('a session that repeats the command id of an owner success is refused, not given the remembered result', async () => {
+    const h = await seed();
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'p/M3', projectId: 'p', order: 3, goal, dependsOn: [], origin: 'import:roadmap' }));
+    const commandId = h.cid();
+    expect(await h.as(USER).releaseImported({ commandId, actor: 'user', projectIds: ['p'] })).toMatchObject({ ok: true, released: 1 });
+    expect(await h.as(session).releaseImported({ commandId, actor: 'user', projectIds: ['p'] })).toMatchObject({ ok: false, reason: 'not-owner' });
+    // and the owner still gets its own remembered answer
+    expect(await h.as(USER).releaseImported({ commandId, actor: 'user', projectIds: ['p'] })).toMatchObject({ ok: true, released: 1 });
+  });
+  it('a refused call is not remembered: the owner can release with the same command id afterwards', async () => {
+    const h = await seed();
+    await ok(h.c.putMilestone({ commandId: h.cid(), id: 'p/M3', projectId: 'p', order: 3, goal, dependsOn: [], origin: 'import:roadmap' }));
+    const commandId = h.cid();
+    expect(await h.as(session).releaseImported({ commandId, actor: 'user', projectIds: ['p'] })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.as(USER).releaseImported({ commandId, actor: 'user', projectIds: ['p'] })).toMatchObject({ ok: true, released: 1 });
+  });
+});

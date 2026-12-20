@@ -510,10 +510,30 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const mkEnv = (tx: Tx): Env => ({ tx, now: clock.now().getTime(), cfg, ids, templates });
   const stamp = (env: Env): string => iso(new Date(env.now));
 
-  async function replayed(tx: Tx, commandId: string): Promise<unknown | undefined> {
+  async function lookupCommand(tx: Tx, commandId: string): Promise<unknown | undefined> {
     const prev = await tx.get('commands', commandId);
     return prev ? prev.result : undefined;
   }
+  /**
+   * The one order of a command that is judged by its caller: judge the caller, THEN look up the command id, then write. A remembered success is the answer to the caller who made it;
+   * a connection that repeats its id gets the refusal, not the result. The guard is a required argument, so a handler cannot take the replay without naming its caller rule. It returns a
+   * refusal result, or null to go on (a guard that refuses by throwing, as the request handlers do, is also fine). Returns the refusal, or the remembered result, or undefined for a new command.
+   */
+  const judgedThenReplayed = async (tx: Tx, commandId: string, guard: () => unknown | Promise<unknown>): Promise<unknown | undefined> => {
+    const refused = await guard();
+    if (refused !== null && refused !== undefined) return refused;
+    return lookupCommand(tx, commandId);
+  };
+  /** The guard of a command that has no caller rule (it is open to every caller, or its caller is judged by the connection layer before it reaches the ledger): said out loud, never left out. */
+  const NO_CALLER_RULE = (): null => null;
+  /**
+   * The exception: a command whose caller is judged from a row or inside the state machine AFTER the command id is looked up (`answerSpecGap`, `answerTodo`, `assignTodo`, `fireCore`, `transitionCore`).
+   * `replay-order.test.ts` lists them and fails when another handler calls this; moving one onto `judgedThenReplayed` needs the caller bound to the stored command (the next unit, #2161).
+   */
+  const replayedBeforeJudging = (tx: Tx, commandId: string): Promise<unknown | undefined> => lookupCommand(tx, commandId);
+  /** The refusal of a command that is for the owner, a coordinator and the host only: any other connection gets `not-owner`. */
+  const ownerOrHostOnly = (ctx: CallContext | undefined): { ok: false; reason: string; state: null; rev: null } | null =>
+    ctx && ctx.principal.kind !== 'system' && !isOwnerActor(principalString(ctx.principal)) ? { ok: false, reason: 'not-owner', state: null, rev: null } : null;
   const remember = async (tx: Tx, commandId: string, result: unknown, at: string): Promise<void> => {
     await tx.insert('commands', { id: commandId, result, at });
   };
@@ -760,7 +780,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     let out: Out;
     try {
       out = await storage.transaction(async (tx): Promise<Out> => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await replayedBeforeJudging(tx, req.commandId);
         if (prev) return { kind: 'done', result: prev as Result };
         const row = await tx.get('tasks', req.taskId);
         if (!row) return { kind: 'rejected', reason: 'no-such-task', state: null, rev: null };
@@ -827,7 +847,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     let out: Out;
     try {
       out = await storage.transaction(async (tx): Promise<Out> => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await replayedBeforeJudging(tx, req.commandId);
         if (prev) return { kind: 'done', result: prev as Result };
         const row = await tx.get('tasks', req.taskId);
         if (!row) return { kind: 'rejected', reason: 'no-such-task', state: null, rev: null };
@@ -882,7 +902,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     const result: JResult = { index, op, ok: false, reason, ...(taskId ? { taskId } : {}) };
     return storage.transaction(async (tx) => {
       const env = mkEnv(tx);
-      const prev = await replayed(tx, `j:${subId}`);
+      const prev = await judgedThenReplayed(tx, `j:${subId}`, NO_CALLER_RULE);
       if (prev) return prev as JResult;
       const at = stamp(env);
       const task = taskId ? await tx.get('tasks', taskId) : null;
@@ -898,7 +918,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   async function judgmentAction(runId: string | null, commandId: string, index: number, raw: { op: string } & Rec): Promise<JResult> {
     const subId = `${commandId}:${index}`;
     const op = raw.op;
-    const done = await storage.transaction((tx) => replayed(tx, `j:${subId}`));
+    const done = await storage.transaction((tx) => judgedThenReplayed(tx, `j:${subId}`, NO_CALLER_RULE));
     if (done) return done as JResult;
     if (!JUDGMENT_OPS.includes(op)) return rejectJudgment(subId, index, op, 'op-not-requestable', typeof raw.taskId === 'string' ? raw.taskId : null);
     const schema = JudgmentOps[op as keyof typeof JudgmentOps];
@@ -914,7 +934,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     };
     const remember1 = (id: string, result: JResult): Promise<JResult> =>
       storage.transaction(async (tx) => {
-        const prev = await replayed(tx, `j:${id}`);
+        const prev = await judgedThenReplayed(tx, `j:${id}`, NO_CALLER_RULE);
         if (prev) return prev as JResult;
         await remember(tx, `j:${id}`, result, stamp(mkEnv(tx)));
         return result;
@@ -926,7 +946,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return viaTransition(op, a.rev as number, 'judgment', { reason: a.reason }, a.taskId as string);
       case 'draft': {
         const out = await storage.transaction(async (tx) => {
-          const prev = await replayed(tx, subId);
+          const prev = await judgedThenReplayed(tx, subId, NO_CALLER_RULE);
           if (prev) return prev as { ok: true; outcome: string } | { ok: false; reason: string };
           const env = mkEnv(tx);
           const r = await elicit.draft(tx, env, { ownerId: a.ownerId as string, expectSpecRev: a.expectSpecRev as number, spec: a.spec, recommend: (a.recommend ?? {}) as Rec });
@@ -1003,7 +1023,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       case 'create': {
         const out = await storage.transaction(async (tx): Promise<{ reason?: string; id?: string }> => {
           const env = mkEnv(tx);
-          const prev = await replayed(tx, subId);
+          const prev = await judgedThenReplayed(tx, subId, NO_CALLER_RULE);
           if (prev) return { id: (prev as { id: string }).id };
           const post = await tx.get('inbox', stripPrefix(a.via as string, 'inbox:'));
           if (!post) return { reason: 'no-such-post' };
@@ -1077,7 +1097,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       }
       case 'clarify': {
         const out = await storage.transaction(async (tx): Promise<{ reason?: string }> => {
-          const prev = await replayed(tx, subId);
+          const prev = await judgedThenReplayed(tx, subId, NO_CALLER_RULE);
           if (prev) return {};
           const post = await tx.get('inbox', stripPrefix(a.via as string, 'inbox:'));
           if (!post) return { reason: 'no-such-post' };
@@ -1114,7 +1134,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     /** One milestone write inside the caller's transaction: the refusal or the result. The order check (I13) is the caller's, at the end of its transaction. */
     const writeMilestone = async (tx: Tx, req: { commandId: string; id: string; projectId: string; order: number; status: string; goal: unknown; dependsOn: string[]; origin?: string; actor: string }): Promise<Record<string, unknown>> => {
-      const prev = await replayed(tx, req.commandId);
+      const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
       if (prev) return prev as Record<string, unknown>;
       const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
       if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
@@ -1276,10 +1296,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
    */
   const closeRequest = async (req: { commandId: string; id: string; by: string; reason?: string }, ctx: CallContext | undefined, to: 'rejected' | 'withdrawn'): Promise<never> =>
     storage.transaction(async (tx) => {
-      const prev = await replayed(tx, req.commandId);
-      if (prev) return prev as never;
       const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
       const caller = callerOf(req.by, ctx);
+      // The caller is judged before the command id is looked up. A row that is missing or unreadable is not a caller matter: the body answers `unknown` or `unreadable` for it.
+      const early = await judgedThenReplayed(tx, req.commandId, async () => {
+        if (isOwnerActor(caller)) return null;
+        const stored = await tx.get('artifacts', req.id);
+        const meta = stored && stored.kind === 'request' ? RequestMeta.safeParse(stored.meta) : null;
+        if (!meta || !meta.success) return null;
+        return to === 'withdrawn' && caller === meta.data.by ? null : bad('not-owner');
+      });
+      if (early) return early as never;
       const row = await tx.get('artifacts', req.id);
       if (!row || row.kind !== 'request') return bad('unknown');
       const parsedMeta = RequestMeta.safeParse(row.meta);
@@ -1317,7 +1344,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     async create(req) {
       type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
       const out = await storage.transaction(async (tx): Promise<Out> => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return { kind: 'done', result: prev };
         const env = mkEnv(tx);
         const made = await createTask(tx, env, { ...req, needs: req.needs });
@@ -1432,11 +1459,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     async setSpec(req) {
       // SV1. Only a user or a judgment run writes a specification (a model drafts, code gates); the run that holds a task never rewrites its own brief.
       const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev;
         const bad = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
         const cls = actorClass(req.actor);
-        if (cls !== 'user' && cls !== 'judgment') return bad('actor-not-allowed');
+        const early = await judgedThenReplayed(tx, req.commandId, () => (cls !== 'user' && cls !== 'judgment' ? bad('actor-not-allowed') : null));
+        if (early) return early;
         if (req.approve && cls !== 'user') return bad('approve-needs-user');
         const parsed = Spec.safeParse(req.spec);
         if (!parsed.success) return bad('spec-invalid');
@@ -1503,7 +1529,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async answerSpecGap(req) {
       const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await replayedBeforeJudging(tx, req.commandId);
         if (prev) return prev;
         const env = mkEnv(tx);
         const r = await elicit.answer(tx, env, { askId: req.askId, answer: req.answer, actor: req.actor, via: req.via });
@@ -1516,11 +1542,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async setMilestone(req) {
       const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev;
         const bad = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
         const cls = actorClass(req.actor);
-        if (cls !== 'user' && cls !== 'judgment') return bad('actor-not-allowed');
+        const early = await judgedThenReplayed(tx, req.commandId, () => (cls !== 'user' && cls !== 'judgment' ? bad('actor-not-allowed') : null));
+        if (early) return early;
         const row = await tx.get('tasks', req.taskId);
         if (!row) return bad('no-such-task');
         const task = view(row);
@@ -1561,7 +1586,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async addThread(req) {
       const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return prev;
         if (!(await tx.get('tasks', req.taskId))) return { ok: false as const, reason: 'no-such-task', state: null, rev: null };
         const env = mkEnv(tx);
@@ -1577,7 +1602,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async addInbox(req) {
       return storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return prev as never;
         const env = mkEnv(tx);
         const id = env.ids();
@@ -1591,7 +1616,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async registerArtifact(req) {
       const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return prev;
         const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
         // I12 is checked on the request first, so a refusal names the cause; the stored row is checked again after the insert.
@@ -1668,7 +1693,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     async importTask(req) {
       type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
       const out = await storage.transaction(async (tx): Promise<Out> => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return { kind: 'done', result: prev };
         // Every check happens before the first write, so a refusal writes nothing.
         if (!req.title.trim()) return { kind: 'rejected', reason: 'title-required' };
@@ -1854,7 +1879,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (flaw) return { ok: false as const, reason: flaw, state: null, rev: null } as never;
       }
       return storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
         if (prev) return prev as never;
         const row = { title: req.title, status: req.status, goal: req.goal, settings };
         const stored = await tx.get('projects', req.id);
@@ -1885,12 +1910,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async editProject(req, ctx) {
       return storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev as never;
         const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
         // The owner only: a project is the owner's roadmap. The caller is the connection's principal, never the name in the request.
         const caller = callerOf(req.actor, ctx);
-        if (caller !== 'user') return bad('not-owner');
+        const early = await judgedThenReplayed(tx, req.commandId, () => (caller !== 'user' ? bad('not-owner') : null));
+        if (early) return early as never;
         const stored = await tx.get('projects', req.id);
         if (!stored) return bad('unknown');
         const plan = planProjectEdit({ title: stored.title as string, goal: stored.goal }, req.set, req.expect);
@@ -1905,11 +1929,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async editMilestone(req, ctx) {
       return storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev as never;
         const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
         const caller = callerOf(req.actor, ctx);
-        if (caller !== 'user') return bad('not-owner');
+        const early = await judgedThenReplayed(tx, req.commandId, () => (caller !== 'user' ? bad('not-owner') : null));
+        if (early) return early as never;
         const stored = await tx.get('milestones', req.id);
         if (!stored) return bad('unknown');
         const plan = planMilestoneEdit(stored.goal, req.set, req.expect);
@@ -1924,13 +1947,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async fileRequest(req, ctx) {
       return requestTransaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev;
         // The requester is the connection's principal, never the name in the request. A call of the host's own code (`system`, which is also how the command line without a server calls) keeps the name it gives, as every ledger
         // command does (`callerOf`); that name must be a caller kind of `REQUEST_ACTORS.file`, so `dispatcher` and the other host names have no requester to withdraw and to answer.
         const caller = callerOf(req.by, ctx);
-        if (caller === 'unknown') throw new RequestRefused('identity-required');
-        if (!requestFilerOk(caller)) throw new RequestRefused('caller-not-allowed');
+        const early = await judgedThenReplayed(tx, req.commandId, () => {
+          if (caller === 'unknown') throw new RequestRefused('identity-required');
+          if (!requestFilerOk(caller)) throw new RequestRefused('caller-not-allowed');
+          return null;
+        });
+        if (early) return early;
         const filed = await fileCore(tx, caller, req.taskId, req.op, req.args as Rec, false);
         const result = { ok: true as const, id: filed.id, diff: filed.diff };
         await remember(tx, req.commandId, result, filed.at);
@@ -1940,10 +1965,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async applyRequest(req, ctx) {
       return requestTransaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev;
         const caller = callerOf(req.by, ctx);
-        if (!isOwnerActor(caller)) throw new RequestRefused('not-owner');
+        const early = await judgedThenReplayed(tx, req.commandId, () => {
+          if (!isOwnerActor(caller)) throw new RequestRefused('not-owner');
+          return null;
+        });
+        if (early) return early;
         const { changed } = await applyOpen(tx, caller, req.id);
         const result = { ok: true as const, id: req.id, changed };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
@@ -1954,10 +1981,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     /** R5: the owner or a coordinator writes directly; the ledger still keeps the request (applied) on the named task, so the write has an owner task and a record (I12). */
     async applyDirect(req, ctx) {
       return requestTransaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev;
         const caller = callerOf(req.by, ctx);
-        if (!isOwnerActor(caller)) throw new RequestRefused('not-owner');
+        const early = await judgedThenReplayed(tx, req.commandId, () => {
+          if (!isOwnerActor(caller)) throw new RequestRefused('not-owner');
+          return null;
+        });
+        if (early) return early;
         const filed = await fileCore(tx, caller, req.taskId, req.op, req.args as Rec, true);
         const { changed } = await applyOpen(tx, caller, filed.id);
         const result = { ok: true as const, id: filed.id, changed };
@@ -1973,11 +2002,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       // All writes and the order check of every project they touch are one transaction: a reordering is judged by its final result, never by a step in between (I13).
       try {
         const out = await storage.transaction(async (tx) => {
-          const prev = await replayed(tx, req.commandId);
-          if (prev) return prev;
+          const early = await judgedThenReplayed(tx, req.commandId, async () => {
+            // Every write is judged first (a refusal rolls the whole batch back). For a caller that may write only a status, the stored rows are the ones the batch starts from: a write that keeps
+            // everything but the status leaves the rows another write of the batch reads as they were.
+            for (const w of req.writes) {
+              const refused = await milestoneCallerRefusal(tx, w, ctx);
+              if (refused) throw new MilestoneWriteRefused(w.id, refused.reason);
+            }
+            return null;
+          });
+          if (early) return early;
           for (const w of req.writes) {
-            const refused = await milestoneCallerRefusal(tx, w, ctx);
-            if (refused) throw new MilestoneWriteRefused(w.id, refused.reason);
             const r = await writeMilestone(tx, w as never);
             if (r.ok !== true) throw new MilestoneWriteRefused(w.id, String(r.reason));
           }
@@ -1996,11 +2031,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async insertMilestone(req, ctx) {
       const out = await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev;
-        const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
         // A new milestone is never a status change: the owner and a coordinator add one, any other connection files a request (`milestone.add`). The host keeps today's rules.
-        if (ctx && ctx.principal.kind !== 'system' && !isOwnerActor(principalString(ctx.principal))) return bad('not-owner');
+        const early = await judgedThenReplayed(tx, req.commandId, () => ownerOrHostOnly(ctx));
+        if (early) return early;
+        const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
         if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
         if (!req.id.startsWith(`${req.projectId}/`) || !/^[A-Za-z0-9._-]+$/.test(req.id.slice(req.projectId.length + 1))) return bad('bad-id');
         const mine = (await tx.find('milestones', { where: { projectId: req.projectId }, limit: 100000 })) as Array<Record<string, unknown>>;
@@ -2040,10 +2074,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return out as never;
     },
 
-    async releaseImported(req) {
+    async releaseImported(req, ctx) {
+      // Clearing the import mark is a roadmap correction (write-requests.md 7): the owner and a coordinator make it; the host keeps today's rules; any other connection is refused.
+      // There is no request for it (the `RequestOp` set is closed), so a session asks the owner on its task.
       return storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
-        if (prev) return prev as never;
+        const early = await judgedThenReplayed(tx, req.commandId, () => ownerOrHostOnly(ctx));
+        if (early) return early as never;
         let released = 0;
         const unknown: string[] = [];
         const at = stamp(mkEnv(tx));
@@ -2271,7 +2307,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (req.ack === true) {
         // T5 / N2: only a `notice` is closed by a mere acknowledgement; every other question refuses it.
         return (await storage.transaction(async (tx) => {
-          const prev = await replayed(tx, req.commandId);
+          const prev = await replayedBeforeJudging(tx, req.commandId);
           if (prev) return prev;
           const row = await tx.get('asks', id);
           if (!row) return rej('no-such-item');
@@ -2291,7 +2327,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const modes = [req.choice !== undefined, req.values !== undefined, req.acceptRecommended === true, req.text !== undefined].filter(Boolean).length;
       if (modes !== 1) return rej('answer-shape') as never;
       // A repeat of the same command is answered from what the first one stored (the answer paths remember their result under the command id), before the question is looked at: it is not open any more.
-      const prev = (await storage.transaction((tx) => replayed(tx, req.commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
+      const prev = (await storage.transaction((tx) => replayedBeforeJudging(tx, req.commandId))) as { ok?: boolean; taskId?: string; state?: string; outcome?: string } | undefined;
       if (prev?.ok === true) return { ok: true, itemId: req.itemId, taskId: prev.taskId ?? null, state: prev.state ?? null, outcome: prev.outcome ?? 'answered' } as never;
       const ask = await storage.transaction((tx) => tx.get('asks', id));
       if (!ask) return rej('no-such-item') as never;
@@ -2330,7 +2366,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       if (flaw) return rej(flaw) as never;
       const run = async (): Promise<unknown> =>
         storage.transaction(async (tx) => {
-          const prev = await replayed(tx, req.commandId);
+          const prev = await judgedThenReplayed(tx, req.commandId, NO_CALLER_RULE);
           if (prev) return prev;
           const task = await tx.get('tasks', req.taskId);
           if (!task) return rej('no-such-task');
@@ -2368,7 +2404,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const flaw = askActionFlaw({ assignee: req.to }, true);
       if (flaw) return rej(flaw) as never;
       return (await storage.transaction(async (tx) => {
-        const prev = await replayed(tx, req.commandId);
+        const prev = await replayedBeforeJudging(tx, req.commandId);
         if (prev) return prev;
         const ask = await tx.get('asks', id);
         if (!ask) return rej('no-such-item');
