@@ -1,4 +1,37 @@
-# Direction: KimBiseo is the harness, a session is a replaceable executor
+# Direction: KimBiseo runs the work of a company for its owner
+
+Status: top-level product direction from the owner (2026-12-20, task #2163). The execution-layer direction of 2026-12-18 is kept below as Part B.
+
+## Part A. Operating model
+
+The owner's words (task #2163; translated from the Korean, the original is in the description of that task and in its thread):
+
+> The KimBiseo system works like this by default: when the user (the chief decision maker) gives KimBiseo a job, it proceeds without stopping at the best efficiency, asks for only the user involvement that is truly necessary, and, as far as possible, produces on its own the result the user wants. This is exactly like this system replacing everyone in a company except its chief executive. So the user sets the direction; when the system brings a concrete plan, the user gives feedback and confirms. Then, using the cost the user wants, it executes automatically without being cut off; for a truly necessary decision it submits a report that explains the context in an easy-to-understand way and the pros and cons of the decision, and the user decides. Otherwise, as far as possible it makes results in the direction the user wants, and the user gives feedback on those results and confirms them. Basically it is similar to how a company's projects run. So there must be systems for plans, reports, progress reports, approvals and so on. In addition there must be a dashboard where, before being told to report, one can see the whole schedule (Gantt chart), the completion and report dates of the main tasks, and so on. This is the very first step. There is much more to be equipped beyond this, but this is really the most basic of the basics, and the reality is that even this does not exist yet. Set this direction in the KimBiseo project, and fix the parts of what has been implemented so far that do not fit.
+
+### Executive Summary
+
+- Direction: KimBiseo takes the place of every role of a company except the chief executive. The owner is the chief executive: sets the direction, gives feedback and confirms.
+- KimBiseo brings a concrete plan; after the owner's feedback and confirmation it executes without stopping, at the cost the owner chose, asking the owner only for necessary involvement, and turns out results in the owner's direction for the owner's feedback and confirmation.
+- A necessary decision goes to the owner as a report that explains the context in an easy-to-follow way and the pros and cons of each option; the owner decides.
+- The owner named the basic systems this needs: plans, reports, progress reports, approvals, and a dashboard that shows, without anyone asking for a report first, the whole schedule (Gantt chart) and the completion and report dates of the main tasks. The owner called this the first step.
+
+### Non-Obvious Decisions
+
+1. **Decisions are not asked in conversation.** The owner's separate instruction (#2063 thread entry 18769, 2026-12-20; translated, the original is in that thread): "Don't say 'please pick in the session conversation'; give me the link to it, from now on that is the main way." A session that needs the owner to choose files a decision request and gives the owner its link.
+
+### Principles of Part A
+
+1. The system replaces every role except the owner; the owner gives direction, feedback and confirmation.
+2. The system keeps executing without stopping, at the cost the owner chose, and asks the owner only the necessary decisions.
+3. The owner is asked only for what is necessary, with a report: context, options, pros and cons.
+4. The owner can see the schedule and the main tasks' completion and report dates without asking for a report.
+
+---
+
+# Part B. Execution layer
+
+(Direction of 2026-12-18, unchanged below. It is the execution layer of Part A. Title then: "KimBiseo is the harness, a session is a replaceable executor".)
+
 
 Status: product direction from the owner (2026-12-18), with a survey of the code as of commit `92245c7` and a proposed order of work. Nothing here changes behaviour. Items marked **inferred** were not run or measured.
 

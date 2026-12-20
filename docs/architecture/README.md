@@ -22,7 +22,7 @@ This folder is the canonical design of KimBiseo. The design documents are the si
 | [action-items-ai6.md](action-items-ai6.md) | Design draft (#2131 AI-6): the `notice` kind (ledger schema 16), the `work` source, `settings.actors`; escalation stays a no-op |
 | [placement.md](placement.md) | Placement (#1968): session limits per provider and per machine, workspace keys with prefix patterns for groups of projects (company projects on the local PC), `kim placement`, the query `dispatcher.placement` |
 
-Product direction (KimBiseo is the harness; a session is a replaceable executor): [../direction.md](../direction.md).
+Product direction: [../direction.md](../direction.md). Part A: the operating model (KimBiseo runs the work of a company for its owner: plans, reports, progress reports, approvals, a schedule dashboard). Part B: KimBiseo is the harness; a session is a replaceable executor.
 
 Section numbers (for example 4.13 or 5.3) are continuous across the three core files.
 
