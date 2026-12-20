@@ -5,7 +5,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { RequestOp, RequestState, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -1204,6 +1204,22 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
   requestCmd
+    .command('apply')
+    .argument('<id>', 'the request id')
+    .option('--json', 'print one JSON document')
+    .description('apply an open request (owner or coordinator): the write is planned again on the state stored now and refused with stale when the target changed after the requester looked')
+    .action(async (id: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.applyRequest({ commandId: newCommandId('rqa'), id, by: 'user' });
+          emit(io, o.json, r, () => (r.ok ? io.out(r.changed.length === 0 ? `applied request ${id}: nothing to change` : `applied request ${id}: changed ${r.changed.join(', ')}`) : io.err(requestRefusedText(r.reason))));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  requestCmd
     .command('withdraw')
     .argument('<id>', 'the request id')
     .option('--json', 'print one JSON document')
@@ -2062,6 +2078,110 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         },
         { quiet: true, json: o.json ?? false },
       );
+    });
+  // R5 (write-requests.md 4): the owner or a coordinator writes directly; the ledger keeps the applied request on the named task. The values read here are the `expect` of the write.
+  const directWrite = async (o: { task: string; json?: boolean }, op: RequestOp, build: (b: Backend) => Promise<{ args: Record<string, unknown> } | { error: string }>): Promise<void> => {
+    await withBackend(
+      io,
+      async (b) => {
+        const built = await build(b);
+        if ('error' in built) {
+          emit(io, o.json, { ok: false, reason: built.error }, () => io.err(requestRefusedText(built.error)));
+          process.exitCode = 2;
+          return;
+        }
+        const taskId = await resolveTaskId(b, o.task);
+        const r = await b.ledger.applyDirect({ commandId: newCommandId('rqd'), taskId, by: 'user', op, args: built.args });
+        emit(io, o.json, r, () => (r.ok ? io.out(r.changed.length === 0 ? 'unchanged' : `changed ${r.changed.join(', ')} (request ${r.id} on #${taskId})`) : io.err(requestRefusedText(r.reason))));
+        if (!r.ok) process.exitCode = 2;
+      },
+      { quiet: true, json: o.json ?? false },
+    );
+  };
+  const roadmapMilestoneCmd = roadmapCmd.command('milestone').description('write a milestone through a request that is applied at once (owner or coordinator; needs --task)');
+  roadmapMilestoneCmd
+    .command('add')
+    .argument('<project>', 'the project id')
+    .argument('<id>', 'the new milestone id, <project>/<name>')
+    .requiredOption('--task <taskId>', 'the task the write belongs to (123 or #123)')
+    .requiredOption('--title <text>', 'the title')
+    .requiredOption('--goal <text>', 'the goal lines')
+    .requiredOption('--deliverable <text>', 'the deliverable lines')
+    .requiredOption('--success <text>', 'the success criteria lines')
+    .option('--depends-on <ids...>', 'milestones of the project that must finish first')
+    .option('--json', 'print one JSON document')
+    .description('add a milestone at the end of the project (pending)')
+    .action(async (project: string, id: string, o: { task: string; title: string; goal: string; deliverable: string; success: string; dependsOn?: string[]; json?: boolean }) => {
+      await directWrite(o, 'milestone.add', async () => ({ args: { projectId: project, id, title: o.title, goal: o.goal, deliverable: o.deliverable, success: o.success, dependsOn: o.dependsOn ?? [] } }));
+    });
+  roadmapMilestoneCmd
+    .command('set')
+    .argument('<project>', 'the project id')
+    .argument('<id>', 'a milestone id (the project prefix may be left out)')
+    .requiredOption('--task <taskId>', 'the task the write belongs to (123 or #123)')
+    .option('--title <text>', 'the milestone title')
+    .option('--goal <text>', 'the goal text')
+    .option('--deliverable <text>', 'the deliverable text')
+    .option('--success <text>', 'the definition of success')
+    .option('--json', 'print one JSON document')
+    .description('change the title or the texts of one milestone; the values read here are the expect of the write')
+    .action(async (project: string, milestoneId: string, o: { task: string; title?: string; goal?: string; deliverable?: string; success?: string; json?: boolean }) => {
+      const set: Record<string, string> = {};
+      for (const k of ['title', 'goal', 'deliverable', 'success'] as const) if (o[k] !== undefined) set[k] = o[k] as string;
+      if (Object.keys(set).length === 0) {
+        io.err('error: give at least one of --title, --goal, --deliverable, --success');
+        process.exitCode = 2;
+        return;
+      }
+      await directWrite(o, 'milestone.set', async (b) => {
+        const ms = await b.ledger.milestones({ projectId: project });
+        const m = ms.find((x) => x.id === milestoneId) ?? ms.find((x) => x.id === `${project}/${milestoneId}`);
+        if (!m) return { error: 'unknown' };
+        return { args: { id: m.id, set, expect: Object.fromEntries(Object.keys(set).map((k) => [k, milestoneTextOf(m.goal, k as 'title')])) } };
+      });
+    });
+  roadmapCmd
+    .command('goal')
+    .description('write the goal of a project through a request that is applied at once')
+    .command('set')
+    .argument('<project>', 'the project id')
+    .requiredOption('--task <taskId>', 'the task the write belongs to (123 or #123)')
+    .option('--title <text>', 'the project name')
+    .option('--text <text>', 'the goal text of the project (empty removes it)')
+    .option('--group <name>', 'the category, or none')
+    .option('--add-tag <tag>', 'add a tag (repeatable; not --tag: the roadmap list owns that name)', (v: string, all: string[] = []) => [...all, v])
+    .option('--remove-tag <tag>', 'remove a tag (repeatable)', (v: string, all: string[] = []) => [...all, v])
+    .option('--rank <n>', 'the position among the roadmaps, or none')
+    .option('--json', 'print one JSON document')
+    .description('set the goal text, the name, the grouping, the tags or the rank of a project; the values read here are the expect of the write')
+    .action(async (project: string, o: { task: string; title?: string; text?: string; group?: string; addTag?: string[]; removeTag?: string[]; rank?: string; json?: boolean }) => {
+      const set: Record<string, unknown> = {};
+      if (o.title !== undefined) set.title = o.title;
+      if (o.text !== undefined) set.text = o.text;
+      if (o.group !== undefined) set.group = o.group === 'none' ? null : o.group;
+      if (o.addTag) set.addTags = o.addTag;
+      if (o.removeTag) set.removeTags = o.removeTag;
+      if (o.rank !== undefined) {
+        if (o.rank !== 'none' && !/^-?\d{1,9}$/.test(o.rank.trim())) {
+          io.err('error: --rank needs a whole number (or none)');
+          process.exitCode = 2;
+          return;
+        }
+        set.rank = o.rank === 'none' ? null : Number(o.rank.trim());
+      }
+      if (Object.keys(set).length === 0) {
+        io.err('error: give at least one of --title, --text, --group, --add-tag, --remove-tag, --rank');
+        process.exitCode = 2;
+        return;
+      }
+      await directWrite(o, 'project.goal.set', async (b) => {
+        const p = (await b.ledger.projects({ id: project }))[0];
+        if (!p) return { error: 'unknown-project' };
+        const cur = editableOfProject(p as never);
+        const expect: Record<string, unknown> = {};
+        for (const k of Object.keys(set)) expect[k === 'addTags' || k === 'removeTags' ? 'tags' : k] = k === 'addTags' || k === 'removeTags' ? tagsOfProject((p as { goal: unknown }).goal) : cur[k as 'title'];
+        return { args: { id: project, set, expect } };
+      });
     });
   roadmapCmd
     .command('show')

@@ -651,7 +651,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.27.0',
+  version: '2.28.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -837,6 +837,19 @@ export const ledgerContract = defineContract({
     rejectRequest: {
       req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), reason: z.string().min(1).max(500) }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
+    },
+    /**
+     * The owner or a coordinator applies an `open` request (R2): the same plan the dry-run made is made again on the state stored now and written by the one writer. Answers `stale`
+     * (with `current`) when the target changed after the requester looked, `not-open` when the request is not open, or the writer's reason; a refusal writes nothing and the request stays `open`.
+     */
+    applyRequest: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), changed: z.array(z.string()) }), Rejected.extend({ current: json.optional() })]),
+    },
+    /** R5: the owner or a coordinator writes directly. The request is filed on `taskId` and applied in one transaction, so the write has an owner task and a record. */
+    applyDirect: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), by: z.string(), op: RequestOp, args: json }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), changed: z.array(z.string()) }), Rejected.extend({ current: json.optional() })]),
     },
     /** The requester, the owner or a coordinator withdraws an `open` request (R4). */
     withdrawRequest: {

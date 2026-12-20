@@ -4,9 +4,11 @@ import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, A
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
-import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, missingExpect } from '@kimbiseo/contracts';
+import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
+import type { RequestOp } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
-import { dryRunOf, planMilestoneEdit, planProjectEdit } from './request-plan.js';
+import { dryRunOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
+import type { MilestoneAddInput } from './request-plan.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
@@ -290,6 +292,11 @@ export interface LedgerOptions {
    * so a test can corrupt the state and watch the write roll back. Never set in production.
    */
   unsafeTestAfterApply?: (tx: Tx, taskId: string) => Promise<void>;
+  /**
+   * Test seam of write requests (R2). Runs inside the apply transaction after the writer planned and before it writes the target, so a test can change the target through the same
+   * transaction handle and watch the conditional write refuse. It is not a race (transactions are serialized, `storage-serial.test.ts`). Never set in production.
+   */
+  unsafeTestBeforeTargetWrite?: (tx: Tx, op: RequestOp, args: Record<string, unknown>) => Promise<void>;
 }
 
 export interface Ledger {
@@ -1096,6 +1103,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
   // -------------------------------------------------------------------------------------------
 
+    /** The insert of a new milestone row: one place for its defaults (no specification yet, the pin of the project's templates). Throws ConflictError on an existing id. */
+    const insertMilestone = async (tx: Tx, id: string, row: { projectId: string; order: number; status: string; goal: unknown; dependsOn: string[]; importedBy: string | null }): Promise<void> => {
+      await tx.insert('milestones', { id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, row.projectId) });
+    };
+
     /** One milestone write inside the caller's transaction: the refusal or the result. The order check (I13) is the caller's, at the end of its transaction. */
     const writeMilestone = async (tx: Tx, req: { commandId: string; id: string; projectId: string; order: number; status: string; goal: unknown; dependsOn: string[]; origin?: string; actor: string }): Promise<Record<string, unknown>> => {
       const prev = await replayed(tx, req.commandId);
@@ -1109,7 +1121,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       const row = { projectId: req.projectId, order: req.order, status: req.status, goal: req.goal, dependsOn: deps, importedBy: req.origin ?? null };
       const existing = await tx.get('milestones', req.id);
       if (existing) await tx.update('milestones', req.id, row);
-      else await tx.insert('milestones', { id: req.id, ...row, spec: null, specRev: 0, specState: 'draft', pin: await pinFor(tx, templates, req.projectId) });
+      else await insertMilestone(tx, req.id, row);
       // A milestone that is done or dropped has no open question (I11): they are cancelled in the same transaction.
       if (req.status === 'done' || req.status === 'dropped') for (const a of await tx.find('asks', { where: { ownerId: req.id, status: 'open' }, limit: 20 })) if (a.ownerKind === 'milestone') await tx.update('asks', a.id as string, { status: 'cancelled' });
       // A change of status has an author and a record, whoever wrote it (the roadmap import, a person's `kim roadmap status`, a session).
@@ -1119,6 +1131,141 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
       return result;
     };
+
+  /** A refusal inside a request transaction: it rolls the whole transaction back (nothing of the request is written) and becomes the answer. */
+  class RequestRefused extends Error {
+    constructor(
+      readonly reason: string,
+      readonly extra: Rec = {},
+    ) {
+      super(reason);
+    }
+  }
+  /** Runs one request transaction; a `RequestRefused` thrown inside is its answer. */
+  const requestTransaction = async (fn: (tx: Tx) => Promise<unknown>): Promise<never> => {
+    try {
+      return (await storage.transaction(fn)) as never;
+    } catch (e) {
+      if (e instanceof RequestRefused) return { ok: false as const, reason: e.reason, state: null, rev: null, ...e.extra } as never;
+      throw e;
+    }
+  };
+  const guardOf = (row: Rec, columns: readonly string[]): Rec => Object.fromEntries(columns.filter((c) => row[c] !== null && row[c] !== undefined).map((c) => [c, row[c]]));
+  /** The write of a text edit of a project, once planned: a conditional write on the columns the stale rule read (`STALE_COLUMNS`), then the event. False when the row changed after it was read. */
+  const commitProjectEdit = async (tx: Tx, caller: string, id: string, stored: Rec, plan: { title: string; goal: Rec; diff: Record<string, unknown> }): Promise<boolean> => {
+    if (Object.keys(plan.diff).length === 0) return true;
+    if (!(await tx.update('projects', id, { title: plan.title, goal: plan.goal }, guardOf(stored, STALE_COLUMNS.project)))) return false;
+    await tx.append('events', { v: ROW_V, type: 'project.edited', taskId: `project:${id}`, actor: caller, payload: { changes: plan.diff }, at: stamp(mkEnv(tx)) });
+    return true;
+  };
+  /** The same for the four texts of a milestone. An edit ends the import's hold on the milestone (J4 may draft its specification), as every other write that is not the import does. */
+  const commitMilestoneEdit = async (tx: Tx, caller: string, id: string, stored: Rec, plan: { goal: Rec; diff: Record<string, unknown> }): Promise<boolean> => {
+    if (Object.keys(plan.diff).length === 0) return true;
+    if (!(await tx.update('milestones', id, { goal: plan.goal, importedBy: null }, guardOf(stored, STALE_COLUMNS.milestone)))) return false;
+    await tx.append('events', { v: ROW_V, type: 'milestone.edited', taskId: `milestone:${id}`, actor: caller, payload: { changes: plan.diff }, at: stamp(mkEnv(tx)) });
+    return true;
+  };
+
+  /**
+   * The one writer of a request (R2 and R5): plans with the same functions as the dry-run, on the state stored now, and writes with the same commit functions as the direct edits.
+   * Throws `RequestRefused` (rolling everything back) for a plan that is refused, a row that changed after it was read (`stale`), an id that exists (`milestone-exists`) or an order
+   * that breaks I13 (`milestone-order`). Returns the changed fields.
+   */
+  const writeRequested = async (tx: Tx, caller: string, op: RequestOp, args: Rec): Promise<string[]> => {
+    const refuse = (r: { reason: string; current?: Rec }): never => {
+      throw new RequestRefused(r.reason, r.current ? { current: r.current } : {});
+    };
+    if (op === 'milestone.add') {
+      const a = args as unknown as MilestoneAddInput;
+      const plan = await planMilestoneAdd(tx, a);
+      if (!plan.ok) return refuse(plan);
+      if (opts.unsafeTestBeforeTargetWrite) await opts.unsafeTestBeforeTargetWrite(tx, op, args);
+      try {
+        await insertMilestone(tx, a.id, { projectId: a.projectId, order: plan.row.order, status: 'pending', goal: plan.row.goal, dependsOn: plan.row.dependsOn, importedBy: null });
+        await assertMilestone(tx, a.id);
+        await assertMilestoneOrder(tx, a.projectId);
+      } catch (e) {
+        if (e instanceof ConflictError) throw new RequestRefused('milestone-exists');
+        if (e instanceof MilestoneOrderError) throw new RequestRefused('milestone-order');
+        throw e;
+      }
+      await tx.append('events', { v: ROW_V, type: 'milestone.added', taskId: `milestone:${a.id}`, actor: caller, payload: { projectId: a.projectId, order: plan.row.order }, at: stamp(mkEnv(tx)) });
+      return Object.keys(plan.diff);
+    }
+    if (op === 'milestone.set') {
+      const stored = await tx.get('milestones', args.id as string);
+      if (!stored) return refuse({ reason: 'unknown' });
+      const plan = planMilestoneEdit(stored.goal, args.set as never, args.expect as never);
+      if (!plan.ok) return refuse(plan);
+      if (opts.unsafeTestBeforeTargetWrite) await opts.unsafeTestBeforeTargetWrite(tx, op, args);
+      if (!(await commitMilestoneEdit(tx, caller, args.id as string, stored, plan))) return refuse({ reason: 'stale' });
+      return Object.keys(plan.diff);
+    }
+    const stored = await tx.get('projects', args.id as string);
+    if (!stored) return refuse({ reason: 'unknown' });
+    const plan = planProjectEdit({ title: stored.title as string, goal: stored.goal }, args.set as never, args.expect as never);
+    if (!plan.ok) return refuse(plan);
+    if (opts.unsafeTestBeforeTargetWrite) await opts.unsafeTestBeforeTargetWrite(tx, op, args);
+    if (!(await commitProjectEdit(tx, caller, args.id as string, stored, plan))) return refuse({ reason: 'stale' });
+    return Object.keys(plan.diff);
+  };
+
+  /**
+   * R1 inside the caller's transaction: validates, takes the dry-run of the writer, stores the `open` request and its event. Throws `RequestRefused`. `direct` (R5) skips the flood guard:
+   * the request is applied in the same transaction and never stays open.
+   */
+  const fileCore = async (tx: Tx, caller: string, taskId: string, op: RequestOp, rawArgs: Rec, direct: boolean): Promise<{ id: string; diff: Record<string, { from: unknown; to: unknown }>; at: string }> => {
+    if (Buffer.byteLength(JSON.stringify(rawArgs), 'utf8') > MAX_REQUEST_ARGS_BYTES) throw new RequestRefused('args-too-large');
+    const parsed = RequestArgs[op].safeParse(rawArgs);
+    if (!parsed.success) throw new RequestRefused('evidence-invalid:args');
+    const args = parsed.data as Rec;
+    const missing = missingExpect(op, args as never);
+    if (missing !== null) throw new RequestRefused('expect-required', { current: { key: missing } });
+    const task = await tx.get('tasks', taskId);
+    if (!task) throw new RequestRefused('no-such-task');
+    if (task.state === 'done') throw new RequestRefused('task-done');
+    // A flood guard: a count that cannot be read lets the filing through.
+    if (!direct) {
+      let held = 0;
+      try {
+        held = (await tx.find('artifacts', { where: { kind: 'request' }, limit: 100000 })).filter((r) => (r.meta as Rec).by === caller && (r.meta as Rec).state === 'open').length;
+      } catch {
+        held = 0;
+      }
+      if (held >= MAX_OPEN_REQUESTS) throw new RequestRefused('request-limit');
+    }
+    // The writer's dry-run on the stored state: a request that could not be applied now is refused with the writer's reason, and nothing is stored.
+    const dry = await dryRunOf(tx, op, args);
+    if (!dry.ok) throw new RequestRefused(dry.reason, dry.current ? { current: dry.current } : {});
+    const env = mkEnv(tx);
+    const at = stamp(env);
+    const id = env.ids();
+    const meta = RequestMeta.parse({ op, by: caller, args, state: 'open', dryRun: { ok: true, reason: null, diff: dry.diff }, resolution: null });
+    await tx.insert('artifacts', { id, taskId, projectId: null, runId: null, kind: 'request', path: `request:${op}`, hash: '', meta, registeredAt: at });
+    await assertArtifact(tx, id);
+    await tx.append('events', { v: ROW_V, type: 'request.filed', taskId, actor: caller, payload: { artifactId: id, op }, at });
+    return { id, diff: dry.diff, at };
+  };
+
+  /**
+   * R2 inside the caller's transaction: the request must be `open` (`not-open` otherwise, `unknown` and `unreadable` for a row that is not one). The state change is written FIRST as a
+   * conditional write on the row's `meta`, so a second caller on the same request writes nothing; then the writer. Any refusal of the writer rolls the state change back with it.
+   */
+  const applyOpen = async (tx: Tx, caller: string, id: string): Promise<{ changed: string[] }> => {
+    const row = await tx.get('artifacts', id);
+    if (!row || row.kind !== 'request') throw new RequestRefused('unknown');
+    const parsed = RequestMeta.safeParse(row.meta);
+    if (!parsed.success) throw new RequestRefused('unreadable');
+    const stored = parsed.data;
+    if (stored.state !== 'open') throw new RequestRefused('not-open', { current: { state: stored.state } });
+    const at = stamp(mkEnv(tx));
+    const resolution = (changed: string[]) => ({ by: caller, at, reason: null, result: { ok: true, reason: null, changed } });
+    if (!(await tx.update('artifacts', id, { meta: { ...stored, state: 'applied', resolution: resolution([]) } }, { meta: row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
+    const changed = await writeRequested(tx, caller, stored.op, stored.args as Rec);
+    await tx.update('artifacts', id, { meta: { ...stored, state: 'applied', resolution: resolution(changed) } });
+    await tx.append('events', { v: ROW_V, type: 'request.applied', taskId: row.taskId as string, actor: caller, payload: { artifactId: id, op: stored.op, changes: changed }, at });
+    return { changed };
+  };
 
   /**
    * R3 (reject) and R4 (withdraw): an `open` request becomes terminal. One transaction; the first write is a conditional write on the request row's `meta`, so two callers
@@ -1733,10 +1880,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const plan = planProjectEdit({ title: stored.title as string, goal: stored.goal }, req.set, req.expect);
         if (!plan.ok) return bad(plan.reason, plan.current ? { current: plan.current } : {});
         const diff = plan.diff;
-        if (Object.keys(diff).length > 0) {
-          await tx.update('projects', req.id, { title: plan.title, goal: plan.goal });
-          await tx.append('events', { v: ROW_V, type: 'project.edited', taskId: `project:${req.id}`, actor: caller, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
-        }
+        if (!(await commitProjectEdit(tx, caller, req.id, stored, plan))) return bad('stale');
         const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
         return result as never;
@@ -1755,11 +1899,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const plan = planMilestoneEdit(stored.goal, req.set, req.expect);
         if (!plan.ok) return bad(plan.reason, plan.current ? { current: plan.current } : {});
         const diff = plan.diff;
-        if (Object.keys(diff).length > 0) {
-          // An edit ends the import's hold on the milestone (J4 may draft its specification), as every other write that is not the import does.
-          await tx.update('milestones', req.id, { goal: plan.goal, importedBy: null });
-          await tx.append('events', { v: ROW_V, type: 'milestone.edited', taskId: `milestone:${req.id}`, actor: caller, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
-        }
+        if (!(await commitMilestoneEdit(tx, caller, req.id, stored, plan))) return bad('stale');
         const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
         await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
         return result as never;
@@ -1767,44 +1907,46 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     },
 
     async fileRequest(req, ctx) {
-      return storage.transaction(async (tx) => {
+      return requestTransaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
-        if (prev) return prev as never;
-        const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
+        if (prev) return prev;
         // The requester is the connection's principal, never the name in the request. A call of the host's own code (`system`, which is also how the command line without a server calls) keeps the name it gives, as every ledger
         // command does (`callerOf`); that name must be a caller kind of `REQUEST_ACTORS.file`, so `dispatcher` and the other host names have no requester to withdraw and to answer.
         const caller = callerOf(req.by, ctx);
-        if (caller === 'unknown') return bad('identity-required');
-        if (!requestFilerOk(caller)) return bad('caller-not-allowed');
-        if (Buffer.byteLength(JSON.stringify(req.args), 'utf8') > MAX_REQUEST_ARGS_BYTES) return bad('args-too-large');
-        const parsed = RequestArgs[req.op].safeParse(req.args);
-        if (!parsed.success) return bad('evidence-invalid:args');
-        const args = parsed.data as Rec;
-        const missing = missingExpect(req.op, args as never);
-        if (missing !== null) return bad('expect-required', { current: { key: missing } });
-        const task = await tx.get('tasks', req.taskId);
-        if (!task) return bad('no-such-task');
-        if (task.state === 'done') return bad('task-done');
-        // A flood guard: a count that cannot be read lets the filing through.
-        try {
-          const mine = (await tx.find('artifacts', { where: { kind: 'request' }, limit: 100000 })).filter((r) => (r.meta as Rec).by === caller && (r.meta as Rec).state === 'open');
-          if (mine.length >= MAX_OPEN_REQUESTS) return bad('request-limit');
-        } catch {
-          // fail open
-        }
-        // The writer's dry-run on the stored state: a request that could not be applied now is refused with the writer's reason, and nothing is stored.
-        const dry = await dryRunOf(tx, req.op, args);
-        if (!dry.ok) return bad(dry.reason, dry.current ? { current: dry.current } : {});
-        const env = mkEnv(tx);
-        const at = stamp(env);
-        const id = env.ids();
-        const meta = RequestMeta.parse({ op: req.op, by: caller, args, state: 'open', dryRun: { ok: true, reason: null, diff: dry.diff }, resolution: null });
-        await tx.insert('artifacts', { id, taskId: req.taskId, projectId: null, runId: null, kind: 'request', path: `request:${req.op}`, hash: '', meta, registeredAt: at });
-        await assertArtifact(tx, id);
-        await tx.append('events', { v: ROW_V, type: 'request.filed', taskId: req.taskId, actor: caller, payload: { artifactId: id, op: req.op }, at });
-        const result = { ok: true as const, id, diff: dry.diff };
-        await remember(tx, req.commandId, result, at);
-        return result as never;
+        if (caller === 'unknown') throw new RequestRefused('identity-required');
+        if (!requestFilerOk(caller)) throw new RequestRefused('caller-not-allowed');
+        const filed = await fileCore(tx, caller, req.taskId, req.op, req.args as Rec, false);
+        const result = { ok: true as const, id: filed.id, diff: filed.diff };
+        await remember(tx, req.commandId, result, filed.at);
+        return result;
+      });
+    },
+
+    async applyRequest(req, ctx) {
+      return requestTransaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const caller = callerOf(req.by, ctx);
+        if (!isOwnerActor(caller)) throw new RequestRefused('not-owner');
+        const { changed } = await applyOpen(tx, caller, req.id);
+        const result = { ok: true as const, id: req.id, changed };
+        await remember(tx, req.commandId, result, stamp(mkEnv(tx)));
+        return result;
+      });
+    },
+
+    /** R5: the owner or a coordinator writes directly; the ledger still keeps the request (applied) on the named task, so the write has an owner task and a record (I12). */
+    async applyDirect(req, ctx) {
+      return requestTransaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev;
+        const caller = callerOf(req.by, ctx);
+        if (!isOwnerActor(caller)) throw new RequestRefused('not-owner');
+        const filed = await fileCore(tx, caller, req.taskId, req.op, req.args as Rec, true);
+        const { changed } = await applyOpen(tx, caller, filed.id);
+        const result = { ok: true as const, id: filed.id, changed };
+        await remember(tx, req.commandId, result, filed.at);
+        return result;
       });
     },
 

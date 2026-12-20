@@ -18,6 +18,8 @@ export const REQUEST_HINTS: Readonly<Record<string, string>> = {
   unknown: 'no such milestone, project or request (kim request list shows the requests)',
   'not-owner': 'only the owner or a coordinator rejects a request; the requester withdraws it with kim request withdraw',
   'not-open': 'the request is already closed: kim request show <id> says how',
+  'milestone-order': 'another milestone took that place meanwhile: apply again, the order is recomputed',
+  unreadable: 'the stored row is not a request of this version: kim request show <id>',
   'dependsOn-unknown': 'every dependency must be a milestone of the same project',
   'dependsOn-cycle': 'a milestone cannot depend on itself, directly or through others',
 };
