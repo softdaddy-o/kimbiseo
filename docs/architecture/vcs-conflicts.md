@@ -365,7 +365,7 @@ P1 to P4 are in one Git repository and run in order. P2 changes nothing for a ta
 
 ## 13. Design draft: P1d-3b (derived authorship of a change)
 
-Status: draft for review, no code yet. It builds on section 5 (what is recorded about who) and on 12 (the run-end registration). Code waits until the stack under review is landed.
+Status: design with the decisions of 13.8, no code yet. It builds on section 5 (what is recorded about who) and on 12 (the run-end registration). Code waits until the stack under review is landed.
 
 ### 13.1 Purpose and the problem
 
@@ -414,8 +414,8 @@ Status: draft for review, no code yet. It builds on section 5 (what is recorded 
 - A scenario: a session `--new`, then `submit_ready` naming that session as reviewer is refused `change-self-review`; naming another actor passes.
 - CLI test of the `--run` default.
 
-### 13.8 Open questions
+### 13.8 Decisions (taken by the coordinator, 2026-12-20)
 
-1. Is `change-no-author` a new refusal, or does an empty author set keep today's `unknown` meaning (`change-self-review`)? Draft: keep `change-self-review`, no new code.
-2. A person who registers by hand without a run (the chair fixing a change): is `by=user` with `via=claim` enough, or must they pass `--run`? Draft: `user` and coordinators may register without `runId` only as `via=claim`; the author set then stays what it was.
-3. Should the `external` run need `claimedBy` at all times (it is set by the claim today)? Draft: yes, already true.
+1. No new refusal code. An empty author set keeps `change-self-review` (as `unknown`): one meaning, one code.
+2. The user and a coordinator may register without `runId` only as `via=claim`; the author set does not change. A manual fix by the chair does not need `--run`.
+3. An `external` run always has `claimedBy`. This is already true; a test pins it (an `external` run-start without `claimedBy` is refused, and the author derivation of 13.2 relies on it).
