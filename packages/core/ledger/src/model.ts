@@ -608,7 +608,7 @@ export const EVIDENCE: Partial<Record<EventName, z.ZodType>> = {
   // V29: the conflicts as the core attributed them (holder kinds included). The disposition is decided here, in the transaction, from the task's own history.
   'run-end:conflict': z.object({ runId, attempt: z.number().int().min(1), phase: z.enum(['prepare', 'run']), machine: z.string().nullable(), project: z.string().nullable(), plugin: z.string().min(1), supportsRecheck: z.boolean(), summary: z.string().max(500).optional(), adopt: z.boolean().default(false), conflicts: z.array(StoredConflictSchema).min(1).max(50) }).passthrough(),
   'conflict-cleared': z.object({ askId: z.string().min(1) }).passthrough(),
-  'claim-unit': z.object({ requestedBy: z.string().min(1), vcs: z.enum(['p4', 'git', 'svn', 'hg']), type: UnitType, ref: z.string().min(1).max(200), unitKey: z.string().regex(/^[0-9a-f]{16}$/), machine: z.string().nullable(), project: z.string().nullable(), via: z.enum(['claim', 'new']) }).passthrough(),
+  'claim-unit': z.object({ requestedBy: z.string().min(1), vcs: z.enum(['p4', 'git', 'svn', 'hg']), type: UnitType, ref: z.string().min(1).max(200), unitKey: z.string().regex(/^[0-9a-f]{16}$/), machine: z.string().nullable(), project: z.string().nullable(), via: z.enum(['claim', 'new', 'run']), runId: z.string().min(1).optional() }).passthrough(),
   'release-unit': z.object({ requestedBy: z.string().min(1), unitKey: z.string().regex(/^[0-9a-f]{16}$/) }).passthrough(),
   'wait-met': z.object({ waitId: z.string().min(1) }).passthrough(),
   'wait-expired': z.object({ waitId: z.string().min(1) }).passthrough(),

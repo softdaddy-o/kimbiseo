@@ -79,6 +79,10 @@ export type StoredConflict = z.infer<typeof StoredConflictSchema>;
 
 export const OwnedUnitSchema = z.object({ unitKey: Hex16, vcs: VcsName, type: UnitType, ref: z.string().min(1).max(200) }).strict();
 
+/** A unit the run worked in, as `inspect` found it at the end of the run: the unit and how many files are opened in it (vcs-conflicts.md 5, the run-end registration). */
+export const MadeUnitSchema = OwnedUnitSchema.extend({ files: z.number().int().min(0) }).strict();
+export type MadeUnit = z.infer<typeof MadeUnitSchema>;
+
 /** What the run says it needed when the VCS refused it (3.3): the run claims, only the plugin's `inspect` confirms. */
 export const RunConflictClaimSchema = z
   .object({

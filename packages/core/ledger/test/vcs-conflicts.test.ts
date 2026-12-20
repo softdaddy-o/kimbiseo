@@ -236,6 +236,22 @@ describe('V31: claiming and releasing a unit', () => {
     expect((await changes(h, t.id)).length).toBe(0);
   });
 
+  it('the run-end registration (via run): accepted for the run that holds the task, refused for any other run or when no run holds it, and one task per unit still holds', async () => {
+    const h = await boot();
+    const { id, runId } = await running(h);
+    const byRun = (over: Record<string, unknown> = {}) => unitClaim('dispatcher', { via: 'run', runId, ...over });
+    expect(await tr(h, id, 'claim-unit', 'dispatcher', byRun({ runId: 'someone-elses' }))).toMatchObject({ ok: false, reason: 'not-live-run' });
+    expect(await tr(h, id, 'claim-unit', 'user', byRun())).toMatchObject({ ok: false, reason: 'actor-not-allowed' });
+    await ok(tr(h, id, 'claim-unit', 'dispatcher', byRun()));
+    expect((await changes(h, id)).at(-1)).toMatchObject({ state: 'opened', unitKey: '2222222222222222', via: 'run' });
+    expect(await tr(h, id, 'claim-unit', 'dispatcher', byRun({ commandId: undefined }))).toMatchObject({ ok: false });
+    // a task no run holds cannot be given a unit this way, and a unit another task owns is refused
+    const idle = await mk(h);
+    expect(await tr(h, idle.id, 'claim-unit', 'dispatcher', byRun())).toMatchObject({ ok: false, reason: 'not-live-run' });
+    const other = await running(h);
+    expect(await tr(h, other.id, 'claim-unit', 'dispatcher', unitClaim('dispatcher', { via: 'run', runId: other.runId }))).toMatchObject({ ok: false, reason: 'unit-owned' });
+  });
+
   it('a unit has one owner: another task claiming it is refused unit-owned, and a registration too', async () => {
     const h = await boot();
     const a = await mk(h);

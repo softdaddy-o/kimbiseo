@@ -229,8 +229,18 @@ describe('workspace-p4 conflicts', () => {
   it('inspect: a file opened in the owned change is no violation, and without a claim there are no conflicts', async () => {
     const ws = open();
     const ref = await started(ws);
-    patch((s) => { s.opened = [{ depotFile: '//depot/new.cpp', change: '73620' }]; });
-    expect(await ws.inspect!(ref, null)).toEqual({ violations: [], conflicts: [], notes: [] });
+    patch((s) => { s.opened = [{ depotFile: '//depot/new.cpp', change: '73620' }]; s.openedIn = { '73620': [{ depotFile: '//depot/new.cpp' }] }; });
+    // the change the run worked in is reported with its open file count, for the run-end registration
+    expect(await ws.inspect!(ref, null)).toEqual({ violations: [], conflicts: [], notes: [], units: [{ unitKey: unitKeyOf('srv-1', '73620'), vcs: 'p4', type: 'change', ref: '73620', files: 1 }] });
+  });
+
+  it('inspect: the change of a run that prepared its own is reported with zero files when nothing was opened, and without a server id it is left out', async () => {
+    const ws = open();
+    const ref = (await ws.prepare({ id: 't', project: 'p' }, { id: 'r2' })).ref;
+    const made = (ref as { change: string }).change;
+    expect((await ws.inspect!(ref, null)).units).toEqual([{ unitKey: unitKeyOf('srv-1', made), vcs: 'p4', type: 'change', ref: made, files: 0 }]);
+    patch((s) => { delete s.serverID; });
+    expect((await ws.inspect!(ref, null)).units).toBeUndefined();
   });
 
   it('recheck: held while the file stays in the other change, cleared after it moves or the change is submitted, unknown when p4 fails', async () => {

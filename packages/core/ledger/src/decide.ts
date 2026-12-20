@@ -994,10 +994,14 @@ async function unitRegistration(env: Env, task: TaskView, u: UnitMeta, state: 'o
 
 async function claimUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reject> {
   const { tx } = env;
-  const u = ev as unknown as UnitMeta & { requestedBy: string; via: 'claim' | 'new' };
+  const u = ev as unknown as UnitMeta & { requestedBy: string; via: 'claim' | 'new' | 'run'; runId?: string };
   if (task.state === 'done') return reject('task-done');
   let runId: string | null = null;
-  if (!isOwnerActor(u.requestedBy)) {
+  if (u.via === 'run') {
+    // The run-end registration (vcs-conflicts.md 5): the dispatcher writes it for the run that holds the task, before it applies the end of that run. Nobody else holds the task, so no claimer is looked up.
+    if (task.state !== 'running' || task.runId === null || task.runId !== u.runId) return reject('not-live-run');
+    runId = task.runId;
+  } else if (!isOwnerActor(u.requestedBy)) {
     // A session gets a unit KimBiseo made for it (`--new`) and never claims an existing one. It must be the claimer of the task's live run: read here, in the transaction.
     if (u.via !== 'new') return reject('not-owner');
     if (task.state !== 'running' || task.runId === null) return reject('not-live-claimer');
@@ -1014,7 +1018,7 @@ async function claimUnit(env: Env, task: TaskView, ev: Rec): Promise<Plan | Reje
   if (owner === task.id) return reject('already-owned');
   // A unit KimBiseo made for a session is new: no registration of it exists yet.
   if (u.via === 'new' && latestOfUnit(rows, u.unitKey) !== undefined) return reject('unit-exists');
-  const art = await unitRegistration(env, task, u, 'opened', { via: u.via === 'new' ? 'new' : 'claim', requestedBy: u.requestedBy, runId });
+  const art = await unitRegistration(env, task, u, 'opened', { via: u.via === 'new' ? 'new' : u.via === 'run' ? 'run' : 'claim', requestedBy: u.requestedBy, runId });
   const p = plan('V31', 'V31', task.state, {}, { bump: false, newArtifacts: [art], events: [{ type: 'task.unit.changed', payload: { unitKey: u.unitKey, ref: u.ref, state: 'opened', via: u.via } }] });
   p.thread.push({ by: 'dispatcher', kind: 'note', text: stepText('unit-claimed', { ref: oneLine(u.ref) }) });
   return p;

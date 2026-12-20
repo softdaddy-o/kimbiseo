@@ -40,7 +40,7 @@ import {
   traceOutboxSchema,
   withoutNames,
 } from '@kimbiseo/contracts';
-import type { OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
+import type { MadeUnit, OwnedUnit, RunConflictClaim, VcsConflict, DbMigration, LinkError, LinkRunStatus, MachineLink, MachineLinks, RunView, SpawnResult, sessionsContract } from '@kimbiseo/contracts';
 import { ExecutableNotFound, resolveExecutable } from './exe.js';
 
 export { resolveExecutable, ExecutableNotFound } from './exe.js';
@@ -167,8 +167,8 @@ const baseToView = (r: Rec): RunView => {
   const { spec: _spec, ...rest } = r;
   const ext = r.kind === 'external' ? ((r.spec ?? {}) as { leaseTtlSec?: number | null; due?: string | null }) : {};
   // A row written before the columns of linked machines reads as a local run with no step.
-  const ws = (r.spec as { workspace?: { plugin: string; project?: string | null; units?: unknown[] } | null } | null | undefined)?.workspace;
-  return { ...rest, workspace: ws ? { plugin: ws.plugin, project: ws.project ?? null, units: ws.units ?? [] } : null, leaseTtlSec: ext.leaseTtlSec ?? null, due: ext.due ?? null, claimedBy: r.claimedBy ?? null, workerKind: r.workerKind ?? null, workerId: r.workerId ?? null, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, endCause: r.endCause ?? null, linkState: null, lastSeenAt: null } as unknown as RunView;
+  const ws = (r.spec as { workspace?: { plugin: string; project?: string | null; units?: unknown[]; made?: unknown[] } | null } | null | undefined)?.workspace;
+  return { ...rest, workspace: ws ? { plugin: ws.plugin, project: ws.project ?? null, units: ws.units ?? [], made: ws.made ?? [] } : null, leaseTtlSec: ext.leaseTtlSec ?? null, due: ext.due ?? null, claimedBy: r.claimedBy ?? null, workerKind: r.workerKind ?? null, workerId: r.workerId ?? null, machine: r.machine ?? null, step: r.step ?? null, pendingCancel: r.pendingCancel === true, endCause: r.endCause ?? null, linkState: null, lastSeenAt: null } as unknown as RunView;
 };
 
 /** The latest status poll of one linked machine (kept in memory; machine-transport.md, 4.5). */
@@ -533,8 +533,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
   }
 
   /** Asks the workspace plugin what the run changed that it must not have. Fail-closed on purpose: a check that cannot run is a violation. */
-  async function workspaceViolation(row: Rec, claim: RunConflictClaim | null = null): Promise<{ bad: string | null; conflicts: VcsConflict[]; notes: string[]; caps: ConflictCaps } | typeof HOLD> {
-    const clean = { bad: null, conflicts: [] as VcsConflict[], notes: [] as string[], caps: NO_CAPS };
+  async function workspaceViolation(row: Rec, claim: RunConflictClaim | null = null): Promise<{ bad: string | null; conflicts: VcsConflict[]; notes: string[]; caps: ConflictCaps; units: MadeUnit[] } | typeof HOLD> {
+    const clean = { bad: null, conflicts: [] as VcsConflict[], notes: [] as string[], caps: NO_CAPS, units: [] as MadeUnit[] };
     const rec = readJson<WorkspaceRecord>(join(row.runDir as string, 'workspace.json'));
     if (!rec) return clean;
     try {
@@ -544,7 +544,7 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
       // `inspect` is `verify` plus the confirmation of the claim (vcs-conflicts.md 3.1); a plugin without it keeps `verify`, and a claim then stays unconfirmed.
       if (inst?.inspect) {
         const r = await inst.inspect(rec.ref, claim ? { paths: claim.paths, units: claim.units } : null);
-        return { bad: r.violations.length ? `workspace integrity: ${r.violations.join('; ')}` : null, conflicts: r.conflicts, notes: r.notes, caps: conflictCaps(rec.plugin, inst) };
+        return { bad: r.violations.length ? `workspace integrity: ${r.violations.join('; ')}` : null, conflicts: r.conflicts, notes: r.notes, caps: conflictCaps(rec.plugin, inst), units: r.violations.length ? [] : (r.units ?? []) };
       }
       if (!inst?.verify) return clean;
       const bad = await inst.verify(rec.ref);
@@ -766,6 +766,8 @@ export async function createSessions(opts: SessionsOptions): Promise<{ handlers:
         sessionId: parsed?.sessionId ?? null,
         endedAt: exit.endedAt,
         heartbeatAt: heartbeatAt(runDir),
+        // The units the run worked in go on its record, so the dispatcher can register them for the task whatever the outcome (vcs-conflicts.md 5).
+        ...(checked.units.length > 0 ? { spec: { ...spec, workspace: { ...((spec as { workspace?: object }).workspace ?? {}), made: checked.units } } } : {}),
       },
       traceFor(row, {
         kind: outcome === 'result' ? 'action' : 'failure',

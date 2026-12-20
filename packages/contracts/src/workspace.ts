@@ -5,7 +5,7 @@ import { LinkError } from './machine-link.js';
 import type { MachineLink } from './machine-link.js';
 import { MachineId } from './modules/runner-v2.js';
 import { ConflictKind, VcsConflictSchema, VcsName } from './vcs-conflicts.js';
-import type { OwnedUnit, UnitType, VcsConflict } from './vcs-conflicts.js';
+import type { MadeUnit, OwnedUnit, UnitType, VcsConflict } from './vcs-conflicts.js';
 
 // The workspace slot (core 4.15.1): where a run does its work. A workspace is a property of a machine, so the one
 // source of truth is `machines.json`, keyed by (machine id, project id). Tasks and projects have no folder field.
@@ -38,6 +38,8 @@ export interface InspectResult {
   conflicts: VcsConflict[];
   /** Facts that block nothing, for one thread entry. */
   notes: string[];
+  /** The units the run worked in and how many files are opened in each, for the run-end registration (vcs-conflicts.md 5). Optional: a plugin that does not know leaves it out. */
+  units?: MadeUnit[];
 }
 
 /** A pending change list of the owner's workspace, as a read-only listing shows it (the owner submits it; nothing here writes). */

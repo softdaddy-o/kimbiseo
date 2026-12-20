@@ -131,6 +131,32 @@ describe('prepare', () => {
   });
 });
 
+describe('the units a run worked in', () => {
+  const made = { unitKey: '3333333333333333', vcs: 'p4' as const, type: 'change' as const, ref: '9001', files: 2 };
+
+  it('inspect reports them and the run record keeps them, whatever the outcome, for the dispatcher to register', async () => {
+    behaviour.inspect = async () => ({ violations: [], conflicts: [], notes: [], units: [made] });
+    const run = await reserve('hi');
+    expect(run.workspace?.made).toEqual([]);
+    await sessions.start({ commandId: 's', runId: run.id });
+    const done = await until(run.id, finished);
+    expect(done.outcome).toBe('result');
+    expect(done.workspace).toMatchObject({ plugin: 'ws', units: [], made: [made] });
+    expect((await sessions.get({ runId: run.id }))?.workspace?.made).toEqual([made]);
+  });
+
+  it('a violation reports none (the run is policy), and a plugin without units leaves the record as it was', async () => {
+    behaviour.inspect = async () => ({ violations: ['edited a file it must not'], conflicts: [], notes: [], units: [made] });
+    const bad = await reserve('hi');
+    await sessions.start({ commandId: 's1', runId: bad.id });
+    expect(await until(bad.id, finished)).toMatchObject({ outcome: 'policy', workspace: { made: [] } });
+    behaviour.inspect = undefined;
+    const none = await reserve('hi');
+    await sessions.start({ commandId: 's2', runId: none.id });
+    expect((await until(none.id, finished)).workspace?.made).toEqual([]);
+  });
+});
+
 describe('a run that claims a conflict', () => {
   it('ends conflict when inspect confirms it, with the conflicts and notes in its result', async () => {
     behaviour.inspect = async (claim) => ({ violations: [], conflicts: claim ? [conflict()] : [], notes: ['a note'] });

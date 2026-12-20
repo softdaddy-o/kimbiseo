@@ -3,7 +3,7 @@ import { defineContract } from '../contract.js';
 import { traceOutboxOps } from '../trace.js';
 import { InstructionsSchema, ProfileContextSchema } from '../profile.js';
 import { RunConflictResultSchema, RunFailSchema, RunOutcomeKind, RunResultSchema, RunStatus, RunStep } from '../provider.js';
-import { OwnedUnitSchema } from '../vcs-conflicts.js';
+import { MadeUnitSchema, OwnedUnitSchema } from '../vcs-conflicts.js';
 
 export const RunSpecSchema = z.object({
   prompt: z.string(),
@@ -90,7 +90,7 @@ export const RunView = z.object({
   /** Stored with the cancel: a cancel that is not a failed start (the workspace was taken, the ledger refused the start). Null otherwise. */
   endCause: RunEndCause.nullable().default(null),
   /** Where the run works, from its own start record: the workspace plugin, the project and the units the task owned when it started (vcs-conflicts.md 5). Null for a run with no workspace. */
-  workspace: z.object({ plugin: z.string(), project: z.string().nullable(), units: z.array(OwnedUnitSchema).default([]) }).nullable().default(null),
+  workspace: z.object({ plugin: z.string(), project: z.string().nullable(), units: z.array(OwnedUnitSchema).default([]), /** The units the run worked in, written when the run ends (`inspect`); the dispatcher registers the ones with files for the task (vcs-conflicts.md 5). */ made: z.array(MadeUnitSchema).default([]) }).nullable().default(null),
   /** Whether the last status poll of the run's machine was answered. Null for a local run, or before the first poll of this server process. */
   linkState: z.enum(['reachable', 'unreachable']).nullable().default(null),
   /** When the machine last answered a status poll (this process's clock); null before the first answer. */
@@ -121,7 +121,7 @@ export const runMatchesBy = (run: Pick<RunView, 'id' | 'kind' | 'claimedBy' | 'w
 
 export const sessionsContract = defineContract({
   module: 'sessions',
-  version: '1.7.0',
+  version: '1.8.0',
   commands: {
     reserveRun: {
       req: z.object({

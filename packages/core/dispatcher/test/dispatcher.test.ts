@@ -124,6 +124,10 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
   const log = (s: string) => w.calls.push(s);
   const ledger = {
     registerArtifact: async () => ({ ok: true, id: 'art-1' }),
+    addThread: async (req: { commandId: string; text: string }) => {
+      log(`thread ${req.commandId} ${req.text}`);
+      return { ok: true, seq: 1 };
+    },
     unitOwners: async (req: { taskId?: string }) => {
       if (w.unitOwnersError) throw new Error('ledger unreachable');
       const rows = w.unitRows ?? [];
@@ -245,6 +249,33 @@ describe('dispatcher saga recovery', () => {
     await d.tick();
     expect(w.calls.slice(0, 3)).toEqual(['record usage:r1', 'transition run-start v4:t1:1:0', 'transition run-end:result apply:r1']);
     expect(w.tasks.get('t1')?.state).toBe('done');
+  });
+
+  describe('the run-end registration of the units a run worked in (vcs-conflicts.md 5)', () => {
+    const MADE = (files: number, key = 'eeeeeeeeeeeeeeee') => ({ unitKey: key, vcs: 'p4', type: 'change', ref: '9001', files });
+    const endedWith = (made: unknown[]) => ended({ workspace: { plugin: 'workspace-p4', project: 'p', units: [], made } } as Partial<RunView>);
+
+    it('a unit with files is registered for the task before the end is applied, an empty one is not', async () => {
+      const w = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [endedWith([MADE(2), MADE(0, 'ffffffffffffffff')])] });
+      await (await build(w)).tick();
+      const reg = w.calls.findIndex((c) => c === 'transition claim-unit unit:r1:eeeeeeeeeeeeeeee');
+      expect(reg).toBeGreaterThan(-1);
+      expect(w.calls.some((c) => c.includes('unit:r1:ffffffffffffffff'))).toBe(false);
+      expect(reg).toBeLessThan(w.calls.findIndex((c) => c.startsWith('transition run-end:result')));
+    });
+
+    it('a unit another task owns is one system thread entry and the end is still applied; any other failure is only logged', async () => {
+      const w = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [endedWith([MADE(1)])] });
+      w.refuseEvent = { event: 'claim-unit', reason: 'unit-owned' };
+      await (await build(w)).tick();
+      expect(w.calls.some((c) => c.startsWith('thread unit-note:r1:eeeeeeeeeeeeeeee'))).toBe(true);
+      expect(w.calls.some((c) => c.startsWith('transition run-end:result'))).toBe(true);
+      const w2 = world({ tasks: [task({ state: 'running', rev: 2, runId: 'r1' })], runs: [endedWith([MADE(1)])] });
+      w2.failNextTransition = true;
+      await (await build(w2)).tick();
+      expect(w2.calls.some((c) => c.startsWith('transition run-end:result'))).toBe(true);
+      expect(w2.calls.some((c) => c.startsWith('thread'))).toBe(false);
+    });
   });
 
   it('S1: carries on with a reserved run instead of cancelling it', async () => {
@@ -1075,7 +1106,7 @@ describe('dispatcher placement (machines.json)', () => {
         });
 
         describe('crash between reserveRun and the request: nothing exists in resources yet', () => {
-          const withWorkspace = () => run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null, workspace: { plugin: 'workspace-p4', project: 'p1', units: [] } } as Partial<RunView>);
+          const withWorkspace = () => run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null, workspace: { plugin: 'workspace-p4', project: 'p1', units: [], made: [] } } as Partial<RunView>);
           const setup = async (request: (req: { requestKey: string }) => Promise<unknown>, all: L[] = []) => {
             const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [withWorkspace()] });
             w.startResult = { ok: true, reason: null, run: run({ status: 'running' }) };

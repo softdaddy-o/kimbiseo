@@ -327,6 +327,25 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     }
   }
 
+  /**
+   * On every outcome, a unit the run worked in that has files opened in it is registered `opened` for the run's task (an empty one is not), so the next run of the task works in it instead of meeting it as `unclaimed`.
+   * A refusal (the unit belongs to another task now) is one system thread entry and the run outcome is unchanged; any other failure is only logged (fail open).
+   */
+  async function registerMadeUnits(run: RunView, task: TaskView): Promise<void> {
+    const made = (run.workspace?.made ?? []).filter((u) => u.files > 0);
+    for (const u of made) {
+      try {
+        const r = await ledger.transition({ commandId: `unit:${run.id}:${u.unitKey}`, taskId: task.id, event: 'claim-unit', rev: task.rev, actor: ACTOR, evidence: { requestedBy: ACTOR, vcs: u.vcs, type: u.type, ref: u.ref, unitKey: u.unitKey, machine: run.machine ?? null, project: run.workspace?.project ?? null, via: 'run', runId: run.id } });
+        if (!r.ok && r.reason !== 'already-owned') {
+          await trace({ kind: 'failure', name: 'dispatcher.unit.not_registered', taskId: task.id, runId: run.id, reason: r.reason, inputs: { ref: u.ref, unitKey: u.unitKey }, outcome: 'refused' });
+          if (r.reason === 'unit-owned') await ledger.addThread({ commandId: `unit-note:${run.id}:${u.unitKey}`, taskId: task.id, by: ACTOR, kind: 'system', text: stepText('unit-not-registered', { ref: u.ref }), runId: run.id, ref: null });
+        }
+      } catch (e) {
+        opts.logger?.warn?.('the run-end registration of a unit failed', { runId: run.id, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+  }
+
   async function applyRun(run: RunView): Promise<boolean> {
     if (!run.taskId) return false;
     let task = await ledger.get({ id: run.taskId });
@@ -352,6 +371,9 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       // Never started (no receipt) or already applied: nothing to settle.
       return false;
     }
+
+    // The run-end registration (vcs-conflicts.md 5), before the end is applied: the task still holds this run, so the ledger accepts it, and a crash before the apply repeats it with the same command id.
+    await registerMadeUnits(run, task);
 
     const attempt = run.attempt;
     const evidenceBase = { runId: run.id, attempt, outcome: run.outcome, status: run.status };

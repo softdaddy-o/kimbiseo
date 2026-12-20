@@ -244,7 +244,16 @@ export function create(ctx: PluginContext): WorkspaceInstance {
     async inspect(ref, claim) {
       const out: InspectResult = { violations: await violationsOf(ref, true), conflicts: [], notes: [] };
       // A violation ends the run `policy`; the claim is not looked at.
-      if (out.violations.length > 0 || !claim) return out;
+      if (out.violations.length > 0) return out;
+      // The change the run worked in and how many files are opened in it: the run-end registration owns it for the task when it is not empty. A read that fails only leaves the unit out.
+      try {
+        const made = (ref as { change?: string }).change;
+        const key = made ? keyOf(await info(), made) : undefined;
+        if (made && key) out.units = [{ unitKey: key, vcs: 'p4', type: 'change', ref: made, files: tagged(await p4(['-ztag', 'opened', '-c', made])).length }];
+      } catch {
+        // not reported: the change stays unowned, as before
+      }
+      if (!claim) return out;
       const { change, owned } = ref as { change: string; user: string; client: string; owned?: string[] };
       const own = new Set([change, ...(owned ?? [])]);
       const i = await info();
