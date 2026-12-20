@@ -13,6 +13,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /** The bundles: the compiled entry and the file it becomes, relative to the repository. */
 export const BUNDLES = [
+  // The CLI is a fresh Node process for every command. Keep its dependency graph
+  // in one file so warm commands do not reopen and compile hundreds of modules.
+  { id: 'cli', name: 'cli.mjs', input: 'apps/cli/dist/bin.js', outDir: 'apps/cli/dist/bundle' },
   { id: 'wrapper', name: 'wrapper.cjs', input: 'packages/core/sessions/dist/wrapper.js', outDir: 'packages/core/sessions/dist/bundle' },
   { id: 'guard-main', name: 'guard-main.cjs', input: 'packages/plugins/provider/claude/dist/guard-main.js', outDir: 'packages/plugins/provider/claude/dist/bundle' },
   // The operations of `link-ssh` on a target: `link-local`'s code in the layout of a remote machine, copied to the target with the first call.
@@ -30,7 +33,7 @@ export async function buildBundles({ outRoot } = {}) {
     mkdirSync(outDir, { recursive: true });
     const bundle = await rolldown({ input: join(root, b.input), platform: 'node', treeshake: true, logLevel: 'silent' });
     try {
-      await bundle.write({ file: join(outDir, b.name), format: 'cjs', codeSplitting: false, sourcemap: false });
+      await bundle.write({ file: join(outDir, b.name), format: b.id === 'cli' ? 'esm' : 'cjs', codeSplitting: false, sourcemap: false });
     } finally {
       await bundle.close();
     }
