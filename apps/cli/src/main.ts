@@ -13,7 +13,7 @@ import { waitForGrant } from './grant-wait.js';
 import { CLI_ENTRY, jobStateReader, runKeepalive, spawnKeepalive } from './keepalive.js';
 import { runGrant } from './grant-run.js';
 import { osSignals, sleepOrWake, spawnJob } from './grant-run-process.js';
-import { acquireKeepalive, awaitKeepaliveOwner, liveKeepalive, releaseKeepalive } from './keepalive-lock.js';
+import { KEEPALIVE_START_CAP_MS, acquireKeepalive, awaitKeepaliveOwner, liveKeepalive, releaseKeepalive } from './keepalive-lock.js';
 import { reclaimGate } from './reclaim-gate.js';
 import { MigrationRefused, migrateTaskIds } from './migrate-task-ids.js';
 import { dryRunFile, importPrepared, isUnmapped, listTaskFiles, prepareFile } from './import.js';
@@ -3474,7 +3474,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       if (st.v) {
         // The background process takes the request's file itself (exclusively), after this process has let go of the backend it opened; two starts at once end with one owner, and both callers are told that one.
         const { child, lockDir, key } = st.v;
-        const owner = await awaitKeepaliveOwner(lockDir, key, { pid: child, born: await processStartTime(child) }, { waitMs: 20_000 });
+        const owner = await awaitKeepaliveOwner(lockDir, key, { pid: child, born: await processStartTime(child) }, { waitMs: KEEPALIVE_START_CAP_MS });
         if (!owner) {
           process.exitCode = 1;
           io.err('error: the keepalive process did not take the request (it was ended)');

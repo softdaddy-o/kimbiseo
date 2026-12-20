@@ -126,6 +126,26 @@ describe('one keepalive per request', () => {
     expect((await awaitKeepaliveOwner(d, 'req', { pid: stray.pid!, born }, { waitMs: 300 }))?.pid).toBe(owner);
   });
 
+  it('a start whose process has already ended is given up at once, not after the whole wait; a slow start is waited for and not ended', async () => {
+    const d = dir();
+    mkdirSync(d, { recursive: true });
+    const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
+    const goneExit = new Promise((r) => gone.on('exit', r));
+    const born = await processStartTime(gone.pid!);
+    await goneExit;
+    const t0 = Date.now();
+    expect(await awaitKeepaliveOwner(d, 'req', { pid: gone.pid!, born }, { waitMs: 60_000 })).toBeNull();
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    // a child that is alive and takes the file late: waited for (the wait is not a guess of the start time), and left alone
+    const slow = live();
+    const killed: number[] = [];
+    const late = setTimeout(() => void acquireKeepalive(d, 'late', 5, slow), 1_500);
+    const owner = await awaitKeepaliveOwner(d, 'late', { pid: slow, born: await processStartTime(slow) }, { waitMs: 30_000, kill: (p) => killed.push(p) });
+    clearTimeout(late);
+    expect(owner?.pid).toBe(slow);
+    expect(killed).toEqual([]);
+  });
+
   it('a recycled pid is never ended and never costs another keepalive its file: an unrelated live process and its own lock survive a timed-out start', async () => {
     const d = dir();
     const other = live(); // stands for whatever now owns the pid the child had

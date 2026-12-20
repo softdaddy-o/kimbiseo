@@ -91,8 +91,14 @@ export function releaseKeepalive(dir: string, key: string, self: { pid: number; 
 }
 
 /**
- * After a detached keepalive was started: waits until it has taken the request's file and returns the owner (which may be another keepalive that won). When nobody took it in
- * time, the process that was started is ended (only when its pid and its start time, read right after the start, both still match) and its file, if it made one meanwhile, is removed, so a failed start leaves no keepalive behind.
+ * The most a caller waits for a started keepalive to take the request's file: a safety net against a child that hangs, not the measure of "ready". A child that is slow to start (a loaded
+ * machine) is waited for; one that has died is noticed at once (`awaitKeepaliveOwner`), so the wait never depends on a guess of how long a start takes.
+ */
+export const KEEPALIVE_START_CAP_MS = 5 * 60_000;
+
+/**
+ * After a detached keepalive was started: waits until it has taken the request's file and returns the owner (which may be another keepalive that won), or until the process that was started is gone
+ * (nothing will take the file then: no waiting out the rest of `waitMs`). `waitMs` is the cap of a child that is alive and does not take it; when that runs out, the process that was started is ended (only when its pid and its start time, read right after the start, both still match) and its file, if it made one meanwhile, is removed, so a failed start leaves no keepalive behind.
  */
 export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid: number; born: number | null }, o: { waitMs: number; kill?: (pid: number) => void }): Promise<KeepaliveOwner | null> {
   const until = Date.now() + o.waitMs;
@@ -100,6 +106,8 @@ export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid
     const owner = await liveKeepalive(dir, key);
     if (owner) return owner;
     if (Date.now() >= until) break;
+    // When the started process no longer exists, no owner will ever appear (a cheap check each round; a recycled pid only makes the wait longer, up to the cap).
+    if (!pidExists(child.pid)) break;
     await sleep(100);
   }
   // Only the process that was started is touched: with its start time unknown, or a pid that now belongs to another process, nothing is ended and no file is removed.
