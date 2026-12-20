@@ -201,6 +201,19 @@ export interface EffectiveInput {
   template: Spec | null;
   /** The text of the request, used as the goal of a `micro` task. */
   requestText?: string;
+  /** The roadmap `goal.goal` text of the task's milestone: the last source of the goal of a `light` task (`lightGoalOf`). */
+  milestoneGoalText?: string | null;
+}
+
+const nonEmptyText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+
+/**
+ * The goal of a `light` task (core-schema SV9): its own `spec.goal`, else the `spec.goal` of its milestone, else the roadmap goal text of its milestone.
+ * The result specification is written on the roadmap and the milestones (SP1e), so a task of a milestone need not repeat it. Undefined when none is non-empty.
+ */
+export function lightGoalOf(i: { task: Spec | null; milestone: Spec | null; milestoneGoalText?: string | null }): string | undefined {
+  for (const g of [i.task?.goal, i.milestone?.goal, i.milestoneGoalText]) if (nonEmptyText(g)) return g;
+  return undefined;
 }
 
 const pick = (from: SpecInherited | Spec | null | undefined, into: Spec, keys: readonly (keyof SpecInherited)[]): void => {
@@ -226,9 +239,10 @@ export function effectiveSpec(i: EffectiveInput): Spec {
   }
   // light
   const own = i.task ?? {};
-  if (own.goal) out.goal = own.goal;
+  const goal = lightGoalOf({ task: i.task, milestone: i.milestone, milestoneGoalText: i.milestoneGoalText });
+  if (goal) out.goal = goal;
   const check = own.check ?? i.template?.successCriteria?.[0]?.check ?? { kind: 'none' as const };
-  out.successCriteria = [{ id: 'task', text: own.goal ?? '', required: true, check }];
+  out.successCriteria = [{ id: 'task', text: goal ?? '', required: true, check }];
   if (own.output) out.output = own.output;
   pick(i.milestone, out, INHERITED);
   if (!out.output && i.milestone?.output) out.output = i.milestone.output;

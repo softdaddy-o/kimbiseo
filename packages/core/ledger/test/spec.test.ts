@@ -92,6 +92,70 @@ describe('the gate at creation as ready and at promote (SV9)', () => {
     expect(await tr(h, noGoal.id as string, 'promote', 'user')).toMatchObject({ ok: false, reason: 'spec-missing:goal' });
   });
 
+  describe('the goal of a task of a milestone is the goal it inherits (SV9, SP1e)', () => {
+    // The sources, in order: the task's own spec.goal, the spec.goal of its milestone, the roadmap goal text of its milestone.
+    const worldWith = async (ms: { text?: string; spec?: Spec }) => {
+      const h = await boot();
+      await ok(h.c.putProject({ commandId: h.cid(), id: 'alpha', title: 'Alpha', status: 'active', settings: {} }));
+      await ok(h.c.putMilestone({ commandId: h.cid(), id: 'm1', projectId: 'alpha', order: 1, ...(ms.text !== undefined ? { goal: { goal: ms.text } } : {}) }));
+      if (ms.spec) await ok(setSpec(h, 'milestone', 'm1', ms.spec, 0));
+      return h;
+    };
+    const promote = async (h: H, over: Record<string, unknown>) => {
+      const t = await ok(create(h, { milestone: 'm1', ...over }));
+      return { id: t.id as string, r: await tr(h, t.id as string, 'promote', 'user') };
+    };
+    const cases: Array<{ name: string; ms: { text?: string; spec?: Spec }; task: Record<string, unknown>; refused: string | null; goal?: string }> = [
+      { name: 'roadmap goal text, task has no spec', ms: { text: 'ship the thing' }, task: {}, refused: null, goal: 'ship the thing' },
+      { name: 'milestone spec goal, task has no spec', ms: { spec: fullSpec({ goal: 'from the spec' }) }, task: {}, refused: null, goal: 'from the spec' },
+      { name: 'milestone spec goal beats the roadmap text', ms: { text: 'roadmap', spec: fullSpec({ goal: 'from the spec' }) }, task: {}, refused: null, goal: 'from the spec' },
+      { name: 'the task goal beats the milestone', ms: { text: 'roadmap', spec: fullSpec({ goal: 'from the spec' }) }, task: { spec: { goal: 'own goal' } }, refused: null, goal: 'own goal' },
+      { name: 'a blank own goal falls through to the milestone', ms: { text: 'roadmap' }, task: { spec: { goal: '   ' } }, refused: null, goal: 'roadmap' },
+      { name: 'no goal anywhere is refused', ms: {}, task: {}, refused: 'spec-missing:goal' },
+      { name: 'a blank roadmap text is no goal', ms: { text: '  ' }, task: {}, refused: 'spec-missing:goal' },
+      { name: 'an inherited goal does not excuse a check with no arguments', ms: { text: 'roadmap' }, task: { spec: { check: { kind: 'command', cmd: '' } } }, refused: 'spec-missing:check' },
+    ];
+    for (const c of cases) {
+      it(c.name, async () => {
+        const h = await worldWith(c.ms);
+        const { id, r } = await promote(h, c.task);
+        if (c.refused) {
+          expect(r).toMatchObject({ ok: false, reason: c.refused });
+          expect(await get(h, id)).toMatchObject({ state: 'backlog' });
+        } else {
+          expect(r).toMatchObject({ ok: true, state: 'ready' });
+          expect(await h.c.spec({ taskId: id })).toMatchObject({ tier: 'light', effective: { goal: c.goal }, gate: { pass: true } });
+        }
+      });
+    }
+
+    it('a goal that comes from the milestone writes nothing to the task; the template check enters through the effective specification', async () => {
+      const h = await worldWith({ text: 'ship the thing' });
+      const { id, r } = await promote(h, {});
+      expect(r).toMatchObject({ ok: true });
+      expect(await get(h, id)).toMatchObject({ spec: null });
+      expect(await events(h, 'spec.template_check')).toEqual([]);
+      const s = (await h.c.spec({ taskId: id }))!;
+      expect(s.effective.successCriteria?.[0]).toMatchObject({ id: 'task', text: 'ship the thing', required: true });
+      expect(s.effective.successCriteria?.[0]?.check).toBeDefined();
+    });
+
+    it('a task with its own goal and no check still gets the template check written, with its decision event (as before)', async () => {
+      const h = await worldWith({ text: 'roadmap' });
+      const { id, r } = await promote(h, { spec: { goal: 'own goal' } });
+      expect(r).toMatchObject({ ok: true });
+      expect((await get(h, id)).spec).toMatchObject({ goal: 'own goal', check: expect.anything() });
+      expect((await events(h, 'spec.template_check')).length).toBe(1);
+    });
+
+    it('a micro task is not touched (no milestone, no goal needed)', async () => {
+      const h = await worldWith({ text: 'roadmap' });
+      const t = await ok(create(h, { title: 'plain' }));
+      expect(await tr(h, t.id as string, 'promote', 'user')).toMatchObject({ ok: true, state: 'ready' });
+      expect(await h.c.spec({ taskId: t.id as string })).toMatchObject({ tier: 'micro', gate: { pass: true } });
+    });
+  });
+
   it('a wake on a backlog task passes the V2 gate when it is set: a refused gate leaves the task in backlog with no wait', async () => {
     const h = await world();
     const noGoal = await ok(create(h, { title: 'no goal', milestone: 'm1' }));

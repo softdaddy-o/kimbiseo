@@ -1,7 +1,7 @@
 // The ledger's side of task specifications (core-schema 5.3b, SP1): pins, the gate of a task, the template check of a light task.
 // The pure rules (tier, effective specification, gate) are in `@kimbiseo/contracts` (`spec.ts`); this file reads the rows they need.
 import type { Rec, Tx } from '@kimbiseo/contracts';
-import { defaultsAt, effectiveSpec, latestTemplateRev, specGate, specTierOf, templateFor } from '@kimbiseo/contracts';
+import { defaultsAt, effectiveSpec, latestTemplateRev, lightGoalOf, specGate, specTierOf, templateFor } from '@kimbiseo/contracts';
 import type { GateMissing, Spec, SpecDefaultsRevision, SpecGateMode, SpecPin, SpecState, SpecTemplates, SpecTier } from '@kimbiseo/contracts';
 
 const settingsOf = async (tx: Tx, projectId: string | null): Promise<Rec> => {
@@ -62,13 +62,30 @@ export function withTemplateCheck(templates: SpecTemplates, kind: string, pin: S
   };
 }
 
+/** The roadmap goal text (`goal.goal`) of a milestone row, or null. */
+const milestoneGoalTextOf = (ms: Rec | null): string | null => {
+  const g = (ms?.goal as Rec | null | undefined)?.goal;
+  return typeof g === 'string' ? g : null;
+};
+
+/**
+ * The specification the light gate judges: the stored one, with the goal a task of a milestone inherits (SV9, `lightGoalOf`) when it has none of its own.
+ * Nothing is written: a goal that comes from the milestone is only read.
+ */
+export async function gateSpecOf(tx: Tx, t: Pick<SpecSubject, 'milestone' | 'spec'>): Promise<Spec | null> {
+  if (t.spec?.goal && t.spec.goal.trim().length > 0) return t.spec;
+  const ms = t.milestone ? await tx.get('milestones', t.milestone) : null;
+  const goal = lightGoalOf({ task: t.spec, milestone: (ms?.spec as Spec | null | undefined) ?? null, milestoneGoalText: milestoneGoalTextOf(ms) });
+  return goal ? { ...(t.spec ?? {}), goal } : t.spec;
+}
+
 /** What a worker is to follow, for a task row (computed, never stored). */
 export async function effectiveOf(tx: Tx, templates: SpecTemplates, t: SpecSubject, tier: SpecTier, requestText?: string): Promise<Spec> {
   const ms = t.milestone ? await tx.get('milestones', t.milestone) : null;
   const list = (await settingsOf(tx, t.project)).specDefaults as SpecDefaultsRevision[] | undefined;
   const defaults = defaultsAt(list, t.pin?.defaultsRev || undefined)?.spec ?? null;
   const template = templateFor(templates, t.kind, t.pin?.templateRev).spec;
-  return effectiveSpec({ tier, task: t.spec, milestone: (ms?.spec as Spec | null | undefined) ?? null, defaults, template, requestText });
+  return effectiveSpec({ tier, task: t.spec, milestone: (ms?.spec as Spec | null | undefined) ?? null, milestoneGoalText: milestoneGoalTextOf(ms), defaults, template, requestText });
 }
 
 /**
@@ -89,7 +106,7 @@ export async function evaluateTaskGate(tx: Tx, templates: SpecTemplates, t: Spec
   }
   const mode = await gateModeOf(tx, t.project);
   if (mode === 'off') return out;
-  out.missing = specGate(spec, 'light').missing;
+  out.missing = specGate(tier === 'light' ? await gateSpecOf(tx, { milestone: t.milestone, spec }) : spec, 'light').missing;
   if (out.missing.length === 0) return out;
   if (mode === 'warn') {
     out.events.push({ type: 'spec.gate_warned', payload: { tier, missing: out.missing } });

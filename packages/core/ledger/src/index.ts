@@ -14,7 +14,7 @@ import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
 import { InvariantError, OWNED_UNIT_STATES, artifactViolations, assertArtifact, assertMilestone, assertMilestoneOrder, MilestoneOrderError, dependsOnProblem, assertTask, externalFieldViolations, unitOwner } from './invariants.js';
-import { effectiveOf, evaluateTaskGate, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
+import { effectiveOf, evaluateTaskGate, gateSpecOf, pinFor, sameSpec, tierOfTask, withTemplateCheck } from './specs.js';
 import { DEFAULT_CONFIG, INTAKE_START, callerClassesOf, holdOrigin, JUDGMENT_OPS, JudgmentOps, actorClass, isOwnerActor, ledgerSchema, projectMayChange } from './model.js';
 import type { EventName, Exhaustion, IntakeGateRefused, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
@@ -2548,7 +2548,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const task = view(row);
         const tier = await tierOfTask(tx, task);
         const effective = await effectiveOf(tx, templates, task, tier, typeof task.body.userWords === 'string' ? task.body.userWords : task.title);
-        const gate = specGate(tier === 'light' ? task.spec : effective, tier);
+        const gate = specGate(tier === 'light' ? await gateSpecOf(tx, task) : effective, tier);
         return { tier, effective, gate: { pass: gate.pass, missing: gate.missing } } as never;
       });
     },
