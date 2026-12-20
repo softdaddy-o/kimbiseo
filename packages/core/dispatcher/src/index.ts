@@ -1351,7 +1351,7 @@ ${history.text}` : basePrompt;
       if (plan.action === 'fire') {
         if (spec.key === auditSchedule.key && opts.audit) {
           const findings = await runAudit(opts.audit.load, opts.audit.addThread, { now: clock.now().toISOString(), ...(opts.audit.options ?? {}) });
-          await trace({ kind: 'action', name: 'dispatcher.audit.ran', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: `findings:${findings.length}` });
+          await trace({ kind: 'action', name: 'dispatcher.schedule.fired', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: `findings:${findings.length}` });
           fired++;
         } else {
         const created = await ledger.create({
@@ -2205,3 +2205,4 @@ export { buildTaskContext, contextCap, CONTEXT_DEFAULT_CAP, CONTEXT_DEFAULT_ENTR
 export type { TaskContextMeta, TaskContextInput } from './run-context.js';
 
 export * from './audit.js';
+
