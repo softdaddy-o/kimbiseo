@@ -160,7 +160,7 @@ Every row of `artifacts` with `kind = 'decision'` (open, decided or withdrawn) b
 | row `taskId` | `asks.taskId`, `ownerKind = 'task'`, `ownerId = taskId` |
 | `state = open` | `status = 'open'` |
 | `state = decided` | `status = 'answered'`; `answer = { choice: chosen }`; `answeredBy = decidedBy`; `answeredAt = decidedAt` |
-| `state = withdrawn` | `status = 'cancelled'`; `answeredBy` = the withdrawing caller if the thread line records it, else `by`; `answeredAt = closedAt` |
+| `state = withdrawn` | `status = 'cancelled'`; `answeredAt = closedAt`; `answeredBy` = the `actor` of the one event `decision.withdrawn` whose payload `artifactId` is the row id (the handler writes it with the bound caller), and `null` when no such event exists; the rule has no other input |
 | `question` | `question`; `subject` = the title of the task |
 | options (`id` letters) | `options` = the letters in order |
 | option `label`, `pros`, `cons` | `detail.options[]` |
@@ -175,7 +175,7 @@ A row whose `meta` does not parse as `DecisionMeta` is not moved and is listed i
 
 ### 11.3 Bijection and checks
 
-- **Key.** The Ask `id` equals the artifact `id`. One artifact therefore has at most one Ask, and a second insert of the same id is refused by the primary key; there is no other way to link them.
+- **Key.** The Ask `id` equals the artifact `id`. One artifact therefore has at most one Ask, and a second insert of the same id is refused by the primary key; there is no other way to link them. The test `packages/core/ledger/test/decision-ask-id.test.ts` pins it on the real storage: a decision and an Ask can share one id, each table returns its own row, and a second Ask with that id is refused.
 - **Re-run.** Before writing, the move reads which artifact ids already have an Ask. It inserts only the missing ones. A second run inserts nothing and reports `moved: 0`.
 - **Checks, run on a real backup before the real move and again after it:**
   1. the count of decision artifacts equals the count of Asks of the new kind, per state (open to open, decided to answered, withdrawn to cancelled);
@@ -183,7 +183,14 @@ A row whose `meta` does not parse as `DecisionMeta` is not moved and is listed i
   3. for every decided one, `answer.choice = chosen`, `answeredBy = decidedBy`, `answeredAt = decidedAt`;
   4. `todo` lists the same open decision items before and after (the item id changes from `decision:<id>` to `ask:<id>`; the set of ids behind it, the title and the options are equal);
   5. a second run of the move writes nothing.
-  Any failed check stops the move and rolls it back.
+  Any failed check stops the move; section 11.3a says what that undoes.
+
+### 11.3a Transaction scope and rollback
+
+- **One transaction.** The move is one ledger command (one fixed command id) and one storage transaction. Inside it, in this order: read all decision artifacts and the ids already present in `asks`; refuse (writing nothing) if an unparsable row exists or if an Ask with one of the ids exists that was not written by this move (its `detail.sourceArtifactId` differs or is absent); insert the missing Asks; run checks 1 to 3 and 5 of 11.3 on the rows now visible inside the transaction. A failed check throws, and the storage transaction rolls back every insert of the move. Nothing else is written, and the command id is not remembered, so the move can be run again after the cause is fixed.
+- **Existing Asks stay untouched.** The move only inserts. It never updates or deletes an `asks` row. Before the commit it reads the count and the sorted ids of the Asks that are not artifact ids and fails if they differ from the same read at its start; this proves it changed no other Ask.
+- **After the commit.** Check 4 (`todo`) cannot run inside the transaction, because the read path switches with the same landing (11.4). It runs after the commit, read-only. The move runs with the server drained (no filing or deciding during it) and a backup (`kim backup`) taken right before. If check 4 fails, stop the server and restore that backup: the decisions filed between the backup and the restore are none, because the server was drained.
+- **No partial state.** Either the transaction committed and every decision has its Ask, or nothing was written. A crash inside the transaction leaves nothing.
 
 ### 11.4 Read boundary after the move
 
