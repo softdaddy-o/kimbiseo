@@ -136,6 +136,8 @@ A refusal prints the reason and, where the caller can act, the next step (the CL
 
 Until step 2, the one-line worker instruction ("a refused write is not worked around: say so on the task and wait") is the stopgap: cause, no request path; removal condition, step 2 landed; owner, #2132.
 
+Deploy check (live server): probe the write gate only with a call that cannot write, never with a real `kim roadmap milestone add` under an owner or coordinator credential (it applies at once and leaves a real milestone; there is no delete). Use a connection that is not a coordinator (no `KIM_TOKEN`) against a project that does not exist, so the call is refused as `not-owner` and nothing is written; use `--dry-run` where a command has one.
+
 ## 8. Open points
 
 1. Closed: a direct command needs `--task` (section 4, R5); there is no ownerless artifact in the ledger (I12).
