@@ -4,7 +4,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -874,6 +874,71 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const r = await b.dispatcher.setAssignees({ commandId: newCommandId('assign'), actor: 'user', taskId: id, assignees: inherit ? null : actors, reason: o.reason.trim() });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`assignees of ${formatTaskId(id)}: ${inherit ? 'inherit' : actors.join(' ')}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  // V31 (vcs-conflicts.md): a task owns a unit of the version-control system (a pending change), so its runs work in it legally and a collision with it is a typed conflict.
+  taskCmd
+    .command('own')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .option('--unit <ref>', 'an existing unit of this machine and project (for p4: the pending change number); the owner or a coordinator only')
+    .option('--type <type>', 'the unit type of --unit', 'change')
+    .option('--new', 'a new empty unit that the workspace plugin makes for the task (a session may ask for this while it holds the task)')
+    .option('--machine <id>', 'the machine of the unit (default this machine; another machine is not supported yet)')
+    .option('--json', 'print one JSON document')
+    .description('make a task own a version-control unit (a pending change)')
+    .action(async (taskId: string, o: { unit?: string; type: string; new?: boolean; machine?: string; json?: boolean }) => {
+      if (!o.unit === !o.new) {
+        io.err('error: give exactly one of --unit <ref> and --new');
+        process.exitCode = 2;
+        return;
+      }
+      if (!UnitType.safeParse(o.type).success) {
+        io.err(`error: --type must be one of ${UnitType.options.join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          const r = await b.dispatcher.claimUnit({ commandId: newCommandId('own'), actor: 'user', taskId: id, unit: o.unit ? { type: o.type as never, ref: o.unit } : null, machine: o.machine ?? null });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`${formatTaskId(id)} owns ${r.ref}`);
+            else io.err(`refused: ${r.reason}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  taskCmd
+    .command('disown')
+    .argument('<taskId>', 'task number (123 or #123)')
+    .requiredOption('--unit <ref>', 'the unit to give up (the ref it was claimed with, or its unit key)')
+    .option('--json', 'print one JSON document')
+    .description('give a version-control unit up (owner or coordinator); the unit itself is not touched')
+    .action(async (taskId: string, o: { unit: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const id = await resolveTaskId(b, taskId);
+          // The owner names the ref it knows; the ledger's registrations carry the unit key of that ref.
+          const rows = await b.ledger.artifactsList({ taskId: id, kind: 'change', limit: 1000 });
+          const hit = rows.filter((a) => (a.meta as { ref?: string; unitKey?: string }).ref === o.unit || (a.meta as { unitKey?: string }).unitKey === o.unit).at(-1);
+          const unitKey = (hit?.meta as { unitKey?: string } | undefined)?.unitKey;
+          if (!unitKey) {
+            io.err('refused: not-owned');
+            process.exitCode = 2;
+            return;
+          }
+          const r = await b.dispatcher.releaseUnit({ commandId: newCommandId('disown'), actor: 'user', taskId: id, unitKey });
+          emit(io, o.json, r, () => {
+            if (r.ok) io.out(`${formatTaskId(id)} no longer owns ${o.unit}`);
             else io.err(`refused: ${r.reason}`);
           });
           if (!r.ok) process.exitCode = 2;

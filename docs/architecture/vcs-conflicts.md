@@ -338,3 +338,12 @@ P1 to P4 are in one Git repository and run in order. P2 changes nothing for a ta
 - Unit ownership is read through the ledger query `unitOwners` (all `change` artifacts, newest registration per unit wins), not from a page of artifact rows.
 - Departure from 3.4: the `run` holder kind does not fire yet, because the dispatcher does not fill `RunWorkspace.units`. Until P1d-4 fills it, a unit held by another run of the same installation is attributed through its owning task (`task`) or reads `unknown`.
 - A result without `supportsRecheck` or `adopt` reads as no capability.
+
+## 10. As built: P1d-2 (`kim task own` and `disown`, V31 entry)
+
+- `dispatcher.claimUnit` and `dispatcher.releaseUnit` (dispatcher contract 1.18.0) are the only way to V31. The dispatcher resolves the workspace entry of the task's project on this machine, opens the plugin, calls `describeUnit` (an existing unit: it must exist, be pending and be of the same identity: `unit-gone`, `unit-not-pending`, `unit-other-identity`) or `createUnit` (`--new`), refuses a unit that is the workspace unit of another task's live run (`unit-in-run`), and then writes the ledger step as the actor `dispatcher` with the caller in `requestedBy`. The ledger keeps the ownership rules (`unit-owned`, `already-owned`, `unit-exists`, `not-owner`, `not-live-claimer`, `task-done`).
+- A session may ask for `--new` only while it holds the task's live external run. The dispatcher checks this before the plugin makes a unit, so a refused caller costs no change in the VCS; the ledger checks it again in its transaction.
+- The plugin names its VCS in its manifest (`capabilities.conflicts.vcs`); a plugin without it is `no-conflicts-capability`. A task with no mapped workspace on this machine is `no-workspace`.
+- Local machine only: `--machine` other than this machine is `machine-unsupported` until the remote protocol carries `describeUnit` and `createUnit`.
+- `kim task disown <id> --unit <ref>` finds the unit key in the task's `change` registrations; the unit in the VCS is not touched.
+- Not built yet: filling `RunWorkspace.units` at the start of a run, the start-site V29, the run-end registration and the authorship refusals (P1d-3 and later), the run-time probe (P3) and the Git plugins (P4).

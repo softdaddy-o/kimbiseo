@@ -32,7 +32,20 @@ afterEach(async () => {
   await removeDirPatiently(dir);
 });
 
-async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boolean }; failRunEnd?: { on: boolean } } = {}) {
+// A workspace plugin with the conflicts capability: units are named `c<number>`, `c9` is another user's, `c0` does not exist; a new unit takes the next number.
+let nextUnit = 100;
+const fakeVcs = {
+  conflictsOf: (id: string) => (id === 'workspace-fake-vcs' ? { kinds: [], adopt: true, vcs: 'p4' as const } : undefined),
+  open: async () => ({
+    describeUnit: async (u: { ref: string }) => ({ unitKey: Buffer.from(`k${u.ref}`).toString('hex').padEnd(16, '0').slice(0, 16), exists: u.ref !== 'c0', state: u.ref === 'c0' ? ('gone' as const) : ('pending' as const), sameIdentity: u.ref !== 'c9', files: 1 }),
+    createUnit: async () => {
+      const ref = `c${++nextUnit}`;
+      return { type: 'change' as const, ref, unitKey: Buffer.from(`k${ref}`).toString('hex').padEnd(16, '0').slice(0, 16) };
+    },
+  }),
+} as never;
+
+async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boolean }; failRunEnd?: { on: boolean }; units?: boolean } = {}) {
   const clock = fixedClock(T0, 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
   const sess = await createSessions({ storage: storage.namespace('sessions'), providers: { get: () => undefined, list: () => [] }, runRoot: join(dir, 'runs'), clock, ids: sequentialIds('run') });
@@ -56,6 +69,7 @@ async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boole
     clock,
     waits: false,
     ...(extra.resources ? { resources: extra.resources } : {}),
+    ...(extra.units ? { placement: { machineId: 'm1', machines: { schemaVersion: 3, machines: { m1: { workspaces: { core: { plugin: 'workspace-fake-vcs', options: {} } } } } } }, workspaces: fakeVcs } : {}),
   } as never);
   const dt = createInprocTransport({ validateResponses: true });
   dt.mount(dispatcherContract, d.handlers);
@@ -665,6 +679,54 @@ describe('unit-1 leftovers', () => {
     await h.mk('plain');
     const st = await h.d.handlers.status({});
     expect(st.ready).toBe(1);
+  });
+});
+
+describe('V31: kim task own and disown (dispatcher.claimUnit / releaseUnit)', () => {
+  it('the owner claims an existing unit; the ledger names the task as its owner; another task is refused; disown frees it', async () => {
+    const h = await boot({ units: true });
+    const a = await h.mk();
+    const b = await h.mk();
+    const own = (ctx: CallContext, taskId: string, ref: string | null, over: Record<string, unknown> = {}) => h.call(ctx).claimUnit({ commandId: h.cid(), taskId, actor: 'user', unit: ref ? { type: 'change', ref } : null, ...over } as never);
+    const r = await own(USER, a, 'c5');
+    expect(r).toMatchObject({ ok: true, ref: 'c5' });
+    expect((await h.l.unitOwners({})).owners).toEqual([{ unitKey: r.unitKey, taskId: a }]);
+    expect(await own(USER, a, 'c5')).toMatchObject({ ok: false, reason: 'already-owned' });
+    expect(await own(USER, b, 'c5')).toMatchObject({ ok: false, reason: 'unit-owned' });
+    expect(await h.call(USER).releaseUnit({ commandId: h.cid(), taskId: b, actor: 'user', unitKey: r.unitKey as string })).toMatchObject({ ok: false, reason: 'not-owned' });
+    expect(await h.call(S1).releaseUnit({ commandId: h.cid(), taskId: a, actor: 'user', unitKey: r.unitKey as string })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.call(USER).releaseUnit({ commandId: h.cid(), taskId: a, actor: 'user', unitKey: r.unitKey as string })).toMatchObject({ ok: true });
+    expect((await h.l.unitOwners({})).owners).toEqual([]);
+    expect(await own(USER, b, 'c5')).toMatchObject({ ok: true });
+  });
+
+  it('the plugin decides what exists: a gone unit and another identity are refused, a machine other than this one is not supported', async () => {
+    const h = await boot({ units: true });
+    const a = await h.mk();
+    const own = (ref: string, over: Record<string, unknown> = {}) => h.call(USER).claimUnit({ commandId: h.cid(), taskId: a, actor: 'user', unit: { type: 'change', ref }, ...over } as never);
+    expect(await own('c0')).toMatchObject({ ok: false, reason: 'unit-gone' });
+    expect(await own('c9')).toMatchObject({ ok: false, reason: 'unit-other-identity' });
+    expect(await own('c5', { machine: 'other' })).toMatchObject({ ok: false, reason: 'machine-unsupported' });
+    expect((await h.l.unitOwners({})).owners).toEqual([]);
+  });
+
+  it('a session gets a new unit only while it holds the task, and never claims an existing one', async () => {
+    const h = await boot({ units: true });
+    const id = await h.mk();
+    const call = (ctx: CallContext, unit: { type: string; ref: string } | null) => h.call(ctx).claimUnit({ commandId: h.cid(), taskId: id, actor: 'user', unit, machine: null } as never);
+    expect(await call(S1, null)).toMatchObject({ ok: false, reason: 'not-live-claimer' });
+    await h.claim(S1, id);
+    expect(await call(S1, { type: 'change', ref: 'c5' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await call(S2, null)).toMatchObject({ ok: false, reason: 'not-live-claimer' });
+    const made = await call(S1, null);
+    expect(made).toMatchObject({ ok: true });
+    expect((await h.l.unitOwners({})).owners).toEqual([{ unitKey: made.unitKey, taskId: id }]);
+  });
+
+  it('a project whose workspace plugin has no conflicts capability, or no workspace at all, is refused', async () => {
+    const h = await boot();
+    const id = await h.mk();
+    expect(await h.call(USER).claimUnit({ commandId: h.cid(), taskId: id, actor: 'user', unit: { type: 'change', ref: 'c5' }, machine: null } as never)).toMatchObject({ ok: false, reason: 'no-workspace' });
   });
 });
 

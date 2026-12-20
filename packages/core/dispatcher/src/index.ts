@@ -1753,6 +1753,64 @@ ${history.text}` : basePrompt;
     async setAssignees(req, ctx) {
       return setAssigneesChecked(req, ctx, req.assignees, (actor) => ledger.setAssignees({ commandId: req.commandId, taskId: req.taskId, actor, assignees: req.assignees, reason: req.reason }));
     },
+    async claimUnit(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      const none = (reason: string) => ({ ok: false, reason, state: task?.state ?? null, rev: task?.rev ?? null, unitKey: null, ref: null });
+      if (!task) return none('unknown-task');
+      const actor = actorOf(req.actor, ctx);
+      const who = callerClass(actor);
+      const owner = who === 'user' || who === 'coordinator';
+      if (task.state === 'done') return none('task-done');
+      // A session gets a unit KimBiseo made for it and never claims an existing one; the ledger repeats this check in its transaction, here it only keeps the plugin from making a unit for a caller that would be refused.
+      if (!owner) {
+        if (req.unit !== null) return none('not-owner');
+        const live = (await sessions.byTask({ taskId: task.id })).find((r) => r.kind === 'external' && r.status === 'running');
+        if (!live || !mayAct(actor, live)) return none('not-live-claimer');
+      }
+      if (req.machine !== null) return none('machine-unsupported');
+      if (!opts.workspaces || !opts.placement) return none('no-workspace');
+      const resolved = resolveWorkspace(opts.placement.machines, opts.placement.machineId, task.project ?? null);
+      if (resolved.kind !== 'mapped') return none('no-workspace');
+      const caps = opts.workspaces.conflictsOf?.(resolved.entry.plugin);
+      if (!caps || !caps.vcs) return none('no-conflicts-capability');
+      const inst = await opts.workspaces.open(resolved.entry.plugin, resolved.entry.options ?? {});
+      if (!inst || (req.unit ? !inst.describeUnit : !inst.createUnit)) return none('no-conflicts-capability');
+      let unit: { type: string; ref: string; unitKey: string };
+      try {
+        if (req.unit) {
+          const d = await inst.describeUnit!({ type: req.unit.type, ref: req.unit.ref });
+          if (!d.exists || d.state === 'gone') return none('unit-gone');
+          if (d.state !== 'pending') return none('unit-not-pending');
+          if (!d.sameIdentity) return none('unit-other-identity');
+          unit = { type: req.unit.type, ref: req.unit.ref, unitKey: d.unitKey };
+        } else {
+          unit = await inst.createUnit!({ id: task.id, project: task.project ?? null });
+        }
+      } catch (e) {
+        logger.warn('claimUnit: the workspace plugin failed', { event: 'dispatcher.claim_unit_failed', taskId: task.id, error: (e as Error).message });
+        return none('plugin-failed');
+      }
+      // The unit is the workspace unit of another task's live run: it is not claimed under that run.
+      const project = task.project ?? null;
+      if ((await sessions.active({})).some((r) => r.taskId !== null && r.taskId !== task.id && (r.machine ?? null) === null && (r.workspace?.project ?? null) === project && (r.workspace?.units ?? []).some((u) => u.unitKey === unit.unitKey))) return none('unit-in-run');
+      const res = await ledger.transition({
+        commandId: req.commandId,
+        taskId: task.id,
+        event: 'claim-unit',
+        rev: task.rev,
+        actor: ACTOR,
+        evidence: { requestedBy: actor, vcs: caps.vcs, type: unit.type, ref: unit.ref, unitKey: unit.unitKey, machine: null, project, via: req.unit ? 'claim' : 'new' },
+      });
+      if (!res.ok) return none(res.reason);
+      return { ok: true, reason: null, state: res.state, rev: res.rev, unitKey: unit.unitKey, ref: unit.ref };
+    },
+    async releaseUnit(req, ctx) {
+      const task = await ledger.get({ id: req.taskId });
+      if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };
+      const actor = actorOf(req.actor, ctx);
+      const res = await ledger.transition({ commandId: req.commandId, taskId: task.id, event: 'release-unit', rev: task.rev, actor: ACTOR, evidence: { requestedBy: actor, unitKey: req.unitKey } });
+      return res.ok ? { ok: true, reason: null, state: res.state, rev: res.rev } : { ok: false, reason: res.reason, state: task.state, rev: task.rev };
+    },
     async setTier(req, ctx) {
       const task = await ledger.get({ id: req.taskId });
       if (!task) return { ok: false, reason: 'unknown-task', state: null, rev: null };

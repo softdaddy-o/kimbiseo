@@ -15,7 +15,7 @@ export const manifest: WorkspacePlugin['manifest'] = {
   capabilities: {
     isolated: false,
     needsGit: false,
-    conflicts: { kinds: ['opened-in-other-unit', 'exclusive-lock', 'unit-owned-by-other', 'unit-gone'] satisfies ConflictKind[], adopt: true },
+    conflicts: { kinds: ['opened-in-other-unit', 'exclusive-lock', 'unit-owned-by-other', 'unit-gone'] satisfies ConflictKind[], adopt: true, vcs: 'p4' as const },
   },
 };
 

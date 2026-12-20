@@ -3,6 +3,7 @@ import { Assignees } from '../actors.js';
 import { ExecutorInput } from './ledger.js';
 import { RunView, WorkerKind } from './sessions.js';
 import { defineContract } from '../contract.js';
+import { UnitType } from '../vcs-conflicts.js';
 import { traceOutboxOps } from '../trace.js';
 
 /** The session grants of the claimer for the task when a claim ends: given back by the server unless `keepGrants`, or still held (occupancy-u8-workarounds.md item 5). */
@@ -23,7 +24,7 @@ export const TickReport = z.object({
 
 export const dispatcherContract = defineContract({
   module: 'dispatcher',
-  version: '1.17.0',
+  version: '1.18.0',
   commands: {
     /** One round. Every step uses deterministic command ids, so repeating a round is harmless. */
     tick: { req: z.object({}).default({}), res: TickReport, naturallyIdempotent: true },
@@ -38,6 +39,20 @@ export const dispatcherContract = defineContract({
     /** A1 with the same check as `setExecutor`: the assignees of a task are refused while any run of the task is live (`task-has-live-run`). `assignees` null inherits the project's set. The caller's principal is the actor. */
     setAssignees: {
       req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), assignees: Assignees.nullable(), reason: z.string().default('') }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
+    },
+    /**
+     * V31 (vcs-conflicts.md 4.2): the task owns an existing unit (`unit`) or a new one the plugin makes (`unit: null`, a session may ask for this only while it holds the task's live run).
+     * The dispatcher asks the workspace plugin of the task's project on this machine (`describeUnit` or `createUnit`) and then writes the ledger step as the actor `dispatcher`.
+     * `machine` is null (this machine); another machine is refused `machine-unsupported` until the remote protocol carries it.
+     */
+    claimUnit: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), unit: z.object({ type: UnitType, ref: z.string().min(1).max(200) }).nullable().default(null), machine: z.string().nullable().default(null) }),
+      res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null), unitKey: z.string().nullable().default(null), ref: z.string().nullable().default(null) }),
+    },
+    /** V31 release: the owner or a coordinator gives a unit up; the unit key is the one `claimUnit` answered. */
+    releaseUnit: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), actor: z.string(), unitKey: z.string().regex(/^[0-9a-f]{16}$/) }),
       res: z.object({ ok: z.boolean(), reason: z.string().nullable().default(null), state: z.string().nullable().default(null), rev: z.number().int().nullable().default(null) }),
     },
     /** V32 with the check the ledger cannot make: the tier of a task is refused while any run of the task is live (`task-has-live-run`). The caller's principal is the actor. */

@@ -4,7 +4,7 @@ import type { PluginContext } from './provider.js';
 import { LinkError } from './machine-link.js';
 import type { MachineLink } from './machine-link.js';
 import { MachineId } from './modules/runner-v2.js';
-import { ConflictKind, VcsConflictSchema } from './vcs-conflicts.js';
+import { ConflictKind, VcsConflictSchema, VcsName } from './vcs-conflicts.js';
 import type { OwnedUnit, UnitType, VcsConflict } from './vcs-conflicts.js';
 
 // The workspace slot (core 4.15.1): where a run does its work. A workspace is a property of a machine, so the one
@@ -103,7 +103,7 @@ export const WorkspaceManifestSchema = z.object({
     /** The plugin can work on a linked machine: with `ctx.link` set, `prepare`, `finalize`, `verify` and `classify` run through the link (machine-transport.md, 2). Missing means no. */
     remote: z.boolean().optional(),
     /** The plugin reports typed conflicts: it implements `inspect`, `recheck`, `describeUnit` and `createUnit`, and with `adopt: true` honours `TaskRef.units`. */
-    conflicts: z.object({ kinds: z.array(ConflictKind), adopt: z.boolean() }).optional(),
+    conflicts: z.object({ kinds: z.array(ConflictKind), adopt: z.boolean(), /** The version-control system the plugin works with; a unit claimed through `kim task own` is registered with it. */ vcs: VcsName.optional() }).optional(),
   }),
 });
 
@@ -125,7 +125,7 @@ export interface WorkspaceMachine {
 export interface WorkspaceLookup {
   open(id: string, options: Record<string, unknown>, machine?: WorkspaceMachine): Promise<WorkspaceInstance | undefined>;
   /** The `conflicts` capability of a plugin's manifest (vcs-conflicts.md 3.1), or undefined for a plugin that does not declare it. */
-  conflictsOf?(id: string): { kinds: ConflictKind[]; adopt: boolean } | undefined;
+  conflictsOf?(id: string): { kinds: ConflictKind[]; adopt: boolean; vcs?: VcsConflict['vcs'] } | undefined;
 }
 
 /** How long one operation of a remote workspace script may run on the target. */
