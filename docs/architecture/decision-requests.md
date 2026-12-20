@@ -17,7 +17,8 @@ Status: design, no code. Written against main `4aeed2e`.
 3. **Option ids are letters the ledger assigns (A, B, C, ...).** The chair clicks "B"; a session cannot invent an id that collides or is hard to type. The CLI and the web show the letter next to the label.
 4. **One decide path.** `kim decision decide`, `kim todo answer decision:<id>` and the web button all end in `ledger.decideDecision`. The web has no logic of its own (core.md NOD 25: the CLI is 1:1 with the web).
 5. **Choosing writes the choice, not the consequence.** The ledger cannot know what "B" means for a task. It stores `chosen`, `decidedBy` and `decidedAt` in the artifact `meta`, the only place they live, and appends one thread line and one event that carry only the decision id; a session reads the choice with `kim decision show`. Automatic follow-up (wake the requester, promote the task) is an open point, not hidden behaviour.
-6. **The owner decides; a coordinator does not.** A decision request exists so that the choice is the owner's. This is the opposite of `REQUEST_ACTORS.resolve`, where a coordinator may apply. "Owner" is one rule, `callerOf(...) = user` (section 4), and the named assignee never decides. Changing it is one constant (open point D-1).
+6. **The owner decides; a coordinator does not.** A decision request exists so that the choice is the owner's. This is the opposite of `REQUEST_ACTORS.resolve`, where a coordinator may apply. "Owner" is one rule, `callerOf(...) = user` (section 4), and the assignee of the item is not a choice of the requester (point 7). Changing it is one constant (open point D-1).
+7. **A decision is the owner's by definition; there is no assignee field.** The chair asked that the assignee be the owner. Making that a stored field would let a session name someone else (or nobody), and sessions may not assign. So the rule is fixed and derived: the item of an open decision is always assigned to the owners of the task's project (`settings.actors.owners`, default `DEFAULT_OWNERS` = `person:owner`), whatever the task's own assignees are, so it is always on the owner's to-do list. The task's own assignees are not changed by a decision: they say who works the task, and a decision about a task that nobody is working (a backlog task) is not work on it. The owner is told by the item, not by a reassignment of the task.
 
 ## 1. Facts this design is built on (main 4aeed2e)
 
@@ -51,7 +52,6 @@ Status: design, no code. Written against main `4aeed2e`.
 | `recommend` | an option id or null | D1 |
 | `recommendWhy` | text up to 400 characters; required when `recommend` is set | D1 |
 | `reversible` | boolean: whether the choice can be undone later (shown to the owner) | D1 |
-| `assignee` | an `ActorRef` or null; null means the owners of the project (`DEFAULT_OWNERS`) | D1 |
 | `chosen` | an option id or null; set by D2 only | D2 |
 | `note` | owner comment up to 400 characters or null | D2 |
 | `decidedBy`, `decidedAt` | the principal, a timestamp or null | D2 |
@@ -59,7 +59,7 @@ Status: design, no code. Written against main `4aeed2e`.
 
 Bounds: at most `MAX_OPEN_DECISIONS = 20` open decisions per requester and 16 KB serialized `meta` (a flood guard, as `MAX_OPEN_REQUESTS`). The artifact row has `kind = 'decision'`, `taskId` the owner task, `path` empty, `hash` the sha256 of the canonical JSON of the filed `meta`.
 
-Derived item (nothing stored): `ActionItem` with `id = decision:<artifactId>`, `kind = decide`, `assignee` resolved as for the other owner items, `origin = {source: 'decision', decisionId, by, taskId}`, `question`, `options = [{id, label}]`, `recommended = recommend`. It exists while `state = open`.
+Derived item (nothing stored): `ActionItem` with `id = decision:<artifactId>`, `kind = decide`, `assignee` always the owners of the task's project (the same resolution the `request` items use; nothing in the artifact names an assignee), `origin = {source: 'decision', decisionId, by, taskId}`, `question`, `options = [{id, label}]`, `recommended = recommend`. It exists while `state = open`.
 
 ## 3. Transition table
 
@@ -80,7 +80,7 @@ Refusals are `RequestRefused`-style: thrown inside the transaction, nothing writ
 
 ## 4. Permission table
 
-The owner is one rule that code can decide: the caller `callerOf(request.by, ctx)` equals `user`. That is the principal of the owner's credential and of the web entrance, and the name the command line uses without a server (local mode is the owner); a coordinator is not `user`, and neither are a session, a declared session, `unknown` or a host name such as `dispatcher`. It is the same rule the owner-only roadmap edits use (`editProject`). The assignee of the item (who sees it in `todoOf`) is for display only: it never grants the right to decide.
+The owner is one rule that code can decide: the caller `callerOf(request.by, ctx)` equals `user`. That is the principal of the owner's credential and of the web entrance, and the name the command line uses without a server (local mode is the owner); a coordinator is not `user`, and neither are a session, a declared session, `unknown` or a host name such as `dispatcher`. It is the same rule the owner-only roadmap edits use (`editProject`). The assignee of the item is always the owner (point 7 of the decisions above) and is derived, so it is never a second source of who may decide: the right to decide is this one rule.
 
 | Caller | file | decide | withdraw | read |
 |---|---|---|---|---|
@@ -96,7 +96,7 @@ Reads are not restricted by caller. The caller is checked before the command id 
 
 CLI (`apps/cli/src/main.ts`, view code in `decision-view.ts`):
 
-- `kim decision file --task <id> --from <file.json>`: the file carries `question`, `context`, `options[{label, pros, cons}]`, `recommend`, `recommendWhy`, `reversible`, `assignee`. A file, not flags, because the text is long and multi-line. Prints the decision id and the owner link.
+- `kim decision file --task <id> --from <file.json>`: the file carries `question`, `context`, `options[{label, pros, cons}]`, `recommend`, `recommendWhy`, `reversible` (no assignee: a decision is the owner's by definition). A file, not flags, because the text is long and multi-line. Prints the decision id and the owner link.
 - `kim decision show <id>`: context, question, the options with pros and cons side by side, the recommendation, the state and the link.
 - `kim decision list [--state open|decided|withdrawn|all] [--task <id>]`.
 - `kim decision decide <id> <option> [--note <text>]` and `--accept-recommended`.
@@ -108,15 +108,15 @@ Web: the existing `#/todo` lists the item; its row links to `#/decision/<id>`, w
 ## 6. Tests the code must have
 
 - Contract: `DecisionMeta` accepts a full decision; refuses 1 or 7 options, a `recommend` that is not an option, `recommend` with no `recommendWhy`, an unknown key, texts over the bounds.
-- Transition rows: D1 (valid, a second filing while one is open is refused and names the open one, a new filing after a decision or a withdrawal works, closed task, flood guard, forged `by` replaced by the principal), D2 (owner, a named assignee refused, coordinator refused, session refused, host name refused, not-open, stale concurrent decide, accept-recommended with and without a recommendation), D3 (requester, owner, another session refused), D4 (a session repeating an owner's command id is refused, the owner gets its answer back).
-- `todoOf`: an open decision is one `decide` item with the options and the recommendation; a decided and a withdrawn one are not listed; an item of another assignee is not shown to a different actor; the thread line and the event of a decision hold no choice.
+- Transition rows: D1 (valid, a second filing while one is open is refused and names the open one, a new filing after a decision or a withdrawal works, closed task, flood guard, forged `by` replaced by the principal), D2 (owner, coordinator refused, session refused, host name refused, not-open, stale concurrent decide, accept-recommended with and without a recommendation), D3 (requester, owner, another session refused), D4 (a session repeating an owner's command id is refused, the owner gets its answer back).
+- `todoOf`: an open decision is one `decide` item with the options and the recommendation; a decided and a withdrawn one are not listed; the item is in the owner's list whatever the task's own assignees are, and not in another actor's list; a task whose assignee is a session still shows the decision to the owner; the thread line and the event of a decision hold no choice.
 - CLI: file from a JSON file, show, list, decide, `todo answer decision:<id>`, withdraw; the Korean text round-trips.
 - Web: the page renders the options; the click calls the answer path (a logic test of the page state table, as `todo-logic.ts`).
 - The three real decisions (#2139, #2136, #2092) are filed with this CLI as the first use.
 
 ## 7. Open points (the owner may change them; defaults taken)
 
-- D-1 Who may decide: default the owner only (`callerOf` = `user`); a coordinator and the named assignee may not. The other choice (the coordinator may decide like it applies a request) is one constant, but it lets a session chain decide for the owner.
+- D-1 Who may decide: default the owner only (`callerOf` = `user`); a coordinator may not. The other choice (the coordinator may decide like it applies a request) is one constant, but it lets a session chain decide for the owner.
 - D-2 Follow-up after a choice: default none (a thread line only). The other choices: wake the requesting session, or move the task to `ready`. Each is one more transition row and needs the owner's direction.
 - D-3 A decision with no deadline: default none; a due time and a default option (`onDue`, as the asks have) is a later unit.
 - D-4 How many decisions a task may have: at most one open at a time. A task may file again after its decision is decided or withdrawn (decisions in sequence, for example the settings first and then the scope). A repeat filing while one is open is refused `open-decision-exists` and names the open one. A decision about a project instead of a task is a later unit.
