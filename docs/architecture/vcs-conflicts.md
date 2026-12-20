@@ -362,3 +362,60 @@ P1 to P4 are in one Git repository and run in order. P2 changes nothing for a ta
 - Departure from the text in section 5: the registration is written by the dispatcher and not by `sessions` in the end transaction, because `sessions` cannot call the ledger (module boundary). It is written before the apply, while the task still holds the run, so the ledger can check the run without a second source; the cost is that a crash between the two steps leaves a registered unit and a not yet applied end, which the retry completes.
 - Not built yet: the authorship derivation and the refusals `change-run-missing`, `change-run-not-caller`, `change-reviewer-invalid` with the CLI run id (P1d-3b), P3 and P4.
 
+
+## 13. Design draft: P1d-3b (derived authorship of a change)
+
+Status: draft for review, no code yet. It builds on section 5 (what is recorded about who) and on 12 (the run-end registration). Code waits until the stack under review is landed.
+
+### 13.1 Purpose and the problem
+
+- Purpose: the rule "the reviewer of `submit_ready` is not the author" must hold for the real worker, not for a name the caller writes.
+- Today (`p4ChangeRules`, `packages/core/ledger/src/index.ts`) the authors are the `by` of the `opened` and `shelved` registrations, or a free-text `author` an owner or coordinator writes, and `checks.reviewedBy` is free text. Two gaps follow, both verified in the code:
+  - Every registration a run makes through the dispatcher (P1d-3a, V31 `--new`) has `by=dispatcher`, so the author set is `{dispatcher}` for all of them. A reviewer who is the real worker passes `change-self-review`.
+  - `reviewedBy` is a string nobody checks, so the reviewer named may be nobody.
+
+### 13.2 Schema (single source of truth)
+
+- No new table and no new stored author. The author of a registration is derived from the run it names; a worker name is never stored as ownership (decision 11).
+- `change` meta gains two optional fields: `runId` (the run that did the work, a run of the registering task) and `via` (`run` | `claim` | `new`, written only by `ledger.claimUnit` and the run-end step; a caller cannot set `via=claim`, `via=new` or `via=run`, the handler strips them from `kim change register`).
+- `actorOfRun` (the one derivation of 1964) gives the author for a run: for a `kimbiseo` run the worker actor of the run; for an `external` run `claimedBy` of the run-start evidence (`start.evidence.claimedBy`, the same source `decide.ts` reads for `not-live-claimer`).
+- The reviewer is an actor reference (1964), checked by the same parser as `assignees`: `reviewedBy` that does not parse is refused `change-reviewer-invalid`.
+
+### 13.3 Transition table (who changes what, when, on which condition)
+
+| Registration | Who writes | Condition | Author of the registration | Refusal |
+|---|---|---|---|---|
+| `opened`, `shelved`, not `via=claim` | run-end step (`dispatcher`, `via=run`) | `runId` is the run that holds the task | `actorOfRun(runId)` | `change-run-missing` (no runId), `change-run-not-live` (not the task's run) |
+| `opened`, `shelved` | session or person through `kim change register` | `runId` is a run of this task that belongs to the caller: `claimedBy` equals `by`, or `by` is `user` and the worker of the run is a person | the caller | `change-run-missing`, `change-run-not-caller` |
+| `opened` with `via=new` | `dispatcher` for a session | the rule above applied to `requestedBy` | `requestedBy` | same |
+| `opened` with `via=claim` (V30, V31 claim) | owner, coordinator, dispatcher | none | none: a claim is not authorship | none |
+| `submit_ready` | reviewer | `reviewedBy` parses, is not in the author set, and `by` is not in it; the author set is not empty | n/a | `change-reviewer-invalid`, `change-self-review`, `change-no-author` |
+
+- The author set is computed at the end of the same ledger transaction from the stored registrations (the `runId` of each non-claim `opened` or `shelved` registration gives its author through `actorOfRun`). A `kim change register --author` stays as a way for the owner or a coordinator to replace the set, as today, and is still recorded in `replacedAuthors`.
+
+### 13.4 Fail-open and fail-closed
+
+- `submit_ready` is the guarded action (a request to a person), so it fails closed: an author that cannot be derived (run record gone, `external` run without `claimedBy`) counts as `unknown` and refuses `change-self-review`, as today.
+- Every other registration fails open: a run the ledger cannot read refuses nothing new for `claim`, and the run-end registration of P1d-3a stays best effort.
+
+### 13.5 Legacy rows
+
+- A registration without `runId` and without `via` (all rows before this change) keeps the `by` rule. Nothing is migrated. A new `opened` or `shelved` registration without `runId` is refused, so legacy rows stop growing.
+
+### 13.6 CLI
+
+- `kim change register` gains `--run <id>` (default: the live run of the task that belongs to the caller, found with `sessions.byTask`; none found gives the `change-run-missing` refusal text with the hint to pass `--run`).
+- `--reviewed-by` takes an actor reference (`user`, `llm:<name>`, `session:<principal>`).
+
+### 13.7 Verification
+
+- Pure test of the author derivation (all rows of 13.3, a `via=claim` registration is no author).
+- Ledger tests with the real rules, one test per refusal code, and the old-row case.
+- A scenario: a session `--new`, then `submit_ready` naming that session as reviewer is refused `change-self-review`; naming another actor passes.
+- CLI test of the `--run` default.
+
+### 13.8 Open questions
+
+1. Is `change-no-author` a new refusal, or does an empty author set keep today's `unknown` meaning (`change-self-review`)? Draft: keep `change-self-review`, no new code.
+2. A person who registers by hand without a run (the chair fixing a change): is `by=user` with `via=claim` enough, or must they pass `--run`? Draft: `user` and coordinators may register without `runId` only as `via=claim`; the author set then stays what it was.
+3. Should the `external` run need `claimedBy` at all times (it is set by the claim today)? Draft: yes, already true.
