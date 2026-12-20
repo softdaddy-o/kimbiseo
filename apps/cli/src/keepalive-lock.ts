@@ -12,6 +12,8 @@ export interface KeepaliveOwner {
   jobPid: number;
   /** When the file was written (epoch ms): the age that bounds a lock whose owner has no readable start time. */
   at: number;
+  /** The token of the start that wrote it (`--start-token`, made by the caller for each spawn): how a caller knows a lock is its own child's, whatever the clock or the pid. Absent in a lock of an older release. */
+  token?: string;
 }
 
 /** The longest a keepalive of a lock without a readable start time counts as live: the largest `--max-minutes` (a day). Past it the lock is stale. */
@@ -22,7 +24,7 @@ const fileOf = (dir: string, key: string): string => join(dir, `${createHash('sh
 const read = (file: string): KeepaliveOwner | null => {
   try {
     const v = JSON.parse(readFileSync(file, 'utf8')) as Partial<KeepaliveOwner>;
-    return typeof v.pid === 'number' && typeof v.jobPid === 'number' ? { pid: v.pid, born: typeof v.born === 'number' ? v.born : null, jobPid: v.jobPid, at: typeof v.at === 'number' ? v.at : 0 } : null;
+    return typeof v.pid === 'number' && typeof v.jobPid === 'number' ? { pid: v.pid, born: typeof v.born === 'number' ? v.born : null, jobPid: v.jobPid, at: typeof v.at === 'number' ? v.at : 0, ...(typeof v.token === 'string' && v.token !== '' ? { token: v.token } : {}) } : null;
   } catch {
     return null;
   }
@@ -47,10 +49,10 @@ export async function liveKeepalive(dir: string, key: string, nowMs: number = Da
 }
 
 /** Takes the keepalive of the request for `self`, or says who holds it. */
-export async function acquireKeepalive(dir: string, key: string, jobPid: number, self: number = process.pid): Promise<{ ok: true; born: number | null } | { ok: false; owner: KeepaliveOwner }> {
+export async function acquireKeepalive(dir: string, key: string, jobPid: number, self: number = process.pid, token?: string): Promise<{ ok: true; born: number | null } | { ok: false; owner: KeepaliveOwner }> {
   mkdirSync(dir, { recursive: true });
   const file = fileOf(dir, key);
-  const mine: KeepaliveOwner = { pid: self, born: await processStartTime(self), jobPid, at: Date.now() };
+  const mine: KeepaliveOwner = { pid: self, born: await processStartTime(self), jobPid, at: Date.now(), ...(token !== undefined ? { token } : {}) };
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       writeFileSync(file, JSON.stringify(mine), { flag: 'wx' });
@@ -119,7 +121,7 @@ const END_CHECKS = 30;
  * a child known to be the one that was started (pid and start time match) is ended and its file removed, `null`; a child that is gone, `null`; a child that exists but cannot be identified is left alone and
  * the answer is `'unverified'`, so the caller says so and does not claim it was ended. Only the process that was started is ever touched.
  */
-export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid: number; born: number | null }, o: { waitMs: number; startedAt?: number; kill?: (pid: number) => void } & KeepaliveWaitDeps): Promise<KeepaliveWait> {
+export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid: number; born: number | null }, o: { waitMs: number; token?: string; kill?: (pid: number) => void } & KeepaliveWaitDeps): Promise<KeepaliveWait> {
   const now = o.now ?? Date.now;
   const nap = o.sleep ?? sleep;
   const alive = o.pidAlive ?? pidExists;
@@ -129,9 +131,9 @@ export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid
   let gone = false;
   for (;;) {
     const owner = await liveKeepalive(dir, key);
-    // A lock without a start time on record cannot be told from a recycled pid: it counts as the ready signal only when it is the started process's own (the same pid) AND was written after the
-    // process was started (`startedAt`, taken just before the spawn); an earlier file with that pid is a leftover of an earlier run and is not waited on.
-    if (owner && (owner.born !== null || (owner.pid === child.pid && o.startedAt !== undefined && owner.at >= o.startedAt))) return owner;
+    // A lock with a start time on record is a verified live keepalive (this child, or another start that won). A lock without one cannot be told from a recycled pid by pid or by clock: it counts as the
+    // ready signal only when it carries the token of THIS start; no token, or another one, is an earlier run's and is not waited on.
+    if (owner && (owner.born !== null || (o.token !== undefined && owner.token === o.token))) return owner;
     if (now() >= until) break;
     // When the started process no longer exists, no owner will ever appear. The cheap check runs every poll; the full one now and then, so a recycled pid does not keep the wait going to the cap.
     if (!alive(child.pid)) {

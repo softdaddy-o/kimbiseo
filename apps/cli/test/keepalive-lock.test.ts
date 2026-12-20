@@ -37,6 +37,15 @@ describe('one keepalive per request', () => {
     expect((await liveKeepalive(d, 'req-1'))?.pid).toBe(a);
   });
 
+  it('the token of a start is written into its lock and read back; a lock without one has none', async () => {
+    const d = dir();
+    const a = live();
+    await acquireKeepalive(d, 'tok', 1, a, 'start-1');
+    expect((await liveKeepalive(d, 'tok'))?.token).toBe('start-1');
+    await acquireKeepalive(d, 'plain', 1, a);
+    expect((await liveKeepalive(d, 'plain'))?.token).toBeUndefined();
+  });
+
   it('two starts at once end with exactly one owner', async () => {
     const d = dir();
     const [a, b] = [live(), live()];
@@ -205,20 +214,26 @@ describe('one keepalive per request', () => {
       // not the child's: the wait goes on to the cap and the child (identified) is ended
       let up = true;
       expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 1_000, now: c.now, sleep: c.sleep, pidAlive: (p) => (p === 4242 ? up : true), state: async () => 'alive', kill: () => void (up = false) })).toBeNull();
-      // the child's own lock without a start time is accepted when it was written after the spawn ...
+      // the child's own lock without a start time is the ready signal when it carries the token of this start ...
       const c3 = clock();
-      const spawnedAt = Date.now();
-      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: spawnedAt + 1 });
-      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c3.now, sleep: c3.sleep, startedAt: spawnedAt })).toMatchObject({ pid: other });
-      // ... and is an earlier run's leftover, not waited on, when it is older than the spawn (the same pid reused) or when the caller gave no spawn time
-      const c4 = clock();
-      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: spawnedAt - 5_000 });
-      let up2 = true;
-      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c4.now, sleep: c4.sleep, startedAt: spawnedAt, pidAlive: () => up2, state: async () => 'alive', kill: () => void (up2 = false) })).toBeNull();
-      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: spawnedAt + 1 });
+      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: Date.now(), token: 'this-start' });
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c3.now, sleep: c3.sleep, token: 'this-start' })).toMatchObject({ pid: other });
+      // ... and is an earlier run's leftover, not waited on, with another token, with no token, or when the caller gave none (whatever the pid, the time or the clock)
+      for (const lock of [{ token: 'an-earlier-start' }, {}]) {
+        putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: Date.now(), ...lock });
+        const c4 = clock();
+        let up2 = true;
+        expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c4.now, sleep: c4.sleep, token: 'this-start', pidAlive: () => up2, state: async () => 'alive', kill: () => void (up2 = false) })).toBeNull();
+      }
+      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: Date.now(), token: 'this-start' });
       const c5 = clock();
       let up3 = true;
       expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c5.now, sleep: c5.sleep, pidAlive: () => up3, state: async () => 'alive', kill: () => void (up3 = false) })).toBeNull();
+      // a lock with a start time is a verified keepalive whatever its token (another start that won)
+      const won = live();
+      const d2 = dir();
+      expect(await acquireKeepalive(d2, 'req', 5, won, 'someone-elses')).toMatchObject({ ok: true });
+      expect(await awaitKeepaliveOwner(d2, 'req', { pid: 4242, born: 1 }, { waitMs: 1_000, now: () => 0, sleep: async () => undefined, token: 'this-start' })).toMatchObject({ pid: won, token: 'someone-elses' });
     });
 
     it('a recycled pid (the start time no longer matches) is noticed by the periodic full check, long before the cap', async () => {
