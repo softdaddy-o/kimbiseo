@@ -8,6 +8,7 @@ import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs,
 import type { RequestOp } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
+import { isStatusOnlyWrite } from './milestone-caller.js';
 import type { MilestoneAddInput } from './request-plan.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
@@ -18,6 +19,7 @@ import { DEFAULT_CONFIG, INTAKE_START, callerClassesOf, holdOrigin, JUDGMENT_OPS
 import type { EventName, Exhaustion, IntakeGateRefused, LedgerConfig, RetryPolicy, WaitPolicy } from './model.js';
 
 export { decide, buildWait, isMet } from './decide.js';
+export { isStatusOnlyWrite } from './milestone-caller.js';
 export type { Env, Plan, Reject } from './decide.js';
 export { checkTask, checkMilestone, violations, assertTask, assertMilestone, artifactViolations, assertArtifact, InvariantError, externalFieldViolations, EXTERNAL_FIELDS } from './invariants.js';
 export { evaluateTaskGate, pinFor, tierOfTask, withTemplateCheck } from './specs.js';
@@ -1300,6 +1302,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return result as never;
     });
 
+  /**
+   * Who may write a milestone row (write-requests.md 7, step 4). A call of the host itself (`system`, or no connection) and a call with `origin` (the import; `bindCaller` already refuses
+   * the name to anyone but the host, a person or a coordinator) keep today's rules. The owner and a coordinator write anything. Any other connection (a session, a declared session) may
+   * only change the status: `isStatusOnlyWrite` against the stored row, else `not-owner`.
+   */
+  const milestoneCallerRefusal = async (tx: Tx, req: { id: string; projectId: string; order: number; goal?: unknown; dependsOn?: readonly string[]; origin?: string | undefined }, ctx: CallContext | undefined): Promise<{ ok: false; reason: string; state: null; rev: null } | null> => {
+    if (!ctx || ctx.principal.kind === 'system' || isOwnerActor(principalString(ctx.principal)) || (req.origin !== undefined && req.origin !== null)) return null;
+    if (isStatusOnlyWrite(await tx.get('milestones', req.id), { projectId: req.projectId, order: req.order, goal: req.goal ?? {}, dependsOn: req.dependsOn ?? [], origin: req.origin })) return null;
+    return { ok: false, reason: 'not-owner', state: null, rev: null };
+  };
+
   const handlers: Ledger['handlers'] = {
     async create(req) {
       type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
@@ -1859,8 +1872,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       });
     },
 
-    async putMilestone(req) {
+    async putMilestone(req, ctx) {
       const out = await storage.transaction(async (tx) => {
+        const refused = await milestoneCallerRefusal(tx, req, ctx);
+        if (refused) return refused;
         const r = await writeMilestone(tx, req as never);
         if (r.ok === true) await assertMilestoneOrder(tx, req.projectId);
         return r;
@@ -1954,13 +1969,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
     rejectRequest: (req, ctx) => closeRequest(req, ctx, 'rejected'),
     withdrawRequest: (req, ctx) => closeRequest(req, ctx, 'withdrawn'),
 
-    async putMilestones(req) {
+    async putMilestones(req, ctx) {
       // All writes and the order check of every project they touch are one transaction: a reordering is judged by its final result, never by a step in between (I13).
       try {
         const out = await storage.transaction(async (tx) => {
           const prev = await replayed(tx, req.commandId);
           if (prev) return prev;
           for (const w of req.writes) {
+            const refused = await milestoneCallerRefusal(tx, w, ctx);
+            if (refused) throw new MilestoneWriteRefused(w.id, refused.reason);
             const r = await writeMilestone(tx, w as never);
             if (r.ok !== true) throw new MilestoneWriteRefused(w.id, String(r.reason));
           }
@@ -1977,11 +1994,13 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       }
     },
 
-    async insertMilestone(req) {
+    async insertMilestone(req, ctx) {
       const out = await storage.transaction(async (tx) => {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev;
         const bad = (reason: string) => ({ ok: false as const, reason, state: null, rev: null });
+        // A new milestone is never a status change: the owner and a coordinator add one, any other connection files a request (`milestone.add`). The host keeps today's rules.
+        if (ctx && ctx.principal.kind !== 'system' && !isOwnerActor(principalString(ctx.principal))) return bad('not-owner');
         if (!(await tx.get('projects', req.projectId))) return bad('no-such-project');
         if (!req.id.startsWith(`${req.projectId}/`) || !/^[A-Za-z0-9._-]+$/.test(req.id.slice(req.projectId.length + 1))) return bad('bad-id');
         const mine = (await tx.find('milestones', { where: { projectId: req.projectId }, limit: 100000 })) as Array<Record<string, unknown>>;

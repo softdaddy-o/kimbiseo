@@ -1,9 +1,11 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHost } from '@kimbiseo/host';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
 import { openBackend } from '../src/backend.js';
 import { kim, kimBin, makeHome, seedTask, waitSettled } from './helpers.js';
 import type { TestHome } from './helpers.js';
@@ -236,6 +238,50 @@ describe('caller identity over the socket', { timeout: 180_000 }, () => {
       expect((await kim(home, ['auth', 'whoami', '--json'])).code).not.toBe(0);
     } finally {
       delete home.env.KIM_TOKEN;
+    }
+  });
+});
+
+describe('who writes a milestone row (write-requests.md step 4)', { timeout: 240_000 }, () => {
+  it('a declared session and an unnamed caller still change a status with kim roadmap status, (the rule that refuses every other change is tested in the ledger)', async () => {
+    const home = fresh();
+    const dir = mkdtempSync(join(tmpdir(), 'kb-ms-'));
+    try {
+      // the roadmap is imported before the server starts (an import needs the owner, which the resident server does not give a command line)
+      const file = join(dir, 'roadmap.json');
+      writeFileSync(file, JSON.stringify({ format: 'song-roadmap-export/1', projects: [{ legacyId: 'alpha', order: 0, title: 'Alpha', status: 'active', legacyStatus: 'active', goal: { text: 'Build alpha' }, settings: {} }], milestones: [{ legacyId: 'alpha/M1', projectLegacyId: 'alpha', order: 1, status: 'pending', goal: { title: 'First', goal: 'g', deliverable: 'd', success: 's' }, dependsOn: [] }], reports: [] }));
+      expect((await kim(home, ['import', 'roadmap', file])).code).toBe(0);
+      await startServerProc(home);
+      const guid = '0f8fad5b-d9cb-469f-a165-70867728950e';
+      const statusOf = async () => (JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout) as { milestones: Array<{ status: string }> }).milestones[0]!.status;
+      // no name: the caller is unknown
+      const first = await kim(home, ['roadmap', 'status', 'alpha', 'M1', 'active']);
+      expect(first.code, first.stderr).toBe(0);
+      expect(first.stdout).toContain('pending -> active');
+      // a declared session
+      home.env.KIM_SESSION_ID = guid;
+      try {
+        const r = await kim(home, ['roadmap', 'status', 'alpha', 'M1', 'done']);
+        expect(r.code, r.stderr).toBe(0);
+        expect(r.stdout).toContain('active -> done');
+      } finally {
+        delete home.env.KIM_SESSION_ID;
+      }
+      // a new milestone is the owner's (or a coordinator's): an unnamed caller and a declared session are refused, and the roadmap is unchanged
+      const add = ['roadmap', 'add-milestone', 'alpha', 'alpha/M9', '--title', 't', '--goal', 'g', '--deliverable', 'd', '--success', 's'];
+      const unnamed = await kim(home, add);
+      expect(unnamed.stdout + unnamed.stderr).toContain('refused: not-owner');
+      home.env.KIM_SESSION_ID = guid;
+      try {
+        const declared = await kim(home, add);
+        expect(declared.stdout + declared.stderr).toContain('refused: not-owner');
+      } finally {
+        delete home.env.KIM_SESSION_ID;
+      }
+      expect((JSON.parse((await kim(home, ['roadmap', 'show', 'alpha', '--json'])).stdout) as { milestones: unknown[] }).milestones).toHaveLength(1);
+      expect(await statusOf()).toBe('done');
+    } finally {
+      await removeDirPatiently(dir);
     }
   });
 });

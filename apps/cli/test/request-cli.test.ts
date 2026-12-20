@@ -104,4 +104,5 @@ describe('kim request', () => {
     expect(shown.milestones.map((m) => [m.id, m.title])).toEqual([['alpha/M1', 'First'], ['alpha/M2', 'Second, renamed']]);
     expect((await kim(home, ['roadmap', 'milestone', 'set', 'alpha', 'nope', '--task', task, '--title', 'x'])).stderr).toContain('refused: unknown');
   });
+
 });
