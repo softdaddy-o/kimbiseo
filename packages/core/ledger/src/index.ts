@@ -355,7 +355,7 @@ function changesOf(rows: unknown, ref?: string): Rec[] {
 
 /**
  * What the authorship rules of vcs-conflicts.md 13 would refuse in a caller's p4 registration: an `opened` or `shelved` one that names no run of the task (`change-run-missing`) or a run that is not the caller's
- * (`change-run-not-caller`: the run-start of that run names another claimer, or the run is not the task's, or it was started by the dispatcher); `submit_ready` whose `reviewedBy` is not an actor reference of a known kind
+ * (`change-run-not-caller`: the run-start of that run names another claimer, or the run is not the task's, or it was started by the dispatcher, or it is not the run that holds the task now); `submit_ready` whose `reviewedBy` is not an actor reference of a known kind
  * (`change-reviewer-invalid`). The dispatcher (code) and the owner or a coordinator are not asked for a run (13.8 decision 2). Reading fails open: a run-start that cannot be read counts as no flaw.
  */
 async function authorshipFlaws(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], taskId: string | undefined, runId: string | undefined, by: string, stored: Rec): Promise<string[]> {
@@ -367,7 +367,10 @@ async function authorshipFlaws(tx: Parameters<Parameters<Storage['transaction']>
       try {
         const starts = (await tx.find('transitions', { where: { taskId, event: 'run-start' } })) as unknown as Array<{ evidence: Rec | null }>;
         const start = starts.find((r) => r.evidence?.runId === runId);
-        if (!start || start.evidence?.claimedBy !== by) out.push('change-run-not-caller');
+        // The run must be the one that holds the task now: the id of a run that has ended is no proof of who is working. (The run-end registration of P1d-3a is not asked: it is written by the dispatcher through `claim-unit`.)
+        const task = await tx.get('tasks', taskId);
+        const live = task !== undefined && task !== null && task.state === 'running' && task.runId === runId;
+        if (!start || start.evidence?.claimedBy !== by || !live) out.push('change-run-not-caller');
       } catch {
         // fail open
       }

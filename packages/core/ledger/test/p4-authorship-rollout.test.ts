@@ -27,6 +27,23 @@ describe('change authorship rollout', () => {
     expect(r).toMatchObject({ wouldRefuse: 3, readyToSwitch: false, byReason: { 'change-run-missing': 1, 'change-run-not-caller': 1, 'change-reviewer-invalid': 1 } });
   });
 
+  it('the id of a run that has ended does not make a registration the caller\'s: counted in warn, refused in on', async () => {
+    for (const mode of ['warn', 'on'] as const) {
+      const h = await boot({ changeAuthorship: mode });
+      const t = await withRun(h);
+      await ok(reg(h, t.id, 'declared:s1', { state: 'shelved', description: 'd' }, 'run-ext-1')); // live: fine
+      await ok(tr(h, t.id, 'run-end:next', 'dispatcher', { runId: 'run-ext-1', next: { text: 'later' } }));
+      const late = await reg(h, t.id, 'declared:s1', { state: 'shelved', description: 'd2' }, 'run-ext-1');
+      if (mode === 'on') expect(late).toMatchObject({ ok: false, reason: 'change-run-not-caller' });
+      else expect(late).toMatchObject({ ok: true });
+      // a new run of the same task: its own id is accepted, the old one still is not
+      await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'run-ext-2', claimedBy: 'declared:s1' }));
+      expect(await reg(h, t.id, 'declared:s1', { state: 'shelved', description: 'd3' }, 'run-ext-1')).toMatchObject(mode === 'on' ? { ok: false, reason: 'change-run-not-caller' } : { ok: true });
+      await ok(reg(h, t.id, 'declared:s1', { state: 'shelved', description: 'd4' }, 'run-ext-2'));
+      expect((await h.c.changeAuthorship({ sinceHours: 168 })).wouldRefuse).toBe(mode === 'warn' ? 2 : 0);
+    }
+  });
+
   it('the owner, a coordinator and the dispatcher are not asked for a run; an actor reference as reviewer is fine', async () => {
     const h = await boot();
     const t = await mk(h);
