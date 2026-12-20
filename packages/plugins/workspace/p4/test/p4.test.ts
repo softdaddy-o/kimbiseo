@@ -168,13 +168,24 @@ describe('workspace-p4 conflicts', () => {
     await ws.discardUnit!({ type: 'change', ref: u.ref });
     expect(state().discarded).toEqual([u.ref]);
     // a person's change has no neutral description
-    await expect(ws.discardUnit!({ type: 'change', ref: '73620' })).rejects.toThrow(/not made by KimBiseo/);
+    await expect(ws.discardUnit!({ type: 'change', ref: '73620' })).rejects.toThrow(/not made by this process/);
     const v = await ws.createUnit!({ id: 'task-9', project: 'p' });
     patch((s) => { s.openedIn = { [v.ref]: [{ depotFile: '//depot/a.cpp' }] }; });
-    await expect(ws.discardUnit!({ type: 'change', ref: v.ref })).rejects.toThrow(/has files/);
+    await expect(ws.discardUnit!({ type: 'change', ref: v.ref })).rejects.toThrow(/opened files/);
+    patch((s) => { s.openedIn = {}; s.shelvedIn = [v.ref]; });
+    await expect(ws.discardUnit!({ type: 'change', ref: v.ref })).rejects.toThrow(/shelved files/);
+    // a description a person edited (even only extended), or another user or client, is not discarded
+    patch((s) => { s.shelvedIn = []; s.descriptions[v.ref] = String(s.descriptions[v.ref]).replace('Not for submit.', 'Not for submit. And my notes.'); });
+    await expect(ws.discardUnit!({ type: 'change', ref: v.ref })).rejects.toThrow(/not the pending change KimBiseo made/);
+    const w = await ws.createUnit!({ id: 'task-9', project: 'p' });
+    patch((s) => { s.changeInfo = { [w.ref]: { User: 'someone', Client: 'c1' } }; });
+    await expect(ws.discardUnit!({ type: 'change', ref: w.ref })).rejects.toThrow(/not the pending change KimBiseo made/);
+    patch((s) => { s.changeInfo = { [w.ref]: { User: 'u1', Client: 'other' } }; });
+    await expect(ws.discardUnit!({ type: 'change', ref: w.ref })).rejects.toThrow(/not the pending change KimBiseo made/);
     await expect(ws.discardUnit!({ type: 'change', ref: 'abc' })).rejects.toThrow(/change list number/);
-    // an unknown number is already gone
-    await ws.discardUnit!({ type: 'change', ref: '999' });
+    // a number this process did not make is refused, even when no such change exists; so is the one already discarded
+    await expect(ws.discardUnit!({ type: 'change', ref: '999' })).rejects.toThrow(/not made by this process/);
+    await expect(ws.discardUnit!({ type: 'change', ref: u.ref })).rejects.toThrow(/not made by this process/);
   });
 
   it('inspect: a claimed path open in another change of the same client is opened-in-other-unit with the same identity', async () => {

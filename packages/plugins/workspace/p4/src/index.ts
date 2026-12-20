@@ -62,6 +62,9 @@ interface Meta {
 const UNIT_REF = /^[1-9][0-9]*$/;
 
 /** The key of a change (vcs-conflicts.md 3.1): the server's own id, never its address, so every machine computes the same value. */
+/** The changes `createUnit` made in this process (server id and number): only these may be discarded. Memory only, so after a restart nothing is deleted, which is the safe side. */
+const madeHere = new Set<string>();
+
 export const unitKeyOf = (serverID: string, change: string): string => createHash('sha256').update(`p4|${serverID}|${change}`).digest('hex').slice(0, 16);
 
 const DESCRIPTION = 'Pending change created by an automated assistant for a person to review. Not for submit.';
@@ -338,15 +341,24 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       const i = await info();
       if (!i.serverID) throw new Error('unit-key-unavailable: the p4 server reports no serverID, so a change cannot be given a key that every machine computes the same way');
       const change = await makeChange();
+      madeHere.add(`${i.serverID}:${change}`);
       return { type: 'change' as const, ref: change, unitKey: unitKeyOf(i.serverID, change) };
     },
     async discardUnit(unit) {
+      // The deletion cannot be undone, so every condition must hold: this plugin made the change in this process (`createUnit` remembers it), it is pending, it belongs to this user and client,
+      // its description is exactly the neutral one, and it holds no opened and no shelved file.
       if (unit.type !== 'change' || !/^[1-9][0-9]*$/.test(unit.ref)) throw new Error('workspace-p4: only a change list number can be discarded');
+      const i = await info();
+      if (!i.serverID || !madeHere.has(`${i.serverID}:${unit.ref}`)) throw new Error('workspace-p4: the change was not made by this process, it is not discarded');
       const spec = await changeSpec(unit.ref);
       if (!spec) return;
-      if (spec.Status !== 'pending' || !(spec.Description ?? '').includes(DESCRIPTION)) throw new Error('workspace-p4: the change was not made by KimBiseo, or is not pending');
-      if (tagged(await p4(['-ztag', 'opened', '-c', unit.ref])).length > 0) throw new Error('workspace-p4: the change has files, it is not discarded');
+      const user = o.user ?? i.userName;
+      const client = o.client ?? i.clientName;
+      if (spec.Status !== 'pending' || (spec.Description ?? '').trim() !== DESCRIPTION || !user || !client || spec.User !== user || spec.Client !== client) throw new Error('workspace-p4: the change is not the pending change KimBiseo made for this user and client');
+      if (tagged(await p4(['-ztag', 'opened', '-c', unit.ref])).length > 0) throw new Error('workspace-p4: the change has opened files, it is not discarded');
+      if (tagged(await p4(['-ztag', 'fstat', '-Rs', '-e', unit.ref, '//...'])).length > 0) throw new Error('workspace-p4: the change has shelved files, it is not discarded');
       await p4(['change', '-d', unit.ref]);
+      madeHere.delete(`${i.serverID}:${unit.ref}`);
     },
     async pending() {
       const i = await info();

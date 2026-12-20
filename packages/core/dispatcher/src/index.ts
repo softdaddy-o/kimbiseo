@@ -915,6 +915,25 @@ ${history.text}` : basePrompt;
         continue;
       }
       const run = reserved.run;
+      // The units the run carries were read from the ledger before the run was recorded. A task that gave one up meanwhile (and another task may have claimed it, which checked the live runs before this run existed)
+      // must not start a run in it: ownership is read again now that the run is recorded. With the check of `claimUnit`, which reads the live runs after the release, one of the two always sees the other. A ledger that cannot answer lets the run go on.
+      if (workspace?.units?.length) {
+        let stale = false;
+        try {
+          const owned = new Set((await ledger.unitOwners({ taskId: task.id })).owners.map((o) => o.unitKey));
+          stale = workspace.units.some((u) => !owned.has(u.unitKey));
+        } catch {
+          // fail open
+        }
+        if (stale) {
+          if (reservation.reservationId) await tokens.release({ commandId: `release:${run.id}`, reservationId: reservation.reservationId });
+          const staleCancel = await sessions.cancel({ commandId: `cancel:${run.id}`, runId: run.id, reason: 'units-changed', cause: 'start-refused' });
+          await returnLeaseAfterCancel(run.id, staleCancel.run, 'withdrawn');
+          stalled = 'the task gave up a unit of this run while it was being recorded';
+          passOver(task.id, 'task-changed', stalled);
+          continue;
+        }
+      }
       // WL1: the lease of the workspace, asked for when the run exists (the request id is the run's, so a later try is a new request).
       if (wsResource && opts.resources) {
         const { leased, why } = await requestWorkspaceBundle(run.id, runKey, task.id, (atomicBundle() ? startResourceSet(workspace?.options).filter((id) => !badStartIds.includes(id)) : [wsResource]), profile.timeoutSec + 600);

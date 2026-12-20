@@ -104,6 +104,8 @@ interface World {
   unitRows?: Array<{ unitKey: string; taskId: string; vcs: string; unitType: string; ref: string; machine: string | null; project: string | null; state: string; rev: number }>;
   /** The fake ledger's `unitOwners` throws. */
   unitOwnersError?: boolean;
+  /** `reserveRun` takes the task's units away (and, with `'error'`, makes the ledger unreadable): the task gave a unit up while the run was being recorded. */
+  unitsChangeOnReserve?: 'drop' | 'error';
   /** Calls of `setExecutor` that reached the ledger. */
   executorWrites?: Array<Record<string, unknown>>;
 }
@@ -197,6 +199,8 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
       log(`reserveRun ${req.runKey}`);
       w.reserveRequests.push(req as unknown as Record<string, unknown>);
       w.reserveRunKeys.push(req.runKey);
+      if (w.unitsChangeOnReserve === 'drop') w.unitRows = [];
+      if (w.unitsChangeOnReserve === 'error') w.unitOwnersError = true;
       if (w.refuseReserveWith) return { run: w.refuseReserveWith, created: false, refused: 'task-has-live-run' };
       const r = run({ id: `new-${w.reserveRunKeys.length}`, runKey: req.runKey, status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, taskRev: req.taskRev, attempt: req.attempt });
       w.runs.push(r);
@@ -373,6 +377,33 @@ describe('dispatcher saga recovery', () => {
       const d2 = await build(w2, 3, mk(false));
       await d2.tick();
       expect((w2.reserveRequests[0]!.workspace as { units?: unknown[] }).units).toBeUndefined();
+    });
+
+    it('a unit the task gave up while the run was being recorded: the run is cancelled with start-refused, the token released, no start; a ledger that cannot answer lets it go on', async () => {
+      const mk = () => ({
+        placement: { machineId: 'm1', machines: { schemaVersion: 3 as const, machines: { m1: { workspaces: { p1: { plugin: 'workspace-fake-vcs', options: {} } } } } } },
+        workspaces: { conflictsOf: () => ({ kinds: [], adopt: true, vcs: 'p4' }), open: async () => undefined },
+      });
+      const row = { unitKey: 'aaaaaaaaaaaaaaaa', taskId: 't1', vcs: 'p4', unitType: 'change', ref: '73620', machine: null, project: 'p1', state: 'opened', rev: 1 };
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.unitRows = [row];
+      w.unitsChangeOnReserve = 'drop';
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const d = await build(w, 3, mk());
+      await d.tick();
+      expect(w.calls.some((c) => c.startsWith('start '))).toBe(false);
+      expect(w.calls).toContain('cancel cancel:new-1');
+      expect(w.calls).toContain('cause cancel:new-1 start-refused');
+      expect(w.calls).toContain('release release:new-1');
+      expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+      // unreadable at the second read: fail open, the run starts
+      const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w2.unitRows = [row];
+      w2.unitsChangeOnReserve = 'error';
+      w2.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      await (await build(w2, 3, mk())).tick();
+      expect(w2.calls.some((c) => c.startsWith('start '))).toBe(true);
+      expect(w2.calls).not.toContain('cancel cancel:new-1');
     });
 
     it('a conflict at prepare is decided from ready at the start site (V29): no run-start and no failed start', async () => {
