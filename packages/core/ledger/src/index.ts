@@ -1771,7 +1771,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const prev = await replayed(tx, req.commandId);
         if (prev) return prev as never;
         const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
-        // The requester is the connection's principal, never the name in the request. Only a caller kind of `REQUEST_ACTORS.file` may file; the host has no requester to withdraw and to answer.
+        // The requester is the connection's principal, never the name in the request. A call of the host's own code (`system`, which is also how the command line without a server calls) keeps the name it gives, as every ledger
+        // command does (`callerOf`); that name must be a caller kind of `REQUEST_ACTORS.file`, so `dispatcher` and the other host names have no requester to withdraw and to answer.
         const caller = callerOf(req.by, ctx);
         if (caller === 'unknown') return bad('identity-required');
         if (!requestFilerOk(caller)) return bad('caller-not-allowed');

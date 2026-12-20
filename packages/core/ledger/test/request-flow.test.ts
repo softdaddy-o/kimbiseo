@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { USER } from '@kimbiseo/contracts';
+import { SYSTEM, USER } from '@kimbiseo/contracts';
 import type { Principal } from '@kimbiseo/contracts';
 import { boot, mk, ok } from './helpers.js';
 import type { H } from './helpers.js';
@@ -53,7 +53,26 @@ describe('R1: file a request', () => {
     expect(await file(h, unknown, taskId, 'milestone.set', setArgs)).toMatchObject({ ok: false, reason: 'identity-required' });
     // the host (no principal context): the name in the request stands, and `dispatcher` is not a requester
     expect(await h.c.fileRequest({ commandId: h.cid(), taskId, by: 'dispatcher', op: 'milestone.set', args: setArgs })).toMatchObject({ ok: false, reason: 'caller-not-allowed' });
+    // the host's own code (and the command line without a server) keeps the name it gives, which must be a caller that may act; a host name such as `dispatcher` has no requester
+    expect(await h.as(SYSTEM('dispatcher')).fileRequest({ commandId: h.cid(), taskId, by: 'judgment', op: 'milestone.set', args: setArgs })).toMatchObject({ ok: false, reason: 'caller-not-allowed' });
     expect(await requests(h)).toHaveLength(0);
+  });
+
+  it('writes the requester from the connection: a forged by is replaced by the bound principal', async () => {
+    const { h, taskId } = await seed();
+    const r = await h.as(session).fileRequest({ commandId: h.cid(), taskId, by: 'coordinator:forged', op: 'milestone.set', args: setArgs });
+    if (!r.ok) throw new Error(r.reason);
+    expect(await h.c.artifactsGet({ id: r.id })).toMatchObject({ meta: { by: `session:${G1}` } });
+    expect(await events(h, 'request.filed')).toMatchObject([{ actor: `session:${G1}` }]);
+  });
+
+  it('a refused command is not remembered: the same command id sent again is judged again on the state then', async () => {
+    const { h, taskId } = await seed();
+    const req = { commandId: h.cid(), taskId, by: 'user', op: 'milestone.set' as const, args: { id: 'p/M1', set: { goal: 'x' }, expect: { goal: 'changed meanwhile' } } };
+    expect(await h.as(session).fileRequest(req)).toMatchObject({ ok: false, reason: 'stale' });
+    await ok(h.as(USER).editMilestone({ commandId: h.cid(), actor: 'user', id: 'p/M1', expect: { goal: 'g' }, set: { goal: 'changed meanwhile' } }));
+    expect(await h.as(session).fileRequest(req)).toMatchObject({ ok: true });
+    expect(await requests(h)).toHaveLength(1);
   });
 
   it('is refused with the writer reason when the dry-run fails, with no artifact row', async () => {
@@ -121,6 +140,23 @@ describe('R3 and R4: reject and withdraw', () => {
     expect(await h.c.milestones({ projectId: 'p' })).toMatchObject([{ goal: { goal: 'g' } }]);
     expect(await h.as(USER).rejectRequest({ commandId: h.cid(), id, by: 'user', reason: 'again' })).toMatchObject({ ok: false, reason: 'not-open', current: { state: 'rejected' } });
     expect(await h.as(USER).withdrawRequest({ commandId: h.cid(), id, by: 'user' })).toMatchObject({ ok: false, reason: 'not-open' });
+  });
+
+  it('R3: the owner rejects too, and the host (system) cannot reject or withdraw', async () => {
+    const { h, id } = await fileOne();
+    expect(await h.c.rejectRequest({ commandId: h.cid(), id, by: 'dispatcher', reason: 'no' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.as(SYSTEM('dispatcher')).withdrawRequest({ commandId: h.cid(), id, by: 'tracker:x' })).toMatchObject({ ok: false, reason: 'not-owner' });
+    expect(await h.c.artifactsGet({ id })).toMatchObject({ meta: { state: 'open' } });
+    expect(await h.as(USER).rejectRequest({ commandId: h.cid(), id, by: 'user', reason: 'no thanks' })).toEqual({ ok: true, id });
+    expect(await h.c.artifactsGet({ id })).toMatchObject({ meta: { state: 'rejected', resolution: { by: 'user', reason: 'no thanks' } } });
+  });
+
+  it('R4: two withdrawals with different command ids change the request once, the other answers not-open', async () => {
+    const { h, id } = await fileOne();
+    const [a, b] = await Promise.all([h.as(session).withdrawRequest({ commandId: h.cid(), id, by: 'user' }), h.as(USER).withdrawRequest({ commandId: h.cid(), id, by: 'user' })]);
+    expect([a.ok, b.ok].sort()).toEqual([false, true]);
+    expect([a, b].find((r) => !r.ok)).toMatchObject({ reason: 'not-open' });
+    expect(await events(h, 'request.withdrawn')).toHaveLength(1);
   });
 
   it('R4: the requester, the owner and a coordinator withdraw; another session cannot', async () => {

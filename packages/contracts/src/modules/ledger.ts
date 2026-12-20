@@ -825,6 +825,9 @@ export const ledgerContract = defineContract({
      * A worker asks for a roadmap write it may not make (write-requests.md, R1). The request is an artifact of kind `request` owned by `taskId`; `op` is one of the closed
      * `RequestOp`, `args` its arguments (strict, at most 8 KB). Refused with the writer's reason when the dry-run of the arguments fails (nothing is stored), `expect-required`
      * when a `set` request does not name the stored value of every field it changes, and `request-limit` past 20 open requests of the caller. `diff` is what the write would change now.
+     * The requester is the principal of the connection (the `by` of a connection's call is never read); a call of the host's own code keeps its name, which must be a caller that may file (`caller-not-allowed`
+     * otherwise). A refused command is not remembered: the same
+     * command id sent again is judged again on the state then (only a success is replayed).
      */
     fileRequest: {
       req: z.object({ commandId: z.string(), taskId: z.string(), by: z.string(), op: RequestOp, args: json }),
