@@ -927,10 +927,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const id = await resolveTaskId(b, taskId);
-          // The owner names the ref it knows; the ledger's registrations carry the unit key of that ref.
-          const rows = await b.ledger.artifactsList({ taskId: id, kind: 'change', limit: 1000 });
-          const hit = rows.filter((a) => (a.meta as { ref?: string; unitKey?: string }).ref === o.unit || (a.meta as { unitKey?: string }).unitKey === o.unit).sort((x, y) => Number((x.meta as { rev?: number }).rev ?? 0) - Number((y.meta as { rev?: number }).rev ?? 0)).at(-1);
-          const unitKey = (hit?.meta as { unitKey?: string } | undefined)?.unitKey;
+          // The owner names the ref it knows; the ledger names each unit the task owns now with its ref and key (one query, no page of registrations to read).
+          const unitKey = (await b.ledger.unitOwners({ taskId: id })).owners.find((u) => u.ref === o.unit || u.unitKey === o.unit)?.unitKey;
           if (!unitKey) {
             io.err('refused: not-owned');
             process.exitCode = 2;

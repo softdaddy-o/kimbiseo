@@ -102,6 +102,8 @@ interface World {
   cancelAnswer?: RunView | null;
   /** The task's `change` registrations the fake ledger answers with (V31 units); `unitOwners` follows the newest of each unit. */
   unitRows?: Array<{ unitKey: string; taskId: string; vcs: string; unitType: string; ref: string; machine: string | null; project: string | null; state: string; rev: number }>;
+  /** The fake ledger's `unitOwners` throws. */
+  unitOwnersError?: boolean;
   /** Calls of `setExecutor` that reached the ledger. */
   executorWrites?: Array<Record<string, unknown>>;
 }
@@ -122,8 +124,11 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
   const log = (s: string) => w.calls.push(s);
   const ledger = {
     registerArtifact: async () => ({ ok: true, id: 'art-1' }),
-    unitOwners: async () => ({ owners: [...new Set((w.unitRows ?? []).map((r) => r.unitKey))].flatMap((k) => { const last = (w.unitRows ?? []).filter((r) => r.unitKey === k).sort((a, b) => a.rev - b.rev).at(-1)!; return last.state === 'released' ? [] : [{ unitKey: k, taskId: last.taskId }]; }) }),
-    artifactsList: async (req: { taskId: string }) => (w.unitRows ?? []).filter((r) => r.taskId === req.taskId).map((r) => ({ id: `a${r.rev}`, taskId: r.taskId, kind: 'change', meta: { unitKey: r.unitKey, vcs: r.vcs, unitType: r.unitType, ref: r.ref, machine: r.machine, project: r.project, state: r.state, rev: r.rev } })),
+    unitOwners: async (req: { taskId?: string }) => {
+      if (w.unitOwnersError) throw new Error('ledger unreachable');
+      const rows = w.unitRows ?? [];
+      return { owners: [...new Set(rows.map((r) => r.unitKey))].flatMap((k) => { const last = rows.filter((r) => r.unitKey === k).sort((x, y) => x.rev - y.rev).at(-1)!; return last.state === 'released' || (req.taskId !== undefined && last.taskId !== req.taskId) ? [] : [{ unitKey: k, taskId: last.taskId, vcs: last.vcs, type: last.unitType, ref: last.ref, machine: last.machine, project: last.project }]; }) };
+    },
     transitions: async () => [],
     asks: async () => [],
     get: async ({ id }: { id: string }) => w.tasks.get(id) ?? null,
@@ -318,6 +323,19 @@ describe('dispatcher saga recovery', () => {
       const d = await build(w, 3, mk(true));
       await d.tick();
       expect((w.reserveRequests[0]!.workspace as { units?: unknown[] }).units).toEqual([{ unitKey: K, vcs: 'p4', type: 'change', ref: '73620' }]);
+      // a unit of another machine is not carried, and a ledger that cannot answer gives no units (the run starts)
+      const w3 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w3.unitRows = [...(w.unitRows ?? []), { unitKey: 'dddddddddddddddd', taskId: 't1', vcs: 'p4', unitType: 'change', ref: '1', machine: 'other', project: 'p1', state: 'opened', rev: 1 }];
+      w3.startResult = w.startResult;
+      await (await build(w3, 3, mk(true))).tick();
+      expect((w3.reserveRequests[0]!.workspace as { units: Array<{ ref: string }> }).units.map((u) => u.ref)).toEqual(['73620']);
+      const w4 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w4.unitRows = w.unitRows;
+      w4.unitOwnersError = true;
+      w4.startResult = w.startResult;
+      await (await build(w4, 3, mk(true))).tick();
+      expect(w4.reserveRequests).toHaveLength(1);
+      expect((w4.reserveRequests[0]!.workspace as { units?: unknown[] }).units).toBeUndefined();
       const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
       w2.unitRows = w.unitRows;
       w2.startResult = w.startResult;
@@ -337,16 +355,20 @@ describe('dispatcher saga recovery', () => {
       expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
     });
 
-    it('a conflict at prepare that the ledger refuses falls back to the old path (fail open)', async () => {
-      const reserved = run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null });
-      const w = world({ tasks: [task()], runs: [reserved] });
-      w.refuseEvent = { event: 'run-end:conflict', reason: 'not-ready' };
+    it('a conflict at prepare that the ledger refuses, or that cannot be read, falls back to the old path (fail open): run-start, then the run-end:invalid settlement, and no failed start', async () => {
       const conflict = { key: 'k1', vcs: 'p4', kind: 'exclusive-lock', resource: { type: 'path', id: '//depot/A.cpp' }, holder: { sameIdentity: false }, phase: 'prepare', at: '2030-01-01T00:00:00.000Z' };
-      w.startResult = { ok: false, reason: 'workspace-conflict', run: run({ id: 'new-1', status: 'ended', outcome: 'conflict', pid: null, childPid: null, result: { summary: 'conflict at prepare', phase: 'prepare', conflicts: [conflict], notes: [], supportsRecheck: true, adopt: false } } as Partial<RunView>) };
-      const d = await build(w, 3);
-      await d.tick();
-      expect(w.calls.some((c) => c.startsWith('transition run-end:conflict apply:new-1'))).toBe(true);
-      expect(w.calls.some((c) => c.startsWith('transition run-start'))).toBe(true);
+      for (const how of ['refused', 'unreadable']) {
+        const w = world({ tasks: [task()], runs: [] });
+        if (how === 'refused') w.refuseEvent = { event: 'run-end:conflict', reason: 'not-ready' };
+        else w.unitOwnersError = true;
+        w.startResult = { ok: false, reason: 'workspace-conflict', run: run({ id: 'new-1', status: 'ended', outcome: 'conflict', pid: null, childPid: null, result: { summary: 'conflict at prepare', phase: 'prepare', conflicts: [conflict], notes: [], supportsRecheck: true, adopt: false } } as Partial<RunView>) };
+        const d = await build(w, 3);
+        await d.tick();
+        await d.tick();
+        expect(w.calls.some((c) => c.startsWith('transition run-start'))).toBe(true);
+        expect(w.calls.some((c) => c.startsWith('transition run-end:invalid'))).toBe(true);
+        expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+      }
     });
 
     it('settle: a refusal for another reason (a stale rev) leaves the run alone', async () => {

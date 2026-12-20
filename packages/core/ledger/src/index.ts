@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { MILESTONE_TEXT_KEYS, applyGoalChange, applyMilestoneText, checkTitle, editableOfProject, milestoneTextOf, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -1939,9 +1939,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return (await storage.transaction((tx) => tx.find('thread', { where, orderBy: [{ field: 'seq' }], limit }))) as never;
     },
 
-    async unitOwners() {
+    async unitOwners({ taskId }) {
       const rows = await storage.transaction((tx) => tx.find('artifacts', { where: { kind: 'change' } }));
-      return { owners: [...ownedUnitMap(rows).entries()].map(([unitKey, taskId]) => ({ unitKey, taskId })) };
+      const owners: Array<{ unitKey: string; taskId: string; vcs: string | null; type: string | null; ref: string | null; machine: string | null; project: string | null }> = [];
+      for (const [unitKey, owner] of ownedUnitMap(rows)) {
+        if (taskId !== undefined && owner !== taskId) continue;
+        const m = (latestOfUnit(rows, unitKey)?.meta ?? {}) as Record<string, unknown>;
+        const text = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+        owners.push({ unitKey, taskId: owner, vcs: text(m.vcs), type: text(m.unitType), ref: text(m.ref), machine: text(m.machine), project: text(m.project) });
+      }
+      return { owners };
     },
 
     async artifactsList({ taskId, projectId, kind, since, limit }) {

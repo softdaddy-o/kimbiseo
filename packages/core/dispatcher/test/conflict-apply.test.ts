@@ -38,7 +38,7 @@ async function applied(opts: { runs: RunView[]; changes?: Array<Record<string, u
   const t = task();
   const ledger = {
     registerArtifact: async () => ({ ok: true, id: 'art-1' }),
-    unitOwners: async () => ({ owners: [...ownedUnitMap(opts.changes ?? []).entries()].map(([unitKey, taskId]) => ({ unitKey, taskId })) }),
+    unitOwners: async () => ({ owners: [...ownedUnitMap(opts.changes ?? []).entries()].map(([unitKey, taskId]) => ({ unitKey, taskId, vcs: null, type: null, ref: null, machine: null, project: null })) }),
     transitions: async () => [],
     asks: async () => [],
     get: async () => t,

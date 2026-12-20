@@ -260,7 +260,10 @@ describe('V31: claiming and releasing a unit', () => {
     await h.storage.namespace('ledger').transaction(async (tx) => {
       for (let i = 0; i < 1005; i += 1) await tx.insert('artifacts', { id: `old${i}`, taskId: b.id, runId: null, projectId: null, kind: 'change', path: 'c', hash: '', meta: { vcs: 'vcs', ref: String(i), state: 'done', unitKey: `a${String(i).padStart(15, '0')}`, rev: 1 }, registeredAt: '2020-01-01T00:00:00.000Z' });
     });
-    expect((await h.c.unitOwners({})).owners).toEqual([{ unitKey: '2222222222222222', taskId: a.id }]);
+    expect((await h.c.unitOwners({})).owners).toMatchObject([{ unitKey: '2222222222222222', taskId: a.id, vcs: expect.any(String), type: expect.any(String), ref: expect.any(String) }]);
+    // one task's units, each with the facts of its newest registration
+    expect((await h.c.unitOwners({ taskId: b.id })).owners).toEqual([]);
+    expect((await h.c.unitOwners({ taskId: a.id })).owners).toHaveLength(1);
     await ok(tr(h, a.id, 'release-unit', 'dispatcher', { requestedBy: 'user', unitKey: '2222222222222222' }));
     expect((await h.c.unitOwners({})).owners).toEqual([]);
   });

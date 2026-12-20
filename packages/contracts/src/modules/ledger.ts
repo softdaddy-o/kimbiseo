@@ -650,7 +650,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.23.0',
+  version: '2.24.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -970,7 +970,11 @@ export const ledgerContract = defineContract({
     /** The thread entries of every task written at or after `since`, oldest sequence first (`afterSeq` pages). A read for `kim export --since`: a post writes no ledger event. */
     threadSince: { req: z.object({ since: z.string(), afterSeq: z.number().int().min(0).optional(), limit: z.number().int().min(1).max(1000).default(200) }), res: z.array(ThreadView) },
     /** Which task owns each unit now (vcs-conflicts.md 3.4: the latest registration of the unit, in an owned state), read over every `change` registration, not a page of them. */
-    unitOwners: { req: z.object({}).default({}), res: z.object({ owners: z.array(z.object({ unitKey: z.string(), taskId: z.string() })) }) },
+    unitOwners: {
+      req: z.object({ taskId: z.string().optional() }).default({}),
+      /** Each owned unit with the facts of its newest registration, so no reader pages through the `change` rows to find them (`taskId` limits the answer to one task's units). */
+      res: z.object({ owners: z.array(z.object({ unitKey: z.string(), taskId: z.string(), vcs: z.string().nullable().default(null), type: z.string().nullable().default(null), ref: z.string().nullable().default(null), machine: z.string().nullable().default(null), project: z.string().nullable().default(null) })) }),
+    },
     /** `artifacts.list` of 09 4.15.11. */
     artifactsList: {
       req: z.object({ taskId: z.string().optional(), projectId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),

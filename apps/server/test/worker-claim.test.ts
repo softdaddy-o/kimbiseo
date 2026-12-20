@@ -697,7 +697,7 @@ describe('V31: kim task own and disown (dispatcher.claimUnit / releaseUnit)', ()
     const own = (ctx: CallContext, taskId: string, ref: string | null, over: Record<string, unknown> = {}) => h.call(ctx).claimUnit({ commandId: h.cid(), taskId, actor: 'user', unit: ref ? { type: 'change', ref } : null, ...over } as never);
     const r = await own(USER, a, 'c5');
     expect(r).toMatchObject({ ok: true, ref: 'c5' });
-    expect((await h.l.unitOwners({})).owners).toEqual([{ unitKey: r.unitKey, taskId: a }]);
+    expect((await h.l.unitOwners({})).owners).toMatchObject([{ unitKey: r.unitKey, taskId: a, vcs: 'p4', type: 'change', ref: 'c5', project: 'core' }]);
     expect(await own(USER, a, 'c5')).toMatchObject({ ok: false, reason: 'already-owned' });
     expect(await own(USER, b, 'c5')).toMatchObject({ ok: false, reason: 'unit-owned' });
     expect(await h.call(USER).releaseUnit({ commandId: h.cid(), taskId: b, actor: 'user', unitKey: r.unitKey as string })).toMatchObject({ ok: false, reason: 'not-owned' });
@@ -727,7 +727,7 @@ describe('V31: kim task own and disown (dispatcher.claimUnit / releaseUnit)', ()
     expect(await call(S2, null)).toMatchObject({ ok: false, reason: 'not-live-claimer' });
     const made = await call(S1, null);
     expect(made).toMatchObject({ ok: true });
-    expect((await h.l.unitOwners({})).owners).toEqual([{ unitKey: made.unitKey, taskId: id }]);
+    expect((await h.l.unitOwners({})).owners).toMatchObject([{ unitKey: made.unitKey, taskId: id }]);
   });
 
   it('a project whose workspace plugin has no conflicts capability, or no workspace at all, is refused', async () => {

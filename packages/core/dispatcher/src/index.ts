@@ -311,22 +311,17 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
   }
 
   /**
-   * The units the task owns now (the ledger's `unitOwners` says who owns each) on this machine and project, read from the task's own `change` registrations (the newest one of a unit holds its facts).
-   * Fail-open: a ledger that cannot answer gives none, and the run starts as it would without units.
+   * The units the task owns now on this machine and project, from the one ledger query that names each owned unit with the facts of its newest registration (`unitOwners`, which reads every
+   * registration, so no page limit can drop a unit or give an old ref). Fail-open: a ledger that cannot answer gives none, and the run starts as it would without units.
    */
   async function ownedUnitsOf(taskId: string, machine: string | null, project: string | null) {
     try {
-      const owned = new Set((await ledger.unitOwners({})).owners.filter((o) => o.taskId === taskId).map((o) => o.unitKey));
-      if (owned.size === 0) return [];
-      const newest = new Map<string, { rev: number; unit: { unitKey: string; vcs: 'p4' | 'git' | 'svn' | 'hg'; type: never; ref: string }; machine: string | null; project: string | null }>();
-      for (const a of await ledger.artifactsList({ taskId, kind: 'change', limit: 1000 })) {
-        const m = a.meta as { unitKey?: string; vcs?: 'p4' | 'git' | 'svn' | 'hg'; unitType?: string; ref?: string; machine?: string | null; project?: string | null; rev?: number };
-        if (!m.unitKey || !owned.has(m.unitKey) || !m.vcs || !m.ref) continue;
-        const rev = Number(m.rev ?? 0);
-        const prev = newest.get(m.unitKey);
-        if (!prev || rev >= prev.rev) newest.set(m.unitKey, { rev, unit: { unitKey: m.unitKey, vcs: m.vcs, type: (m.unitType ?? 'change') as never, ref: m.ref }, machine: m.machine ?? null, project: m.project ?? null });
+      const out: Array<{ unitKey: string; vcs: 'p4' | 'git' | 'svn' | 'hg'; type: never; ref: string }> = [];
+      for (const o of (await ledger.unitOwners({ taskId })).owners) {
+        if (!o.vcs || !o.ref || o.machine !== machine || o.project !== project) continue;
+        out.push({ unitKey: o.unitKey, vcs: o.vcs as 'p4' | 'git' | 'svn' | 'hg', type: (o.type ?? 'change') as never, ref: o.ref });
       }
-      return [...newest.values()].filter((n) => n.machine === machine && n.project === project).map((n) => n.unit);
+      return out;
     } catch {
       return [];
     }
@@ -921,13 +916,19 @@ ${history.text}` : basePrompt;
       // V29 at the start site (vcs-conflicts.md 4.2, NOD 8): `prepare` met a confirmed conflict, so no process was started and the task is still `ready`. The conflict is decided here, from `ready`,
       // not counted as a start failure. If the ledger refuses the step, the run goes on the old path below (fail open: the task is retried as before).
       if (sRun.status === 'ended' && sRun.outcome === 'conflict' && sRun.result && 'phase' in sRun.result && sRun.result.phase === 'prepare') {
-        await recordUsage(sRun, task.id);
-        const ev = await conflictEvidence(sRun, task, { runId: run.id, attempt, outcome: sRun.outcome, status: sRun.status });
-        const r = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event: 'run-end:conflict', rev: task.rev, actor: ACTOR, evidence: ev });
-        await trace({ kind: r.ok ? 'action' : 'failure', name: 'dispatcher.run.applied', taskId: task.id, runId: run.id, commandId: `apply:${run.id}`, reason: 'run-end:conflict', inputs: { attempt, phase: 'prepare' }, outcome: r.ok ? r.state : `rejected:${r.reason}` });
-        if (r.ok) {
+        let applied: { ok: boolean; state?: string | null; reason?: string } = { ok: false, reason: 'not-tried' };
+        try {
+          await recordUsage(sRun, task.id);
+          const ev = await conflictEvidence(sRun, task, { runId: run.id, attempt, outcome: sRun.outcome, status: sRun.status });
+          applied = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event: 'run-end:conflict', rev: task.rev, actor: ACTOR, evidence: ev });
+        } catch (e) {
+          // Any read or write that fails here is the same case as a refusal: the run goes on the old path, the next round decides again.
+          applied = { ok: false, reason: `error:${e instanceof Error ? e.message.slice(0, 80) : 'unknown'}` };
+        }
+        await trace({ kind: applied.ok ? 'action' : 'failure', name: 'dispatcher.run.applied', taskId: task.id, runId: run.id, commandId: `apply:${run.id}`, reason: 'run-end:conflict', inputs: { attempt, phase: 'prepare' }, outcome: applied.ok ? String(applied.state) : `rejected:${applied.reason}` });
+        if (applied.ok) {
           await releaseWorkspaceLease(run.id, 'prepare-conflict');
-          say(`run ${run.id} met a version-control conflict at prepare: task is now ${r.state}`);
+          say(`run ${run.id} met a version-control conflict at prepare: task is now ${applied.state}`);
           stalled = 'a version-control conflict at prepare';
           continue;
         }
