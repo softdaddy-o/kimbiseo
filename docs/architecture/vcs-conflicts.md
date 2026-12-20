@@ -419,3 +419,10 @@ Status: design with the decisions of 13.8, no code yet. It builds on section 5 (
 1. No new refusal code. An empty author set keeps `change-self-review` (as `unknown`): one meaning, one code.
 2. The user and a coordinator may register without `runId` only as `via=claim`; the author set does not change. A manual fix by the chair does not need `--run`.
 3. An `external` run always has `claimedBy`. This is already true; a test pins it (an `external` run-start without `claimedBy` is refused, and the author derivation of 13.2 relies on it).
+
+## 14. As built: P1d-3b step 1 (derived authors)
+
+- The author set of `p4ChangeRules` now reads `via` of the stored registrations (written only by the unit steps of the ledger): a `claim` registration is no author; a `new` registration is by its `requestedBy` (the session), not by the shared actor `dispatcher`; a `run` registration is by the `claimedBy` of the task's `run-start` for that run (an `external` run), else by its registrant. `runId` is read from the artifact row.
+- `registerArtifact` drops `via`, `requestedBy` and `runId` from a caller's p4 change meta, so a caller cannot write a claim or name another requester.
+- An empty author set refuses `submit_ready` as `change-self-review` (decision 1 of 13.8; no new code).
+- Not built yet, because they change what existing callers may do: `change-run-missing`, `change-run-not-caller` for `opened` and `shelved` registrations, and `change-reviewer-invalid` for a free-text `reviewedBy`, with the CLI `--run` default. They need a rollout choice (see the message to the coordinator).

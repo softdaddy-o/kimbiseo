@@ -351,7 +351,7 @@ function changesOf(rows: unknown, ref?: string): Rec[] {
   return (rows as Rec[]).filter((r) => (r.meta as Rec).vcs === 'p4' && (ref === undefined || (r.meta as Rec).ref === ref)).sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0));
 }
 
-async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[], unreadable: boolean): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
+async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[], unreadable: boolean, taskId: string | undefined): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
   if (!P4_STATES.includes(meta.state as string)) return { ok: false, reason: 'change-state-invalid' };
   if (meta.intent !== undefined && meta.intent !== 'deliverable' && meta.intent !== 'prototype') return { ok: false, reason: 'change-intent-invalid' };
   if (typeof meta.ref !== 'string' || !/^[1-9][0-9]*$/.test(meta.ref)) return { ok: false, reason: 'change-ref-invalid' };
@@ -360,14 +360,25 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
   const prev = before.length > 0 ? (before[before.length - 1]!.meta as Rec) : undefined;
   // The author of a registration is the one who made the change list: `meta.author` when the owner or a coordinator registered it for a worker, else the registrant.
   let replaced: string[] = [];
-  const authorOf = (m: Rec): string => String(m.author ?? m.by ?? 'unknown');
+  // The registrations a unit step wrote carry `via` (a caller cannot: registerArtifact strips it). A claim (V30, V31 claim) is no authorship; a `new` unit was made for the session that asked for it
+  // (`requestedBy`, not the shared actor `dispatcher`); a run-end registration is by the worker of that run, whom the run-start of the task names (`claimedBy`, an `external` run) or, for a run the dispatcher started, the dispatcher.
+  const runStarts = taskId === undefined || !before.some((x) => (x.meta as Rec).via === 'run') ? [] : ((await tx.find('transitions', { where: { taskId, event: 'run-start' } })) as unknown as Array<{ evidence: Rec | null }>);
+  const workerOfRunId = (runId: unknown): string | undefined => {
+    const st = runStarts.find((r) => r.evidence?.runId === runId);
+    return typeof st?.evidence?.claimedBy === 'string' && st.evidence.claimedBy !== '' ? st.evidence.claimedBy : undefined;
+  };
+  const authorOf = (m: Rec): string => {
+    if (m.via === 'new' && typeof m.requestedBy === 'string' && m.requestedBy !== '') return m.requestedBy;
+    if (m.via === 'run') return workerOfRunId(m.runId) ?? String(m.by ?? 'unknown');
+    return String(m.author ?? m.by ?? 'unknown');
+  };
   if (meta.author !== undefined && !['opened', 'shelved'].includes(meta.state as string)) return { ok: false, reason: 'change-author-state' };
   if (meta.author !== undefined && (typeof meta.author !== 'string' || meta.author.trim() === '' || (meta.author !== by && !isIntentJudge(by)))) return { ok: false, reason: 'change-author-invalid' };
   // The author set: the registrants of the `opened` and `shelved` registrations. A registration that names an `author` and was made by the owner or a coordinator supersedes every earlier author: from then on the named author is the author source (the replaced ones are kept in `replacedAuthors` of that registration and in the thread).
   const authors = new Set<string>();
-  const regs: Array<{ m: Rec; current: boolean }> = [...before.map((x) => ({ m: x.meta as Rec, current: false })), { m: { ...meta, by }, current: true }];
+  const regs: Array<{ m: Rec; current: boolean }> = [...before.map((x) => ({ m: { ...(x.meta as Rec), runId: x.runId ?? (x.meta as Rec).runId } as Rec, current: false })), { m: { ...meta, by }, current: true }];
   for (const { m, current } of regs) {
-    if (!['opened', 'shelved'].includes(m.state as string)) continue;
+    if (!['opened', 'shelved'].includes(m.state as string) || m.via === 'claim') continue;
     if (typeof m.author === 'string' && isIntentJudge(String(m.by ?? 'unknown'))) {
       if (current) replaced = [...authors].filter((x) => x !== m.author);
       authors.clear();
@@ -387,7 +398,7 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
     const checks = meta.checks as Rec | undefined;
     if (!checks || checks.shelved !== true || checks.built !== true || checks.tested !== true || typeof checks.reviewedBy !== 'string' || checks.reviewedBy.trim() === '') return { ok: false, reason: 'change-checks-incomplete' };
     if (prev === undefined || (prev.state !== 'shelved' && prev.state !== 'submit_ready')) return { ok: false, reason: 'change-not-shelved' };
-    if (authors.has(checks.reviewedBy) || authors.has(by) || authors.has('unknown')) return { ok: false, reason: 'change-self-review' };
+    if (authors.size === 0 || authors.has(checks.reviewedBy) || authors.has(by) || authors.has('unknown')) return { ok: false, reason: 'change-self-review' };
     // A list of excluded phrases that exists but cannot be read stops hand-in requests altogether (a request to a person is the guarded action).
     if (unreadable) return { ok: false, reason: 'change-exclude-unreadable' };
     if (isExcluded(String(meta.description ?? prev.description ?? ''), excluded)) return { ok: false, reason: 'change-description-excluded' };
@@ -1384,7 +1395,10 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (meta.vcs !== 'p4') stored = { ...stored, rev: same.length + 1 };
         }
         if (req.kind === 'change' && meta.vcs === 'p4') {
-          const judged = await p4ChangeRules(tx, stored, req.by ?? 'unknown', excluded, unreadable);
+          // `via`, `requestedBy` and `runId` of a change meta are written only by the unit steps of the ledger: a caller's own are dropped, so nobody can name a claim as its registration or another session as the requester.
+          const { via: _via, requestedBy: _requestedBy, runId: _runId, ...plain } = stored as Rec;
+          stored = plain;
+          const judged = await p4ChangeRules(tx, stored, req.by ?? 'unknown', excluded, unreadable, req.taskId);
           if (!judged.ok) return { ok: false as const, reason: judged.reason, state: null, rev: null };
           stored = judged.meta;
         }

@@ -443,3 +443,58 @@ describe('I13 holds for every state of a registration', () => {
     await ok(tr(h, c.id, 'claim-unit', 'dispatcher', unitClaim('user')));
   });
 });
+
+describe('authorship of a change (vcs-conflicts.md 13)', () => {
+  const checks = (reviewedBy: string) => ({ shelved: true, built: true, tested: true, reviewedBy });
+  const regP4 = (h: H, taskId: string, by: string, meta: Record<string, unknown>) =>
+    h.c.registerArtifact({ commandId: h.cid(), taskId, kind: 'change', path: 'c', by, meta: { vcs: 'p4', ref: '73620', unitKey: '2222222222222222', ...meta } });
+
+  it('a session that asked for a new unit is its author: it cannot review it; the shared actor dispatcher is not the author', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'run-ext-1', claimedBy: 'declared:s1' }));
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s1', { via: 'new' })));
+    await ok(regP4(h, t.id, 'user', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }));
+    expect(await regP4(h, t.id, 'declared:s2', { state: 'submit_ready', checks: checks('declared:s1') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await regP4(h, t.id, 'declared:s1', { state: 'submit_ready', checks: checks('declared:s2') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await regP4(h, t.id, 'declared:s2', { state: 'submit_ready', checks: checks('declared:s2') })).toMatchObject({ ok: true });
+  });
+
+  it('only the opened registration of the session counts when the run made no shelved one: the requester is the author', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'run-ext-1', claimedBy: 'declared:s1' }));
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('declared:s1', { via: 'new' })));
+    // a person's shelved registration (the first author source is the requester, then the registrant too)
+    await ok(regP4(h, t.id, 'user', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }));
+    expect(await regP4(h, t.id, 'declared:s9', { state: 'submit_ready', checks: checks('declared:s1') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+  });
+
+  it('a claim is not authorship: a coordinator who claimed the change may review what a person shelved; a named author counts', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('coordinator:c1')));
+    await ok(regP4(h, t.id, 'user', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }));
+    expect(await regP4(h, t.id, 'coordinator:c1', { state: 'submit_ready', checks: checks('coordinator:c1') })).toMatchObject({ ok: true });
+    // only a claim, then a registrant who is unknown
+    const u = await mk(h);
+    await ok(tr(h, u.id, 'claim-unit', 'dispatcher', unitClaim('coordinator:c1', { unitKey: '3333333333333333', ref: '73621' })));
+    await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: u.id, kind: 'change', path: 'c', by: 'coordinator:c1', meta: { vcs: 'p4', ref: '73621', unitKey: '3333333333333333', state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd', author: 'declared:w2' } }));
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: u.id, kind: 'change', path: 'c', by: 'declared:w9', meta: { vcs: 'p4', ref: '73621', unitKey: '3333333333333333', state: 'submit_ready', checks: checks('declared:w2') } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+  });
+
+  it('a run-end registration is by the worker the run-start names, and a caller cannot write via, requestedBy or runId itself', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'run-ext-1', claimedBy: 'declared:s1' }));
+    await ok(tr(h, t.id, 'claim-unit', 'dispatcher', unitClaim('dispatcher', { via: 'run', runId: 'run-ext-1' })));
+    await ok(regP4(h, t.id, 'user', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }));
+    expect(await regP4(h, t.id, 'declared:s2', { state: 'submit_ready', checks: checks('declared:s1') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    // a caller's own via=claim does not hide its registration from the author set
+    const u = await mk(h);
+    await ok(h.c.registerArtifact({ commandId: h.cid(), taskId: u.id, kind: 'change', path: 'c', by: 'declared:w1', meta: { vcs: 'p4', ref: '5', state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd', via: 'claim', requestedBy: 'x', runId: 'r' } }));
+    const stored = (await h.c.artifactsList({ taskId: u.id, kind: 'change' }))[0] as { meta: Record<string, unknown> };
+    expect(stored.meta.via).toBeUndefined();
+    expect(await h.c.registerArtifact({ commandId: h.cid(), taskId: u.id, kind: 'change', path: 'c', by: 'declared:w1', meta: { vcs: 'p4', ref: '5', state: 'submit_ready', checks: checks('declared:w3') } })).toMatchObject({ ok: false, reason: 'change-self-review' });
+  });
+});
