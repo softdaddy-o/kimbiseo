@@ -430,7 +430,10 @@ async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0
     const checks = meta.checks as Rec | undefined;
     if (!checks || checks.shelved !== true || checks.built !== true || checks.tested !== true || typeof checks.reviewedBy !== 'string' || checks.reviewedBy.trim() === '') return { ok: false, reason: 'change-checks-incomplete' };
     if (prev === undefined || (prev.state !== 'shelved' && prev.state !== 'submit_ready')) return { ok: false, reason: 'change-not-shelved' };
-    if (authors.size === 0 || authors.has(checks.reviewedBy) || authors.has(by) || authors.has('unknown')) return { ok: false, reason: 'change-self-review' };
+    // A session is a principal `declared:<id>` and an actor reference `session:<id>`: both spellings of one session are the same author, so naming the author's own session by its reference is still a self-review.
+    const same = (x: string) => (x.startsWith('declared:') ? `session:${x.slice('declared:'.length)}` : x);
+    const authorRefs = new Set([...authors].map(same));
+    if (authors.size === 0 || authors.has(checks.reviewedBy) || authors.has(by) || authors.has('unknown') || authorRefs.has(same(checks.reviewedBy)) || authorRefs.has(same(by))) return { ok: false, reason: 'change-self-review' };
     // A list of excluded phrases that exists but cannot be read stops hand-in requests altogether (a request to a person is the guarded action).
     if (unreadable) return { ok: false, reason: 'change-exclude-unreadable' };
     if (isExcluded(String(meta.description ?? prev.description ?? ''), excluded)) return { ok: false, reason: 'change-description-excluded' };
@@ -1433,7 +1436,17 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const { via: _via, requestedBy: _requestedBy, runId: _runId, ...plain } = stored as Rec;
           stored = plain;
           const judged = await p4ChangeRules(tx, stored, req.by ?? 'unknown', excluded, unreadable, req.taskId);
-          if (!judged.ok) return { ok: false as const, reason: judged.reason, state: null, rev: null };
+          if (!judged.ok) {
+            // The older rules refuse first (13.8 decision 1: a self-review stays `change-self-review`). In `warn` the authorship flaws of that request are still recorded, so the 7-day count the switch waits on does not miss
+            // a caller who is refused for another reason and would also be refused by these rules. The refusal itself is unchanged.
+            if (authorshipMode === 'warn') {
+              const missed = await authorshipFlaws(tx, req.taskId, req.runId ?? undefined, req.by ?? 'unknown', stored);
+              const env0 = mkEnv(tx);
+              const at0 = stamp(env0);
+              for (const reason of missed) await tx.append('events', { v: ROW_V, type: 'change.would-refuse', taskId: req.taskId ?? 'unknown', actor: req.by ?? 'unknown', payload: { reason, ref: stored.ref, state: stored.state, refusedFor: judged.reason }, at: at0 });
+            }
+            return { ok: false as const, reason: judged.reason, state: null, rev: null };
+          }
           stored = judged.meta;
           if (authorshipMode !== 'off') {
             flaws = await authorshipFlaws(tx, req.taskId, req.runId ?? undefined, req.by ?? 'unknown', stored);

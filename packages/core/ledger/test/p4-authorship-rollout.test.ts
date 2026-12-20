@@ -44,6 +44,24 @@ describe('change authorship rollout', () => {
     }
   });
 
+  it('a self-review stays refused as change-self-review (the older rule first) in every spelling of the author, and warn still counts an invalid reviewer of a refused request', async () => {
+    const h = await boot();
+    const t = await withRun(h);
+    await ok(reg(h, t.id, 'declared:s1', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }, 'run-ext-1'));
+    // the author reviews himself by the principal name: not an actor reference of a known kind, and a self-review
+    expect(await reg(h, t.id, 'declared:s9', { state: 'submit_ready', checks: checks('declared:s1') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    // the same session named by its actor reference is the same author
+    expect(await reg(h, t.id, 'declared:s9', { state: 'submit_ready', checks: checks('session:s1') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    expect(await reg(h, t.id, 'session:s1', { state: 'submit_ready', checks: checks('session:s2') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    // a plain name from the author is refused for the self-review too
+    expect(await reg(h, t.id, 'declared:s1', { state: 'submit_ready', checks: checks('plain') })).toMatchObject({ ok: false, reason: 'change-self-review' });
+    const r = await h.c.changeAuthorship({ sinceHours: 168 });
+    expect(r.byReason['change-reviewer-invalid']).toBe(2); // declared:s1 and plain; session:s1 and session:s2 are well formed
+    expect(r.readyToSwitch).toBe(false);
+    // another session by its reference reviews it
+    await ok(reg(h, t.id, 'declared:s9', { state: 'submit_ready', checks: checks('session:s2') }));
+  });
+
   it('the owner, a coordinator and the dispatcher are not asked for a run; an actor reference as reviewer is fine', async () => {
     const h = await boot();
     const t = await mk(h);
