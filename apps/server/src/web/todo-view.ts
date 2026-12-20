@@ -76,6 +76,7 @@ export const TODO_VIEW_SCRIPT = `
   function originText(o) {
     if (o.source === 'ask') return o.question;
     if (o.source === 'task') return T('Waiting for work ({state})', { state: o.state });
+    if (o.source === 'decision') return o.question;
     if (o.source === 'request') return T('Roadmap write request {op} {target}, asked by {by}', { op: o.op, target: o.target, by: o.by });
     return T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '');
   }
@@ -90,8 +91,30 @@ export const TODO_VIEW_SCRIPT = `
     var r = todoRefusal(item); if (r) card.appendChild(r);
     return card;
   }
+  /** One decision: the fields of kim decision show, then the buttons of the item while it is open (the same answer path as kim todo answer). */
+  function decisionDetail(box, item, id, row) {
+    var v = TD.decisionView(row);
+    if (!v) { box.appendChild(el('p', 'meta', T('This decision is not there or cannot be read:') + ' ' + id)); return; }
+    box.appendChild(el('h3', '', v.question));
+    box.appendChild(el('p', 'meta', v.state + ' - ' + v.by + (v.reversible ? '' : ' - ' + T('cannot be taken back'))));
+    box.appendChild(el('p', '', v.context));
+    var ul = el('ul', 'kw-todo-options');
+    v.options.forEach(function (o) {
+      var li = el('li', '', o.id + (o.recommended ? ' (' + T('recommended') + ')' : '') + ': ' + o.label);
+      o.pros.forEach(function (p) { li.appendChild(el('div', 'meta', '+ ' + p)); });
+      o.cons.forEach(function (c) { li.appendChild(el('div', 'meta', '- ' + c)); });
+      ul.appendChild(li);
+    });
+    box.appendChild(ul);
+    if (v.recommendWhy) box.appendChild(el('p', 'meta', T('Why recommended') + ': ' + v.recommendWhy));
+    if (v.result && v.result.chosen) box.appendChild(el('p', '', T('Decided') + ': ' + v.result.chosen + ' - ' + v.result.by + ' ' + when(v.result.at) + (v.result.note ? ': ' + v.result.note : '')));
+    if (v.result && !v.result.chosen) box.appendChild(el('p', 'meta', T('Withdrawn') + ' ' + when(v.result.at)));
+    if (v.taskId) { var t = el('a', '', ref(v.taskId)); t.href = '#/item/' + encodeURIComponent(v.taskId); box.appendChild(UI.kv([[T('Task'), t]])); }
+    if (item && v.state === 'open') { box.appendChild(todoButtons(item)); var r = todoRefusal(item); if (r) box.appendChild(r); }
+  }
   function todoDetail(box, item, id) {
     var back = el('a', 'kw-back', '< ' + T('To do')); back.href = TD.routeOf(null); box.appendChild(back);
+    if (id.indexOf('decision:') === 0 && todoData.decision !== undefined) { decisionDetail(box, item, id, todoData.decision); return; }
     if (!item) { box.appendChild(el('p', 'meta', T('This item is not open any more.') + ' ' + id)); return; }
     box.appendChild(el('h3', '', item.title));
     var o = item.origin;
@@ -160,8 +183,8 @@ export const TODO_VIEW_SCRIPT = `
   /** Called at each refresh with what KimPages.load gave: the items, or { pageError }. */
   function renderTodo(data, arg) {
     if (todoData && todoData.arg !== (arg || '')) todoLeave(); // another item: the arm of the last one ends
-    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor }; drawTodoNow(); return; }
-    todoData = { items: data.items, arg: arg || '', actor: data.actor };
+    if (data.pageError) { todoEvent({ type: 'read-failed', reason: data.pageError }); if (!todoData) todoData = { items: null, arg: arg || '' }; else todoData = { items: todoData.items, arg: arg || '', actor: todoData.actor, decision: todoData.decision }; drawTodoNow(); return; }
+    todoData = { items: data.items, arg: arg || '', actor: data.actor, decision: data.decision };
     todoEvent({ type: 'response' });
     drawTodoNow();
   }

@@ -149,3 +149,33 @@ describe('the state table, row by row', () => {
     expect(T.step(s, { type: 'nonsense' }, NOW)).toEqual({ state: s, effect: null });
   });
 });
+
+describe('the decision page (decision-requests.md 6)', () => {
+  const dItem = (over: Record<string, unknown> = {}) => item({ id: 'decision:d1', origin: { source: 'decision', decisionId: 'd1', by: 'session:abc', question: 'Which?', options: [{ id: 'A', label: 'Keep' }, { id: 'B', label: 'Change' }], recommend: 'B' }, input: { type: 'choice', options: [{ id: 'A', recommended: false }, { id: 'B', recommended: true }] }, ...over });
+  const row = (over: Record<string, unknown> = {}) => ({ id: 'd1', kind: 'decision', taskId: '7', meta: { v: 1, by: 'session:abc', state: 'open', question: 'Which?', context: 'c', options: [{ id: 'A', label: 'Keep', pros: ['p'], cons: [] }, { id: 'B', label: 'Change', pros: [], cons: ['x'] }], recommend: 'B', recommendWhy: 'w', reversible: true, chosen: null, note: null, decidedBy: null, decidedAt: null, closedAt: null, ...over } });
+
+  it('has its own address, the item of the todo page, and the CLI line of kim decision show', () => {
+    expect(T.parseRoute('#/decision/d1')).toEqual({ itemId: 'decision:d1' });
+    expect(T.routeOf('decision:d1')).toBe('#/decision/d1');
+    expect(T.parseRoute(T.routeOf('decision:a b'))).toEqual({ itemId: 'decision:a b' });
+    expect(T.cli({ itemId: 'decision:d1' })).toEqual(['kim decision show d1']);
+  });
+
+  it('has one button per option, the recommended one marked, and answers with the one answer request of kim todo answer', () => {
+    expect(T.controls(dItem())).toEqual({ kind: 'choice', options: [{ id: 'A', recommended: false }, { id: 'B', recommended: true }], accept: true, ack: false });
+    expect(T.answerRequest(dItem(), { choice: 'A' })).toEqual({ commandId: 'todo-answer:decision:d1', itemId: 'decision:d1', choice: 'A' });
+    const s = T.step({ name: 'ready', itemId: null, reason: null, armed: null, hasList: true }, { type: 'press', item: dItem({ reversible: false }), what: 'choice:A', input: { choice: 'A' } }, NOW);
+    expect(s.effect).toBeNull(); // irreversible: the first tap only arms
+  });
+
+  it('shows the stored decision: options with pros and cons, the mark, and how it ended; an unreadable row is null', () => {
+    const v = T.decisionView(row());
+    expect(v).toMatchObject({ question: 'Which?', state: 'open', recommendWhy: 'w', result: null });
+    expect(v.options.map((o: any) => [o.id, o.recommended, o.pros, o.cons])).toEqual([['A', false, ['p'], []], ['B', true, [], ['x']]]);
+    expect(T.decisionView(row({ state: 'decided', chosen: 'A', decidedBy: 'user', decidedAt: 'T', note: 'ok' })).result).toEqual({ chosen: 'A', by: 'user', at: 'T', note: 'ok' });
+    expect(T.decisionView(row({ state: 'withdrawn', closedAt: 'T2' })).result).toEqual({ at: 'T2' });
+    expect(T.decisionView(null)).toBeNull();
+    expect(T.decisionView({ id: 'x', kind: 'request', meta: {} })).toBeNull();
+    expect(T.decisionView({ id: 'x', kind: 'decision', meta: { v: 2 } })).toBeNull();
+  });
+});

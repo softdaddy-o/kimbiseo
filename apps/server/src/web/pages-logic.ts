@@ -195,7 +195,12 @@ export const PAGES_LOGIC_SCRIPT = String.raw`
       if (gen === cacheGen) reportCache = { key: rk, at: Date.now(), doc: doc };
       return { tab: tab, since: reportSince, doc: doc, notice: tab === 'away' ? reportNotice : '' };
     }
-    if (key === 'todo') return { items: await call('ledger', 'todo', { actor: todoActor, limit: 1000 }), actor: todoActor };
+    if (key === 'todo') {
+      var tdata = { items: await call('ledger', 'todo', { actor: todoActor, limit: 1000 }), actor: todoActor };
+      // the page of one decision (#/decision/<id>) also reads the stored decision: it shows the options and, once decided, how it ended (the call kim decision show makes)
+      if (arg && arg.indexOf('decision:') === 0) tdata.decision = await soft(call('ledger', 'artifactsGet', { id: arg.slice(9) }));
+      return tdata;
+    }
     if (key === 'sessions') return { runs: await call('sessions', 'active', {}) };
     if (key === 'health') return { report: await call('health', 'report', {}) };
     if (key === 'tokens') return { accounts: await call('tokens', 'status', {}) };

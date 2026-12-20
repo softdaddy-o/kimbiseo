@@ -44,25 +44,28 @@ export const TODO_LOGIC_SCRIPT = String.raw`
 
   /** The "Same in the CLI" commands of what is on screen. */
   function cli(view) {
+    if (view && view.itemId && view.itemId.indexOf('decision:') === 0) return ['kim decision show ' + view.itemId.slice(9)];
     if (view && view.itemId) return ['kim todo show ' + view.itemId + (view.actor === 'all' ? ' --actor all' : '')];
     return [view && view.actor === 'all' ? 'kim todo --actor all' : 'kim todo'];
   }
 
   /** The address of the page: the list, or one item. */
   function parseRoute(hash) {
+    var dm = /^#\/decision\/(.+)$/.exec(hash || '');
+    if (dm) return { itemId: 'decision:' + decodeURIComponent(dm[1]) };
     var m = /^#\/todo(?:\/(.+))?$/.exec(hash || '');
     if (!m) return null;
     var id = m[1] ? decodeURIComponent(m[1]) : null;
     return { itemId: id };
   }
-  function routeOf(itemId) { return itemId ? '#/todo/' + encodeURIComponent(itemId) : '#/todo'; }
+  function routeOf(itemId) { return itemId && itemId.indexOf('decision:') === 0 ? '#/decision/' + encodeURIComponent(itemId.slice(9)) : itemId ? '#/todo/' + encodeURIComponent(itemId) : '#/todo'; }
 
   /**
    * What an item lets the owner do, from its data alone: a choice has one button per option (the recommended one marked), a value question has one field per
    * path and "accept recommended", a derived item (a change list, work) has none because its completion is observed, a read item has "seen".
    */
   function controls(item) {
-    if (item.origin && item.origin.source !== 'ask') return { kind: 'none', options: [], accept: false, ack: false };
+    if (item.origin && item.origin.source !== 'ask' && item.origin.source !== 'decision') return { kind: 'none', options: [], accept: false, ack: false };
     if (item.kind === 'read') return { kind: 'none', options: [], accept: false, ack: true };
     if (item.input && item.input.type === 'choice') {
       var rec = item.input.options.some(function (o) { return o.recommended; });
@@ -70,6 +73,21 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     }
     if (item.input && item.input.type === 'value') return { kind: 'value', options: [], accept: true, ack: false };
     return { kind: 'none', options: [], accept: false, ack: false };
+  }
+
+  /**
+   * What the decision page shows, from the stored artifact alone (the fields of kim decision show): the question, the context, every option with its pros and cons
+   * (the recommended one marked) and how it ended. Null when the row is not a decision of this version, so the page says so and never guesses.
+   */
+  function decisionView(row) {
+    var m = row && row.kind === 'decision' && row.meta && row.meta.v === 1 ? row.meta : null;
+    if (!m || !Array.isArray(m.options)) return null;
+    return {
+      id: row.id, taskId: row.taskId, state: m.state, question: m.question, context: m.context, reversible: m.reversible !== false, by: m.by,
+      options: m.options.map(function (o) { return { id: o.id, label: o.label, pros: o.pros || [], cons: o.cons || [], recommended: o.id === m.recommend }; }),
+      recommendWhy: m.recommend ? m.recommendWhy : null,
+      result: m.state === 'decided' ? { chosen: m.chosen, by: m.decidedBy, at: m.decidedAt, note: m.note } : m.state === 'withdrawn' ? { at: m.closedAt } : null
+    };
   }
 
   /** The request of an answer: the item's id, and exactly one of choice, values, acceptRecommended, ack. The command id is made from the item, so a double tap is one answer. */
@@ -151,6 +169,6 @@ export const TODO_LOGIC_SCRIPT = String.raw`
     }
   }
 
-  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, answerRequest: answerRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
+  root.KimTodo = { ARM_MS: ARM_MS, KIND_ORDER: KIND_ORDER, isOverdue: isOverdue, groups: groups, summary: summary, cli: cli, parseRoute: parseRoute, routeOf: routeOf, controls: controls, decisionView: decisionView, answerRequest: answerRequest, assignRequest: assignRequest, reasonText: reasonText, initial: initial, step: step };
 })(typeof window !== 'undefined' ? window : globalThis);
 `;

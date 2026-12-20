@@ -10,6 +10,20 @@ runInNewContext(PAGES_LOGIC_SCRIPT, { window: ctx, globalThis: ctx });
 const P = ctx.KimPages;
 
 
+describe('the decision page reads the stored decision', () => {
+  it('reads artifactsGet beside the todo list for #/decision/<id>, and only then', async () => {
+    const seen: string[] = [];
+    const call = async (m: string, op: string, req: any) => { seen.push(`${m}.${op}${req?.id ? ':' + req.id : ''}`); return op === 'todo' ? [] : { id: req.id }; };
+    await P.load('todo', call, '');
+    expect(seen).toEqual(['ledger.todo']);
+    seen.length = 0;
+    const d = await P.load('todo', call, 'decision:d1');
+    expect(seen).toEqual(['ledger.todo', 'ledger.artifactsGet:d1']);
+    expect(d.decision).toEqual({ id: 'd1' });
+    expect((await P.load('todo', async (_m: string, op: string) => { if (op === 'todo') return []; throw new Error('x'); }, 'decision:d1')).decision).toBeNull();
+  });
+});
+
 describe('module pages: what each reads', () => {
   it('lists the pages with the CLI commands that show the same content', () => {
     expect(P.PAGES.map((p: any) => [p.key, p.cli])).toEqual([

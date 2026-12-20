@@ -575,6 +575,8 @@ ${TODO_VIEW_SCRIPT}
     if (rm) { try { return { name: 'page', key: 'roadmap', arg: rm[1] ? decodeURIComponent(rm[1]) : '' }; } catch (e) { return { name: 'board' }; } }
     var td = /^#\\/todo(?:\\/(.+))?$/.exec(h);
     if (td) { try { return { name: 'page', key: 'todo', arg: td[1] ? decodeURIComponent(td[1]) : '' }; } catch (e) { return { name: 'board' }; } }
+    var dc = /^#\\/decision\\/(.+)$/.exec(h);
+    if (dc) { try { return { name: 'page', key: 'todo', arg: 'decision:' + decodeURIComponent(dc[1]) }; } catch (e) { return { name: 'board' }; } }
     var rp = /^#\\/report(?:\\/(away))?$/.exec(h);
     if (rp) return { name: 'page', key: 'report', arg: rp[1] || '' };
     var pg = /^#\\/(resources|sessions|dispatcher|health|tokens)$/.exec(h);

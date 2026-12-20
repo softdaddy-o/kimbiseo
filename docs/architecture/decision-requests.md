@@ -134,9 +134,9 @@ Recommendation: A.
 ## 9. Order of work (each step lands alone, after its review)
 
 1. (built, #2162) Contracts and ledger: `DecisionMeta`, `MAX_OPEN_DECISIONS`, `DECISION_ACTORS`, the artifact kind, the four commands, the read, the thread line (ledger contract bump, schema bump for the enum). Tests of sections 3 and 4.
-2. `todoOf` source and `answerTodo` routing of `decision:<id>`.
-3. CLI `kim decision ...`.
-4. Web page and its logic test.
+2. (built, #2162) `todoOf` source and `answerTodo` routing of `decision:<id>`.
+3. (built, #2162) CLI `kim decision ...`; the owner link is `#/decision/<id>` behind the `webBase` of `notify.json` (the notifier's setting) when set.
+4. (built, #2162) Web page and its logic test: `#/decision/<id>` is the item page of the todo state table (`decision:<id>`), so the buttons, the two taps of an irreversible choice and the refusals are the existing ones; it also reads the stored decision (`ledger.artifactsGet`, as `kim decision show`) to show the options and how it ended.
 5. File the three real decisions and show the links; deploy after each step that is user visible, with a backup.
 
 Step 1 also closes a gap the `request` kind had: `registerArtifact` refuses the kinds `request` and `decision` (`kind-has-its-own-command`), because filing through it would skip who files, the bounds and the one open decision per task. Ledger schema 18 and contract 2.29.0; the read is `artifactsList` with `kind = decision`.
