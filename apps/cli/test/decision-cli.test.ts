@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -49,6 +49,16 @@ describe('kim decision', () => {
     expect(again.code).toBe(2);
     expect(again.stderr).toContain('refused: not-open');
     expect((await kim(home, ['decision', 'list', '--state', 'decided'])).stdout).toContain(id);
+    expect((await kim(home, ['decision', 'list', '--state', 'all'])).stdout).toContain(id);
+    expect((await kim(home, ['decision', 'list', '--state', 'open'])).stdout).not.toContain(id);
+    expect((await kim(home, ['decision', 'list', '--state', 'nope'])).stderr).toContain('open, decided, withdrawn, all');
+    // the link prefix is the webBase of notify.json, the one the notifier uses
+    mkdirSync(join(home.home, 'config'), { recursive: true });
+    writeFileSync(join(home.home, 'config', 'notify.json'), JSON.stringify({ webBase: 'http://example.test:1/' }));
+    expect((await kim(home, ['decision', 'show', id])).stdout).not.toContain('link:'); // decided: no link line
+    const next = (JSON.parse((await kim(home, ['decision', 'file', '--task', task, '--from', file, '--json'])).stdout) as { id: string }).id;
+    expect((await kim(home, ['decision', 'file', '--task', task, '--from', file])).stderr).toContain('open-decision-exists');
+    expect((await kim(home, ['decision', 'show', next])).stdout).toContain(`link: http://example.test:1/#/decision/${next}`);
   });
 
   it('answers through kim todo answer decision:<id>, withdraws an open one, and refuses an unknown id and a bad file', async () => {

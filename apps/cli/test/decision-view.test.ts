@@ -1,5 +1,8 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { DECISION_HINTS, decisionLine, decisionLink, decisionRefusedText, renderDecision } from '../src/decision-view.js';
+import { webBaseOf, DECISION_HINTS, decisionLine, decisionLink, decisionRefusedText, renderDecision } from '../src/decision-view.js';
 
 // `kim decision` text forms (decision-requests.md 6): pure.
 
@@ -10,6 +13,17 @@ describe('decision text forms', () => {
   it('builds the link from the base when known and never guesses an address', () => {
     expect(decisionLink('d1', undefined)).toBe('#/decision/d1');
     expect(decisionLink('d1', 'http://host:1/')).toBe('http://host:1/#/decision/d1');
+  });
+
+  it('reads the web base from notify.json and is undefined when it is missing, empty or unreadable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kb-wb-'));
+    expect(webBaseOf(dir)).toBeUndefined();
+    writeFileSync(join(dir, 'notify.json'), JSON.stringify({ webBase: ' http://h:1 ' }));
+    expect(webBaseOf(dir)).toBe('http://h:1');
+    writeFileSync(join(dir, 'notify.json'), JSON.stringify({ webBase: '' }));
+    expect(webBaseOf(dir)).toBeUndefined();
+    writeFileSync(join(dir, 'notify.json'), '{not json');
+    expect(webBaseOf(dir)).toBeUndefined();
   });
 
   it('renders an open decision with the options, the recommendation mark and the way to decide', () => {

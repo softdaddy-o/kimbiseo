@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { DecisionMeta } from '@kimbiseo/contracts';
 
 /** `kim decision ...` (decision-requests.md 6): the text forms of a decision and the next step of each refusal. Pure; the commands in main.ts read the ledger and print these. */
@@ -25,6 +27,18 @@ export const decisionRefusedText = (reason: string): string => `refused: ${reaso
 type Row = { id: string; taskId: string | null; meta: unknown; registeredAt: string };
 
 const when = (iso: string): string => iso.slice(5, 16).replace('T', ' ');
+
+/** The web address the notifier and the reports put in front of task links: the `webBase` of `notify.json` in the config folder (one setting, read here as text only). Undefined when it is not set or not readable. */
+export function webBaseOf(configDir: string): string | undefined {
+  const file = join(configDir, 'notify.json');
+  if (!existsSync(file)) return undefined;
+  try {
+    const v = (JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as { webBase?: unknown }).webBase;
+    return typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** The place of a decision in the web (`#/decision/<id>`), with the address of the web entrance in front when it is known (the `KIM_WEB_URL` base); never guessed. */
 export const decisionLink = (id: string, base: string | undefined): string => `${base === undefined || base === '' ? '' : base.replace(/\/+$/, '') + '/'}#/decision/${id}`;

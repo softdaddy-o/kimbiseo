@@ -27,7 +27,7 @@ import { parseRoadmap, parseTaskMap, releaseProjects, renderResult, runRoadmapIm
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { isOverdue, parseValues, renderItem, renderTodo } from './todo.js';
 import { renderRequest, requestLine, requestRefusedText } from './request-view.js';
-import { decisionLine, decisionLink, decisionRefusedText, renderDecision } from './decision-view.js';
+import { webBaseOf, decisionLine, decisionLink, decisionRefusedText, renderDecision } from './decision-view.js';
 import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
@@ -1107,7 +1107,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       );
     });
   const decisionCmd = program.command('decision').description('ask the owner to choose between options, and answer such requests (docs/architecture/decision-requests.md)');
-  const webBase = (): string | undefined => process.env.KIM_WEB_URL;
+  const webBase = (): string | undefined => webBaseOf(loadConfig().configDir);
   decisionCmd
     .command('file')
     .requiredOption('--task <taskId>', 'the task the decision belongs to (123 or #123)')
@@ -1160,13 +1160,13 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     });
   decisionCmd
     .command('list')
-    .option('--state <state>', 'open, decided or withdrawn')
+    .option('--state <state>', 'open, decided, withdrawn or all (the default)')
     .option('--task <taskId>', 'only the decisions of this task')
     .option('--json', 'print one JSON document')
     .description('the decisions, oldest first')
     .action(async (o: { state?: string; task?: string; json?: boolean }) => {
-      if (o.state !== undefined && !DecisionState.safeParse(o.state).success) {
-        io.err(`error: --state is one of ${DecisionState.options.join(', ')}`);
+      if (o.state !== undefined && o.state !== 'all' && !DecisionState.safeParse(o.state).success) {
+        io.err(`error: --state is one of ${[...DecisionState.options, 'all'].join(', ')}`);
         process.exitCode = 2;
         return;
       }
@@ -1174,7 +1174,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         io,
         async (b) => {
           const taskId = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
-          const rows = (await b.ledger.artifactsList({ kind: 'decision', ...(taskId !== undefined ? { taskId } : {}), limit: 1000 })).filter((r) => o.state === undefined || (r.meta as { state?: string }).state === o.state);
+          const rows = (await b.ledger.artifactsList({ kind: 'decision', ...(taskId !== undefined ? { taskId } : {}), limit: 1000 })).filter((r) => o.state === undefined || o.state === 'all' || (r.meta as { state?: string }).state === o.state);
           emit(io, o.json, rows, () => (rows.length === 0 ? io.out('no decisions') : rows.forEach((r) => io.out(decisionLine(r as never)))));
         },
         { quiet: true, json: o.json ?? false },
