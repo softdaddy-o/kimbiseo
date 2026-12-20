@@ -103,6 +103,14 @@ describe('scheduleFlaw: SC1 to SC4 and the SC2 exception', () => {
     expect(scheduleFlaw(set({ reportAt: '2100-01-02T00:00:00Z' }), ok)).toBe('invalid-instant');
     expect(scheduleFlaw(set({ reportAt: '2026-12-20' }), ok)).toBe('invalid-instant');
   });
+  it('SC3 refuses impossible calendar fields that Date.parse would move or accept', () => {
+    for (const bad of ['2026-02-30T00:00:00Z', '2026-02-29T00:00:00Z', '2026-13-01T00:00:00Z', '2026-00-10T00:00:00Z', '2026-12-32T00:00:00Z', '2026-12-20T24:00:00Z', '2026-12-20T23:60:00Z', '2026-12-20T23:59:60Z', '2026-12-20T10:00:00', '2026-12-20T10:00:00+09:00', '2026-12-20 10:00:00Z']) {
+      expect(scheduleFlaw(set({ reportAt: bad }), ok), bad).toBe('invalid-instant');
+    }
+  });
+  it('SC3 accepts a leap day, a fraction and the minute form', () => {
+    for (const good of ['2028-02-29T00:00:00Z', '2026-12-20T23:59:59.999Z', '2026-12-20T10:30Z']) expect(scheduleFlaw(set({ reportAt: good }), ok), good).toBeNull();
+  });
   it('SC2 a missing owner is refused unless the write only clears', () => {
     expect(scheduleFlaw(set({ reportAt: '2026-12-25T00:00:00Z' }), { kind: 'project', ownerKind: null })).toBe('owner-missing');
     expect(scheduleFlaw(set({}), { kind: 'project', ownerKind: null })).toBeNull();

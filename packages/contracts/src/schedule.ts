@@ -135,6 +135,20 @@ export function scheduleOf(o: ScheduleOwnerInput, nowMs: number): ScheduleView {
 
 export type ScheduleWriteFlaw = 'owner-kind-mismatch' | 'invalid-instant' | 'start-after-end' | 'outside-project:start' | 'outside-project:end' | 'owner-missing';
 
+const INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?Z$/;
+
+/**
+ * A strict UTC instant (SC3): the form `YYYY-MM-DDTHH:MM[:SS[.fff]]Z` with every calendar field in range. `Date.parse` is not enough: it moves an impossible date such
+ * as 2026-02-30 to March, so the fields are written back and compared. Hour 24 and second 60 are refused.
+ */
+export function isStrictInstant(v: string): boolean {
+  const m = INSTANT.exec(v);
+  if (!m) return false;
+  const [y, mo, d, h, mi, sec] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? '0')];
+  const t = new Date(Date.UTC(y, mo - 1, d, h, mi, sec));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d && t.getUTCHours() === h && t.getUTCMinutes() === mi && t.getUTCSeconds() === sec;
+}
+
 export const SCHEDULE_MIN_MS = Date.parse('2000-01-01T00:00:00Z');
 export const SCHEDULE_MAX_MS = Date.parse('2100-01-01T00:00:00Z');
 
@@ -154,7 +168,7 @@ export function scheduleFlaw(next: Pick<ScheduleRow, 'plannedStartAt' | 'planned
   for (const v of all) {
     if (v === null) continue;
     const t = ms(v);
-    if (t === null || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z$/.test(v) || t < SCHEDULE_MIN_MS || t > SCHEDULE_MAX_MS) return 'invalid-instant';
+    if (t === null || !isStrictInstant(v) || t < SCHEDULE_MIN_MS || t > SCHEDULE_MAX_MS) return 'invalid-instant';
   }
   const s = ms(next.plannedStartAt);
   const e = ms(next.plannedEndAt);
