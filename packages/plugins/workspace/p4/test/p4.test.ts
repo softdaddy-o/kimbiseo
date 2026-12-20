@@ -162,6 +162,21 @@ describe('workspace-p4 conflicts', () => {
     expect(state().descriptions['101']).not.toMatch(/task-9/);
   });
 
+  it('discardUnit takes back an empty change KimBiseo made, and refuses a person\'s change, a change with files, and a bad number', async () => {
+    const ws = open();
+    const u = await ws.createUnit!({ id: 'task-9', project: 'p' });
+    await ws.discardUnit!({ type: 'change', ref: u.ref });
+    expect(state().discarded).toEqual([u.ref]);
+    // a person's change has no neutral description
+    await expect(ws.discardUnit!({ type: 'change', ref: '73620' })).rejects.toThrow(/not made by KimBiseo/);
+    const v = await ws.createUnit!({ id: 'task-9', project: 'p' });
+    patch((s) => { s.openedIn = { [v.ref]: [{ depotFile: '//depot/a.cpp' }] }; });
+    await expect(ws.discardUnit!({ type: 'change', ref: v.ref })).rejects.toThrow(/has files/);
+    await expect(ws.discardUnit!({ type: 'change', ref: 'abc' })).rejects.toThrow(/change list number/);
+    // an unknown number is already gone
+    await ws.discardUnit!({ type: 'change', ref: '999' });
+  });
+
   it('inspect: a claimed path open in another change of the same client is opened-in-other-unit with the same identity', async () => {
     const ws = open();
     patch((s) => { s.opened = [{ depotFile: '//depot/Loading.cpp', change: '72471' }]; s.openedAll = [{ depotFile: '//depot/Loading.cpp', change: '72471', client: 'c1', user: 'u1' }]; });

@@ -34,18 +34,25 @@ afterEach(async () => {
 
 // A workspace plugin with the conflicts capability: units are named `c<number>`, `c9` is another user's, `c0` does not exist; a new unit takes the next number.
 let nextUnit = 100;
+const made: string[] = [];
+const discarded: string[] = [];
+const fakeVcsBad = { on: false };
 const fakeVcs = {
   conflictsOf: (id: string) => (id === 'workspace-fake-vcs' ? { kinds: [], adopt: true, vcs: 'p4' as const } : undefined),
   open: async () => ({
     describeUnit: async (u: { ref: string }) => ({ unitKey: Buffer.from(`k${u.ref}`).toString('hex').padEnd(16, '0').slice(0, 16), exists: u.ref !== 'c0', state: u.ref === 'c0' ? ('gone' as const) : ('pending' as const), sameIdentity: u.ref !== 'c9', files: 1 }),
     createUnit: async () => {
       const ref = `c${++nextUnit}`;
-      return { type: 'change' as const, ref, unitKey: Buffer.from(`k${ref}`).toString('hex').padEnd(16, '0').slice(0, 16) };
+      made.push(ref);
+      return { type: 'change' as const, ref, unitKey: fakeVcsBad.on ? 'not-a-key' : Buffer.from(`k${ref}`).toString('hex').padEnd(16, '0').slice(0, 16) };
+    },
+    discardUnit: async (u: { ref: string }) => {
+      discarded.push(u.ref);
     },
   }),
 } as never;
 
-async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boolean }; failRunEnd?: { on: boolean }; units?: boolean } = {}) {
+async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boolean }; failRunEnd?: { on: boolean }; failClaimUnit?: { on: boolean }; units?: boolean } = {}) {
   const clock = fixedClock(T0, 0);
   const ledger = await createLedger({ storage: storage.namespace('ledger'), clock, ids: sequentialIds('id') });
   const sess = await createSessions({ storage: storage.namespace('sessions'), providers: { get: () => undefined, list: () => [] }, runRoot: join(dir, 'runs'), clock, ids: sequentialIds('run') });
@@ -60,7 +67,7 @@ async function boot(extra: { resources?: unknown; failOpenExternal?: { on: boole
   const d = await createDispatcher({
     storage: storage.namespace('dispatcher'),
     // A fault injected after the session ended the run: the ledger step that applies the end throws while the switch is on.
-    ledger: new Proxy(l, { get: (target, op) => (op === 'transition' && extra.failRunEnd?.on ? async (req: { event: string }) => { if (req.event.startsWith('run-end')) throw new Error('injected ledger error'); return (target as never as { transition: (r: unknown) => unknown }).transition(req); } : (target as never)[op as never]) }),
+    ledger: new Proxy(l, { get: (target, op) => (op === 'transition' && extra.failClaimUnit?.on ? async (req: { event: string }) => { if (req.event === 'claim-unit') throw new Error('injected ledger error'); return (target as never as { transition: (r: unknown) => unknown }).transition(req); } : op === 'transition' && extra.failRunEnd?.on ? async (req: { event: string }) => { if (req.event.startsWith('run-end')) throw new Error('injected ledger error'); return (target as never as { transition: (r: unknown) => unknown }).transition(req); } : (target as never)[op as never]) }),
     sessions: s,
     tokens: new Proxy({}, { get: (_t, op) => async () => (op === 'reserve' ? { allow: false, reservationId: null, account: null, reasonCode: 'test' } : op === 'record' ? { ok: true, recorded: true } : {}) }) as never,
     providers: () => [],
@@ -728,5 +735,45 @@ describe('V31: kim task own and disown (dispatcher.claimUnit / releaseUnit)', ()
     const id = await h.mk();
     expect(await h.call(USER).claimUnit({ commandId: h.cid(), taskId: id, actor: 'user', unit: { type: 'change', ref: 'c5' }, machine: null } as never)).toMatchObject({ ok: false, reason: 'no-workspace' });
   });
-});
 
+  it('a unit made for a session that the ledger then refuses is discarded, and a bad answer of the plugin is refused before anything is registered', async () => {
+    made.length = 0;
+    discarded.length = 0;
+    const fault = { on: false };
+    const h = await boot({ units: true, failClaimUnit: fault });
+    const id = await h.mk();
+    await h.claim(S1, id);
+    const ask = () => h.call(S1).claimUnit({ commandId: h.cid(), taskId: id, actor: 'user', unit: null, machine: null } as never);
+    fault.on = true;
+    await expect(ask()).rejects.toThrow('injected ledger error');
+    expect(discarded).toEqual(made);
+    expect(made).toHaveLength(1);
+    fault.on = false;
+    fakeVcsBad.on = true;
+    expect(await ask()).toMatchObject({ ok: false, reason: 'plugin-invalid-answer' });
+    fakeVcsBad.on = false;
+    expect((await h.l.unitOwners({})).owners).toEqual([]);
+    expect(await ask()).toMatchObject({ ok: true });
+    expect(discarded).toHaveLength(1);
+  });
+
+  it('a unit that a live run of another task on this machine still carries is refused, whether the run names no machine or this one', async () => {
+    const h = await boot({ units: true });
+    const a = await h.mk();
+    const b = await h.mk();
+    const key = Buffer.from('kc5').toString('hex').padEnd(16, '0').slice(0, 16);
+    for (const machine of [undefined, 'm1']) {
+      const t = (await h.l.get({ id: b }))!;
+      const reserved = await h.s.reserveRun({
+        commandId: `rr-${machine ?? 'none'}`, runKey: `${b}:${t.rev}:${machine ?? 'none'}`, taskId: b, taskRev: t.rev, provider: 'fake', model: 'm', profile: 'worker-small', account: null, reservationId: null, attempt: 1,
+        workspace: { plugin: 'workspace-fake-vcs', options: {}, project: 'core', units: [{ unitKey: key, vcs: 'p4', type: 'change', ref: 'c5' }] },
+        ...(machine ? { machine } : {}),
+        spec: { prompt: 'x', cwd: '/x', model: 'm', profile: 'worker-small', guards: { hooks: [], allowTools: [], denyCommands: [], allowModels: [] }, timeoutSec: 5, runId: 'assigned-by-sessions' },
+      } as never);
+      expect(reserved.run.workspace?.units).toHaveLength(1);
+      expect(await h.call(USER).claimUnit({ commandId: h.cid(), taskId: a, actor: 'user', unit: { type: 'change', ref: 'c5' }, machine: null } as never)).toMatchObject({ ok: false, reason: 'unit-in-run' });
+      await h.s.cancel({ commandId: `cx-${machine ?? 'none'}`, runId: reserved.run.id, reason: 'test' });
+    }
+    expect(await h.call(USER).claimUnit({ commandId: h.cid(), taskId: a, actor: 'user', unit: { type: 'change', ref: 'c5' }, machine: null } as never)).toMatchObject({ ok: true });
+  });
+});

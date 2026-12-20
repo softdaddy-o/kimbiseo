@@ -78,6 +78,8 @@ export interface WorkspaceInstance {
   describeUnit?(unit: { type: UnitType; ref: string }): Promise<{ unitKey: string; exists: boolean; state: 'pending' | 'submitted' | 'gone'; sameIdentity: boolean; files: number }>;
   /** Outside any run, on the dispatcher's request only: a new empty pending unit for a task. */
   createUnit?(task: TaskRef): Promise<{ type: UnitType; ref: string; unitKey: string }>;
+  /** Outside any run, on the dispatcher's request only: takes back a unit `createUnit` made when its registration failed. Only an empty unit KimBiseo made; a unit with files or a foreign description is refused (an error). */
+  discardUnit?(unit: { type: UnitType; ref: string }): Promise<void>;
   /**
    * Optional and read-only: the pending change lists of the owner in this workspace whose description starts with the plugin option `descriptionPrefix`
    * (all when the option is absent), each with its readiness. Never opens, shelves, resolves or submits anything.

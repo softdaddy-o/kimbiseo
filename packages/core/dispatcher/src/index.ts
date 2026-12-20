@@ -1,9 +1,10 @@
+import { z } from 'zod';
 import { ADOPT_UNVERSIONED, SCHEMA_VERSIONS, stepText, assigneesFlaw, ensureSchema, dispatcherContract as dispatcherContractDef } from '@kimbiseo/contracts';
 import type { ClaimGrants, Clock, CollectionSchema, DbMigration, ContractClient, Handlers, ProviderCatalogEntry, Storage, TraceInput } from '@kimbiseo/contracts';
 import { ROUND_STAGES, createOutbox, iso, nullLogger, percentileOf, sleep, systemClock, traceOutboxSchema } from '@kimbiseo/contracts';
 import type { RoundStage } from '@kimbiseo/contracts';
 import type { Logger, RunView, TaskView, ledgerContract, resourcesContract, sessionsContract, tokensContract, trackerContract } from '@kimbiseo/contracts';
-import { ACTIVE_RUN_STATUSES, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
+import { ACTIVE_RUN_STATUSES, actorMatches, actorOfRun, assigneesOfExecutor, autonomousOf, effectiveAssignees, servedActors, UnitType, attributeHolder, dispatcherContract, effectiveExecutor, principalString, providerFits, resolveWorkspace, storedConflict, workerOf, workspaceEntryFor } from '@kimbiseo/contracts';
 import type { MachinesFile, ProfileBody, WorkspaceLookup } from '@kimbiseo/contracts';
 import { cancelConfirmed, cancellableAfterFailedStart, classify, due } from './reconcile.js';
 import { CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES, buildTaskContext } from './run-context.js';
@@ -1775,33 +1776,70 @@ ${history.text}` : basePrompt;
       if (!caps || !caps.vcs) return none('no-conflicts-capability');
       const inst = await opts.workspaces.open(resolved.entry.plugin, resolved.entry.options ?? {});
       if (!inst || (req.unit ? !inst.describeUnit : !inst.createUnit)) return none('no-conflicts-capability');
-      let unit: { type: string; ref: string; unitKey: string };
+      // What the plugin answers is checked here: a unit with a type or key the ledger would refuse must not get as far as a registration.
+      const UnitFacts = z.object({ type: UnitType, ref: z.string().min(1).max(200), unitKey: z.string().regex(/^[0-9a-f]{16}$/) });
+      let unit: z.infer<typeof UnitFacts>;
+      let made = false;
       try {
         if (req.unit) {
           const d = await inst.describeUnit!({ type: req.unit.type, ref: req.unit.ref });
           if (!d.exists || d.state === 'gone') return none('unit-gone');
           if (d.state !== 'pending') return none('unit-not-pending');
           if (!d.sameIdentity) return none('unit-other-identity');
-          unit = { type: req.unit.type, ref: req.unit.ref, unitKey: d.unitKey };
+          const facts = UnitFacts.safeParse({ type: req.unit.type, ref: req.unit.ref, unitKey: d.unitKey });
+          if (!facts.success) return none('plugin-invalid-answer');
+          unit = facts.data;
         } else {
-          unit = await inst.createUnit!({ id: task.id, project: task.project ?? null });
+          const facts = UnitFacts.safeParse(await inst.createUnit!({ id: task.id, project: task.project ?? null }));
+          if (!facts.success) return none('plugin-invalid-answer');
+          unit = facts.data;
+          made = true;
         }
       } catch (e) {
         logger.warn('claimUnit: the workspace plugin failed', { event: 'dispatcher.claim_unit_failed', taskId: task.id, error: (e as Error).message });
         return none('plugin-failed');
       }
-      // The unit is the workspace unit of another task's live run: it is not claimed under that run.
+      // A unit this call made and could not register is taken back (best effort), so a refusal leaves no empty unit in the version-control system; if the plugin cannot, the unit is named in the trace.
+      const undoMade = async (why: string): Promise<void> => {
+        if (!made) return;
+        let discarded = false;
+        try {
+          if (inst.discardUnit) {
+            await inst.discardUnit({ type: unit.type, ref: unit.ref });
+            discarded = true;
+          }
+        } catch {
+          // reported below
+        }
+        await trace({ kind: 'failure', name: 'dispatcher.unit.orphaned', taskId: task.id, reason: why, inputs: { ref: unit.ref, unitKey: unit.unitKey }, outcome: discarded ? 'discarded' : 'left-in-vcs' });
+      };
+      // The unit is the workspace unit of another task's live run: it is not claimed under that run. A run carries only units its own task owned when it was reserved, so this meets the window between a release and the new claim;
+      // a run cannot take a unit later (its units come from the ledger's ownership, which this claim is about to change), so no check inside the ledger transaction is needed. The runs of this machine are the ones with no machine or this machine's id.
       const project = task.project ?? null;
-      if ((await sessions.active({})).some((r) => r.taskId !== null && r.taskId !== task.id && (r.machine ?? null) === null && (r.workspace?.project ?? null) === project && (r.workspace?.units ?? []).some((u) => u.unitKey === unit.unitKey))) return none('unit-in-run');
-      const res = await ledger.transition({
-        commandId: req.commandId,
-        taskId: task.id,
-        event: 'claim-unit',
-        rev: task.rev,
-        actor: ACTOR,
-        evidence: { requestedBy: actor, vcs: caps.vcs, type: unit.type, ref: unit.ref, unitKey: unit.unitKey, machine: null, project, via: req.unit ? 'claim' : 'new' },
-      });
-      if (!res.ok) return none(res.reason);
+      const here = opts.placement?.machineId ?? null;
+      const onThisMachine = (m: string | null | undefined): boolean => (m ?? null) === null || (m ?? null) === here;
+      if ((await sessions.active({})).some((r) => r.taskId !== null && r.taskId !== task.id && onThisMachine(r.machine) && (r.workspace?.project ?? null) === project && (r.workspace?.units ?? []).some((u) => u.unitKey === unit.unitKey))) {
+        await undoMade('unit-in-run');
+        return none('unit-in-run');
+      }
+      let res: Awaited<ReturnType<typeof ledger.transition>>;
+      try {
+        res = await ledger.transition({
+          commandId: req.commandId,
+          taskId: task.id,
+          event: 'claim-unit',
+          rev: task.rev,
+          actor: ACTOR,
+          evidence: { requestedBy: actor, vcs: caps.vcs, type: unit.type, ref: unit.ref, unitKey: unit.unitKey, machine: null, project, via: req.unit ? 'claim' : 'new' },
+        });
+      } catch (e) {
+        await undoMade('ledger-error');
+        throw e;
+      }
+      if (!res.ok) {
+        await undoMade(res.reason);
+        return none(res.reason);
+      }
       return { ok: true, reason: null, state: res.state, rev: res.rev, unitKey: unit.unitKey, ref: unit.ref };
     },
     async releaseUnit(req, ctx) {

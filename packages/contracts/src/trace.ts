@@ -22,6 +22,7 @@ export const TRACE_NAMES = [
   'dispatcher.reconcile.acted',
   'dispatcher.workspace.lease_unknown',
   'dispatcher.workspace.lease_kept',
+  'dispatcher.unit.orphaned',
   'dispatcher.workspace.config_invalid',
   'dispatcher.schedule.fired',
   'dispatcher.schedule.skipped',

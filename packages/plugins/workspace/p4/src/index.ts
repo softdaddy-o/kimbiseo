@@ -331,6 +331,14 @@ export function create(ctx: PluginContext): WorkspaceInstance {
       const change = await makeChange();
       return { type: 'change' as const, ref: change, unitKey: unitKeyOf(i.serverID, change) };
     },
+    async discardUnit(unit) {
+      if (unit.type !== 'change' || !/^[1-9][0-9]*$/.test(unit.ref)) throw new Error('workspace-p4: only a change list number can be discarded');
+      const spec = await changeSpec(unit.ref);
+      if (!spec) return;
+      if (spec.Status !== 'pending' || !(spec.Description ?? '').includes(DESCRIPTION)) throw new Error('workspace-p4: the change was not made by KimBiseo, or is not pending');
+      if (tagged(await p4(['-ztag', 'opened', '-c', unit.ref])).length > 0) throw new Error('workspace-p4: the change has files, it is not discarded');
+      await p4(['change', '-d', unit.ref]);
+    },
     async pending() {
       const i = await info();
       const user = o.user ?? i.userName;
