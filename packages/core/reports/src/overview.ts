@@ -21,7 +21,7 @@ const oneLine = (s: string, max: number): string => {
 // ---- the rows read from other modules -----------------------------------------------------------------------------------------
 
 export interface QueueView {
-  rows: Array<{ taskId: string; title: string; project: string | null; priority: number; executor: 'kim' | 'external'; notBefore: string | null; status: 'next' | 'skipped' | 'external' | 'not-due'; reason: string | null; noEligibleReviewer?: boolean; detail: string | null; since: string | null }>;
+  rows: Array<{ taskId: string; title: string; project: string | null; priority: number; executor: 'kim' | 'external'; assignees?: string[]; notBefore: string | null; status: 'next' | 'skipped' | 'external' | 'not-due'; reason: string | null; noEligibleReviewer?: boolean; detail: string | null; since: string | null }>;
   total: number;
 }
 export interface HoldView {
@@ -75,6 +75,8 @@ export interface QueueRow {
   priority: number;
   project: string | null;
   executor: 'kim' | 'external';
+  /** The effective set of actors asked to perform the task (assignee-model.md): the board names them for a task that is for an external worker. */
+  assignees?: string[];
   status: 'next' | 'skipped' | 'external' | 'not-due';
   /** The reason code of the round that passed the task over (only with `skipped`). */
   reason: string | null;
@@ -219,7 +221,7 @@ function buildNext(data: OverviewData, tasks: TaskView[] | undefined, waits: Wai
   const out: NextSection = {};
   if (data.queue) {
     out.queue = list(
-      data.queue.rows.map((r): QueueRow => ({ taskId: r.taskId, title: r.title, priority: r.priority, project: r.project, executor: r.executor, status: r.status, reason: r.reason, detail: r.detail, since: r.since, notBefore: r.notBefore, ...(r.noEligibleReviewer ? { noEligibleReviewer: true } : {}) })),
+      data.queue.rows.map((r): QueueRow => ({ taskId: r.taskId, title: r.title, priority: r.priority, project: r.project, executor: r.executor, ...(r.assignees && r.assignees.length > 0 ? { assignees: r.assignees } : {}), status: r.status, reason: r.reason, detail: r.detail, since: r.since, notBefore: r.notBefore, ...(r.noEligibleReviewer ? { noEligibleReviewer: true } : {}) })),
       limit,
     );
     out.queue.total = data.queue.total;
@@ -372,7 +374,7 @@ export function overviewLines(o: Overview): string[] {
     ...section(
       'ready queue',
       o.next.queue,
-      (q) => `${taskTag(q.taskId, q.title)} (priority ${q.priority}) - ${q.status === 'next' ? 'takes the next free slot' : q.status === 'external' ? 'for an external worker: no KimBiseo run starts' : q.status === 'not-due' ? `not before ${q.notBefore}` : `passed over${q.since ? ` since ${q.since}` : ''}: ${PASS_OVER[q.reason ?? ''] ?? q.detail ?? q.reason ?? 'unknown'}`}`,
+      (q) => `${taskTag(q.taskId, q.title)} (priority ${q.priority}) - ${q.status === 'next' ? 'takes the next free slot' : q.status === 'external' ? `for an external worker: no KimBiseo run starts${q.assignees && q.assignees.length > 0 ? ` (asked: ${q.assignees.join(', ')})` : ''}` : q.status === 'not-due' ? `not before ${q.notBefore}` : `passed over${q.since ? ` since ${q.since}` : ''}: ${PASS_OVER[q.reason ?? ''] ?? q.detail ?? q.reason ?? 'unknown'}`}`,
       '  ',
     ),
   );

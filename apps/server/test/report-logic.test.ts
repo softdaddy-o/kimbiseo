@@ -23,7 +23,7 @@ const doc2 = (over: object = {}) => ({
       { taskId: '4', title: 'Skipped', priority: 5, project: null, executor: 'kim', status: 'skipped', reason: 'machine-full', detail: 'PC-2 is full', since: '2026-12-12T10:30:00.000Z', notBefore: null },
       { taskId: '5', title: 'Odd', priority: 4, project: null, executor: 'kim', status: 'skipped', reason: 'new-code', detail: 'a detail', since: null, notBefore: null },
       { taskId: '6', title: 'Later', priority: 3, project: null, executor: 'kim', status: 'not-due', reason: null, detail: null, since: null, notBefore: '2026-12-13T00:00:00.000Z' },
-      { taskId: '3', title: 'First', priority: 1, project: null, executor: 'external', status: 'external', reason: null, detail: null, since: null, notBefore: null }], 7),
+      { taskId: '3', title: 'First', priority: 1, project: null, executor: 'external', assignees: ['person:owner', 'llm:codex'], status: 'external', reason: null, detail: null, since: null, notBefore: null }], 7),
     wakes: L([{ taskId: '189', title: 'Night build', state: 'held', wakeAt: '2026-12-12T18:00:00.000Z', everySec: 86400, note: 'run it', effect: 'resume', external: true }]),
     waits: L([{ taskId: '9', title: 'Timer', kind: 'build', label: 'a build', until: '2026-12-12T12:00:00.000Z', onExpire: 'escalate_user', escalateAfter: '2026-12-12T13:00:00.000Z' }]),
   },
@@ -78,8 +78,9 @@ describe('the report page: the CLI sections of kim report progress', () => {
       ['priority {p}', 'passed over since {t}: {why}'],
       ['priority {p}', 'passed over: {why}'],
       ['priority {p}', 'not before {t}'],
-      ['priority {p}', 'for an external worker: no KimBiseo run starts'],
+      ['priority {p}', 'for an external worker: no KimBiseo run starts', 'asked: {who}'],
     ]);
+    expect(rows[4].lines[2].vals.who).toBe('person:owner, llm:codex');
     expect(rows[1].lines[1].vals.why).toEqual({ en: 'The machine is at its limit of live runs.', vals: {} });
     expect(rows[2].lines[1].vals.why).toBe('a detail');
   });

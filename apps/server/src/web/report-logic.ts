@@ -61,6 +61,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
         : q.since ? m('passed over since {t}: {why}', { t: at(q.since), why: PASS_OVER[q.reason] ? m(PASS_OVER[q.reason]) : q.detail || q.reason || 'unknown' })
         : m('passed over: {why}', { why: PASS_OVER[q.reason] ? m(PASS_OVER[q.reason]) : q.detail || q.reason || 'unknown' });
       var lines = [m('priority {p}', { p: q.priority }), status];
+      if (q.status === 'external' && q.assignees && q.assignees.length) lines.push(m('asked: {who}', { who: q.assignees.join(', ') }));
       if (q.noEligibleReviewer) lines.push(m('No one can review this result: add an assignee.'));
       return row(q.taskId, q.title, { lines: lines });
     });
