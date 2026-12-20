@@ -1,0 +1,56 @@
+import { DecisionMeta } from '@kimbiseo/contracts';
+
+/** `kim decision ...` (decision-requests.md 6): the text forms of a decision and the next step of each refusal. Pure; the commands in main.ts read the ledger and print these. */
+
+export const DECISION_HINTS: Readonly<Record<string, string>> = {
+  'identity-required': 'start the session with its credential, or declare KIM_SESSION_ID',
+  'caller-not-allowed': 'only the owner, a coordinator or a session may file a decision',
+  'evidence-invalid:decision': 'the file does not match a decision: see docs/architecture/decision-requests.md section 3',
+  'decision-too-large': 'the decision is at most 16 KB: shorten the context and the options',
+  'no-such-task': 'give the task number the decision belongs to (--task)',
+  'task-closed': 'file it on a task that is not closed',
+  'open-decision-exists': 'one decision is open on this task: decide or withdraw it first (kim decision show <id>)',
+  'too-many-open': 'withdraw an open decision of yours first (kim decision list --state open)',
+  'not-owner': 'only the owner decides; a decision is withdrawn by its requester or the owner',
+  unknown: 'no such decision (kim decision list shows them)',
+  unreadable: 'the stored row is not a decision of this version: kim decision show <id>',
+  'not-open': 'the decision is already closed: kim decision show <id> says how',
+  'answer-shape': 'give exactly one option letter, or --accept-recommended',
+  'no-recommendation': 'this decision has no recommended option: give an option letter',
+  'invalid-choice': 'the option is one of the letters kim decision show lists',
+};
+
+export const decisionRefusedText = (reason: string): string => `refused: ${reason}${DECISION_HINTS[reason] ? ` (${DECISION_HINTS[reason]})` : ''}`;
+
+type Row = { id: string; taskId: string | null; meta: unknown; registeredAt: string };
+
+const when = (iso: string): string => iso.slice(5, 16).replace('T', ' ');
+
+/** The place of a decision in the web (`#/decision/<id>`), with the address of the web entrance in front when it is known (the `KIM_WEB_URL` base); never guessed. */
+export const decisionLink = (id: string, base: string | undefined): string => `${base === undefined || base === '' ? '' : base.replace(/\/+$/, '') + '/'}#/decision/${id}`;
+
+/** One line: id, state, the question, requester, task, time. A row whose meta is not a decision meta is shown as unreadable, never hidden. */
+export function decisionLine(r: Row): string {
+  const m = DecisionMeta.safeParse(r.meta);
+  if (!m.success) return `  ${r.id}  (unreadable decision)`;
+  const v = m.data;
+  return `  ${r.id}  ${v.state}${v.chosen ? ` ${v.chosen}` : ''}  ${v.question}  by ${v.by}  task #${r.taskId}  ${when(r.registeredAt)}`;
+}
+
+/** The detail of one decision: the question, the context, every option with its pros and cons, the recommendation and how it ended. */
+export function renderDecision(r: Row, base?: string): string[] {
+  const m = DecisionMeta.safeParse(r.meta);
+  if (!m.success) return [`${r.id}  (unreadable decision)`];
+  const v = m.data;
+  const out = [`${r.id}  ${v.state}  ${v.question}`, `by: ${v.by}`, `task: #${r.taskId}`, `filed: ${r.registeredAt}`, `reversible: ${v.reversible ? 'yes' : 'no'}`, `context: ${v.context}`, 'options:'];
+  for (const o of v.options) {
+    out.push(`  ${o.id}${o.id === v.recommend ? '*' : ' '} ${o.label}`);
+    for (const p of o.pros) out.push(`      + ${p}`);
+    for (const c of o.cons) out.push(`      - ${c}`);
+  }
+  if (v.recommend !== null) out.push(`recommended: ${v.recommend} - ${v.recommendWhy}`);
+  if (v.state === 'decided') out.push(`decided: ${v.chosen} by ${v.decidedBy} at ${v.decidedAt}${v.note ? `: ${v.note}` : ''}`);
+  if (v.state === 'withdrawn') out.push(`withdrawn at ${v.closedAt}`);
+  if (v.state === 'open') out.push(`link: ${decisionLink(r.id, base)}`, `decide: kim decision decide ${r.id} <option>   (or --accept-recommended)`);
+  return out;
+}

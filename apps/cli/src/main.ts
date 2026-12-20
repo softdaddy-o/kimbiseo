@@ -5,7 +5,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { DecisionState, RequestOp, RequestState, tagsOfProject, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -27,6 +27,7 @@ import { parseRoadmap, parseTaskMap, releaseProjects, renderResult, runRoadmapIm
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { isOverdue, parseValues, renderItem, renderTodo } from './todo.js';
 import { renderRequest, requestLine, requestRefusedText } from './request-view.js';
+import { decisionLine, decisionLink, decisionRefusedText, renderDecision } from './decision-view.js';
 import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
@@ -1100,6 +1101,120 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             if (r.ok) io.out(`milestone of ${formatTaskId(id)}: ${target ?? 'none'}`);
             else io.err(`refused: ${r.reason}`);
           });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  const decisionCmd = program.command('decision').description('ask the owner to choose between options, and answer such requests (docs/architecture/decision-requests.md)');
+  const webBase = (): string | undefined => process.env.KIM_WEB_URL;
+  decisionCmd
+    .command('file')
+    .requiredOption('--task <taskId>', 'the task the decision belongs to (123 or #123)')
+    .requiredOption('--from <file>', 'a JSON file with question, context, options (label, pros, cons), recommend, recommendWhy and reversible (- reads standard input)')
+    .option('--json', 'print one JSON document')
+    .description('file a decision for the owner; prints its id and the link to give the owner. Nothing is stored when refused')
+    .action(async (o: { task: string; from: string; json?: boolean }) => {
+      let decision: Record<string, unknown>;
+      try {
+        decision = JSON.parse(o.from === '-' ? readFileSync(0, 'utf8') : readFileSync(o.from, 'utf8'));
+      } catch (e) {
+        io.err(`error: --from is not a readable JSON file: ${(e as Error).message}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const taskId = await resolveTaskId(b, o.task);
+          const r = await b.ledger.fileDecision({ commandId: newCommandId('dcf'), taskId, by: 'user', decision: decision as never });
+          emit(io, o.json, r, () => {
+            if (!r.ok) return io.err(decisionRefusedText(r.reason) + ('existing' in r && r.existing ? ` existing: ${String(r.existing)}` : ''));
+            io.out(`filed decision ${r.id}`);
+            io.out(`link for the owner: ${decisionLink(r.id, webBase())}`);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  decisionCmd
+    .command('show')
+    .argument('<id>', 'the decision id')
+    .option('--json', 'print one JSON document')
+    .description('one decision: the question, the options with pros and cons, the recommendation and how it ended')
+    .action(async (id: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const row = await b.ledger.artifactsGet({ id });
+          if (!row || row.kind !== 'decision') {
+            emit(io, o.json, { ok: false, reason: 'unknown' }, () => io.err(decisionRefusedText('unknown')));
+            process.exitCode = 2;
+            return;
+          }
+          emit(io, o.json, row, () => renderDecision(row as never, webBase()).forEach((l) => io.out(l)));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  decisionCmd
+    .command('list')
+    .option('--state <state>', 'open, decided or withdrawn')
+    .option('--task <taskId>', 'only the decisions of this task')
+    .option('--json', 'print one JSON document')
+    .description('the decisions, oldest first')
+    .action(async (o: { state?: string; task?: string; json?: boolean }) => {
+      if (o.state !== undefined && !DecisionState.safeParse(o.state).success) {
+        io.err(`error: --state is one of ${DecisionState.options.join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const taskId = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
+          const rows = (await b.ledger.artifactsList({ kind: 'decision', ...(taskId !== undefined ? { taskId } : {}), limit: 1000 })).filter((r) => o.state === undefined || (r.meta as { state?: string }).state === o.state);
+          emit(io, o.json, rows, () => (rows.length === 0 ? io.out('no decisions') : rows.forEach((r) => io.out(decisionLine(r as never)))));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  decisionCmd
+    .command('decide')
+    .argument('<id>', 'the decision id')
+    .argument('[option]', 'the option letter (A to F)')
+    .option('--accept-recommended', 'choose the recommended option')
+    .option('--note <text>', 'why (at most 400 characters)')
+    .option('--json', 'print one JSON document')
+    .description('decide an open decision (the owner only); the same path as kim todo answer decision:<id> and the web button')
+    .action(async (id: string, option: string | undefined, o: { acceptRecommended?: boolean; note?: string; json?: boolean }) => {
+      if ((option === undefined) === (o.acceptRecommended !== true)) {
+        io.err(decisionRefusedText('answer-shape'));
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.decideDecision({ commandId: newCommandId('dcd'), id, by: 'user', ...(option !== undefined ? { choice: option.toUpperCase() } : { acceptRecommended: true }), ...(o.note !== undefined ? { note: o.note } : {}) } as never);
+          emit(io, o.json, r, () => (r.ok ? io.out(`decided ${id}`) : io.err(decisionRefusedText(r.reason))));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  decisionCmd
+    .command('withdraw')
+    .argument('<id>', 'the decision id')
+    .option('--json', 'print one JSON document')
+    .description('take back an open decision (the requester or the owner)')
+    .action(async (id: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.withdrawDecision({ commandId: newCommandId('dcw'), id, by: 'user' });
+          emit(io, o.json, r, () => (r.ok ? io.out(`withdrew decision ${id}`) : io.err(decisionRefusedText(r.reason))));
           if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },

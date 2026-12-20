@@ -1,0 +1,74 @@
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { removeDirPatiently } from '@kimbiseo/sdk/testing';
+import { kim, makeHome, seedTask } from './helpers.js';
+import type { TestHome } from './helpers.js';
+
+// `kim decision file|show|list|decide|withdraw` (decision-requests.md 6) and the decision item of `kim todo`.
+
+const homes: TestHome[] = [];
+const folders: string[] = [];
+afterEach(async () => {
+  for (const h of homes.splice(0)) await h.cleanup();
+  for (const f of folders.splice(0)) await removeDirPatiently(f);
+});
+
+const body = { question: 'Which settings?', context: 'The bake looks soft.', options: [{ label: 'Keep', pros: ['fast'], cons: ['soft'] }, { label: 'Change', pros: ['sharp'], cons: ['slow'] }], recommend: 'B', recommendWhy: 'Sharper', reversible: true };
+
+describe('kim decision', () => {
+  it('files, lists, shows, decides and withdraws; a refusal names its next step; the open decision is a todo item', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const dir = mkdtempSync(join(tmpdir(), 'kb-dec-'));
+    folders.push(dir);
+    const file = join(dir, 'd.json');
+    writeFileSync(file, JSON.stringify(body));
+    const task = await seedTask(home, 'work');
+
+    const filed = await kim(home, ['decision', 'file', '--task', task, '--from', file, '--json']);
+    expect(filed.code, filed.stderr).toBe(0);
+    const id = (JSON.parse(filed.stdout) as { id: string }).id;
+    const text = await kim(home, ['decision', 'file', '--task', task, '--from', file]);
+    expect(text.code).toBe(2);
+    expect(text.stderr).toContain('refused: open-decision-exists (one decision is open on this task');
+    expect((await kim(home, ['decision', 'list', '--state', 'open'])).stdout).toContain(id);
+    const shown = (await kim(home, ['decision', 'show', id])).stdout;
+    expect(shown).toContain('B* Change');
+    expect(shown).toContain(`link: #/decision/${id}`);
+    expect((await kim(home, ['todo'])).stdout).toContain(`decision:${id}`);
+
+    expect((await kim(home, ['decision', 'decide', id])).code).toBe(2);
+    expect((await kim(home, ['decision', 'decide', id, 'Z'])).stderr).toContain('refused: invalid-choice');
+    const decided = await kim(home, ['decision', 'decide', id, '--accept-recommended', '--note', 'ok']);
+    expect(decided.stdout.trim()).toBe(`decided ${id}`);
+    expect((await kim(home, ['decision', 'show', id])).stdout).toContain('decided: B by user');
+    expect((await kim(home, ['todo'])).stdout).not.toContain(`decision:${id}`);
+    const again = await kim(home, ['decision', 'withdraw', id]);
+    expect(again.code).toBe(2);
+    expect(again.stderr).toContain('refused: not-open');
+    expect((await kim(home, ['decision', 'list', '--state', 'decided'])).stdout).toContain(id);
+  });
+
+  it('answers through kim todo answer decision:<id>, withdraws an open one, and refuses an unknown id and a bad file', async () => {
+    const home = makeHome();
+    homes.push(home);
+    const dir = mkdtempSync(join(tmpdir(), 'kb-dec-'));
+    folders.push(dir);
+    const file = join(dir, 'd.json');
+    writeFileSync(file, JSON.stringify(body));
+    const task = await seedTask(home, 'work');
+    const id = (JSON.parse((await kim(home, ['decision', 'file', '--task', task, '--from', file, '--json'])).stdout) as { id: string }).id;
+    const answered = await kim(home, ['todo', 'answer', `decision:${id}`, 'A']);
+    expect(answered.code, answered.stderr).toBe(0);
+    expect((await kim(home, ['decision', 'show', id])).stdout).toContain('decided: A by user');
+
+    const id2 = (JSON.parse((await kim(home, ['decision', 'file', '--task', task, '--from', file, '--json'])).stdout) as { id: string }).id;
+    expect((await kim(home, ['decision', 'withdraw', id2])).stdout.trim()).toBe(`withdrew decision ${id2}`);
+    expect((await kim(home, ['decision', 'show', 'nope'])).stderr).toContain('refused: unknown');
+    writeFileSync(file, JSON.stringify({ ...body, options: [body.options[0]] }));
+    expect((await kim(home, ['decision', 'file', '--task', task, '--from', file])).stderr).toContain('refused: evidence-invalid:decision');
+    expect((await kim(home, ['decision', 'file', '--task', task, '--from', join(dir, 'missing.json')])).code).toBe(2);
+  });
+});
