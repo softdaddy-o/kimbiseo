@@ -24,7 +24,11 @@ export function isStatusOnlyWrite(stored: Rec | null, req: MilestoneWriteFacts):
   if (req.goal === null || req.goal === undefined || stored.goal === null || stored.goal === undefined) return false;
   if (canonicalJson(req.goal) !== canonicalJson(stored.goal)) return false;
   if (!Array.isArray(req.dependsOn) || !Array.isArray(stored.dependsOn)) return false;
-  const have = new Set((stored.dependsOn as unknown[]).map(String));
-  const want = new Set((req.dependsOn as unknown[]).map(String));
+  // Elements are compared as they are: a non-string element on either side (a number "1" against 1) is a change, never coerced to equal.
+  const haves = stored.dependsOn as unknown[];
+  const wants = req.dependsOn as unknown[];
+  if (!haves.every((d) => typeof d === 'string') || !wants.every((d) => typeof d === 'string')) return false;
+  const have = new Set(haves as string[]);
+  const want = new Set(wants as string[]);
   return have.size === want.size && [...want].every((d) => have.has(d));
 }

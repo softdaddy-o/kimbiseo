@@ -77,6 +77,14 @@ describe('isStatusOnlyWrite', () => {
     expect(isStatusOnlyWrite(stored, facts({ dependsOn: [] }))).toBe(false);
     expect(isStatusOnlyWrite(stored, facts({ dependsOn: ['p/M0', 'p/M5'] }))).toBe(false);
   });
+  it('does not coerce dependency elements: a number is never the string it prints as', () => {
+    const num = { ...stored, dependsOn: ['1'] };
+    expect(isStatusOnlyWrite(num, facts({ dependsOn: [1 as unknown as string] }))).toBe(false);
+    expect(isStatusOnlyWrite({ ...stored, dependsOn: [1] }, facts({ dependsOn: ['1'] }))).toBe(false);
+    expect(isStatusOnlyWrite({ ...stored, dependsOn: [1] }, facts({ dependsOn: [1 as unknown as string] }))).toBe(false);
+    expect(isStatusOnlyWrite(num, facts({ dependsOn: [null as unknown as string] }))).toBe(false);
+    expect(isStatusOnlyWrite(num, facts({ dependsOn: ['1'] }))).toBe(true);
+  });
   it('compares the goal as canonical JSON (key order does not matter) and the dependencies as a set', () => {
     expect(isStatusOnlyWrite(stored, facts({ goal: { success: 's', deliverable: 'd', goal: 'g', title: 'First' } }))).toBe(true);
     expect(isStatusOnlyWrite({ ...stored, dependsOn: ['a', 'b'] }, facts({ dependsOn: ['b', 'a'] }))).toBe(true);
