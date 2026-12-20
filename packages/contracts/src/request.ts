@@ -21,7 +21,7 @@ const ProjectExpectArgs = z
 
 /** The arguments of each operation, strict: a key outside the schema is refused. `expect` is the stored value the requester saw (the stale rule of `project-edit.ts`). */
 export const RequestArgs = {
-  'milestone.add': z.object({ projectId: id, id, title: z.string().min(1), goal: text, deliverable: text, success: text, dependsOn: z.array(id).default([]) }).strict(),
+  'milestone.add': z.object({ projectId: id, id, title: z.string().min(1), goal: text, deliverable: text, success: text, dependsOn: z.array(id) }).strict(),
   'milestone.set': z.object({ id, set: MilestoneTexts, expect: MilestoneTexts }).strict(),
   'project.goal.set': z.object({ id, set: ProjectSet, expect: ProjectExpectArgs }).strict(),
 } as const;
@@ -53,20 +53,22 @@ export const RequestResolution = z
     by: z.string(),
     at: z.string(),
     reason: z.string().max(500).nullable(),
-    result: z.object({ ok: z.boolean(), reason: z.string().nullable(), changed: z.array(z.string()) }),
+    result: z.object({ ok: z.boolean(), reason: z.string().nullable(), changed: z.array(z.string()) }).strict(),
   })
   .strict();
 
-/** The stored `meta` of an artifact of kind `request`. `by` of the artifact row is the requester; the state is stored here once. */
-export const RequestMeta = z
-  .object({
-    op: RequestOp,
-    args: z.record(z.string(), z.unknown()),
-    state: RequestState,
-    dryRun: z.object({ ok: z.boolean(), reason: z.string().nullable(), diff: z.record(z.string(), z.object({ from: z.unknown(), to: z.unknown() })) }).strict(),
-    resolution: RequestResolution.nullable(),
-  })
-  .strict();
+const DryRun = z.object({ ok: z.boolean(), reason: z.string().nullable(), diff: z.record(z.string(), z.object({ from: z.unknown(), to: z.unknown() }).strict()) }).strict();
+const metaOf = <O extends RequestOp, A extends z.ZodType>(op: O, args: A) => z.object({ op: z.literal(op), args, state: RequestState, dryRun: DryRun, resolution: RequestResolution.nullable() }).strict();
+
+/**
+ * The stored `meta` of an artifact of kind `request`, one strict shape per operation: `args` is checked by the schema of the `op` that names it (a key outside it, or a wrong field, is refused),
+ * and every nested object is strict. `by` of the artifact row is the requester; the state is stored here once.
+ */
+export const RequestMeta = z.discriminatedUnion('op', [
+  metaOf('milestone.add', RequestArgs['milestone.add']),
+  metaOf('milestone.set', RequestArgs['milestone.set']),
+  metaOf('project.goal.set', RequestArgs['project.goal.set']),
+]);
 export type RequestMeta = z.infer<typeof RequestMeta>;
 
 /** The most `open` requests one requester may hold (a flood guard: a count that cannot be read lets the filing through). */
