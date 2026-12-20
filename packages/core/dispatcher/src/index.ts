@@ -2192,3 +2192,5 @@ ${history.text}` : basePrompt;
 
 export { buildTaskContext, contextCap, CONTEXT_DEFAULT_CAP, CONTEXT_DEFAULT_ENTRIES, CONTEXT_MAX_FILES } from './run-context.js';
 export type { TaskContextMeta, TaskContextInput } from './run-context.js';
+
+export * from './audit.js';
