@@ -16,8 +16,8 @@ const parts = (s: any) => s.parts.map((p: any) => [p.key, p.label && p.label.en,
 
 const doc2 = (over: object = {}) => ({
   schema: 'kim.report.progress/2', at: '2026-12-12T11:00:00.000Z', partial: true, warnings: [],
-  now: { runs: L([{ runId: 'r1', taskId: '1965', title: 'UX', kind: 'external', worker: { kind: 'session', id: 'declared:bb0c429e-4a56-4d7e-8249-c331e3c3e8fb' }, machine: null, since: '2026-12-12T10:59:27.719Z', overdue: true },
-    { runId: 'r2', taskId: '12', title: 'Build', kind: 'judgment', worker: { kind: 'kimbiseo', id: 'kim' }, machine: 'PC-2', since: '2026-12-12T10:00:00.000Z', overdue: false }], 3), empty: null },
+  now: { runs: L([{ runId: 'r1', taskId: '1965', title: 'UX', kind: 'external', worker: { kind: 'session', id: 'declared:bb0c429e-4a56-4d7e-8249-c331e3c3e8fb', actor: 'session:bb0c429e-4a56-4d7e-8249-c331e3c3e8fb' }, machine: null, since: '2026-12-12T10:59:27.719Z', overdue: true },
+    { runId: 'r2', taskId: '12', title: 'Build', kind: 'judgment', worker: { kind: 'kimbiseo', id: 'kim', actor: 'kimbiseo:auto' }, machine: 'PC-2', since: '2026-12-12T10:00:00.000Z', overdue: false }], 3), empty: null },
   next: {
     queue: L([{ taskId: '3', title: 'First', priority: 9, project: 'P-1', executor: 'kim', status: 'next', reason: null, detail: null, since: null, notBefore: null },
       { taskId: '4', title: 'Skipped', priority: 5, project: null, executor: 'kim', status: 'skipped', reason: 'machine-full', detail: 'PC-2 is full', since: '2026-12-12T10:30:00.000Z', notBefore: null },
@@ -64,7 +64,7 @@ describe('the report page: the CLI sections of kim report progress', () => {
   it('prints a run as the CLI does: the worker (a session by its id, cut to 24), the machine, since when, OVERDUE', () => {
     const rows = bySection(plain(R.model(doc2()))).now.parts[0].list.rows;
     expect(rows.map((r: any) => [r.id, r.who, r.lines.map((l: any) => l.en), r.side])).toEqual([
-      ['1965', { kind: 'session', name: 'declared:bb0c429e-4a5...' }, ['OVERDUE'], { at: '2026-12-12T10:59:27.719Z' }],
+      ['1965', { kind: 'session', name: 'session:bb0c429e-4a56...' }, ['OVERDUE'], { at: '2026-12-12T10:59:27.719Z' }],
       ['12', { kind: 'kim', name: 'KimBiseo' }, ['on {m}'], { at: '2026-12-12T10:00:00.000Z' }],
     ]);
     const empty = bySection(plain(R.model(doc2({ now: { runs: L([]), empty: 'no-live-run' } })))).now;

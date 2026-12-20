@@ -315,7 +315,7 @@ export const PAGES_VIEW_SCRIPT = `
     (m.disks || []).forEach(function (d) { ul.appendChild(el('li', '', T('disk') + ' ' + d.drive + ': ' + (d.freeGiB === null ? T('unknown') : Math.round(d.freeGiB * 10) / 10 + ' GiB ' + T('free')) + ' (' + d.level + (d.sampledAt ? ', ' + T('sampled') + ' ' + rpTime(d.sampledAt) : '') + ')' + (d.level === 'unknown' && d.note ? ' - ' + d.note : ''))); });
     m.resources.rows.forEach(function (r) { ul.appendChild(el('li', '', r.id + ' (' + r.kind + '): ' + (r.present === false ? T('absent') : r.observedAt === null ? T('not observed') : r.available === null ? T('unknown') : r.available ? T('free') : T('busy') + (r.busyReason ? ': ' + r.busyReason : '')))); });
     if (m.resources.total > m.resources.rows.length) ul.appendChild(el('li', 'meta', T('and {n} more', { n: m.resources.total - m.resources.rows.length })));
-    function workerText(w) { return w ? ' - ' + T('worked by') + ' ' + (w.kind === 'kimbiseo' ? T('KimBiseo') : w.kind + ' ' + w.id) : ''; }
+    function workerText(w) { return w ? ' - ' + T('worked by') + ' ' + (w.kind === 'kimbiseo' ? T('KimBiseo') : (w.actor || w.kind + ' ' + w.id)) : ''; }
     function list(label, l, text) {
       if (l.total === 0) { ul.appendChild(el('li', 'meta', T('{label}: none', { label: label }))); return; }
       ul.appendChild(el('li', 'meta', T('{label} ({n}):', { label: label, n: l.total })));

@@ -234,7 +234,7 @@ describe('module pages in a DOM', () => {
   const L = (rows: unknown[]) => ({ total: rows.length, rows });
   const PROGRESS = {
     schema: 'kim.report.progress/2', at: '2026-12-12T00:00:00.000Z', partial: false, warnings: [],
-    now: { runs: L([{ runId: 'r1', taskId: '7', title: 'Run me', kind: 'work', worker: { kind: 'kimbiseo', id: 'kim' }, machine: 'pc', since: '2026-12-11T23:00:00.000Z', overdue: false }]), empty: null },
+    now: { runs: L([{ runId: 'r1', taskId: '7', title: 'Run me', kind: 'work', worker: { kind: 'kimbiseo', id: 'kim', actor: 'kimbiseo:auto' }, machine: 'pc', since: '2026-12-11T23:00:00.000Z', overdue: false }]), empty: null },
     next: { queue: L([]), wakes: L([]), waits: L([]) },
     owner: { submit: L([]), review: L([]), decide: L([{ askId: 'a', taskId: '8', title: 'Blocked', state: 'waiting', kind: 'decision', question: 'Which way?', options: [], since: '2026-12-11T00:00:00Z' }]), act: L([]) },
     blocked: L([{ taskId: '8', title: 'Blocked', kind: 'passed-over', reason: 'The machine is at its limit of live runs.', since: null, next: { code: 'each-round', at: null } }]),
@@ -407,7 +407,7 @@ describe('module pages in a DOM', () => {
       projectProgress: L([{ id: null, title: 'Tasks of no project', status: 'none', group: '-', groupRank: 1, rank: null, milestones: { done: 0, total: 0 }, current: null, counts: { backlog: 0, ready: 0, running: 0, waiting: 0, held: 0, done: 2 }, top: L([]) }]),
       machines: [
         { id: 'pc', disks: [{ drive: 'D', freeGiB: 90.04, level: 'yellow', sampledAt: new Date(Date.now() - 120e3).toISOString(), note: null }, { drive: 'E', freeGiB: null, level: 'unknown', sampledAt: '2026-12-11T00:00:00.000Z', note: 'pc E: the last sample is older than 30 minutes' }], resources: L([{ id: 'editor', kind: 'editor', present: true, available: false, busyReason: 'baking', observedAt: '2026-12-12T00:00:00.000Z' }, { id: 'gpu', kind: 'gpu', present: false, available: null, busyReason: null, observedAt: null }]),
-          held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, dueAt: later, overdue: false, worker: { kind: 'session', id: 's-1' } }], 3),
+          held: L([{ leaseId: 'l1', resourceId: 'editor', holder: 'task:7', taskId: '7', title: 'Bake', grantedAt: null, expiresAt: later, dueAt: later, overdue: false, worker: { kind: 'session', id: 's-1', actor: 'session:s-1' } }], 3),
           queued: L([{ leaseId: 'l2', resourceId: 'editor', holder: 'task:9', taskId: '9', title: 'Next bake', requestedAt: '2026-12-12T00:00:00.000Z', blockedReason: 'editor busy', etaMin: 20 }]) },
         { id: 'mac', resources: L([]), held: L([]), queued: L([]) },
       ] };

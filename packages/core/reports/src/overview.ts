@@ -1,4 +1,4 @@
-import { effectiveExecutor, formatTaskId, workerOf } from '@kimbiseo/contracts';
+import { actorOfRun, effectiveExecutor, formatTaskId, workerOf } from '@kimbiseo/contracts';
 import type { RunView, TaskView, WaitView } from '@kimbiseo/contracts';
 
 /**
@@ -56,7 +56,8 @@ export interface NowRow {
   taskId: string | null;
   title: string;
   kind: 'work' | 'judgment' | 'external';
-  worker: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string };
+  /** `actor` is the actor reference of the run (`kimbiseo:<profile>`, `session:<guid>`, `llm:<label>`, `person:<name>`, `person:owner`): the one name the screens print. */
+  worker: { kind: 'kimbiseo' | 'session' | 'person' | 'llm' | 'owner'; id: string; actor: string };
   /** Where the run is. A KimBiseo run: the machine it is placed on (the local machine id for a local run). An external claim: the machines of the granted leases of its task, sorted and joined with a comma. `no machine` when none is known. */
   machine: string;
   since: string | null;
@@ -203,7 +204,7 @@ function buildNow(data: OverviewData, tasks: TaskView[] | undefined, limit: numb
   const rows = [...data.runs]
     .sort((a, b) => (a.startedAt ?? a.reservedAt).localeCompare(b.startedAt ?? b.reservedAt) || a.id.localeCompare(b.id))
     .map((r): NowRow => {
-      const worker: NowRow['worker'] = workerOf(r);
+      const worker: NowRow['worker'] = { ...workerOf(r), actor: actorOfRun(r) };
       return { runId: r.id, taskId: r.taskId, title: r.taskId ? (titles.get(r.taskId) ?? formatTaskId(r.taskId)) : '(no task)', kind: r.kind, worker, machine: machineOfRun(r, data), since: r.startedAt ?? r.reservedAt, overdue: r.due !== null && r.kind === 'external' && ms(r.due) < ms(data.at ?? new Date().toISOString()) };
     });
   return { runs: list(rows, limit), empty: rows.length === 0 ? 'no-live-run' : null };
@@ -363,7 +364,7 @@ export function overviewLines(o: Overview): string[] {
   if (!o.now) out.push('  not read (see warnings)');
   else if (o.now.runs.total === 0) out.push(`  none.${o.now.empty === 'no-live-run' ? ' No KimBiseo run is live. Work that a session does without claiming a task is not recorded here.' : ''}`);
   else {
-    for (const r of o.now.runs.rows) out.push(`  ${taskTag(r.taskId, r.title)} - ${WORKER[r.worker.kind]}${r.worker.kind === 'kimbiseo' ? '' : ` ${oneLine(r.worker.id, 24)}`}${` on ${r.machine}`}${r.since ? `, since ${r.since}` : ''}${r.overdue ? ' (OVERDUE)' : ''}`);
+    for (const r of o.now.runs.rows) out.push(`  ${taskTag(r.taskId, r.title)} - ${r.worker.kind === 'kimbiseo' ? WORKER[r.worker.kind] : oneLine(r.worker.actor, 24)}${` on ${r.machine}`}${r.since ? `, since ${r.since}` : ''}${r.overdue ? ' (OVERDUE)' : ''}`);
     if (o.now.runs.total > o.now.runs.rows.length) out.push(`  and ${o.now.runs.total - o.now.runs.rows.length} more`);
   }
   out.push('', '2. Next');

@@ -42,7 +42,7 @@ export const REPORT_LOGIC_SCRIPT = String.raw`
   function nowSection(doc) {
     var runs = doc.now ? mapList(doc.now.runs, function (r) {
       var kind = WORKER[r.worker && r.worker.kind] || 'kim';
-      var who = kind === 'kim' ? { kind: 'kim', name: 'KimBiseo' } : { kind: kind, name: oneLine(r.worker.id, 24) };
+      var who = kind === 'kim' ? { kind: 'kim', name: 'KimBiseo' } : { kind: kind, name: oneLine(r.worker.actor || r.worker.id, 24) };
       var lines = [];
       if (r.machine) lines.push(m('on {m}', { m: r.machine }));
       if (r.overdue) lines.push(m('OVERDUE'));

@@ -847,8 +847,8 @@ describe('progress: the five questions', () => {
   it('machines: a grant names the worker of the live run of its task, taken from the run (nothing stored on the lease)', async () => {
     const w: Partial<World> = { tasks: [task('t1', { title: 'Bake' })], resources: [resource('ue.a')], leases: [lease('l1', 'ue.a', 'granted', { taskId: 't1', grantedAt: h(5), expiresAt: h(-1) })] };
     const d = await doc({ sessions: { active: async () => [run({ id: 'run9', kind: 'external', claimedBy: 'declared:abc', workerKind: 'session' })] } }, w);
-    expect(d.machines?.find((m) => m.id === 'ue')?.held.rows[0]?.worker).toEqual({ kind: 'session', id: 'declared:abc' });
-    expect(renderProgress(d).join('\n')).toContain('worked by session declared:abc');
+    expect(d.machines?.find((m) => m.id === 'ue')?.held.rows[0]?.worker).toEqual({ kind: 'session', id: 'declared:abc', actor: 'session:abc' });
+    expect(renderProgress(d).join('\n')).toContain('worked by session:abc');
   });
 
   it('projects: every project is listed with group, rank, milestones, counts by state and its top open tasks, with the state the task is in', async () => {
