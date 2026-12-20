@@ -123,27 +123,56 @@ describe('one keepalive per request', () => {
     // one that took it is returned and left alone
     const owner = live();
     await acquireKeepalive(d, 'req', 5, owner);
-    expect((await awaitKeepaliveOwner(d, 'req', { pid: stray.pid!, born }, { waitMs: 300 }))?.pid).toBe(owner);
+    expect(await awaitKeepaliveOwner(d, 'req', { pid: stray.pid!, born }, { waitMs: 300 })).toMatchObject({ pid: owner });
   });
 
-  it('a start whose process has already ended is given up at once, not after the whole wait; a slow start is waited for and not ended', async () => {
-    const d = dir();
-    mkdirSync(d, { recursive: true });
-    const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
-    const goneExit = new Promise((r) => gone.on('exit', r));
-    const born = await processStartTime(gone.pid!);
-    await goneExit;
-    const t0 = Date.now();
-    expect(await awaitKeepaliveOwner(d, 'req', { pid: gone.pid!, born }, { waitMs: 60_000 })).toBeNull();
-    expect(Date.now() - t0).toBeLessThan(5_000);
-    // a child that is alive and takes the file late: waited for (the wait is not a guess of the start time), and left alone
-    const slow = live();
-    const killed: number[] = [];
-    const late = setTimeout(() => void acquireKeepalive(d, 'late', 5, slow), 1_500);
-    const owner = await awaitKeepaliveOwner(d, 'late', { pid: slow, born: await processStartTime(slow) }, { waitMs: 30_000, kill: (p) => killed.push(p) });
-    clearTimeout(late);
-    expect(owner?.pid).toBe(slow);
-    expect(killed).toEqual([]);
+  describe('the wait for a started keepalive (a fake clock: no test depends on real time)', () => {
+    // `step` ms pass at each sleep; `pidAlive` and `state` answer from the test.
+    const clock = () => {
+      let t = 0;
+      return { now: () => t, sleep: async (ms: number) => void (t += ms), at: () => t };
+    };
+
+    it('a child that is gone is given up at once, not at the cap', async () => {
+      const d = dir();
+      const c = clock();
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 300_000, now: c.now, sleep: c.sleep, pidAlive: () => false })).toBeNull();
+      expect(c.at()).toBe(0);
+    });
+
+    it('a child that is alive is waited for until it takes the file (here after 40 s of fake time), and is never ended', async () => {
+      const d = dir();
+      const c = clock();
+      const owner = live();
+      const killed: number[] = [];
+      const sleep = async (ms: number) => {
+        await c.sleep(ms);
+        if (c.at() >= 40_000) await acquireKeepalive(d, 'req', 5, owner);
+      };
+      const got = await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 300_000, now: c.now, sleep, pidAlive: () => true, state: async () => 'alive', kill: (p) => killed.push(p) });
+      expect(got).toMatchObject({ pid: owner });
+      expect(killed).toEqual([]);
+    });
+
+    it('at the cap: a child that is identified as the one started is ended and its file removed; a child that exists but cannot be identified is left alone and reported unverified', async () => {
+      const d = dir();
+      const c = clock();
+      const killed: number[] = [];
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 5_000, now: c.now, sleep: c.sleep, pidAlive: () => true, state: async () => 'alive', kill: (p) => killed.push(p) })).toBeNull();
+      expect(killed).toEqual([4242]);
+      expect(c.at()).toBeGreaterThanOrEqual(5_000);
+      const c2 = clock();
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4243, born: 1 }, { waitMs: 5_000, now: c2.now, sleep: c2.sleep, pidAlive: () => true, state: async () => 'unknown', kill: (p) => killed.push(p) })).toBe('unverified');
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4244, born: null }, { waitMs: 5_000, now: c2.now, sleep: c2.sleep, pidAlive: () => true, kill: (p) => killed.push(p) })).toBe('unverified');
+      expect(killed).toEqual([4242]);
+    });
+
+    it('a recycled pid (the start time no longer matches) is noticed by the periodic full check, long before the cap', async () => {
+      const d = dir();
+      const c = clock();
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 300_000, now: c.now, sleep: c.sleep, pidAlive: () => true, state: async () => 'dead' })).toBeNull();
+      expect(c.at()).toBeLessThan(10_000);
+    });
   });
 
   it('a recycled pid is never ended and never costs another keepalive its file: an unrelated live process and its own lock survive a timed-out start', async () => {
@@ -158,7 +187,7 @@ describe('one keepalive per request', () => {
     expect(killed).toEqual([]);
     expect((await liveKeepalive(d, 'req'))?.pid).toBe(other);
     // an unknown start time: nothing is touched either
-    expect(await awaitKeepaliveOwner(d, 'other-req', { pid: other, born: null }, { waitMs: 200, kill: (p) => killed.push(p) })).toBeNull();
+    expect(await awaitKeepaliveOwner(d, 'other-req', { pid: other, born: null }, { waitMs: 200, kill: (p) => killed.push(p) })).toBe('unverified');
     expect(killed).toEqual([]);
     // and when the file of the same request is another process's, the timed-out start does not remove it
     expect(await awaitKeepaliveOwner(d, 'req', { pid: other + 1, born: wrongBorn }, { waitMs: 0 })).not.toBeNull();

@@ -96,28 +96,61 @@ export function releaseKeepalive(dir: string, key: string, self: { pid: number; 
  */
 export const KEEPALIVE_START_CAP_MS = 5 * 60_000;
 
+/** What `awaitKeepaliveOwner` could not decide: the started process still exists but cannot be identified (no start time, or it cannot be read), so it was neither ended nor given up. */
+export type KeepaliveWait = KeepaliveOwner | null | 'unverified';
+
+/** The checks of the process that was started, injectable so a test needs no real time: the clock, the sleep, "does the pid exist" and the full pid-and-start-time state. */
+export interface KeepaliveWaitDeps {
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  pidAlive?: (pid: number) => boolean;
+  state?: typeof processState;
+}
+
+/** The full (pid and start time) check is made once per this many polls: it reads the start time of a process, which costs more than `pidExists`; it catches a recycled pid. */
+const FULL_CHECK_EVERY = 50;
+
 /**
- * After a detached keepalive was started: waits until it has taken the request's file and returns the owner (which may be another keepalive that won), or until the process that was started is gone
- * (nothing will take the file then: no waiting out the rest of `waitMs`). `waitMs` is the cap of a child that is alive and does not take it; when that runs out, the process that was started is ended (only when its pid and its start time, read right after the start, both still match) and its file, if it made one meanwhile, is removed, so a failed start leaves no keepalive behind.
+ * After a detached keepalive was started: waits until it has taken the request's file and returns the owner (which may be another keepalive that won), or until the process that was started is
+ * gone (nothing will take the file then: no waiting out the rest of `waitMs`). `waitMs` is the cap for a child that is alive and does not take it. At the cap the outcome matches what is true:
+ * a child known to be the one that was started (pid and start time match) is ended and its file removed, `null`; a child that is gone, `null`; a child that exists but cannot be identified is left alone and
+ * the answer is `'unverified'`, so the caller says so and does not claim it was ended. Only the process that was started is ever touched.
  */
-export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid: number; born: number | null }, o: { waitMs: number; kill?: (pid: number) => void }): Promise<KeepaliveOwner | null> {
-  const until = Date.now() + o.waitMs;
+export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid: number; born: number | null }, o: { waitMs: number; kill?: (pid: number) => void } & KeepaliveWaitDeps): Promise<KeepaliveWait> {
+  const now = o.now ?? Date.now;
+  const nap = o.sleep ?? sleep;
+  const alive = o.pidAlive ?? pidExists;
+  const stateOf = o.state ?? processState;
+  const until = now() + o.waitMs;
+  let polls = 0;
+  let gone = false;
   for (;;) {
     const owner = await liveKeepalive(dir, key);
     if (owner) return owner;
-    if (Date.now() >= until) break;
-    // When the started process no longer exists, no owner will ever appear (a cheap check each round; a recycled pid only makes the wait longer, up to the cap).
-    if (!pidExists(child.pid)) break;
-    await sleep(100);
+    if (now() >= until) break;
+    // When the started process no longer exists, no owner will ever appear. The cheap check runs every poll; the full one now and then, so a recycled pid does not keep the wait going to the cap.
+    if (!alive(child.pid)) {
+      gone = true;
+      break;
+    }
+    polls += 1;
+    if (child.born !== null && polls % FULL_CHECK_EVERY === 0 && (await stateOf(child.pid, child.born)) === 'dead') {
+      gone = true;
+      break;
+    }
+    await nap(100);
   }
-  // Only the process that was started is touched: with its start time unknown, or a pid that now belongs to another process, nothing is ended and no file is removed.
-  if (child.born !== null && (await processState(child.pid, child.born)) === 'alive') {
+  if (gone) return null;
+  const state = child.born === null ? 'unknown' : await stateOf(child.pid, child.born);
+  if (state === 'alive') {
     try {
       (o.kill ?? ((p) => process.kill(p)))(child.pid);
     } catch {
       // already gone
     }
     releaseKeepalive(dir, key, child);
+    return null;
   }
-  return null;
+  if (state === 'dead') return null;
+  return 'unverified';
 }

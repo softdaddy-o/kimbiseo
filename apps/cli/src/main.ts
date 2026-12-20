@@ -3475,9 +3475,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
         // The background process takes the request's file itself (exclusively), after this process has let go of the backend it opened; two starts at once end with one owner, and both callers are told that one.
         const { child, lockDir, key } = st.v;
         const owner = await awaitKeepaliveOwner(lockDir, key, { pid: child, born: await processStartTime(child) }, { waitMs: KEEPALIVE_START_CAP_MS });
+        if (owner === 'unverified') {
+          process.exitCode = 1;
+          io.err(`error: the keepalive process ${child} did not take the request in time and could not be identified, so it was not ended; it may still start and beat the lease: check with \`kim grant status\``);
+          return;
+        }
         if (!owner) {
           process.exitCode = 1;
-          io.err('error: the keepalive process did not take the request (it was ended)');
+          io.err('error: the keepalive process did not take the request (it was ended or had ended)');
           return;
         }
         emit(io, o.json, { requestKey: key, keepalivePid: owner.pid, jobPid: owner.jobPid, existing: owner.pid !== child }, () => io.out(`keepalive ${owner!.pid} beats ${key} while process ${owner!.jobPid} runs`));
