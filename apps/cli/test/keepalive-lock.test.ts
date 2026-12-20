@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,11 @@ const live = (): number => {
 afterEach(() => {
   while (kids.length) kids.pop()!.kill();
 });
+// The file of a request's lock, written as `keepalive-lock.ts` names it, so a test can leave a lock of any shape.
+const putLock = (d: string, key: string, o: Record<string, unknown>) => {
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, `${createHash('sha1').update(key).digest('hex').slice(0, 16)}.json`), JSON.stringify(o));
+};
 const dir = () => join(mkdtempSync(join(tmpdir(), 'kim-ka-')), 'keepalive');
 
 describe('one keepalive per request', () => {
@@ -158,13 +164,51 @@ describe('one keepalive per request', () => {
       const d = dir();
       const c = clock();
       const killed: number[] = [];
-      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 5_000, now: c.now, sleep: c.sleep, pidAlive: () => true, state: async () => 'alive', kill: (p) => killed.push(p) })).toBeNull();
+      let dead = false;
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 5_000, now: c.now, sleep: c.sleep, pidAlive: () => !dead, state: async () => 'alive', kill: (p) => void (killed.push(p), (dead = true)) })).toBeNull();
       expect(killed).toEqual([4242]);
       expect(c.at()).toBeGreaterThanOrEqual(5_000);
       const c2 = clock();
       expect(await awaitKeepaliveOwner(d, 'req', { pid: 4243, born: 1 }, { waitMs: 5_000, now: c2.now, sleep: c2.sleep, pidAlive: () => true, state: async () => 'unknown', kill: (p) => killed.push(p) })).toBe('unverified');
       expect(await awaitKeepaliveOwner(d, 'req', { pid: 4244, born: null }, { waitMs: 5_000, now: c2.now, sleep: c2.sleep, pidAlive: () => true, kill: (p) => killed.push(p) })).toBe('unverified');
       expect(killed).toEqual([4242]);
+    });
+
+    it('at the cap a kill that fails, or a process that is still there after it, leaves the lock and answers unverified; a process that is gone gives the lock back', async () => {
+      const d = dir();
+      const gone = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true });
+      const born = (await processStartTime(gone.pid!)) ?? Date.now();
+      await new Promise((r) => (gone.exitCode !== null ? r(null) : gone.on('exit', r)));
+      const lock = () => putLock(d, 'req', { pid: gone.pid!, born, jobPid: 1, at: Date.now() });
+      const files = () => readdirSync(d).length;
+      // the kill throws and the process stays
+      lock();
+      const c = clock();
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: gone.pid!, born }, { waitMs: 1_000, now: c.now, sleep: c.sleep, pidAlive: () => true, state: async () => 'alive', kill: () => { throw new Error('denied'); } })).toBe('unverified');
+      expect(files()).toBe(1);
+      // the kill returns but the process is still there
+      const c1 = clock();
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: gone.pid!, born }, { waitMs: 1_000, now: c1.now, sleep: c1.sleep, pidAlive: () => true, state: async () => 'alive', kill: () => undefined })).toBe('unverified');
+      expect(files()).toBe(1);
+      // the kill throws because the process just ended: it is gone, the lock is given back
+      const c2 = clock();
+      let up = true;
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: gone.pid!, born }, { waitMs: 1_000, now: c2.now, sleep: c2.sleep, pidAlive: () => up, state: async () => 'alive', kill: () => { up = false; throw new Error('no such process'); } })).toBeNull();
+      expect(files()).toBe(0);
+    });
+
+    it('a lock without a start time is the ready signal only when it is the started process\'s own: an earlier run\'s is not waited on', async () => {
+      const d = dir();
+      const other = live();
+      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: Date.now() });
+      const c = clock();
+      // not the child's: the wait goes on to the cap and the child (identified) is ended
+      let up = true;
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 1_000, now: c.now, sleep: c.sleep, pidAlive: (p) => (p === 4242 ? up : true), state: async () => 'alive', kill: () => void (up = false) })).toBeNull();
+      // the child's own lock without a start time is accepted
+      const c3 = clock();
+      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: Date.now() });
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c3.now, sleep: c3.sleep })).toMatchObject({ pid: other });
     });
 
     it('a recycled pid (the start time no longer matches) is noticed by the periodic full check, long before the cap', async () => {

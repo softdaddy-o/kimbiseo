@@ -110,6 +110,9 @@ export interface KeepaliveWaitDeps {
 /** The full (pid and start time) check is made once per this many polls: it reads the start time of a process, which costs more than `pidExists`; it catches a recycled pid. */
 const FULL_CHECK_EVERY = 50;
 
+/** After a kill, how many 100 ms polls wait for the process to disappear before the end counts as unconfirmed. */
+const END_CHECKS = 30;
+
 /**
  * After a detached keepalive was started: waits until it has taken the request's file and returns the owner (which may be another keepalive that won), or until the process that was started is
  * gone (nothing will take the file then: no waiting out the rest of `waitMs`). `waitMs` is the cap for a child that is alive and does not take it. At the cap the outcome matches what is true:
@@ -126,7 +129,8 @@ export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid
   let gone = false;
   for (;;) {
     const owner = await liveKeepalive(dir, key);
-    if (owner) return owner;
+    // A lock without a start time on record cannot be told from a recycled pid: it counts as the ready signal only when it is the started process's own (the same pid); otherwise it is an earlier run's and is not waited on.
+    if (owner && (owner.born !== null || owner.pid === child.pid)) return owner;
     if (now() >= until) break;
     // When the started process no longer exists, no owner will ever appear. The cheap check runs every poll; the full one now and then, so a recycled pid does not keep the wait going to the cap.
     if (!alive(child.pid)) {
@@ -146,8 +150,11 @@ export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid
     try {
       (o.kill ?? ((p) => process.kill(p)))(child.pid);
     } catch {
-      // already gone
+      // a failed kill is judged by whether the process is still there
     }
+    // The file is given back only when the process is really gone: a kill that failed, or a process that is still there after it, leaves the lock (it may still be beating) and the answer is `unverified`.
+    for (let i = 0; i < END_CHECKS && alive(child.pid); i += 1) await nap(100);
+    if (alive(child.pid)) return 'unverified';
     releaseKeepalive(dir, key, child);
     return null;
   }
