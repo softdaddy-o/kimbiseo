@@ -5,6 +5,7 @@ import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kim
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
+import { DecisionInput, DecisionMeta, MAX_DECISION_BYTES, MAX_OPEN_DECISIONS, canonicalJson, isDecisionOwner, newDecisionMeta } from '@kimbiseo/contracts';
 import type { RequestOp } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
@@ -213,6 +214,13 @@ const MIGRATIONS = [
     from: 16,
     to: 17,
     name: 'request artifact kind',
+    run: async () => {},
+  },
+  {
+    // Decision requests (decision-requests.md 2): `artifacts.kind` takes `decision`. `define` replaces the enum CHECK; no row has the new kind, so nothing is rewritten.
+    from: 17,
+    to: 18,
+    name: 'decision artifact kind',
     run: async () => {},
   },
 ];
@@ -1624,6 +1632,8 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (owner.length > 0) return bad(req.taskId !== undefined && req.projectId !== undefined ? 'artifact-owner-both' : req.taskId === undefined && req.projectId === undefined ? 'artifact-owner-missing' : 'artifact-project-needs-report');
         if (req.taskId !== undefined && !(await tx.get('tasks', req.taskId))) return bad('no-such-task');
         if (req.projectId !== undefined && !(await tx.get('projects', req.projectId))) return bad('no-such-project');
+        // A request and a decision have their own commands: filing one through here would skip their rules (who files, the bounds, the open one per task).
+        if (req.kind === 'request' || req.kind === 'decision') return bad('kind-has-its-own-command');
         if (req.origin !== undefined && req.kind !== 'report') return bad('origin-needs-report');
         const meta = req.meta as Rec;
         if (req.kind === 'review' && meta.verdict !== 'approve' && meta.verdict !== 'changes') return { ok: false as const, reason: 'review-verdict-missing', state: null, rev: null };
@@ -1997,6 +2007,113 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     rejectRequest: (req, ctx) => closeRequest(req, ctx, 'rejected'),
     withdrawRequest: (req, ctx) => closeRequest(req, ctx, 'withdrawn'),
+
+    /**
+     * D1 (decision-requests.md 3). The requester is the connection's principal (`callerOf`). A decision is not a state of the task: nothing of the task changes. A second filing while one is
+     * open on the task writes nothing and names the open one. The caller is judged before the command id is looked up.
+     */
+    async fileDecision(req, ctx) {
+      return requestTransaction(async (tx) => {
+        const caller = callerOf(req.by, ctx);
+        const early = await judgedThenReplayed(tx, req.commandId, () => {
+          if (caller === 'unknown') throw new RequestRefused('identity-required');
+          if (!requestFilerOk(caller)) throw new RequestRefused('caller-not-allowed');
+          return null;
+        });
+        if (early) return early;
+        const parsed = DecisionInput.safeParse(req.decision);
+        if (!parsed.success) throw new RequestRefused('evidence-invalid:decision');
+        const meta = DecisionMeta.parse(newDecisionMeta(parsed.data, caller));
+        if (Buffer.byteLength(JSON.stringify(meta), 'utf8') > MAX_DECISION_BYTES) throw new RequestRefused('decision-too-large');
+        const task = await tx.get('tasks', req.taskId);
+        if (!task) throw new RequestRefused('no-such-task');
+        if (task.state === 'done') throw new RequestRefused('task-closed');
+        const onTask = (await tx.find('artifacts', { where: { kind: 'decision', taskId: req.taskId }, limit: 1000 })).find((r) => (r.meta as Rec).state === 'open');
+        if (onTask) throw new RequestRefused('open-decision-exists', { existing: onTask.id as string });
+        // A flood guard: a count that cannot be read lets the filing through.
+        let held = 0;
+        try {
+          held = (await tx.find('artifacts', { where: { kind: 'decision' }, limit: 100000 })).filter((r) => (r.meta as Rec).by === caller && (r.meta as Rec).state === 'open').length;
+        } catch {
+          held = 0;
+        }
+        if (held >= MAX_OPEN_DECISIONS) throw new RequestRefused('too-many-open');
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        const id = env.ids();
+        await tx.insert('artifacts', { id, taskId: req.taskId, projectId: null, runId: null, kind: 'decision', path: '', hash: createHash('sha256').update(canonicalJson(meta)).digest('hex'), meta, registeredAt: at });
+        await assertArtifact(tx, id);
+        await tx.append('events', { v: ROW_V, type: 'decision.filed', taskId: req.taskId, actor: caller, payload: { artifactId: id }, at });
+        const result = { ok: true as const, id };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+    },
+
+    /** D2: only the owner decides (`isDecisionOwner`). The write is conditional on the stored meta, so two deciders give one answer and one `not-open`. */
+    async decideDecision(req, ctx) {
+      return requestTransaction(async (tx) => {
+        const caller = callerOf(req.by, ctx);
+        const early = await judgedThenReplayed(tx, req.commandId, () => {
+          if (!isDecisionOwner(caller)) throw new RequestRefused('not-owner');
+          return null;
+        });
+        if (early) return early;
+        const row = await tx.get('artifacts', req.id);
+        if (!row || row.kind !== 'decision') throw new RequestRefused('unknown');
+        const parsed = DecisionMeta.safeParse(row.meta);
+        if (!parsed.success) throw new RequestRefused('unreadable');
+        const stored = parsed.data;
+        if (stored.state !== 'open') throw new RequestRefused('not-open', { current: { state: stored.state } });
+        if ((req.choice !== undefined) === (req.acceptRecommended === true)) throw new RequestRefused('answer-shape');
+        let chosen: string;
+        if (req.acceptRecommended === true) {
+          if (stored.recommend === null) throw new RequestRefused('no-recommendation');
+          chosen = stored.recommend;
+        } else {
+          chosen = req.choice as string;
+          if (!stored.options.some((o) => o.id === chosen)) throw new RequestRefused('invalid-choice');
+        }
+        const at = stamp(mkEnv(tx));
+        const next = DecisionMeta.parse({ ...stored, state: 'decided', chosen, note: req.note ?? null, decidedBy: caller, decidedAt: at });
+        if (!(await tx.update('artifacts', req.id, { meta: next }, { meta: row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
+        const taskId = row.taskId as string;
+        // History is not state: the event and the thread line name the decision and nothing else; the choice is read from the decision.
+        await tx.append('events', { v: ROW_V, type: 'decision.decided', taskId, actor: caller, payload: { artifactId: req.id }, at });
+        await tx.append('thread', { v: ROW_V, taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'decision.decided', decisionId: req.id }), runId: null, ref: null });
+        const result = { ok: true as const, id: req.id, chosen };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+    },
+
+    /** D3: the requester (`meta.by`) or the owner withdraws an `open` decision. A row that is missing or unreadable is not a caller matter: the body answers `unknown` or `unreadable`. */
+    async withdrawDecision(req, ctx) {
+      return requestTransaction(async (tx) => {
+        const caller = callerOf(req.by, ctx);
+        const early = await judgedThenReplayed(tx, req.commandId, async () => {
+          if (isDecisionOwner(caller)) return null;
+          const stored = await tx.get('artifacts', req.id);
+          const meta = stored && stored.kind === 'decision' ? DecisionMeta.safeParse(stored.meta) : null;
+          if (!meta || !meta.success) return null;
+          return caller === meta.data.by ? null : { ok: false as const, reason: 'not-owner', state: null, rev: null };
+        });
+        if (early) return early;
+        const row = await tx.get('artifacts', req.id);
+        if (!row || row.kind !== 'decision') throw new RequestRefused('unknown');
+        const parsed = DecisionMeta.safeParse(row.meta);
+        if (!parsed.success) throw new RequestRefused('unreadable');
+        const stored = parsed.data;
+        if (stored.state !== 'open') throw new RequestRefused('not-open', { current: { state: stored.state } });
+        const at = stamp(mkEnv(tx));
+        const next = DecisionMeta.parse({ ...stored, state: 'withdrawn', closedAt: at });
+        if (!(await tx.update('artifacts', req.id, { meta: next }, { meta: row.meta }))) throw new RequestRefused('not-open', { current: { state: 'changed' } });
+        await tx.append('events', { v: ROW_V, type: 'decision.withdrawn', taskId: row.taskId as string, actor: caller, payload: { artifactId: req.id }, at });
+        const result = { ok: true as const, id: req.id };
+        await remember(tx, req.commandId, result, at);
+        return result;
+      });
+    },
 
     async putMilestones(req, ctx) {
       // All writes and the order check of every project they touch are one transaction: a reordering is judged by its final result, never by a step in between (I13).

@@ -40,6 +40,7 @@ export * from './grant-review.js';
 export * from './lease-due.js';
 export * from './project-edit.js';
 export * from './request.js';
+export * from './decision.js';
 export * from './modules/runner.js';
 export * from './modules/runner-v2.js';
 export * from './bind-address.js';

@@ -31,7 +31,7 @@ export const FORMAT_VERSIONS = {
 
 /** The newest `_schema` version of each module's data this code knows. A backup head records these. */
 export const SCHEMA_VERSIONS: Record<string, number> = {
-  ledger: 17,
+  ledger: 18,
   sessions: 5,
   tokens: 3,
   trace: 1,

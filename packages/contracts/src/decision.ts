@@ -1,0 +1,95 @@
+import { z } from 'zod';
+
+// Decision requests (docs/architecture/decision-requests.md): a session that needs the owner to choose files one decision on a task. The decision is an artifact of kind `decision`;
+// this file is the one definition of what a session may file and of the stored meta. Pure: no I/O.
+
+/** The letters the ledger gives to the options of a decision, in order. At most six options. */
+export const DECISION_OPTION_IDS = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
+export const DecisionOptionId = z.enum(DECISION_OPTION_IDS);
+export type DecisionOptionId = z.infer<typeof DecisionOptionId>;
+
+export const DecisionState = z.enum(['open', 'decided', 'withdrawn']);
+export type DecisionState = z.infer<typeof DecisionState>;
+
+/** The most `open` decisions one requester may hold (a flood guard: a count that cannot be read lets the filing through). */
+export const MAX_OPEN_DECISIONS = 20;
+/** The most serialized bytes of the stored meta of one decision. */
+export const MAX_DECISION_BYTES = 16384;
+
+const text = (max: number) => z.string().trim().min(1).max(max);
+const optionOf = <T extends z.ZodRawShape>(extra: T) => z.object({ label: text(120), pros: z.array(text(200)).max(5), cons: z.array(text(200)).max(5), ...extra }).strict();
+
+/** What a session files: the options carry no id (the ledger assigns the letters). */
+export const DecisionInput = z
+  .object({
+    question: text(300),
+    context: text(2000),
+    options: z.array(optionOf({})).min(2).max(DECISION_OPTION_IDS.length),
+    recommend: DecisionOptionId.nullable(),
+    recommendWhy: text(400).nullable(),
+    reversible: z.boolean(),
+  })
+  .strict()
+  .superRefine((d, ctx) => {
+    if (d.recommend !== null && DECISION_OPTION_IDS.indexOf(d.recommend) >= d.options.length) ctx.addIssue({ code: 'custom', path: ['recommend'], message: 'not an option' });
+    if (d.recommend !== null && d.recommendWhy === null) ctx.addIssue({ code: 'custom', path: ['recommendWhy'], message: 'required with a recommendation' });
+    if (d.recommend === null && d.recommendWhy !== null) ctx.addIssue({ code: 'custom', path: ['recommendWhy'], message: 'only with a recommendation' });
+  });
+export type DecisionInput = z.infer<typeof DecisionInput>;
+
+/**
+ * The stored `meta` of an artifact of kind `decision`, strict at every level. `by` is the requester (the bound principal, written by the engine, never taken from the request). The
+ * choice, who chose and when are stored here and nowhere else: the event and the thread line of a decision carry only its id (decision-requests.md 3).
+ */
+export const DecisionMeta = z
+  .object({
+    v: z.literal(1),
+    by: z.string().min(1),
+    state: DecisionState,
+    question: text(300),
+    context: text(2000),
+    options: z.array(optionOf({ id: DecisionOptionId })).min(2).max(DECISION_OPTION_IDS.length),
+    recommend: DecisionOptionId.nullable(),
+    recommendWhy: text(400).nullable(),
+    reversible: z.boolean(),
+    chosen: DecisionOptionId.nullable(),
+    note: text(400).nullable(),
+    decidedBy: z.string().min(1).nullable(),
+    decidedAt: z.string().nullable(),
+    closedAt: z.string().nullable(),
+  })
+  .strict();
+export type DecisionMeta = z.infer<typeof DecisionMeta>;
+
+/** The meta of a decision just filed: the letters are assigned in order, and nothing is chosen. */
+export function newDecisionMeta(input: DecisionInput, by: string): DecisionMeta {
+  return {
+    v: 1,
+    by,
+    state: 'open',
+    question: input.question,
+    context: input.context,
+    options: input.options.map((o, i) => ({ id: DECISION_OPTION_IDS[i] as DecisionOptionId, label: o.label, pros: o.pros, cons: o.cons })),
+    recommend: input.recommend,
+    recommendWhy: input.recommendWhy,
+    reversible: input.reversible,
+    chosen: null,
+    note: null,
+    decidedBy: null,
+    decidedAt: null,
+    closedAt: null,
+  };
+}
+
+/**
+ * Who may do what with a decision, as data (decision-requests.md 4). `file` lists the caller kinds of a bound principal; `decide` is the owner: the caller whose name resolves to `user` (never a
+ * coordinator, a session, a declared session or a host name); `withdraw` is the requester or the owner. Changing who may decide is changing this constant.
+ */
+export const DECISION_ACTORS = {
+  file: ['user', 'coordinator', 'session', 'declared'],
+  decide: 'owner',
+  withdraw: 'requester-or-owner',
+} as const;
+
+/** The owner of a decision: one rule code can decide. */
+export const isDecisionOwner = (caller: string): boolean => caller === 'user';

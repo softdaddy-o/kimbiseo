@@ -307,7 +307,7 @@ export const MilestoneView = z.object({
 });
 export type MilestoneView = z.infer<typeof MilestoneView>;
 
-export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review', 'request']);
+export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review', 'request', 'decision']);
 export const ArtifactView = z.object({
   id: z.string(),
   /** The task the artifact belongs to. Exactly one of `taskId` and `projectId` is set (invariant I12); `projectId` is only for a `report`. */
@@ -651,7 +651,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.28.0',
+  version: '2.29.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -850,6 +850,24 @@ export const ledgerContract = defineContract({
     applyDirect: {
       req: z.object({ commandId: z.string(), taskId: z.string(), by: z.string(), op: RequestOp, args: json }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string(), changed: z.array(z.string()) }), Rejected.extend({ current: json.optional() })]),
+    },
+    /**
+     * D1 (decision-requests.md 3): a session files one decision for the owner on a task: the question, the context, 2 to 6 options with pros and cons, a recommendation. `decision` is
+     * checked by `DecisionInput` in the ledger. A second filing while one is open on the task answers `open-decision-exists` with the open one in `existing`; nothing is written then.
+     */
+    fileDecision: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), by: z.string(), decision: json }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ existing: z.string().optional(), current: json.optional() })]),
+    },
+    /** D2: the owner chooses an option (a letter), or takes the recommendation; nobody else may. The choice is stored in the decision only. */
+    decideDecision: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), choice: z.string().optional(), acceptRecommended: z.boolean().optional(), note: z.string().max(400).optional() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), chosen: z.string() }), Rejected.extend({ current: json.optional() })]),
+    },
+    /** D3: the requester or the owner withdraws an `open` decision. */
+    withdrawDecision: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
     },
     /** The requester, the owner or a coordinator withdraws an `open` request (R4). */
     withdrawRequest: {

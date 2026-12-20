@@ -213,7 +213,8 @@ describe('the derived action item', () => {
 
   it('a stored row that is not a request meta gives no item and does not break the list', async () => {
     const { h, taskId } = await seed();
-    await ok(h.c.registerArtifact({ commandId: h.cid(), taskId, kind: 'request', path: 'request:x', hash: '', meta: { op: 'milestone.add', args: {}, state: 'open' } } as never));
+    // registerArtifact refuses the kind now, so the damaged row is written straight to the store, as an older program or a bad restore could leave it.
+    await h.storage.namespace('ledger').transaction((tx) => tx.insert('artifacts', { id: 'damaged', taskId, projectId: null, runId: null, kind: 'request', path: 'request:x', hash: '', meta: { op: 'milestone.add', args: {}, state: 'open' }, registeredAt: '2026-12-20T00:00:00.000Z' }));
     expect((await h.as(USER).todo({ actor: 'person:owner', limit: 200 })).filter((i) => i.kind === 'request')).toHaveLength(0);
   });
 });

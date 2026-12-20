@@ -36,6 +36,13 @@ async function world(): Promise<H> {
   return h;
 }
 
+const opt = (label: string) => ({ label, pros: ['fast'], cons: ['risky'] });
+const decisionBody = { question: 'Which?', context: 'Why.', options: [opt('Keep'), opt('Change')], recommend: null, recommendWhy: null, reversible: true };
+async function filedDecision(h: H): Promise<string> {
+  const t = await mk(h);
+  return ((await h.as(session).fileDecision({ commandId: h.cid(), taskId: t.id, by: 'user', decision: decisionBody } as never)) as { id: string }).id;
+}
+
 const rows: Row[] = [
   { name: 'releaseImported', allowed: USER, refused: [session, declared, unknown], refusal: 'not-owner', call: (c, id) => c.releaseImported({ commandId: id, actor: 'user', projectIds: ['p'] }) },
   { name: 'insertMilestone', allowed: USER, refused: [session, declared, unknown], refusal: 'not-owner', call: (c, id) => c.insertMilestone({ commandId: id, id: 'p/M2', projectId: 'p', after: 'p/M1', goal, dependsOn: [], actor: 'user' } as never) },
@@ -87,6 +94,30 @@ const rows: Row[] = [
       return { requestId: filed.id };
     },
     call: (c, id, x) => c.withdrawRequest({ commandId: id, id: x.requestId as string, by: 'user' } as never),
+  },
+  {
+    name: 'decideDecision',
+    allowed: USER,
+    refused: [session, declared, unknown, coordinator],
+    refusal: 'not-owner',
+    setup: async (h) => ({ decisionId: await filedDecision(h) }),
+    call: (c, id, x) => c.decideDecision({ commandId: id, id: x.decisionId as string, by: 'user', choice: 'A' } as never),
+  },
+  {
+    name: 'withdrawDecision',
+    allowed: session,
+    refused: [session2, unknown],
+    refusal: 'not-owner',
+    setup: async (h) => ({ decisionId: await filedDecision(h) }),
+    call: (c, id, x) => c.withdrawDecision({ commandId: id, id: x.decisionId as string, by: 'user' } as never),
+  },
+  {
+    name: 'fileDecision by an unnamed caller after the owner filed',
+    allowed: USER,
+    refused: [unknown],
+    refusal: 'identity-required',
+    setup: async (h) => ({ taskId: (await mk(h)).id }),
+    call: (c, id, x) => c.fileDecision({ commandId: id, taskId: x.taskId as string, by: 'user', decision: decisionBody } as never),
   },
   { name: 'fileRequest by an unnamed caller after the owner filed', allowed: USER, refused: [unknown], refusal: 'identity-required', setup: async (h) => ({ taskId: (await mk(h)).id }), call: (c, id, x) => c.fileRequest({ commandId: id, taskId: x.taskId as string, by: 'user', op: 'milestone.set', args: { id: 'p/M1', set: { goal: 'filed goal' }, expect: { goal: 'g' } } } as never) },
 ];
