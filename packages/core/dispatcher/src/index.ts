@@ -17,6 +17,8 @@ import { createJudgmentBatch, judgmentSchema } from './judgment-batch.js';
 import type { JudgmentBatchOptions } from './judgment-batch.js';
 import { createWaitEngine, liveFacts } from './waits.js';
 import type { WaitEngineOptions } from './waits.js';
+import { runAudit, auditSchedule } from './audit.js';
+import type { AuditOptions, AuditSnapshot } from './audit.js';
 
 export * from './reconcile.js';
 export * from './judgment.js';
@@ -129,6 +131,8 @@ export interface DispatcherOptions {
   afterTick?: () => Promise<void>;
   /** Periodic jobs, read at every round (the pack layer decides what is in the list). */
   schedules?: () => ScheduleSpec[];
+  /** Optional operational audit adapter. When present, the built-in audit schedule runs in this dispatcher process. */
+  audit?: { load: () => Promise<AuditSnapshot>; addThread: Parameters<typeof runAudit>[1]; options?: Omit<AuditOptions, 'now'> };
   /** Grace time `G` of the reconciliation table: an inconsistency is acted on only when it is at least this old. Default 60 seconds (09 4.14). */
   graceMs?: number;
   /** Asked before a new run is started. False stops new starts while running runs are still settled (upgrade drain). */
@@ -1311,7 +1315,8 @@ ${history.text}` : basePrompt;
   const cronReported = new Set<string>();
   const cronScanned = new Map<string, number>();
   async function runSchedules(): Promise<number> {
-    const specs = opts.schedules?.() ?? [];
+    const specs = [...(opts.schedules?.() ?? [])];
+    if (opts.audit && !specs.some((s) => s.key === auditSchedule.key)) specs.push(auditSchedule);
     let fired = 0;
     for (const spec of specs) {
       const nowMs = clock.now().getTime();
@@ -1344,6 +1349,11 @@ ${history.text}` : basePrompt;
         continue;
       }
       if (plan.action === 'fire') {
+        if (spec.key === auditSchedule.key && opts.audit) {
+          const findings = await runAudit(opts.audit.load, opts.audit.addThread, { now: clock.now().toISOString(), ...(opts.audit.options ?? {}) });
+          await trace({ kind: 'action', name: 'dispatcher.audit.ran', reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot }, outcome: `findings:${findings.length}` });
+          fired++;
+        } else {
         const created = await ledger.create({
           commandId: `schedule:${spec.key}:${plan.slot}`,
           title: spec.template.title,
@@ -1358,6 +1368,7 @@ ${history.text}` : basePrompt;
         await trace({ kind: 'action', name: 'dispatcher.schedule.fired', ...(created.ok ? { taskId: created.id } : {}), reason: plan.late ? 'late-catchup' : 'on-time', inputs: { schedule: spec.key, slot: plan.slot, missed: plan.missed }, outcome: created.ok ? 'created' : `rejected:${created.reason}` });
         // A refused create is final for this slot (the same request would be refused again), so the slot is marked handled below.
         if (created.ok) fired++;
+        }
       } else {
         await trace({ kind: 'decision', name: 'dispatcher.schedule.skipped', reason: 'too-late', inputs: { schedule: spec.key, slot: plan.slot, lateSec: Math.round(plan.lateMs / 1000), missed: plan.missed }, outcome: 'skipped' });
       }
