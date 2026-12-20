@@ -112,3 +112,11 @@ export async function dryRunOf(tx: Tx, op: RequestOp, args: Rec): Promise<{ ok: 
 }
 
 const tagsExpect = (e: Rec): ProjectExpect => e as ProjectExpect;
+
+/**
+ * The condition of a conditional write on a row that was read: every column the stale rule reads (`STALE_COLUMNS`), with the value read. A column that was read as null or absent is
+ * in the condition as null (`IS NULL`), so a row that gained a value after the read is not overwritten.
+ */
+export function guardOf(row: Rec, columns: readonly string[]): Rec {
+  return Object.fromEntries(columns.map((c) => [c, row[c] ?? null]));
+}

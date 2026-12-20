@@ -7,7 +7,7 @@ import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbis
 import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, STALE_COLUMNS, missingExpect } from '@kimbiseo/contracts';
 import type { RequestOp } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
-import { dryRunOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
+import { dryRunOf, guardOf, planMilestoneAdd, planMilestoneEdit, planProjectEdit } from './request-plan.js';
 import type { MilestoneAddInput } from './request-plan.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
@@ -468,6 +468,8 @@ const servedByDispatcher = (set: readonly string[]): boolean => set.every((e) =>
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
+  // A test seam that changes the target inside a write is for tests only: a production start with one set is refused, so a stray option cannot reach a real ledger.
+  if (opts.unsafeTestBeforeTargetWrite && process.env.NODE_ENV !== 'test' && process.env.VITEST === undefined) throw new Error('unsafeTestBeforeTargetWrite is a test seam and cannot be set outside a test run');
   const authorshipMode = opts.changeAuthorship ?? 'warn';
   const unreadable = opts.submitExclude === 'unreadable';
   const excluded = Array.isArray(opts.submitExclude) ? opts.submitExclude : [];
@@ -1150,7 +1152,6 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       throw e;
     }
   };
-  const guardOf = (row: Rec, columns: readonly string[]): Rec => Object.fromEntries(columns.filter((c) => row[c] !== null && row[c] !== undefined).map((c) => [c, row[c]]));
   /** The write of a text edit of a project, once planned: a conditional write on the columns the stale rule read (`STALE_COLUMNS`), then the event. False when the row changed after it was read. */
   const commitProjectEdit = async (tx: Tx, caller: string, id: string, stored: Rec, plan: { title: string; goal: Rec; diff: Record<string, unknown> }): Promise<boolean> => {
     if (Object.keys(plan.diff).length === 0) return true;

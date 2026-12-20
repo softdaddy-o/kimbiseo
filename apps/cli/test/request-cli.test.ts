@@ -93,6 +93,9 @@ describe('kim request', () => {
     expect(add.stdout).toMatch(/^changed .*order.* \(request \S+ on #\d+\)/);
     expect((await kim(home, ['roadmap', 'milestone', 'add', 'alpha', 'alpha/M2', '--title', 'x', '--goal', 'x', '--deliverable', 'x', '--success', 'x'])).code).toBe(1);
     expect((await kim(home, ['roadmap', 'milestone', 'add', 'alpha', 'alpha/M2', '--task', task, '--title', 'x', '--goal', 'x', '--deliverable', 'x', '--success', 'x'])).stderr).toContain('refused: milestone-exists');
+    // the expect of every text key is that key's own stored value (not the title's)
+    const texts = await kim(home, ['roadmap', 'milestone', 'set', 'alpha', 'M2', '--task', task, '--goal', 'g3', '--deliverable', 'd3', '--success', 's3']);
+    expect(texts.stdout, texts.stderr).toMatch(/^changed goal, deliverable, success /);
     const set = await kim(home, ['roadmap', 'milestone', 'set', 'alpha', 'M2', '--task', task, '--title', 'Second, renamed']);
     expect(set.stdout).toMatch(/^changed title /);
     const goal = await kim(home, ['roadmap', 'goal', 'set', 'alpha', '--task', task, '--text', 'New goal', '--add-tag', 'x']);

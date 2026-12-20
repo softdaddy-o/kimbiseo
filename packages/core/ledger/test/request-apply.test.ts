@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { USER } from '@kimbiseo/contracts';
+import { guardOf } from '../src/request-plan.js';
 import type { Principal, Tx } from '@kimbiseo/contracts';
-import { boot, mk, ok } from './helpers.js';
+import { STALE_COLUMNS } from '@kimbiseo/contracts';
+import { createLedger } from '@kimbiseo/ledger';
+import { createTestStorage, fixedClock, sequentialIds } from '@kimbiseo/sdk/testing';
+import { nullLogger, systemClock } from '@kimbiseo/contracts';
+import { boot, mk, ok, T0 } from './helpers.js';
 import type { H } from './helpers.js';
 
 // Write requests, step 3 (write-requests.md 4 and 6): R2 apply, R5 direct, the one writer, the conditional writes of the request row and of the target.
@@ -185,5 +190,38 @@ describe('R5: direct write, and one writer', () => {
     await ok(apply(a.h, USER, x));
     await ok(b.h.as(USER).applyDirect({ commandId: b.h.cid(), taskId: b.taskId, by: 'user', op: 'milestone.add', args: addArgs('p/M2') }));
     expect(await b.h.c.milestones({ projectId: 'p' })).toEqual(await a.h.c.milestones({ projectId: 'p' }));
+  });
+});
+
+describe('the guard of a conditional write', () => {
+  it('holds every stale column, a column read as null or absent included as null', () => {
+    expect(guardOf({ title: 'T', goal: { a: 1 } }, STALE_COLUMNS.project)).toEqual({ title: 'T', goal: { a: 1 } });
+    expect(guardOf({ title: 'T', goal: null }, STALE_COLUMNS.project)).toEqual({ title: 'T', goal: null });
+    expect(guardOf({ title: 'T' }, STALE_COLUMNS.project)).toEqual({ title: 'T', goal: null });
+    expect(guardOf({ goal: undefined }, STALE_COLUMNS.milestone)).toEqual({ goal: null });
+  });
+
+  it('a condition read as null does not overwrite a row that holds a value now', async () => {
+    const { h } = await seed();
+    const ns = h.storage.namespace('ledger');
+    // the project goal is a value: a write conditional on "goal is null" changes nothing
+    expect(await ns.transaction((tx) => tx.update('projects', 'p', { title: 'Overwritten' }, guardOf({ title: 'Project' }, STALE_COLUMNS.project)))).toBe(false);
+    expect(await h.c.projects({ id: 'p' })).toMatchObject([{ title: 'Project' }]);
+  });
+});
+
+describe('the test seam', () => {
+  it('cannot be set outside a test run', async () => {
+    const storage = await createTestStorage({ id: 's', options: { strictIndexes: false }, clock: systemClock, logger: nullLogger });
+    const seen = { vitest: process.env.VITEST, node: process.env.NODE_ENV };
+    delete process.env.VITEST;
+    process.env.NODE_ENV = 'production';
+    try {
+      await expect(createLedger({ storage: storage.namespace('ledger'), clock: fixedClock(T0, 0), ids: sequentialIds('id'), unsafeTestBeforeTargetWrite: async () => {} })).rejects.toThrow('test seam');
+    } finally {
+      if (seen.vitest !== undefined) process.env.VITEST = seen.vitest;
+      if (seen.node === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = seen.node;
+    }
   });
 });
