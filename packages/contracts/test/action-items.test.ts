@@ -19,7 +19,21 @@ describe('action kinds', () => {
     expect(todoOf({ actor: 'person:owner', tasks: [{ id: '1', title: 't', priority: 0 }], asks: [{ ...ask('z'), kind: 'future_kind' as never }] })).toEqual([]);
   });
   it('has a bucket only for the kinds the owner report lists', () => {
-    expect(Object.entries(ACTION_KINDS).filter(([, r]) => r.bucket === null).map(([k]) => k)).toEqual(['read', 'work']);
+    expect(Object.entries(ACTION_KINDS).filter(([, r]) => r.bucket === null).map(([k]) => k)).toEqual(['read', 'work', 'request']);
+  });
+});
+
+describe('request items', () => {
+  const req = (id: string, taskId = '1') => ({ id, taskId, op: 'milestone.set' as const, by: 'session:s', target: 'p/M1', since: '2030-01-01T00:00:00.000Z' });
+  it('gives one item per open request, for the owners of the task project, oldest first inside a priority', () => {
+    const items = todoOf({ actor: 'person:owner', tasks, requests: [req('b'), req('a')] });
+    expect(items.map((i) => i.id)).toEqual(['request:a', 'request:b']);
+    expect(items[0]).toMatchObject({ kind: 'request', taskId: '1', title: 'milestone.set p/M1', targets: [{ type: 'artifact', ref: 'a' }], input: { type: 'none' }, origin: { source: 'request', requestId: 'a', by: 'session:s', target: 'p/M1' } });
+  });
+  it('is for the owners only, and absent when the source was not read', () => {
+    expect(todoOf({ actor: 'person:other', tasks, requests: [req('a')] })).toEqual([]);
+    expect(todoOf({ actor: 'all', tasks, requests: [req('a')] })).toHaveLength(1);
+    expect(todoOf({ actor: 'person:owner', tasks })).toEqual([]);
   });
 });
 

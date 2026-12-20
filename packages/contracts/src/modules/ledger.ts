@@ -4,6 +4,7 @@ import { traceOutboxOps } from '../trace.js';
 import { HealthSignal } from './resources.js';
 import { Assignees, autonomousOf } from '../actors.js';
 import { ACTION_KIND_NAMES, ASK_KIND_NAMES, ActionItem, ActorSettingsInput } from '../action-items.js';
+import { RequestOp } from '../request.js';
 import { Spec, SpecDefaultsList, SpecGapAnswer, SpecGapItem, SpecGateMode, SpecPin, SpecState, SpecTier } from '../spec.js';
 
 export const TaskState = z.enum(['backlog', 'ready', 'running', 'waiting', 'held', 'done']);
@@ -650,7 +651,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.26.0',
+  version: '2.27.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -819,6 +820,25 @@ export const ledgerContract = defineContract({
         set: z.object({ title: z.string().optional(), goal: z.string().optional(), deliverable: z.string().optional(), success: z.string().optional() }),
       }),
       res: z.union([z.object({ ok: z.literal(true), id: z.string(), changed: z.array(z.string()) }), Rejected.extend({ current: json.optional() })]),
+    },
+    /**
+     * A worker asks for a roadmap write it may not make (write-requests.md, R1). The request is an artifact of kind `request` owned by `taskId`; `op` is one of the closed
+     * `RequestOp`, `args` its arguments (strict, at most 8 KB). Refused with the writer's reason when the dry-run of the arguments fails (nothing is stored), `expect-required`
+     * when a `set` request does not name the stored value of every field it changes, and `request-limit` past 20 open requests of the caller. `diff` is what the write would change now.
+     */
+    fileRequest: {
+      req: z.object({ commandId: z.string(), taskId: z.string(), by: z.string(), op: RequestOp, args: json }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string(), diff: z.record(z.string(), z.object({ from: z.unknown(), to: z.unknown() })) }), Rejected.extend({ current: json.optional() })]),
+    },
+    /** The owner or a coordinator refuses an `open` request with a reason (R3); the requesting task gets one note with the reason. */
+    rejectRequest: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string(), reason: z.string().min(1).max(500) }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
+    },
+    /** The requester, the owner or a coordinator withdraws an `open` request (R4). */
+    withdrawRequest: {
+      req: z.object({ commandId: z.string(), id: z.string(), by: z.string() }),
+      res: z.union([z.object({ ok: z.literal(true), id: z.string() }), Rejected.extend({ current: json.optional() })]),
     },
     /**
      * Writes several milestones in one transaction (the roadmap import). Each write is a `putMilestone`; the order of every touched project is checked once at the end (I13),

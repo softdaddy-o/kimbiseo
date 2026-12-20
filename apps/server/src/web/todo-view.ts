@@ -76,6 +76,7 @@ export const TODO_VIEW_SCRIPT = `
   function originText(o) {
     if (o.source === 'ask') return o.question;
     if (o.source === 'task') return T('Waiting for work ({state})', { state: o.state });
+    if (o.source === 'request') return T('Roadmap write request {op} {target}, asked by {by}', { op: o.op, target: o.target, by: o.by });
     return T('Change list {ref}', { ref: o.ref }) + (o.description ? ': ' + o.description : '');
   }
   function todoRow(item) {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { formatTaskId } from './task-id.js';
 import { ActorRef, actorMatches, kindOf } from './actors.js';
+import { RequestOp } from './request.js';
 import type { AskView } from './modules/ledger.js';
 
 /**
@@ -11,7 +12,7 @@ import type { AskView } from './modules/ledger.js';
 /** The owner report lists an item under one of these; a kind with no bucket is not listed there. */
 export type OwnerBucket = 'submit' | 'review' | 'decide' | 'act';
 
-export const ACTION_KIND_NAMES = ['decide', 'answer', 'review', 'submit', 'act', 'read', 'work'] as const;
+export const ACTION_KIND_NAMES = ['decide', 'answer', 'review', 'submit', 'act', 'read', 'work', 'request'] as const;
 export type ActionKind = (typeof ACTION_KIND_NAMES)[number];
 
 /** The stored kinds of a question. Here, not in the ledger module, so the response schema of `todo` can name them without a circular value import; `AskKind` there is built from it. */
@@ -48,6 +49,8 @@ export const ACTION_KINDS = {
   act: { labelKey: 'todo.kind.act', label: 'Your action', completion: 'answered', input: 'choice', bucket: 'act' },
   read: { labelKey: 'todo.kind.read', label: 'To read', completion: 'acked', input: 'none', bucket: null },
   work: { labelKey: 'todo.kind.work', label: 'To work on', completion: 'observed', input: 'none', bucket: null },
+  /** A worker's request for a roadmap write (write-requests.md): it ends when its state is no longer `open` (applied, rejected or withdrawn), which code observes. Not listed in the owner report: that list reads questions. */
+  request: { labelKey: 'todo.kind.request', label: 'Roadmap write request', completion: 'observed', input: 'none', bucket: null },
 } as const satisfies Record<ActionKind, ActionKindRow>;
 
 /** The kind of act each stored kind of question asks for. A `Record` over `AskKind`: a new `AskKind` without a row here is a compile error. */
@@ -111,6 +114,7 @@ export const ActionOrigin = z.discriminatedUnion('source', [
   z.object({ source: z.literal('ask'), askId: z.string(), askKind: z.enum(ASK_KIND_NAMES), ownerKind: z.enum(['task', 'milestone']).nullable(), ownerId: z.string().nullable(), question: z.string(), options: z.array(z.string()) }),
   z.object({ source: z.literal('change'), ref: z.string(), description: z.string(), registeredAt: z.string() }),
   z.object({ source: z.literal('task'), taskId: z.string(), state: z.enum(['ready', 'running']) }),
+  z.object({ source: z.literal('request'), requestId: z.string(), op: RequestOp, by: z.string(), target: z.string() }),
 ]);
 export type ActionOrigin = z.infer<typeof ActionOrigin>;
 
@@ -154,6 +158,8 @@ export interface TodoInput {
   submits?: ReadonlyArray<{ ref: string; taskId: string; description: string; registeredAt: string }>;
   /** Tasks that are `ready` or `running` with their effective assignees (AI-6c). The `work` items come from these; a task whose assignees are all autonomous gives none. */
   works?: ReadonlyArray<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string }>;
+  /** The `open` requests for a roadmap write (artifacts of kind `request`). The `request` items come from these. */
+  requests?: ReadonlyArray<{ id: string; taskId: string; op: RequestOp; by: string; target: string; since: string }>;
 }
 
 /** The title a goal object carries, else `fallback`. The one copy; reports use it too. */
@@ -255,6 +261,34 @@ export function todoOf(input: TodoInput): ActionItem[] {
         defaultOption: null,
         reversible: true,
         projectId: projectOfTask.get(w.taskId) ?? null,
+      });
+    }
+    rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+    out.push(...rows);
+  }
+  if (input.requests) {
+    const rows: ActionItem[] = [];
+    for (const r of input.requests) {
+      const projectId = projectOfTask.get(r.taskId) ?? null;
+      // The owners of the task's project decide a request (the settings the other owner-class items use).
+      const actors = actorsOf({ audience: 'owner' }, settingsOf(projectId));
+      if (!mine(actors)) continue;
+      rows.push({
+        id: `request:${r.id}`,
+        kind: 'request',
+        actors: [...actors],
+        taskId: r.taskId,
+        title: `${r.op} ${r.target}`,
+        targets: [{ type: 'artifact', ref: r.id }],
+        input: { type: 'none' },
+        since: r.since,
+        priority: priorityOf.get(r.taskId) ?? 0,
+        origin: { source: 'request', requestId: r.id, op: r.op, by: r.by, target: r.target },
+        dueAt: null,
+        onDue: null,
+        defaultOption: null,
+        reversible: true,
+        projectId,
       });
     }
     rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));

@@ -58,11 +58,11 @@ export const RequestResolution = z
   .strict();
 
 const DryRun = z.object({ ok: z.boolean(), reason: z.string().nullable(), diff: z.record(z.string(), z.object({ from: z.unknown(), to: z.unknown() }).strict()) }).strict();
-const metaOf = <O extends RequestOp, A extends z.ZodType>(op: O, args: A) => z.object({ op: z.literal(op), args, state: RequestState, dryRun: DryRun, resolution: RequestResolution.nullable() }).strict();
+const metaOf = <O extends RequestOp, A extends z.ZodType>(op: O, args: A) => z.object({ op: z.literal(op), by: z.string().min(1), args, state: RequestState, dryRun: DryRun, resolution: RequestResolution.nullable() }).strict();
 
 /**
  * The stored `meta` of an artifact of kind `request`, one strict shape per operation: `args` is checked by the schema of the `op` that names it (a key outside it, or a wrong field, is refused),
- * and every nested object is strict. `by` of the artifact row is the requester; the state is stored here once.
+ * and every nested object is strict. `by` is the requester (the bound principal, written by the engine, never taken from the request); the state is stored here once.
  */
 export const RequestMeta = z.discriminatedUnion('op', [
   metaOf('milestone.add', RequestArgs['milestone.add']),

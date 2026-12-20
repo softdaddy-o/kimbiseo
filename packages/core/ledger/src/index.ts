@@ -2,9 +2,11 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { MILESTONE_TEXT_KEYS, applyGoalChange, applyMilestoneText, checkTitle, editableOfProject, milestoneTextOf, staleOfMilestone, staleOfProject, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
+import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
+import { MAX_OPEN_REQUESTS, MAX_REQUEST_ARGS_BYTES, REQUEST_ACTORS, RequestArgs, RequestMeta, missingExpect } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
+import { dryRunOf, planMilestoneEdit, planProjectEdit } from './request-plan.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
 import { createElicitation } from './elicit.js';
 import type { Env, Plan } from './decide.js';
@@ -1118,6 +1120,38 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
       return result;
     };
 
+  /**
+   * R3 (reject) and R4 (withdraw): an `open` request becomes terminal. One transaction; the first write is a conditional write on the request row's `meta`, so two callers
+   * with different command ids on one request give one answer and one `not-open`, and the loser writes nothing else.
+   */
+  const closeRequest = async (req: { commandId: string; id: string; by: string; reason?: string }, ctx: CallContext | undefined, to: 'rejected' | 'withdrawn'): Promise<never> =>
+    storage.transaction(async (tx) => {
+      const prev = await replayed(tx, req.commandId);
+      if (prev) return prev as never;
+      const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
+      const caller = callerOf(req.by, ctx);
+      const row = await tx.get('artifacts', req.id);
+      if (!row || row.kind !== 'request') return bad('unknown');
+      const parsedMeta = RequestMeta.safeParse(row.meta);
+      if (!parsedMeta.success) return bad('unreadable');
+      const stored = parsedMeta.data;
+      // Reject is for the owner and a coordinator; withdraw adds the requester.
+      const allowed = isOwnerActor(caller) || (to === 'withdrawn' && caller === stored.by);
+      if (!allowed) return bad('not-owner');
+      if (stored.state !== 'open') return bad('not-open', { current: { state: stored.state } });
+      const at = stamp(mkEnv(tx));
+      const reason = to === 'rejected' ? (req.reason ?? '') : null;
+      const next = { ...stored, state: to, resolution: { by: caller, at, reason, result: { ok: false, reason: to, changed: [] } } };
+      if (!(await tx.update('artifacts', req.id, { meta: next }, { meta: row.meta }))) return bad('not-open', { current: { state: 'changed' } });
+      const taskId = row.taskId as string;
+      await tx.append('events', { v: ROW_V, type: `request.${to}`, taskId, actor: caller, payload: { artifactId: req.id, op: stored.op, ...(reason ? { reason } : {}) }, at });
+      // The requester sees why on its task: a structured system line (the engine writes no sentence; the reason is the owner's own text).
+      if (to === 'rejected') await tx.append('thread', { v: ROW_V, taskId, at, by: 'ledger', kind: 'system', text: JSON.stringify({ event: 'request.rejected', requestId: req.id, op: stored.op, target: (stored.args as Rec).id, by: caller, reason }), runId: null, ref: null });
+      const result = { ok: true as const, id: req.id };
+      await remember(tx, req.commandId, result, at);
+      return result as never;
+    });
+
   const handlers: Ledger['handlers'] = {
     async create(req) {
       type Out = { kind: 'done'; result: unknown } | { kind: 'rejected'; reason: string };
@@ -1696,26 +1730,11 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (caller !== 'user') return bad('not-owner');
         const stored = await tx.get('projects', req.id);
         if (!stored) return bad('unknown');
-        const before = editableOfProject({ title: stored.title as string, goal: stored.goal });
-        const stale = staleOfProject({ title: stored.title as string, goal: stored.goal }, req.expect);
-        if (Object.keys(stale).length > 0) return bad('stale', { current: stale });
-        let title = stored.title as string;
-        if (req.set.title !== undefined) {
-          const t = checkTitle(req.set.title);
-          if (!t.ok) return bad(`evidence-invalid:title`);
-          title = t.title;
-        }
-        const { title: _t, ...goalChange } = req.set;
-        const changed = applyGoalChange((stored.goal ?? {}) as Rec, goalChange);
-        if ('error' in changed) return bad(`evidence-invalid:${changed.error.slice(0, 80)}`);
-        const after = editableOfProject({ title, goal: changed.goal });
-        const diff: Record<string, { from: unknown; to: unknown }> = {};
-        for (const k of ['title', 'text', 'group', 'rank'] as const) if (before[k] !== after[k]) diff[k] = { from: before[k], to: after[k] };
-        const tagsBefore = JSON.stringify(((stored.goal as Rec | null)?.tags as unknown[] | undefined) ?? []);
-        const tagsAfter = JSON.stringify((changed.goal.tags as unknown[] | undefined) ?? []);
-        if (tagsBefore !== tagsAfter) diff.tags = { from: JSON.parse(tagsBefore), to: JSON.parse(tagsAfter) };
+        const plan = planProjectEdit({ title: stored.title as string, goal: stored.goal }, req.set, req.expect);
+        if (!plan.ok) return bad(plan.reason, plan.current ? { current: plan.current } : {});
+        const diff = plan.diff;
         if (Object.keys(diff).length > 0) {
-          await tx.update('projects', req.id, { title, goal: changed.goal });
+          await tx.update('projects', req.id, { title: plan.title, goal: plan.goal });
           await tx.append('events', { v: ROW_V, type: 'project.edited', taskId: `project:${req.id}`, actor: caller, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
         }
         const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
@@ -1733,19 +1752,12 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (caller !== 'user') return bad('not-owner');
         const stored = await tx.get('milestones', req.id);
         if (!stored) return bad('unknown');
-        const stale = staleOfMilestone(stored.goal, req.expect);
-        if (Object.keys(stale).length > 0) return bad('stale', { current: stale });
-        const changed = applyMilestoneText((stored.goal ?? {}) as Rec, req.set);
-        if ('error' in changed) return bad(`evidence-invalid:${'field' in changed ? changed.field : 'text'}`);
-        const diff: Record<string, { from: string; to: string }> = {};
-        for (const k of MILESTONE_TEXT_KEYS) {
-          const from = milestoneTextOf(stored.goal, k);
-          const to = milestoneTextOf(changed.goal, k);
-          if (req.set[k] !== undefined && from !== to) diff[k] = { from, to };
-        }
+        const plan = planMilestoneEdit(stored.goal, req.set, req.expect);
+        if (!plan.ok) return bad(plan.reason, plan.current ? { current: plan.current } : {});
+        const diff = plan.diff;
         if (Object.keys(diff).length > 0) {
           // An edit ends the import's hold on the milestone (J4 may draft its specification), as every other write that is not the import does.
-          await tx.update('milestones', req.id, { goal: changed.goal, importedBy: null });
+          await tx.update('milestones', req.id, { goal: plan.goal, importedBy: null });
           await tx.append('events', { v: ROW_V, type: 'milestone.edited', taskId: `milestone:${req.id}`, actor: caller, payload: { changes: diff }, at: stamp(mkEnv(tx)) });
         }
         const result = { ok: true as const, id: req.id, changed: Object.keys(diff) };
@@ -1753,6 +1765,50 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         return result as never;
       });
     },
+
+    async fileRequest(req, ctx) {
+      return storage.transaction(async (tx) => {
+        const prev = await replayed(tx, req.commandId);
+        if (prev) return prev as never;
+        const bad = (reason: string, extra: Rec = {}) => ({ ok: false as const, reason, state: null, rev: null, ...extra }) as never;
+        // The requester is the connection's principal, never the name in the request. Only a caller kind of `REQUEST_ACTORS.file` may file; the host has no requester to withdraw and to answer.
+        const caller = callerOf(req.by, ctx);
+        if (caller === 'unknown') return bad('identity-required');
+        if (!requestFilerOk(caller)) return bad('caller-not-allowed');
+        if (Buffer.byteLength(JSON.stringify(req.args), 'utf8') > MAX_REQUEST_ARGS_BYTES) return bad('args-too-large');
+        const parsed = RequestArgs[req.op].safeParse(req.args);
+        if (!parsed.success) return bad('evidence-invalid:args');
+        const args = parsed.data as Rec;
+        const missing = missingExpect(req.op, args as never);
+        if (missing !== null) return bad('expect-required', { current: { key: missing } });
+        const task = await tx.get('tasks', req.taskId);
+        if (!task) return bad('no-such-task');
+        if (task.state === 'done') return bad('task-done');
+        // A flood guard: a count that cannot be read lets the filing through.
+        try {
+          const mine = (await tx.find('artifacts', { where: { kind: 'request' }, limit: 100000 })).filter((r) => (r.meta as Rec).by === caller && (r.meta as Rec).state === 'open');
+          if (mine.length >= MAX_OPEN_REQUESTS) return bad('request-limit');
+        } catch {
+          // fail open
+        }
+        // The writer's dry-run on the stored state: a request that could not be applied now is refused with the writer's reason, and nothing is stored.
+        const dry = await dryRunOf(tx, req.op, args);
+        if (!dry.ok) return bad(dry.reason, dry.current ? { current: dry.current } : {});
+        const env = mkEnv(tx);
+        const at = stamp(env);
+        const id = env.ids();
+        const meta = RequestMeta.parse({ op: req.op, by: caller, args, state: 'open', dryRun: { ok: true, reason: null, diff: dry.diff }, resolution: null });
+        await tx.insert('artifacts', { id, taskId: req.taskId, projectId: null, runId: null, kind: 'request', path: `request:${req.op}`, hash: '', meta, registeredAt: at });
+        await assertArtifact(tx, id);
+        await tx.append('events', { v: ROW_V, type: 'request.filed', taskId: req.taskId, actor: caller, payload: { artifactId: id, op: req.op }, at });
+        const result = { ok: true as const, id, diff: dry.diff };
+        await remember(tx, req.commandId, result, at);
+        return result as never;
+      });
+    },
+
+    rejectRequest: (req, ctx) => closeRequest(req, ctx, 'rejected'),
+    withdrawRequest: (req, ctx) => closeRequest(req, ctx, 'withdrawn'),
 
     async putMilestones(req) {
       // All writes and the order check of every project they touch are one transaction: a reordering is judged by its final result, never by a step in between (I13).
@@ -2238,8 +2294,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (servedByDispatcher(set)) continue;
           works.push({ taskId: r.id as string, state: r.state as 'ready' | 'running', assignees: set, since: String(r.updatedAt) });
         }
+        // The `open` requests for a roadmap write: one item each, for the owners (write-requests.md 4).
+        const requests = (await tx.find('artifacts', { where: { kind: 'request' }, limit: 100000 })).flatMap((r) => {
+          // A row that is not a request meta (a malformed or newer row) gives no item, and never breaks the list.
+          const m = RequestMeta.safeParse(r.meta);
+          return m.success && m.data.state === 'open' ? [{ id: r.id as string, taskId: r.taskId as string, op: m.data.op, by: m.data.by, target: String((m.data.args as { id: string }).id), since: String(r.registeredAt) }] : [];
+        });
         const ownTasks = new Set<string>();
         for (const w of works) ownTasks.add(w.taskId);
+        for (const r of requests) ownTasks.add(r.taskId);
         for (const a of asks) if (a.taskId) ownTasks.add(a.taskId as string);
         for (const s of submits) ownTasks.add(String(s.taskId));
         const milestoneIds = [...new Set(asks.filter((a) => a.ownerKind === 'milestone' && a.ownerId).map((a) => a.ownerId as string))];
@@ -2262,7 +2325,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const parsed = ActorSettingsInput.safeParse(((await tx.get('projects', id))?.settings as Rec | undefined)?.actors ?? {});
           if (parsed.success) projectSettings[id] = parsed.data;
         }
-        return { asks, submits, works, tasks: [...tasks.values()], milestones, projectSettings };
+        return { asks, submits, works, requests, tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({
         actor,
@@ -2271,6 +2334,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         projectSettings: data.projectSettings,
         asks: data.asks as never,
         works: data.works,
+        requests: data.requests,
         submits: data.submits.map((s) => ({ ref: String(s.ref), taskId: String(s.taskId), description: String(s.description), registeredAt: String(s.registeredAt) })),
       });
       return items.filter((i) => (taskId === undefined || i.taskId === taskId) && (kinds === undefined || kinds.includes(i.kind))).slice(0, limit) as never;
@@ -2365,6 +2429,9 @@ export const module: ModulePlugin<typeof ledgerContract> = {
 function callerOf(named: string, ctx: CallContext | undefined): string {
   return ctx && ctx.principal.kind !== 'system' ? principalString(ctx.principal) : named;
 }
+
+/** May this bound principal file a request? A caller kind of `REQUEST_ACTORS.file`, with an id for every kind but the owner. */
+const requestFilerOk = (caller: string): boolean => caller === 'user' || (/^[a-z]+:./.test(caller) && (REQUEST_ACTORS.file as readonly string[]).includes(caller.slice(0, caller.indexOf(':'))));
 
 /** Request fields that name the caller. A caller that is not the host itself cannot set them: they become its principal. */
 const CALLER_FIELDS = ['actor', 'by', 'answeredBy'] as const;

@@ -27,17 +27,20 @@ describe('request vocabulary', () => {
 
   it('the stored meta is strict, args are checked by the schema of the op, and every nested object is strict', () => {
     const add = { projectId: 'p', id: 'p/M9', title: 't', goal: 'g', deliverable: 'd', success: 's', dependsOn: [] };
-    const meta = { op: 'milestone.add', args: add, state: 'open', dryRun: { ok: true, reason: null, diff: {} }, resolution: null };
+    const meta = { op: 'milestone.add', by: 'session:s', args: add, state: 'open', dryRun: { ok: true, reason: null, diff: {} }, resolution: null };
     expect(RequestMeta.safeParse(meta).success).toBe(true);
     expect(RequestMeta.safeParse({ ...meta, state: 'half-done' }).success).toBe(false);
     expect(RequestMeta.safeParse({ ...meta, requestedBy: 'x' }).success).toBe(false);
+    // the requester is stored once, in `by`
+    expect(RequestMeta.safeParse({ ...meta, by: undefined }).success).toBe(false);
+    expect(RequestMeta.safeParse({ ...meta, by: '' }).success).toBe(false);
     // args: an unknown key, a wrong field, a missing required field, and the args of another op
     expect(RequestMeta.safeParse({ ...meta, args: { ...add, status: 'done' } }).success).toBe(false);
     expect(RequestMeta.safeParse({ ...meta, args: { ...add, title: 7 } }).success).toBe(false);
     expect(RequestMeta.safeParse({ ...meta, args: { ...add, dependsOn: undefined } }).success).toBe(false);
     expect(RequestMeta.safeParse({ ...meta, args: { id: 'p/M1', set: { goal: 'x' }, expect: { goal: 'g' } } }).success).toBe(false);
     expect(RequestMeta.safeParse({ ...meta, op: 'putMilestone' }).success).toBe(false);
-    const set = { op: 'project.goal.set', args: { id: 'p', set: { addTags: ['a'] }, expect: { tags: [] } }, state: 'open', dryRun: { ok: true, reason: null, diff: {} }, resolution: null };
+    const set = { op: 'project.goal.set', by: 'session:s', args: { id: 'p', set: { addTags: ['a'] }, expect: { tags: [] } }, state: 'open', dryRun: { ok: true, reason: null, diff: {} }, resolution: null };
     expect(RequestMeta.safeParse(set).success).toBe(true);
     expect(RequestMeta.safeParse({ ...set, args: { ...set.args, set: { addTags: ['a'], status: 'x' } } }).success).toBe(false);
     // nested: the dry-run, a diff entry and the resolution with its result are strict

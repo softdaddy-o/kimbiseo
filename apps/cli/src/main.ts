@@ -5,7 +5,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { RequestOp, RequestState, ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -26,6 +26,7 @@ import { countPlan, missingProjects, parseProjectsFile, planProjects } from './i
 import { parseRoadmap, parseTaskMap, releaseProjects, renderResult, runRoadmapImport } from './import-roadmap.js';
 import { importedKeys, keptFiles, loadSelectOptions, readItems, selectFinished } from './import-select.js';
 import { isOverdue, parseValues, renderItem, renderTodo } from './todo.js';
+import { renderRequest, requestLine, requestRefusedText } from './request-view.js';
 import { bareChatArgv, mistypedCommand, registerChat } from './chat.js';
 import { registerOps } from './ext.js';
 import { registerPackCommands } from './pack-commands.js';
@@ -1099,6 +1100,120 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
             if (r.ok) io.out(`milestone of ${formatTaskId(id)}: ${target ?? 'none'}`);
             else io.err(`refused: ${r.reason}`);
           });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  const requestCmd = program.command('request').description('ask for a roadmap write you may not make, and answer such requests (docs/architecture/write-requests.md)');
+  requestCmd
+    .command('file')
+    .argument('<op>', 'milestone.add, milestone.set or project.goal.set')
+    .requiredOption('--task <taskId>', 'the task the work belongs to (123 or #123)')
+    .requiredOption('--args <file>', 'a JSON file with the arguments of the operation (- reads standard input)')
+    .option('--json', 'print one JSON document')
+    .description('file a request; prints what the write would change now and the request id. Refused, with nothing stored, when the write could not be applied as asked')
+    .action(async (op: string, o: { task: string; args: string; json?: boolean }) => {
+      const parsedOp = RequestOp.safeParse(op);
+      if (!parsedOp.success) {
+        io.err(`error: the operation is one of ${RequestOp.options.join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
+      let args: Record<string, unknown>;
+      try {
+        args = JSON.parse(o.args === '-' ? readFileSync(0, 'utf8') : readFileSync(o.args, 'utf8'));
+      } catch (e) {
+        io.err(`error: --args is not a readable JSON file: ${(e as Error).message}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const taskId = await resolveTaskId(b, o.task);
+          const r = await b.ledger.fileRequest({ commandId: newCommandId('rqf'), taskId, by: 'user', op: parsedOp.data, args });
+          emit(io, o.json, r, () => {
+            if (!r.ok) return io.err(requestRefusedText(r.reason));
+            io.out(`filed request ${r.id}`);
+            for (const [k, d] of Object.entries(r.diff)) io.out(`  would change ${k}: ${JSON.stringify(d.from)} -> ${JSON.stringify(d.to)}`);
+            io.out('the owner or a coordinator decides; withdraw it with: kim request withdraw ' + r.id);
+          });
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  requestCmd
+    .command('show')
+    .argument('<id>', 'the request id')
+    .option('--json', 'print one JSON document')
+    .description('one request: its arguments, what it would change when filed, and how it ended')
+    .action(async (id: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const row = await b.ledger.artifactsGet({ id });
+          if (!row || row.kind !== 'request') {
+            emit(io, o.json, { ok: false, reason: 'unknown' }, () => io.err(requestRefusedText('unknown')));
+            process.exitCode = 2;
+            return;
+          }
+          emit(io, o.json, row, () => renderRequest(row as never).forEach((l) => io.out(l)));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  requestCmd
+    .command('list')
+    .option('--state <state>', 'open, applied, rejected or withdrawn')
+    .option('--task <taskId>', 'only the requests of this task')
+    .option('--json', 'print one JSON document')
+    .description('the requests, oldest first')
+    .action(async (o: { state?: string; task?: string; json?: boolean }) => {
+      if (o.state !== undefined && !RequestState.safeParse(o.state).success) {
+        io.err(`error: --state is one of ${RequestState.options.join(', ')}`);
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const taskId = o.task === undefined ? undefined : await resolveTaskId(b, o.task);
+          const rows = (await b.ledger.artifactsList({ kind: 'request', ...(taskId !== undefined ? { taskId } : {}), limit: 1000 })).filter((r) => o.state === undefined || (r.meta as { state?: string }).state === o.state);
+          emit(io, o.json, rows, () => (rows.length === 0 ? io.out('no requests') : rows.forEach((r) => io.out(requestLine(r as never)))));
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  requestCmd
+    .command('reject')
+    .argument('<id>', 'the request id')
+    .requiredOption('--reason <text>', 'why (1 to 500 characters); the requesting task gets it as a note')
+    .option('--json', 'print one JSON document')
+    .description('refuse an open request (owner or coordinator)')
+    .action(async (id: string, o: { reason: string; json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.rejectRequest({ commandId: newCommandId('rqr'), id, by: 'user', reason: o.reason });
+          emit(io, o.json, r, () => (r.ok ? io.out(`rejected request ${id}`) : io.err(requestRefusedText(r.reason))));
+          if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  requestCmd
+    .command('withdraw')
+    .argument('<id>', 'the request id')
+    .option('--json', 'print one JSON document')
+    .description('take back an open request (the requester, the owner or a coordinator)')
+    .action(async (id: string, o: { json?: boolean }) => {
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.withdrawRequest({ commandId: newCommandId('rqw'), id, by: 'user' });
+          emit(io, o.json, r, () => (r.ok ? io.out(`withdrew request ${id}`) : io.err(requestRefusedText(r.reason))));
           if (!r.ok) process.exitCode = 2;
         },
         { quiet: true, json: o.json ?? false },
