@@ -38,6 +38,7 @@ export * from './portable-task.js';
 export * from './spec.js';
 export * from './grant-review.js';
 export * from './lease-due.js';
+export * from './schedule.js';
 export * from './project-edit.js';
 export * from './request.js';
 export * from './decision.js';

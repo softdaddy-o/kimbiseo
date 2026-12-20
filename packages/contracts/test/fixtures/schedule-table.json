@@ -1,0 +1,18 @@
+{
+  "now": "2026-12-20T00:00:00Z",
+  "states": [
+    { "row": 1, "name": "dropped milestone", "kind": "milestone", "status": "dropped", "schedule": { "plannedEndAt": "2026-01-01T00:00:00Z" }, "state": "dropped" },
+    { "row": 1, "name": "retired project", "kind": "project", "status": "retired", "schedule": null, "state": "dropped" },
+    { "row": 2, "name": "done milestone, late plan", "kind": "milestone", "status": "done", "schedule": { "plannedEndAt": "2026-01-01T00:00:00Z" }, "state": "complete" },
+    { "row": 2, "name": "done project", "kind": "project", "status": "done", "schedule": null, "state": "complete" },
+    { "row": 3, "name": "no row", "kind": "milestone", "status": "pending", "schedule": null, "state": "unscheduled" },
+    { "row": 3, "name": "row with only a report date", "kind": "milestone", "status": "active", "schedule": { "reportAt": "2027-01-01T00:00:00Z" }, "state": "unscheduled" },
+    { "row": 4, "name": "end passed, pending", "kind": "milestone", "status": "pending", "schedule": { "plannedEndAt": "2026-12-19T23:59:59Z" }, "state": "late", "lateBy": 1 },
+    { "row": 4, "name": "end passed, active", "kind": "milestone", "status": "active", "schedule": { "plannedStartAt": "2026-12-01T00:00:00Z", "plannedEndAt": "2026-12-10T00:00:00Z" }, "state": "late", "lateBy": 864000 },
+    { "row": 6, "name": "end exactly now is not late (pending, no start: upcoming)", "kind": "milestone", "status": "pending", "schedule": { "plannedEndAt": "2026-12-20T00:00:00Z" }, "state": "upcoming" },
+    { "row": 5, "name": "active, future interval", "kind": "milestone", "status": "active", "schedule": { "plannedStartAt": "2027-01-01T00:00:00Z", "plannedEndAt": "2027-02-01T00:00:00Z" }, "state": "in_progress" },
+    { "row": 5, "name": "pending, started interval", "kind": "milestone", "status": "pending", "schedule": { "plannedStartAt": "2026-12-20T00:00:00Z", "plannedEndAt": "2027-02-01T00:00:00Z" }, "state": "in_progress" },
+    { "row": 6, "name": "pending, future interval", "kind": "milestone", "status": "pending", "schedule": { "plannedStartAt": "2027-01-01T00:00:00Z", "plannedEndAt": "2027-02-01T00:00:00Z" }, "state": "upcoming" },
+    { "row": 6, "name": "parked project is upcoming by the same rules", "kind": "project", "status": "parked", "schedule": { "plannedStartAt": "2027-01-01T00:00:00Z" }, "state": "upcoming" }
+  ]
+}
