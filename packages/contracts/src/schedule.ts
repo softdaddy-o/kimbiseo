@@ -33,10 +33,13 @@ export interface ScheduleOwnerInput {
   projectSchedule?: ScheduleRow | null;
   /** Milestone only: the rows of the milestones it depends on, for the `order-conflict` flag. */
   dependsOnSchedules?: readonly (ScheduleRow | null)[];
-  /** `registeredAt` of the reports that belong to this owner (a project's reports, or those of the tasks of the milestone). */
-  reports?: readonly string[];
-  /** Reports at or after this instant count as the report of `reportAt`: the previous `reportAt`, else the `updatedAt` of the row (design 1.2). */
-  reportBaselineAt?: string | null;
+  /** `registeredAt` of the reports that belong to this owner (a project's reports, or those of the tasks of the milestone). Required: an omitted list must not read as "no report is missing". */
+  reports: readonly string[];
+  /**
+   * Reports at or after this instant count as the report of `reportAt`: the previous `reportAt`, else the `updatedAt` of the row (design 1.2). Required, there is no
+   * default: a missing or unreadable baseline counts no report (the state is `due-now`), never "every old report counts".
+   */
+  reportBaselineAt: string;
 }
 
 export interface ScheduleView {
@@ -111,8 +114,8 @@ export function scheduleOf(o: ScheduleOwnerInput, nowMs: number): ScheduleView {
   let reportState: ReportState = 'none';
   const reportMs = ms(reportAt);
   if (reportMs !== null) {
-    const base = ms(o.reportBaselineAt ?? null) ?? Number.NEGATIVE_INFINITY;
-    const done = (o.reports ?? []).some((r) => (ms(r) ?? Number.NEGATIVE_INFINITY) >= base);
+    const base = ms(o.reportBaselineAt);
+    const done = base !== null && o.reports.some((r) => { const t = ms(r); return t !== null && t >= base; });
     reportState = reportMs > nowMs ? 'due-later' : done ? 'reported' : 'due-now';
   }
 
@@ -130,19 +133,24 @@ export function scheduleOf(o: ScheduleOwnerInput, nowMs: number): ScheduleView {
   return { state, plannedStartAt: start, plannedEndAt: end, reportAt, actualStartAt, actualEndAt, onTime, lateBy, reportState, flags };
 }
 
-export type ScheduleWriteFlaw = 'invalid-instant' | 'start-after-end' | 'outside-project:start' | 'outside-project:end' | 'owner-missing';
+export type ScheduleWriteFlaw = 'owner-kind-mismatch' | 'invalid-instant' | 'start-after-end' | 'outside-project:start' | 'outside-project:end' | 'owner-missing';
 
 export const SCHEDULE_MIN_MS = Date.parse('2000-01-01T00:00:00Z');
 export const SCHEDULE_MAX_MS = Date.parse('2100-01-01T00:00:00Z');
 
 /**
- * SC1 to SC4 and the SC2 exception for the values a write would leave in the row (`next`). `projectSchedule` is the row of the project when `kind` is
- * `milestone`. A write that clears every value is accepted for a missing owner (it removes an orphan row). Returns the first flaw, else null.
+ * SC1 to SC4 and the SC2 exception for the values a write would leave in the row (`next`). `kind` is the owner kind the write names; `ownerKind` is the kind
+ * the stored owner of that id really has (`project` when the id is a project, `milestone` when it is a milestone, null when no such owner exists). SC2: the owner
+ * must exist and be of the named kind. `projectSchedule` is the row of the project when `kind` is `milestone`. A write that clears every value is accepted for a
+ * missing owner or an owner of another kind (it removes a stray row). Returns the first flaw, else null.
  */
-export function scheduleFlaw(next: Pick<ScheduleRow, 'plannedStartAt' | 'plannedEndAt' | 'reportAt'>, ctx: { kind: ScheduleOwnerKind; ownerExists: boolean; projectSchedule?: ScheduleRow | null }): ScheduleWriteFlaw | null {
+export function scheduleFlaw(next: Pick<ScheduleRow, 'plannedStartAt' | 'plannedEndAt' | 'reportAt'>, ctx: { kind: ScheduleOwnerKind; ownerKind: ScheduleOwnerKind | null; projectSchedule?: ScheduleRow | null }): ScheduleWriteFlaw | null {
   const all = [next.plannedStartAt, next.plannedEndAt, next.reportAt];
   const clearsAll = all.every((v) => v === null);
-  if (!ctx.ownerExists && !clearsAll) return 'owner-missing';
+  if (!clearsAll) {
+    if (ctx.ownerKind === null) return 'owner-missing';
+    if (ctx.ownerKind !== ctx.kind) return 'owner-kind-mismatch';
+  }
   for (const v of all) {
     if (v === null) continue;
     const t = ms(v);
