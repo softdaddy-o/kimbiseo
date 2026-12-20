@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { enableCompileCache } from 'node:module';
+import * as nodeModule from 'node:module';
 
 // The CLI is a fresh Node process for every command. Persisting V8's module
 // compilation result removes repeated parse/compile work while preserving the
 // existing command and error paths. Node versions without this API simply use
 // the normal loader.
-enableCompileCache?.();
+nodeModule.enableCompileCache?.();
 
 const { CommanderError } = await import('commander');
 const { main } = await import('./main.js');
