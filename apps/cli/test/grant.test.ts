@@ -390,10 +390,18 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
       // one keepalive per request: the second start names the first
       const d1 = await kim(home, ['grant', 'keepalive', 'ka', '--pid', String(live.pid), '--session', 'sess-a', '--detach', '--json']);
       const d2 = await again(['grant', 'keepalive', 'ka', '--pid', String(live.pid), '--session', 'sess-a', '--detach', '--json']);
+      // The started keepalives are noted before anything is asserted, so the `finally` ends them whatever fails below.
+      for (const d of [d1, d2]) {
+        try {
+          const pid = (JSON.parse(d.stdout) as { keepalivePid?: number }).keepalivePid;
+          if (typeof pid === 'number' && pid > 0) started.push(pid);
+        } catch {
+          // no JSON: nothing was started that this call can name
+        }
+      }
       expect(d1.stdout, d1.stderr).not.toBe('');
       expect(d2.stdout, d2.stderr).not.toBe('');
       const [i1, i2] = [json(d1.stdout), json(d2.stdout)];
-      started.push(i1.keepalivePid, i2.keepalivePid);
       expect(i1.jobPid).toBe(live.pid);
       expect(i1.keepalivePid).toBeGreaterThan(0);
       expect(i2).toMatchObject({ keepalivePid: i1.keepalivePid, existing: true });
