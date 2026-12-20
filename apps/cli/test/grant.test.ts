@@ -373,7 +373,8 @@ describe('kim grant: a session asks for, holds and gives back a grant', () => {
     expect((await kim(home, ['grant', 'keepalive', 'kb', '--pid', String(process.pid), '--session', 'sess-b', '--json'])).code).toBe(2); // queued: no granted lease
     expect((await kim(home, ['grant', 'keepalive', 'ka', '--pid', String(process.pid), '--session', 'sess-a', '--interval', '5'])).code).toBe(2);
     expect((await kim(home, ['grant', 'keepalive', 'ka', '--pid', '2147483646', '--session', 'sess-a', '--detach', '--json'])).code).toBe(2); // no such process
-    const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', windowsHide: true });
+    // The job stays alive until this test ends it (the `finally` below): a fixed lifetime ran out under a slow machine and the keepalive ended with the job before it took the request.
+    const live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
     const started: number[] = [];
     // no server runs here, so the program of the keepalive holds the database while it beats (a moment, once a minute): a command that meets it tries again
     const again = async (args: string[]) => {
