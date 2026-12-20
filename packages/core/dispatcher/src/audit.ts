@@ -45,7 +45,10 @@ export function transitionAuditFinding(finding: AuditFinding, event: 'acknowledg
 }
 export async function recordAuditFindings(findings: AuditFinding[], addThread: (req: { commandId: string; taskId: string; by: string; kind: 'system'; text: string; ref: unknown }) => Promise<unknown>): Promise<number> {
   let written = 0;
-  for (const f of findings) { const taskId = f.taskId ?? `audit:${f.subjectId}`; await addThread({ commandId: `${f.id}:${f.lastSeenAt}`, taskId, by: 'audit', kind: 'system', text: `[audit:${f.severity}] ${f.kind} (${f.subjectId})`, ref: f }); written += 1; }
+  for (const f of findings) if (f.taskId && f.state !== 'resolved') {
+    await addThread({ commandId: f.id, taskId: f.taskId, by: 'audit', kind: 'system', text: `[audit:${f.severity}] ${f.kind} (${f.subjectId})`, ref: f });
+    written += 1;
+  }
   return written;
 }
 
@@ -55,6 +58,8 @@ export async function runAudit(load: () => Promise<AuditSnapshot>, addThread: Pa
   await recordAuditFindings(findings, addThread);
   return findings;
 }
+
+
 
 
 
