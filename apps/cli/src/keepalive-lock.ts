@@ -119,7 +119,7 @@ const END_CHECKS = 30;
  * a child known to be the one that was started (pid and start time match) is ended and its file removed, `null`; a child that is gone, `null`; a child that exists but cannot be identified is left alone and
  * the answer is `'unverified'`, so the caller says so and does not claim it was ended. Only the process that was started is ever touched.
  */
-export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid: number; born: number | null }, o: { waitMs: number; kill?: (pid: number) => void } & KeepaliveWaitDeps): Promise<KeepaliveWait> {
+export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid: number; born: number | null }, o: { waitMs: number; startedAt?: number; kill?: (pid: number) => void } & KeepaliveWaitDeps): Promise<KeepaliveWait> {
   const now = o.now ?? Date.now;
   const nap = o.sleep ?? sleep;
   const alive = o.pidAlive ?? pidExists;
@@ -129,8 +129,9 @@ export async function awaitKeepaliveOwner(dir: string, key: string, child: { pid
   let gone = false;
   for (;;) {
     const owner = await liveKeepalive(dir, key);
-    // A lock without a start time on record cannot be told from a recycled pid: it counts as the ready signal only when it is the started process's own (the same pid); otherwise it is an earlier run's and is not waited on.
-    if (owner && (owner.born !== null || owner.pid === child.pid)) return owner;
+    // A lock without a start time on record cannot be told from a recycled pid: it counts as the ready signal only when it is the started process's own (the same pid) AND was written after the
+    // process was started (`startedAt`, taken just before the spawn); an earlier file with that pid is a leftover of an earlier run and is not waited on.
+    if (owner && (owner.born !== null || (owner.pid === child.pid && o.startedAt !== undefined && owner.at >= o.startedAt))) return owner;
     if (now() >= until) break;
     // When the started process no longer exists, no owner will ever appear. The cheap check runs every poll; the full one now and then, so a recycled pid does not keep the wait going to the cap.
     if (!alive(child.pid)) {

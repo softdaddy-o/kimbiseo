@@ -205,10 +205,20 @@ describe('one keepalive per request', () => {
       // not the child's: the wait goes on to the cap and the child (identified) is ended
       let up = true;
       expect(await awaitKeepaliveOwner(d, 'req', { pid: 4242, born: 1 }, { waitMs: 1_000, now: c.now, sleep: c.sleep, pidAlive: (p) => (p === 4242 ? up : true), state: async () => 'alive', kill: () => void (up = false) })).toBeNull();
-      // the child's own lock without a start time is accepted
+      // the child's own lock without a start time is accepted when it was written after the spawn ...
       const c3 = clock();
-      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: Date.now() });
-      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c3.now, sleep: c3.sleep })).toMatchObject({ pid: other });
+      const spawnedAt = Date.now();
+      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: spawnedAt + 1 });
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c3.now, sleep: c3.sleep, startedAt: spawnedAt })).toMatchObject({ pid: other });
+      // ... and is an earlier run's leftover, not waited on, when it is older than the spawn (the same pid reused) or when the caller gave no spawn time
+      const c4 = clock();
+      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: spawnedAt - 5_000 });
+      let up2 = true;
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c4.now, sleep: c4.sleep, startedAt: spawnedAt, pidAlive: () => up2, state: async () => 'alive', kill: () => void (up2 = false) })).toBeNull();
+      putLock(d, 'req', { pid: other, born: null, jobPid: 1, at: spawnedAt + 1 });
+      const c5 = clock();
+      let up3 = true;
+      expect(await awaitKeepaliveOwner(d, 'req', { pid: other, born: 1 }, { waitMs: 1_000, now: c5.now, sleep: c5.sleep, pidAlive: () => up3, state: async () => 'alive', kill: () => void (up3 = false) })).toBeNull();
     });
 
     it('a recycled pid (the start time no longer matches) is noticed by the periodic full check, long before the cap', async () => {

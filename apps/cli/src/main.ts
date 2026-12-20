@@ -3388,7 +3388,7 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--json', 'print one JSON document')
     .description('keep a grant alive for a long job that the machine resource cannot see (lease-reclaim.md 6.3): beats the granted leases of the request every minute while --pid exists, stops when it ends or the lease ends')
     .action(async (given: string, o: { pid: string; session?: string; interval: string; maxMinutes: string; detach?: boolean; json?: boolean }) => {
-      const st: { v: { child: number; lockDir: string; key: string } | null; loop: { key: string; lockDir: string; jobState: () => Promise<'alive' | 'dead' | 'unknown'> } | null } = { v: null, loop: null };
+      const st: { v: { child: number; lockDir: string; key: string; spawnedAt: number } | null; loop: { key: string; lockDir: string; jobState: () => Promise<'alive' | 'dead' | 'unknown'> } | null } = { v: null, loop: null };
       const session = sessionOf(o);
       const pid = Number(o.pid);
       const interval = Number(o.interval);
@@ -3440,13 +3440,14 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
               return;
             }
             const args = ['grant', 'keepalive', key, '--pid', String(pid), '--session', session, '--interval', String(interval), '--max-minutes', String(maxMin)];
+            const spawnedAt = Date.now(); // before the spawn: a lock written earlier is an earlier run's
             const child = deps.spawnKeepalive ? deps.spawnKeepalive(args) : spawnKeepalive(CLI_ENTRY, args);
             if (child === null) {
               process.exitCode = 1;
               io.err('error: the keepalive process could not be started');
               return;
             }
-            st.v = { child, lockDir, key };
+            st.v = { child, lockDir, key, spawnedAt };
             return;
           }
           st.loop = { key, lockDir, jobState };
@@ -3473,8 +3474,8 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
       }
       if (st.v) {
         // The background process takes the request's file itself (exclusively), after this process has let go of the backend it opened; two starts at once end with one owner, and both callers are told that one.
-        const { child, lockDir, key } = st.v;
-        const owner = await awaitKeepaliveOwner(lockDir, key, { pid: child, born: await processStartTime(child) }, { waitMs: KEEPALIVE_START_CAP_MS });
+        const { child, lockDir, key, spawnedAt } = st.v;
+        const owner = await awaitKeepaliveOwner(lockDir, key, { pid: child, born: await processStartTime(child) }, { waitMs: KEEPALIVE_START_CAP_MS, startedAt: spawnedAt });
         if (owner === 'unverified') {
           process.exitCode = 1;
           io.err(`error: the keepalive process ${child} did not take the request in time and could not be identified, so it was not ended; it may still start and beat the lease: check with \`kim grant status\``);
