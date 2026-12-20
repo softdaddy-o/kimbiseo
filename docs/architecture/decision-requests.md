@@ -140,3 +140,63 @@ Recommendation: A.
 5. File the three real decisions and show the links; deploy after each step that is user visible, with a backup.
 
 Step 1 also closes a gap the `request` kind had: `registerArtifact` refuses the kinds `request` and `decision` (`kind-has-its-own-command`), because filing through it would skip who files, the bounds and the one open decision per task. Ledger schema 18 and contract 2.29.0; the read is `artifactsList` with `kind = decision`.
+
+## 11. Decision of the chair: the artifact now, a one-time move to Ask at W3
+
+Status: chosen (2026-12-20, #2162). The Ask as the store (the option B of the storage report, #2162 artifact 01MA9VE02N4V2PVTFMCR15S2TP) is the target of the move and is not built now. This section is the whole contract of the move; nothing in it depends on another document.
+
+- **Why.** The workflow design (#2163) holds approvals in `asks`; a second store for the same fact breaks the single-source rule. The artifact is built and reviewed, and the three waiting decisions need it now.
+- **Trigger.** The move is part of the W3 work item (Ask-based approval inbox), not a background job. It runs once, as one command with one fixed command id, after the Ask store is built and reviewed. The W3 task must list it, and a W3 review that does not find the move refuses the landing.
+
+### 11.1 Outcome: one Ask per decision, whatever its state
+
+Every row of `artifacts` with `kind = 'decision'` (open, decided or withdrawn) becomes exactly one `asks` row. There is no second outcome: a closed decision is not skipped and not kept only as an artifact. The artifact rows are then kept, unchanged, as history (section 11.4).
+
+### 11.2 Mapping (artifact meta to Ask)
+
+| Artifact (`DecisionMeta`, row) | Ask |
+|---|---|
+| row `id` | `asks.id` (the same string; the two tables are separate id spaces) and `asks.detail.sourceArtifactId` |
+| row `taskId` | `asks.taskId`, `ownerKind = 'task'`, `ownerId = taskId` |
+| `state = open` | `status = 'open'` |
+| `state = decided` | `status = 'answered'`; `answer = { choice: chosen }`; `answeredBy = decidedBy`; `answeredAt = decidedAt` |
+| `state = withdrawn` | `status = 'cancelled'`; `answeredBy` = the withdrawing caller if the thread line records it, else `by`; `answeredAt = closedAt` |
+| `question` | `question`; `subject` = the title of the task |
+| options (`id` letters) | `options` = the letters in order |
+| option `label`, `pros`, `cons` | `detail.options[]` |
+| `recommend`, `recommendWhy` | `recommend`; `detail.recommendWhy` |
+| `reversible` | `reversible` |
+| `context`, `by` (requester), `note` | `detail.context`, `detail.by`, `detail.note` |
+| owner of the decision | not stored: `assignee = null`, the item goes to the owners of the task's project (as section 2) |
+| `registeredAt` | `createdAt` |
+| kind | the non-blocking Ask kind of the Ask store (a kind that is in `NON_BLOCKING_ASK_KINDS`) |
+
+A row whose `meta` does not parse as `DecisionMeta` is not moved and is listed in the move report; the move is refused as a whole (writes nothing) if any such row exists, so the owner decides what to do with it first.
+
+### 11.3 Bijection and checks
+
+- **Key.** The Ask `id` equals the artifact `id`. One artifact therefore has at most one Ask, and a second insert of the same id is refused by the primary key; there is no other way to link them.
+- **Re-run.** Before writing, the move reads which artifact ids already have an Ask. It inserts only the missing ones. A second run inserts nothing and reports `moved: 0`.
+- **Checks, run on a real backup before the real move and again after it:**
+  1. the count of decision artifacts equals the count of Asks of the new kind, per state (open to open, decided to answered, withdrawn to cancelled);
+  2. the set of artifact ids equals the set of Ask ids (no missing, no extra, no duplicate);
+  3. for every decided one, `answer.choice = chosen`, `answeredBy = decidedBy`, `answeredAt = decidedAt`;
+  4. `todo` lists the same open decision items before and after (the item id changes from `decision:<id>` to `ask:<id>`; the set of ids behind it, the title and the options are equal);
+  5. a second run of the move writes nothing.
+  Any failed check stops the move and rolls it back.
+
+### 11.4 Read boundary after the move
+
+After the move, every read and write of decision state goes to `asks` only; the artifact rows of kind `decision` are history and no code reads them for state. These paths switch in the W3 change, in the same landing as the move:
+
+- `fileDecision`, `decideDecision`, `withdrawDecision` (the ledger handlers) read and write the Ask;
+- the `todo` read stops collecting `decision` artifacts, and `todoOf` loses its `decisions` input and the `decision` origin (the item is the existing `ask:<id>` item);
+- `kim decision show` and `list`, and the web page `#/decision/<id>`, read the Ask (`ledger.asks`, with an `id` filter added to it);
+- the one-open-per-task rule and the flood guard count open Asks of the kind;
+- `registerArtifact` keeps refusing the kind `decision`.
+
+A test scans for reads of `artifacts` with `kind = 'decision'` outside the move itself and fails on one. The move is one-time: it is deleted from the code once it has run on the real ledger and its report is attached to the W3 task.
+
+### 11.5 Not decided here
+
+`approvalType`, `workflowRef` and `approverRoute` are added with the Ask store at W3 as optional fields of `detail`.
