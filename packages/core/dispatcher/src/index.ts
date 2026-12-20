@@ -310,6 +310,28 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
     };
   }
 
+  /**
+   * The units the task owns now (the ledger's `unitOwners` says who owns each) on this machine and project, read from the task's own `change` registrations (the newest one of a unit holds its facts).
+   * Fail-open: a ledger that cannot answer gives none, and the run starts as it would without units.
+   */
+  async function ownedUnitsOf(taskId: string, machine: string | null, project: string | null) {
+    try {
+      const owned = new Set((await ledger.unitOwners({})).owners.filter((o) => o.taskId === taskId).map((o) => o.unitKey));
+      if (owned.size === 0) return [];
+      const newest = new Map<string, { rev: number; unit: { unitKey: string; vcs: 'p4' | 'git' | 'svn' | 'hg'; type: never; ref: string }; machine: string | null; project: string | null }>();
+      for (const a of await ledger.artifactsList({ taskId, kind: 'change', limit: 1000 })) {
+        const m = a.meta as { unitKey?: string; vcs?: 'p4' | 'git' | 'svn' | 'hg'; unitType?: string; ref?: string; machine?: string | null; project?: string | null; rev?: number };
+        if (!m.unitKey || !owned.has(m.unitKey) || !m.vcs || !m.ref) continue;
+        const rev = Number(m.rev ?? 0);
+        const prev = newest.get(m.unitKey);
+        if (!prev || rev >= prev.rev) newest.set(m.unitKey, { rev, unit: { unitKey: m.unitKey, vcs: m.vcs, type: (m.unitType ?? 'change') as never, ref: m.ref }, machine: m.machine ?? null, project: m.project ?? null });
+      }
+      return [...newest.values()].filter((n) => n.machine === machine && n.project === project).map((n) => n.unit);
+    } catch {
+      return [];
+    }
+  }
+
   async function applyRun(run: RunView): Promise<boolean> {
     if (!run.taskId) return false;
     let task = await ledger.get({ id: run.taskId });
@@ -699,7 +721,7 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       }
 
       // Where the run starts is a property of this machine (machines.json), decided by code. An unmapped project never starts in a guessed folder.
-      let workspace: { plugin: string; options: Record<string, unknown>; project: string | null } | null = null;
+      let workspace: { plugin: string; options: Record<string, unknown>; project: string | null; units?: Awaited<ReturnType<typeof ownedUnitsOf>> } | null = null;
       let machine: string | null = null;
       let providersToTry = providers;
       if (opts.placement) {
@@ -831,6 +853,11 @@ export async function createDispatcher(opts: DispatcherOptions): Promise<{
       const prompt = history.text ? `${basePrompt}
 
 ${history.text}` : basePrompt;
+      // The units the task owns on this machine and project go with the run, for a plugin that honours them (vcs-conflicts.md 5): `prepare` opens the run inside them, and a conflict is attributed to this run.
+      if (workspace && opts.workspaces?.conflictsOf?.(workspace.plugin)?.adopt === true) {
+        const units = await ownedUnitsOf(task.id, machine, workspace.project);
+        if (units.length > 0) workspace = { ...workspace, units };
+      }
       const reserved = await sessions.reserveRun({
         commandId: `run:${runKey}`,
         runKey,
@@ -890,6 +917,21 @@ ${history.text}` : basePrompt;
       say(`starting run ${run.id} (attempt ${attempt})`);
       const started = await sessions.start({ commandId: `start:${runKey}`, runId: run.id });
       const sRun = started.run;
+
+      // V29 at the start site (vcs-conflicts.md 4.2, NOD 8): `prepare` met a confirmed conflict, so no process was started and the task is still `ready`. The conflict is decided here, from `ready`,
+      // not counted as a start failure. If the ledger refuses the step, the run goes on the old path below (fail open: the task is retried as before).
+      if (sRun.status === 'ended' && sRun.outcome === 'conflict' && sRun.result && 'phase' in sRun.result && sRun.result.phase === 'prepare') {
+        await recordUsage(sRun, task.id);
+        const ev = await conflictEvidence(sRun, task, { runId: run.id, attempt, outcome: sRun.outcome, status: sRun.status });
+        const r = await ledger.transition({ commandId: `apply:${run.id}`, taskId: task.id, event: 'run-end:conflict', rev: task.rev, actor: ACTOR, evidence: ev });
+        await trace({ kind: r.ok ? 'action' : 'failure', name: 'dispatcher.run.applied', taskId: task.id, runId: run.id, commandId: `apply:${run.id}`, reason: 'run-end:conflict', inputs: { attempt, phase: 'prepare' }, outcome: r.ok ? r.state : `rejected:${r.reason}` });
+        if (r.ok) {
+          await releaseWorkspaceLease(run.id, 'prepare-conflict');
+          say(`run ${run.id} met a version-control conflict at prepare: task is now ${r.state}`);
+          stalled = 'a version-control conflict at prepare';
+          continue;
+        }
+      }
 
       if (!started.ok && sRun.status !== 'ended') {
         const n = neverStarted + 1;

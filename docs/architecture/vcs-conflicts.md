@@ -346,4 +346,11 @@ P1 to P4 are in one Git repository and run in order. P2 changes nothing for a ta
 - The plugin names its VCS in its manifest (`capabilities.conflicts.vcs`); a plugin without it is `no-conflicts-capability`. A task with no mapped workspace on this machine is `no-workspace`.
 - Local machine only: `--machine` other than this machine is `machine-unsupported` until the remote protocol carries `describeUnit` and `createUnit`.
 - `kim task disown <id> --unit <ref>` finds the unit key in the task's `change` registrations; the unit in the VCS is not touched.
-- Not built yet: filling `RunWorkspace.units` at the start of a run, the start-site V29, the run-end registration and the authorship refusals (P1d-3 and later), the run-time probe (P3) and the Git plugins (P4).
+- Not built yet after P1d-2: the run-end registration and the authorship refusals (P1d-3 and later), the run-time probe (P3) and the Git plugins (P4).
+
+## 11. As built: P1d-2b (units with the run, V29 at the start site)
+
+- At the reservation of a run the dispatcher gives the run the units its task owns on this machine and project (`RunWorkspace.units`), for a plugin whose manifest says `conflicts.adopt`. The units come from the task's own `change` registrations: the newest registration of each unit holds its facts, and only units that `ledger.unitOwners` still names for this task count (a released unit does not). A ledger that cannot answer gives no units and the run starts as before (fail open). The `run` holder kind of 3.4 now fires, because live runs of other tasks carry their units.
+- A `conflict` at `prepare` is decided where `sessions.start` is called: the run ended without a process, the task is still `ready`, and the dispatcher applies `run-end:conflict` from `ready` (V29t, V29w, V29a, V29r) with the same evidence as a run-phase conflict. No `run-start` is written and the start-failure counter is not touched. The workspace lease is given back. If the ledger refuses the step, the run goes on the old path (the task is retried as before), so a refusal never blocks the start.
+- A prepare-conflict run that is found ended after a crash, before the dispatcher applied it, is not applied by the settle pass (it never started the task); the next round starts a new run, meets the same conflict and applies V29 then.
+

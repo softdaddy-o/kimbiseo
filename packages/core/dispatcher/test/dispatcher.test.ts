@@ -100,6 +100,8 @@ interface World {
   refuseEvent?: { event: string; reason: string };
   /** What the fake `sessions.cancel` answers as the run (a linked machine answers a run with `pendingCancel`). */
   cancelAnswer?: RunView | null;
+  /** The task's `change` registrations the fake ledger answers with (V31 units); `unitOwners` follows the newest of each unit. */
+  unitRows?: Array<{ unitKey: string; taskId: string; vcs: string; unitType: string; ref: string; machine: string | null; project: string | null; state: string; rev: number }>;
   /** Calls of `setExecutor` that reached the ledger. */
   executorWrites?: Array<Record<string, unknown>>;
 }
@@ -120,6 +122,8 @@ async function build(w: World, startFailures = 3, extra: Record<string, unknown>
   const log = (s: string) => w.calls.push(s);
   const ledger = {
     registerArtifact: async () => ({ ok: true, id: 'art-1' }),
+    unitOwners: async () => ({ owners: [...new Set((w.unitRows ?? []).map((r) => r.unitKey))].flatMap((k) => { const last = (w.unitRows ?? []).filter((r) => r.unitKey === k).sort((a, b) => a.rev - b.rev).at(-1)!; return last.state === 'released' ? [] : [{ unitKey: k, taskId: last.taskId }]; }) }),
+    artifactsList: async (req: { taskId: string }) => (w.unitRows ?? []).filter((r) => r.taskId === req.taskId).map((r) => ({ id: `a${r.rev}`, taskId: r.taskId, kind: 'change', meta: { unitKey: r.unitKey, vcs: r.vcs, unitType: r.unitType, ref: r.ref, machine: r.machine, project: r.project, state: r.state, rev: r.rev } })),
     transitions: async () => [],
     asks: async () => [],
     get: async ({ id }: { id: string }) => w.tasks.get(id) ?? null,
@@ -295,6 +299,54 @@ describe('dispatcher saga recovery', () => {
       w.startResult = { ok: false, reason: 'spawn-failed', run: run({ id: 'new-1', status: 'lost', pid: null }) };
       await d.tick();
       expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+    });
+
+    it('the units the task owns on this machine and project go with the run, for a plugin that honours them (vcs-conflicts.md 5)', async () => {
+      const K = 'aaaaaaaaaaaaaaaa';
+      const w = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w.unitRows = [
+        { unitKey: K, taskId: 't1', vcs: 'p4', unitType: 'change', ref: '73620', machine: null, project: 'p1', state: 'opened', rev: 1 },
+        { unitKey: 'bbbbbbbbbbbbbbbb', taskId: 't1', vcs: 'p4', unitType: 'change', ref: '73621', machine: null, project: 'p2', state: 'opened', rev: 1 },
+        { unitKey: 'cccccccccccccccc', taskId: 't1', vcs: 'p4', unitType: 'change', ref: '73622', machine: null, project: 'p1', state: 'opened', rev: 1 },
+        { unitKey: 'cccccccccccccccc', taskId: 't1', vcs: 'p4', unitType: 'change', ref: '73622', machine: null, project: 'p1', state: 'released', rev: 2 },
+      ];
+      w.startResult = { ok: true, reason: null, run: run({ id: 'new-1', status: 'running' }) };
+      const mk = (adopt: boolean) => ({
+        placement: { machineId: 'm1', machines: { schemaVersion: 3 as const, machines: { m1: { workspaces: { p1: { plugin: 'workspace-fake-vcs', options: {} } } } } } },
+        workspaces: { conflictsOf: () => ({ kinds: [], adopt, vcs: 'p4' }), open: async () => undefined },
+      });
+      const d = await build(w, 3, mk(true));
+      await d.tick();
+      expect((w.reserveRequests[0]!.workspace as { units?: unknown[] }).units).toEqual([{ unitKey: K, vcs: 'p4', type: 'change', ref: '73620' }]);
+      const w2 = world({ tasks: [task({ project: 'p1' } as Partial<TaskView>)], runs: [] });
+      w2.unitRows = w.unitRows;
+      w2.startResult = w.startResult;
+      const d2 = await build(w2, 3, mk(false));
+      await d2.tick();
+      expect((w2.reserveRequests[0]!.workspace as { units?: unknown[] }).units).toBeUndefined();
+    });
+
+    it('a conflict at prepare is decided from ready at the start site (V29): no run-start and no failed start', async () => {
+      const w = world({ tasks: [task()], runs: [] });
+      const conflict = { key: 'k1', vcs: 'p4', kind: 'exclusive-lock', resource: { type: 'path', id: '//depot/A.cpp' }, holder: { sameIdentity: false }, phase: 'prepare', at: '2030-01-01T00:00:00.000Z' };
+      w.startResult = { ok: false, reason: 'workspace-conflict', run: run({ id: 'new-1', status: 'ended', outcome: 'conflict', pid: null, childPid: null, result: { summary: 'conflict at prepare', phase: 'prepare', conflicts: [conflict], notes: [], supportsRecheck: true, adopt: false } } as Partial<RunView>) };
+      const d = await build(w, 1);
+      await d.tick();
+      expect(w.calls.some((c) => c.startsWith('transition run-end:conflict apply:new-1'))).toBe(true);
+      expect(w.calls.some((c) => c.startsWith('transition run-start'))).toBe(false);
+      expect(w.calls.some((c) => c.startsWith('transition start-failed'))).toBe(false);
+    });
+
+    it('a conflict at prepare that the ledger refuses falls back to the old path (fail open)', async () => {
+      const reserved = run({ id: 'r1', status: 'reserved', pid: null, childPid: null, bornAt: null, childBornAt: null, startedAt: null });
+      const w = world({ tasks: [task()], runs: [reserved] });
+      w.refuseEvent = { event: 'run-end:conflict', reason: 'not-ready' };
+      const conflict = { key: 'k1', vcs: 'p4', kind: 'exclusive-lock', resource: { type: 'path', id: '//depot/A.cpp' }, holder: { sameIdentity: false }, phase: 'prepare', at: '2030-01-01T00:00:00.000Z' };
+      w.startResult = { ok: false, reason: 'workspace-conflict', run: run({ id: 'new-1', status: 'ended', outcome: 'conflict', pid: null, childPid: null, result: { summary: 'conflict at prepare', phase: 'prepare', conflicts: [conflict], notes: [], supportsRecheck: true, adopt: false } } as Partial<RunView>) };
+      const d = await build(w, 3);
+      await d.tick();
+      expect(w.calls.some((c) => c.startsWith('transition run-end:conflict apply:new-1'))).toBe(true);
+      expect(w.calls.some((c) => c.startsWith('transition run-start'))).toBe(true);
     });
 
     it('settle: a refusal for another reason (a stale rev) leaves the run alone', async () => {
