@@ -99,7 +99,7 @@ describe('migration 13 to 14', () => {
       await tx.update('_schema', 'ledger', { version: 13 });
     });
     const host = await h.open();
-    expect(await readSchemaVersion(h.ns, 'ledger')).toBe(16);
+    expect(await readSchemaVersion(h.ns, 'ledger')).toBe(17);
     expect(await host.get({ id: a })).toMatchObject({ assignees: ['kimbiseo:auto'], executor: 'kim' });
     expect(((await h.ns.transaction((tx) => tx.get('tasks', a)))!).executor ?? null).toBeNull();
     expect(await host.get({ id: b })).toMatchObject({ assignees: ['session:*', 'llm:*', 'person:*'], executor: 'external' });

@@ -27,6 +27,16 @@ describe('editProject', () => {
     expect(ev[0]!.payload).toMatchObject({ changes: { title: { from: 'Project', to: 'Renamed' }, text: { from: 'Old goal', to: 'New\ngoal' } } });
   });
 
+  it('a tags change with a stale expect.tags refuses with stale and the stored tags; a current expect.tags, and a call without expect.tags, succeed (one stale rule, write-requests.md 2)', async () => {
+    const h = await seed();
+    await ok(h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', expect: {}, set: { addTags: ['a', 'b'] } }));
+    const stale = await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', expect: { tags: ['a'] }, set: { addTags: ['c'] } });
+    expect(stale).toMatchObject({ ok: false, reason: 'stale', current: { tags: ['a', 'b'] } });
+    expect(await h.c.projects({ id: 'p' })).toMatchObject([{ goal: { tags: ['a', 'b'] } }]);
+    expect(await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', expect: { tags: ['a', 'b'] }, set: { addTags: ['c'] } })).toMatchObject({ ok: true, changed: ['tags'] });
+    expect(await h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', expect: {}, set: { removeTags: ['c'] } })).toMatchObject({ ok: true, changed: ['tags'] });
+  });
+
   it('the group, the rank and the tags: tags are added and removed, not replaced', async () => {
     const h = await seed();
     await ok(h.as(USER).editProject({ commandId: h.cid(), actor: 'user', id: 'p', set: { group: 'G', addTags: ['a', 'b'], rank: 1 } }));

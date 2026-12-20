@@ -149,7 +149,7 @@ describe('the rule behind attach and read', () => {
     const id = await seedTask(h, 'owner of the artifacts');
     const other = await seedTask(h, 'another task');
     await withLedger(h, async (b) => {
-      const reg = async (commandId: string, taskId: string, kind: string, path: string) => {
+      const reg = async (commandId: string, taskId: string, kind: 'result' | 'report' | 'evidence' | 'change' | 'review' | 'request', path: string) => {
         const r = await b.ledger.registerArtifact({ commandId, taskId, runId: null, kind, path, hash: 'h', meta: {}, by: 'test' });
         if (!r.ok) throw new Error('register refused');
         return r.id;

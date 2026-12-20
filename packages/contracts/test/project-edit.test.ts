@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyGoalChange, applyMilestoneText, checkTitle, editableOfProject } from '../src/index.js';
+import { STALE_COLUMNS, applyGoalChange, applyMilestoneText, checkTitle, editableOfProject, staleOfMilestone, staleOfProject, tagsOfProject } from '../src/index.js';
 
 describe('applyGoalChange', () => {
   it('changes only the three keys, keeps the rest, and refuses values that break the table', () => {
@@ -41,5 +41,34 @@ describe('text edits (web-edit.md)', () => {
   it('the values a page compares with', () => {
     expect(editableOfProject({ title: 'P', goal: { text: 't', group: 'G', order: 2 } })).toEqual({ title: 'P', text: 't', group: 'G', rank: 2 });
     expect(editableOfProject({ title: 'P', goal: null })).toEqual({ title: 'P', text: '', group: null, rank: null });
+  });
+});
+
+describe('the one stale rule (write-requests.md 2)', () => {
+  const project = { title: 'P', goal: { text: 't', group: 'G', order: 2, tags: ['a', 'b'] } };
+  it('compares only the keys named, and tags as the stored list', () => {
+    expect(staleOfProject(project, {})).toEqual({});
+    expect(staleOfProject(project, { title: 'P', text: 't', group: 'G', rank: 2, tags: ['a', 'b'] })).toEqual({});
+    expect(staleOfProject(project, { title: 'Q', text: 'u', group: null, rank: 3, tags: ['b', 'a'] })).toEqual({ title: 'P', text: 't', group: 'G', rank: 2, tags: ['a', 'b'] });
+    expect(staleOfProject({ title: 'P', goal: {} }, { tags: [] })).toEqual({});
+    expect(staleOfProject({ title: 'P', goal: {} }, { tags: ['x'] })).toEqual({ tags: [] });
+    expect(tagsOfProject({ tags: ['a', 1, ' ', 'b'] })).toEqual(['a', 'b']);
+  });
+  it('a milestone text is compared as the page reads it', () => {
+    const goal = { title: 'T', goal: 'g' };
+    expect(staleOfMilestone(goal, { title: 'T', goal: 'g' })).toEqual({});
+    expect(staleOfMilestone(goal, { deliverable: '' })).toEqual({});
+    expect(staleOfMilestone(goal, { title: 'X', success: 's' })).toEqual({ title: 'T', success: '' });
+  });
+  it('every compared key lives in a guarded column: milestone texts in goal, project title in title and the rest in goal', () => {
+    // The columns the stale rule reads, written out from where each key is stored (project-edit.ts), against the constant the conditional write guards.
+    const read = { milestone: new Set(['goal']), project: new Set(['title', 'goal']) };
+    expect(new Set(STALE_COLUMNS.milestone)).toEqual(read.milestone);
+    expect(new Set(STALE_COLUMNS.project)).toEqual(read.project);
+    // title is a column of a project; changing only `goal` content must change what staleOfProject sees, which proves the other keys come from `goal`.
+    const a = staleOfProject({ title: 'P', goal: { text: 'x' } }, { text: 'y', group: 'g', rank: 1, tags: ['t'] });
+    const b = staleOfProject({ title: 'P', goal: { text: 'z', group: 'h', order: 9, tags: ['u'] } }, { text: 'y', group: 'g', rank: 1, tags: ['t'] });
+    expect(Object.keys(a).sort()).toEqual(['group', 'rank', 'tags', 'text']);
+    expect(b).toEqual({ text: 'z', group: 'h', rank: 9, tags: ['u'] });
   });
 });

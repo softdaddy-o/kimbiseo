@@ -2,7 +2,7 @@ import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec
 import { createHash } from 'node:crypto';
 import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
-import { MILESTONE_TEXT_KEYS, applyGoalChange, applyMilestoneText, checkTitle, editableOfProject, milestoneTextOf, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
+import { MILESTONE_TEXT_KEYS, applyGoalChange, applyMilestoneText, checkTitle, editableOfProject, milestoneTextOf, staleOfMilestone, staleOfProject, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
 import { decide } from './decide.js';
 import { ENGINE_SENT, defaultWorkflow, engineFacts } from './workflow-default.js';
@@ -200,6 +200,13 @@ const MIGRATIONS = [
     from: 15,
     to: 16,
     name: 'notice kind and notice key',
+    run: async () => {},
+  },
+  {
+    // Write requests (write-requests.md 2): `artifacts.kind` takes `request`. `define` replaces the enum CHECK; no row has the new kind, so nothing is rewritten.
+    from: 16,
+    to: 17,
+    name: 'request artifact kind',
     run: async () => {},
   },
 ];
@@ -1623,10 +1630,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         const stored = await tx.get('projects', req.id);
         if (!stored) return bad('unknown');
         const before = editableOfProject({ title: stored.title as string, goal: stored.goal });
-        const stale: Rec = {};
-        for (const k of ['title', 'text', 'group', 'rank'] as const) {
-          if (req.expect[k] !== undefined && req.expect[k] !== before[k]) stale[k] = before[k];
-        }
+        const stale = staleOfProject({ title: stored.title as string, goal: stored.goal }, req.expect);
         if (Object.keys(stale).length > 0) return bad('stale', { current: stale });
         let title = stored.title as string;
         if (req.set.title !== undefined) {
@@ -1662,11 +1666,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         if (caller !== 'user') return bad('not-owner');
         const stored = await tx.get('milestones', req.id);
         if (!stored) return bad('unknown');
-        const stale: Rec = {};
-        for (const k of MILESTONE_TEXT_KEYS) {
-          const want = req.expect[k];
-          if (want !== undefined && want !== milestoneTextOf(stored.goal, k)) stale[k] = milestoneTextOf(stored.goal, k);
-        }
+        const stale = staleOfMilestone(stored.goal, req.expect);
         if (Object.keys(stale).length > 0) return bad('stale', { current: stale });
         const changed = applyMilestoneText((stored.goal ?? {}) as Rec, req.set);
         if ('error' in changed) return bad(`evidence-invalid:${'field' in changed ? changed.field : 'text'}`);

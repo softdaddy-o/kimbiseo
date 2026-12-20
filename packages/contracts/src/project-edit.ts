@@ -102,3 +102,49 @@ export function applyMilestoneText(goal: Record<string, unknown>, set: Partial<R
   }
   return { goal: next };
 }
+
+/** The tags of a project as an edit reads them: the strings of `goal.tags`, in stored order. */
+export function tagsOfProject(goal: unknown): string[] {
+  const g = (goal !== null && typeof goal === 'object' && !Array.isArray(goal) ? goal : {}) as Record<string, unknown>;
+  return strings(g.tags);
+}
+
+/**
+ * The columns a stale check reads (write-requests.md 4): a milestone's four texts are keys of its `goal` column; a project's title is a column and its text, group, rank and tags are
+ * keys of `goal`. The conditional write that follows a check guards exactly these columns, so a compared value cannot change between the check and the write unseen.
+ */
+export const STALE_COLUMNS = { milestone: ['goal'], project: ['title', 'goal'] } as const;
+
+/** What a caller of `editProject` or of a project write request saw: only the keys it names are compared. `tags` is the whole stored list. */
+export interface ProjectExpect {
+  title?: string;
+  text?: string;
+  group?: string | null;
+  rank?: number | null;
+  tags?: string[];
+}
+
+/**
+ * The one stale rule of a project (edit and write request): for each key named in `expect`, the stored value when it differs. An empty result means nothing is stale.
+ * `tags` is compared as the stored list, in order (the stored order is the order a reader saw).
+ */
+export function staleOfProject(p: { title: string; goal: unknown }, expect: ProjectExpect): Record<string, unknown> {
+  const have = editableOfProject(p);
+  const out: Record<string, unknown> = {};
+  for (const k of ['title', 'text', 'group', 'rank'] as const) if (expect[k] !== undefined && expect[k] !== have[k]) out[k] = have[k];
+  if (expect.tags !== undefined) {
+    const tags = tagsOfProject(p.goal);
+    if (JSON.stringify(expect.tags) !== JSON.stringify(tags)) out.tags = tags;
+  }
+  return out;
+}
+
+/** The one stale rule of a milestone (edit and write request): the stored text of each key named in `expect` when it differs. */
+export function staleOfMilestone(goal: unknown, expect: Partial<Record<MilestoneTextKey, string>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const k of MILESTONE_TEXT_KEYS) {
+    const want = expect[k];
+    if (want !== undefined && want !== milestoneTextOf(goal, k)) out[k] = milestoneTextOf(goal, k);
+  }
+  return out;
+}

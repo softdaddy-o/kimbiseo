@@ -306,7 +306,7 @@ export const MilestoneView = z.object({
 });
 export type MilestoneView = z.infer<typeof MilestoneView>;
 
-export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review']);
+export const ArtifactKind = z.enum(['result', 'report', 'evidence', 'change', 'review', 'request']);
 export const ArtifactView = z.object({
   id: z.string(),
   /** The task the artifact belongs to. Exactly one of `taskId` and `projectId` is set (invariant I12); `projectId` is only for a `report`. */
@@ -650,7 +650,7 @@ const importTaskFields = {
 
 export const ledgerContract = defineContract({
   module: 'ledger',
-  version: '2.24.0',
+  version: '2.25.0',
   commands: {
     create: { req: CreateReq, res: CreateRes },
     transition: { req: TransitionReq, res: TransitionRes },
@@ -793,7 +793,7 @@ export const ledgerContract = defineContract({
         commandId: z.string(),
         id: z.string().min(1),
         actor: z.string(),
-        expect: z.object({ title: z.string().optional(), text: z.string().optional(), group: z.string().nullable().optional(), rank: z.number().int().nullable().optional() }).default({}),
+        expect: z.object({ title: z.string().optional(), text: z.string().optional(), group: z.string().nullable().optional(), rank: z.number().int().nullable().optional(), tags: z.array(z.string()).optional() }).default({}),
         set: z.object({
           title: z.string().optional(),
           text: z.string().optional(),

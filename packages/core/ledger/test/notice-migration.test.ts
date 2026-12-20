@@ -44,7 +44,7 @@ describe('ledger schema 16 on data written by schema 15', () => {
     await ns.define([ASKS_V15] as never);
     await ns.transaction((tx) => tx.insert('asks', { id: 'old', taskId: null, kind: 'decision', subject: 's', question: 'q', options: ['a'], reversible: true, status: 'open', createdAt: T0 }));
     await createLedger({ storage: ns, clock: fixedClock(T0, 0), ids: sequentialIds('id') });
-    expect(await readSchemaVersion(ns, 'ledger')).toBe(16);
+    expect(await readSchemaVersion(ns, 'ledger')).toBe(17);
     // the old row reads unchanged and has no key
     const old = await ns.transaction((tx) => tx.get('asks', 'old'));
     expect(old).toMatchObject({ kind: 'decision', status: 'open' });
