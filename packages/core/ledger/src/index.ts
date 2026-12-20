@@ -1426,7 +1426,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           if (meta.vcs !== 'p4') stored = { ...stored, rev: same.length + 1 };
         }
         if (req.kind === 'change' && meta.vcs === 'p4') {
-          // `via`, `requestedBy` and `runId` of a change meta are written only by the unit steps of the ledger: a caller's own are dropped, so nobody can name a claim as its registration or another session as the requester.
+          // `via`, `requestedBy` and `runId` of a change meta are written only by the unit steps of the ledger: a caller's own are dropped, so nobody can name a claim as its registration or another session as the requester. This drops only what THIS registration carries; the rows the unit steps wrote earlier (decide.ts `unitRegistration`, which does not pass here) keep their `via`, `requestedBy` and run, and those rows are what `authorOf` reads.
           const { via: _via, requestedBy: _requestedBy, runId: _runId, ...plain } = stored as Rec;
           stored = plain;
           const judged = await p4ChangeRules(tx, stored, req.by ?? 'unknown', excluded, unreadable, req.taskId);
