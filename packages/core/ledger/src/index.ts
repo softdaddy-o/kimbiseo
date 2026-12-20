@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, decisionIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -2419,6 +2419,16 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
 
     async answerTodo(req) {
       const rej = (reason: string, state: TaskView['state'] | null = null, rev: number | null = null) => ({ ok: false as const, reason, state, rev });
+      // A decision (`decision:<id>`) has one answer path, `decideDecision` (decision-requests.md 3, D2): the same operation `kim decision decide` and the web click call. Only a choice or the
+      // recommendation answers it; who may is judged there (the owner), with the caller this call already carries.
+      const decisionId = decisionIdOfItem(req.itemId);
+      if (decisionId !== null) {
+        if (req.ack === true || req.values !== undefined || req.text !== undefined || [req.choice !== undefined, req.acceptRecommended === true].filter(Boolean).length !== 1) return rej('answer-shape') as never;
+        const r = (await handlers.decideDecision({ commandId: req.commandId, id: decisionId, by: req.actor, ...(req.choice !== undefined ? { choice: req.choice } : { acceptRecommended: true }) } as never, undefined as never)) as { ok: boolean; reason?: string };
+        if (!r.ok) return rej(r.reason ?? 'refused') as never;
+        const row = await storage.transaction((tx) => tx.get('artifacts', decisionId));
+        return { ok: true, itemId: req.itemId, taskId: (row?.taskId as string | undefined) ?? null, state: null, outcome: 'answered' } as never;
+      }
       const id = askIdOfItem(req.itemId);
       if (id === null) return rej('item-not-answerable') as never;
       if (req.ack === true) {
@@ -2616,9 +2626,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const m = RequestMeta.safeParse(r.meta);
           return m.success && m.data.state === 'open' ? [{ id: r.id as string, taskId: r.taskId as string, op: m.data.op, by: m.data.by, target: String((m.data.args as { id: string }).id), since: String(r.registeredAt) }] : [];
         });
+        // The `open` decisions for the owner: one `decide` item each (decision-requests.md 2). A damaged row gives no item.
+        const decisions = (await tx.find('artifacts', { where: { kind: 'decision' }, limit: 100000 })).flatMap((r) => {
+          const m = DecisionMeta.safeParse(r.meta);
+          return m.success && m.data.state === 'open' ? [{ id: r.id as string, taskId: r.taskId as string, by: m.data.by, question: m.data.question, options: m.data.options.map((o) => ({ id: o.id, label: o.label })), recommend: m.data.recommend, reversible: m.data.reversible, since: String(r.registeredAt) }] : [];
+        });
         const ownTasks = new Set<string>();
         for (const w of works) ownTasks.add(w.taskId);
         for (const r of requests) ownTasks.add(r.taskId);
+        for (const d of decisions) ownTasks.add(d.taskId);
         for (const a of asks) if (a.taskId) ownTasks.add(a.taskId as string);
         for (const s of submits) ownTasks.add(String(s.taskId));
         const milestoneIds = [...new Set(asks.filter((a) => a.ownerKind === 'milestone' && a.ownerId).map((a) => a.ownerId as string))];
@@ -2641,7 +2657,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const parsed = ActorSettingsInput.safeParse(((await tx.get('projects', id))?.settings as Rec | undefined)?.actors ?? {});
           if (parsed.success) projectSettings[id] = parsed.data;
         }
-        return { asks, submits, works, requests, tasks: [...tasks.values()], milestones, projectSettings };
+        return { asks, submits, works, requests, decisions, tasks: [...tasks.values()], milestones, projectSettings };
       });
       const items = todoOf({
         actor,
@@ -2651,6 +2667,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         asks: data.asks as never,
         works: data.works,
         requests: data.requests,
+        decisions: data.decisions,
         submits: data.submits.map((s) => ({ ref: String(s.ref), taskId: String(s.taskId), description: String(s.description), registeredAt: String(s.registeredAt) })),
       });
       return items.filter((i) => (taskId === undefined || i.taskId === taskId) && (kinds === undefined || kinds.includes(i.kind))).slice(0, limit) as never;

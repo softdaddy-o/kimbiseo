@@ -25,6 +25,12 @@ describe('todo text forms', () => {
     expect(renderTodo([], 'person:owner', now)).toEqual(['person:owner - 0 open']);
   });
 
+  it('shows a decision item with its question and the command that shows it', () => {
+    const d = item({ id: 'decision:d1', origin: { source: 'decision', decisionId: 'd1', by: 'session:abc', question: 'Which settings?', options: [{ id: 'A', label: 'Keep' }], recommend: 'A' } });
+    expect(renderTodo([d], 'person:owner', 0).some((l) => l.includes('a task: Which settings?'))).toBe(true);
+    expect(renderItem(d, 0)).toContain('decision: Which settings? (asked by session:abc; kim decision show d1)');
+  });
+
   it('shows one item with its options and due action', () => {
     const lines = renderItem(item({ dueAt: '2030-01-03T00:00:00.000Z', onDue: 'escalate' }), Date.parse('2030-01-02T00:00:00.000Z'));
     expect(lines).toContain('options: [yes*] [no]');

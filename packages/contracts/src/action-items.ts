@@ -115,6 +115,8 @@ export const ActionOrigin = z.discriminatedUnion('source', [
   z.object({ source: z.literal('change'), ref: z.string(), description: z.string(), registeredAt: z.string() }),
   z.object({ source: z.literal('task'), taskId: z.string(), state: z.enum(['ready', 'running']) }),
   z.object({ source: z.literal('request'), requestId: z.string(), op: RequestOp, by: z.string(), target: z.string() }),
+  /** A decision a session filed for the owner (decision-requests.md 2): the question and the lettered options, so a surface shows them without a second read. */
+  z.object({ source: z.literal('decision'), decisionId: z.string(), by: z.string(), question: z.string(), options: z.array(z.object({ id: z.string(), label: z.string() })), recommend: z.string().nullable() }),
 ]);
 export type ActionOrigin = z.infer<typeof ActionOrigin>;
 
@@ -160,6 +162,8 @@ export interface TodoInput {
   works?: ReadonlyArray<{ taskId: string; state: 'ready' | 'running'; assignees: readonly string[]; since: string }>;
   /** The `open` requests for a roadmap write (artifacts of kind `request`). The `request` items come from these. */
   requests?: ReadonlyArray<{ id: string; taskId: string; op: RequestOp; by: string; target: string; since: string }>;
+  /** The `open` decisions (artifacts of kind `decision`). The `decide` items of source `decision` come from these, always for the owners of the task's project. */
+  decisions?: ReadonlyArray<{ id: string; taskId: string; by: string; question: string; options: ReadonlyArray<{ id: string; label: string }>; recommend: string | null; reversible: boolean; since: string }>;
 }
 
 /** The title a goal object carries, else `fallback`. The one copy; reports use it too. */
@@ -294,6 +298,34 @@ export function todoOf(input: TodoInput): ActionItem[] {
     rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
     out.push(...rows);
   }
+  if (input.decisions) {
+    const rows: ActionItem[] = [];
+    for (const d of input.decisions) {
+      const projectId = projectOfTask.get(d.taskId) ?? null;
+      // A decision is the owner's by definition (decision-requests.md 2, point 7): always the owners of the task's project, whatever the task's own assignees are.
+      const actors = actorsOf({ audience: 'owner' }, settingsOf(projectId));
+      if (!mine(actors)) continue;
+      rows.push({
+        id: `decision:${d.id}`,
+        kind: 'decide',
+        actors: [...actors],
+        taskId: d.taskId,
+        title: titleOf.get(d.taskId) ?? d.question,
+        targets: [{ type: 'artifact', ref: d.id }],
+        input: { type: 'choice', options: d.options.map((o) => ({ id: o.id, recommended: d.recommend === o.id })) },
+        since: d.since,
+        priority: priorityOf.get(d.taskId) ?? 0,
+        origin: { source: 'decision', decisionId: d.id, by: d.by, question: d.question, options: d.options.map((o) => ({ id: o.id, label: o.label })), recommend: d.recommend },
+        dueAt: null,
+        onDue: null,
+        defaultOption: null,
+        reversible: d.reversible,
+        projectId,
+      });
+    }
+    rows.sort((a, b) => b.priority - a.priority || a.since.localeCompare(b.since) || a.id.localeCompare(b.id));
+    out.push(...rows);
+  }
   return out;
 }
 
@@ -391,3 +423,5 @@ export function actorOfCaller(caller: string, o: { declared?: boolean; owners?: 
 
 /** The id of the stored question behind an item id (`ask:<id>`), else null: `change:` and other derived items have no row to answer. */
 export const askIdOfItem = (itemId: string): string | null => (itemId.startsWith('ask:') && itemId.length > 4 ? itemId.slice(4) : null);
+/** The id of the decision behind an item id (`decision:<id>`), else null: the one answer path of a decision is `decideDecision`. */
+export const decisionIdOfItem = (itemId: string): string | null => (itemId.startsWith('decision:') && itemId.length > 9 ? itemId.slice(9) : null);
