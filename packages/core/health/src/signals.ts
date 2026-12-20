@@ -16,6 +16,8 @@ export interface HealthInputs {
   readyTasks?: Array<{ taskId: string; since: string }> | null;
   /** The inbox entries nobody has processed yet (`new`), with the time each was written. */
   inbox?: Array<{ entryId: string; since: string }> | null;
+  /** The change-authorship rollout (`ledger.changeAuthorship`, last 7 days); `null`: not read. */
+  changeAuthorship?: { mode: 'off' | 'warn' | 'on'; wouldRefuse: number; registrations: number } | null;
   /** Open waits (unresolved), with their `escalateAfter` time. */
   openWaits?: Array<{ waitId: string; taskId: string; escalateAfter: string }> | null;
   /** Runs that finished in the last 24 hours. */
@@ -260,6 +262,19 @@ export const SIGNALS: SignalDef[] = [
     stage: 'M7',
     maxLevel: 'yellow',
     measure: (i) => fromResources('resources.would_end', i),
+  },
+  {
+    id: 'ledger.change_would_refuse',
+    module: 'ledger',
+    unit: 'records',
+    window: 'now',
+    direction: 'above',
+    compare: 'gte',
+    // Informational: the count the switch from `warn` to `on` waits on (vcs-conflicts.md 14); it never turns the overall verdict red.
+    defaults: { yellow: 1, red: 1_000_000 },
+    stage: 'M7',
+    maxLevel: 'yellow',
+    measure: (i) => (i.changeAuthorship ? { value: i.changeAuthorship.mode === 'warn' ? i.changeAuthorship.wouldRefuse : 0, reasons: [{ note: `mode ${i.changeAuthorship.mode}, ${i.changeAuthorship.registrations} registrations in 7 days` }] } : NOT_MEASURED('the change-authorship state was not read')),
   },
   {
     id: 'ledger.stalled_waits',

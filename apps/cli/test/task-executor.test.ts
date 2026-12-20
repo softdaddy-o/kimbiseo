@@ -108,10 +108,18 @@ describe('kim change register', () => {
     const ok = await kim(h, ['change', 'register', '4242', '--task', id, '--state', 'shelved', '--description', 'a change']);
     expect(ok.code).toBe(0);
     expect(ok.stdout.trim()).toBe(`change list 4242 registered for #${id}: shelved`);
-    const refused = await kim(h, ['change', 'register', '4242', '--task', id, '--state', 'submit_ready', '--shelved', '--built', '--tested', '--reviewed-by', 'someone']);
+    const refused = await kim(h, ['change', 'register', '4242', '--task', id, '--state', 'submit_ready', '--shelved', '--built', '--tested', '--reviewed-by', 'session:someone']);
     expect(refused.code).toBe(2);
     expect(refused.stderr).toMatch(/refused: change-prototype-not-ready/);
     expect((await kim(h, ['change', 'register', 'abc', '--task', id, '--state', 'shelved'])).code).toBe(2);
+    // a reviewer is an actor reference: a plain name is refused before anything is sent
+    const plain = await kim(h, ['change', 'register', '4242', '--task', id, '--state', 'submit_ready', '--shelved', '--built', '--tested', '--reviewed-by', 'someone']);
+    expect(plain.code).toBe(2);
+    expect(plain.stderr).toMatch(/actor reference/);
+    // the rollout state is readable: mode warn (the default), the registration seen, nothing would be refused (the caller here is the owner)
+    const rollout = JSON.parse((await kim(h, ['change', 'authorship', '--json'])).stdout) as { mode: string; registrations: number; wouldRefuse: number; readyToSwitch: boolean };
+    expect(rollout).toMatchObject({ mode: 'warn', registrations: 1, wouldRefuse: 0, readyToSwitch: true });
+    expect((await kim(h, ['change', 'authorship', '--since-hours', '0'])).code).toBe(2);
   });
 });
 

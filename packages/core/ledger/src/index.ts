@@ -1,6 +1,6 @@
 import type { CallContext, Clock, Handlers, Logger, IdFactory, ModulePlugin, Rec, Storage, Tx } from '@kimbiseo/contracts';
 import { createHash } from 'node:crypto';
-import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
+import { ALL_ACTORS, QUESTION_ASK_KINDS, effectiveAssignees, kindOf, ActorRef, ActorSettingsInput, ConflictError, blocksTask, ContractError, actorMatches, actorOfCaller, askActionFlaw, askIdOfItem, dueActionOf, assigneesFlaw, assigneesOfExecutor, cacheOf, effectiveExecutor, ownedUnitMap, latestOfUnit, principalString, ProjectSettings, draftFromLegacy, SHIPPED_SPEC_TEMPLATES, Spec, SpecTemplates as SpecTemplatesSchema, claimBasis, importProfileOf, keepsApproval, specGate, selectKeyEntries, SCHEMA_VERSIONS, createOutbox, ensureSchema, requireTaskIdColumns, TASK_ID_COLUMNS, iso, ledgerContract, localTime, majorOf, newId, rowReadable, stateLabel, systemClock } from '@kimbiseo/contracts';
 import type { ActorSettings, ImportProfile, SpecTemplates, TaskView } from '@kimbiseo/contracts';
 import { MILESTONE_TEXT_KEYS, applyGoalChange, applyMilestoneText, checkTitle, editableOfProject, milestoneTextOf, staleOfMilestone, staleOfProject, attentionOf, attentionText, stepText, checkWorkflow, guardHolds, milestoneAttention, permitsTransition, todoOf } from '@kimbiseo/contracts';
 import type { GuardFacts, WorkflowActorClass, WorkflowDefinition } from '@kimbiseo/contracts';
@@ -273,6 +273,8 @@ export interface LedgerOptions {
   exhaustion?: Exhaustion;
   /** Stage 3a (occupancy-v2.md 3.0): V4 of a dispatcher start refuses an effective executor other than `kim`. On unless `false` (the rollback switch). */
   executorGuard?: boolean;
+  /** The change-authorship rollout (vcs-conflicts.md 14): `warn` (the default) records each registration that would be refused for a missing or foreign run or an invalid reviewer, `on` refuses it, `off` does neither. */
+  changeAuthorship?: 'off' | 'warn' | 'on';
   /** How many task ids one query of `readyQueue` carries (default 5000; a test sets a small value to reach the chunk boundary). */
   readyQueueChunk?: number;
   /** Phrases (case-insensitive) that keep a change list out of the hand-in requests when its description has one; the host reads them from its settings. */
@@ -351,6 +353,33 @@ function changesOf(rows: unknown, ref?: string): Rec[] {
   return (rows as Rec[]).filter((r) => (r.meta as Rec).vcs === 'p4' && (ref === undefined || (r.meta as Rec).ref === ref)).sort((a, b) => Number((a.meta as Rec).rev ?? 0) - Number((b.meta as Rec).rev ?? 0));
 }
 
+/**
+ * What the authorship rules of vcs-conflicts.md 13 would refuse in a caller's p4 registration: an `opened` or `shelved` one that names no run of the task (`change-run-missing`) or a run that is not the caller's
+ * (`change-run-not-caller`: the run-start of that run names another claimer, or the run is not the task's, or it was started by the dispatcher); `submit_ready` whose `reviewedBy` is not an actor reference of a known kind
+ * (`change-reviewer-invalid`). The dispatcher (code) and the owner or a coordinator are not asked for a run (13.8 decision 2). Reading fails open: a run-start that cannot be read counts as no flaw.
+ */
+async function authorshipFlaws(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], taskId: string | undefined, runId: string | undefined, by: string, stored: Rec): Promise<string[]> {
+  const out: string[] = [];
+  const state = stored.state as string;
+  if ((state === 'opened' || state === 'shelved') && by !== 'dispatcher' && !isIntentJudge(by)) {
+    if (runId === undefined || runId === '') out.push('change-run-missing');
+    else if (taskId !== undefined) {
+      try {
+        const starts = (await tx.find('transitions', { where: { taskId, event: 'run-start' } })) as unknown as Array<{ evidence: Rec | null }>;
+        const start = starts.find((r) => r.evidence?.runId === runId);
+        if (!start || start.evidence?.claimedBy !== by) out.push('change-run-not-caller');
+      } catch {
+        // fail open
+      }
+    }
+  }
+  if (state === 'submit_ready') {
+    const reviewer = (stored.checks as Rec | undefined)?.reviewedBy;
+    if (typeof reviewer !== 'string' || !ActorRef.safeParse(reviewer).success || kindOf(reviewer) === undefined) out.push('change-reviewer-invalid');
+  }
+  return out;
+}
+
 async function p4ChangeRules(tx: Parameters<Parameters<Storage['transaction']>[0]>[0], meta: Rec, by: string, excluded: string[], unreadable: boolean, taskId: string | undefined): Promise<{ ok: true; meta: Rec } | { ok: false; reason: string }> {
   if (!P4_STATES.includes(meta.state as string)) return { ok: false, reason: 'change-state-invalid' };
   if (meta.intent !== undefined && meta.intent !== 'deliverable' && meta.intent !== 'prototype') return { ok: false, reason: 'change-intent-invalid' };
@@ -424,6 +453,7 @@ const servedByDispatcher = (set: readonly string[]): boolean => set.every((e) =>
 
 export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
   const { storage } = opts;
+  const authorshipMode = opts.changeAuthorship ?? 'warn';
   const unreadable = opts.submitExclude === 'unreadable';
   const excluded = Array.isArray(opts.submitExclude) ? opts.submitExclude : [];
   /** The change lists ready to submit (the latest artifact of each ref is `submit_ready` for a deliverable that is not excluded), in storage order. One reader for `submitRequests` and `todo`. */
@@ -1376,6 +1406,7 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         }
         // A change registration of a ref that already has a unit keeps that unit's key, so a registration that leaves `unitKey` out cannot hide the unit from I13.
         let stored: Rec = meta;
+        let flaws: string[] = [];
         if (req.kind === 'change') {
           const rows = await tx.find('artifacts', { where: { kind: 'change' } });
           const same = rows.filter((r) => (r.meta as Rec).vcs === meta.vcs && (r.meta as Rec).ref === meta.ref);
@@ -1401,9 +1432,15 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
           const judged = await p4ChangeRules(tx, stored, req.by ?? 'unknown', excluded, unreadable, req.taskId);
           if (!judged.ok) return { ok: false as const, reason: judged.reason, state: null, rev: null };
           stored = judged.meta;
+          if (authorshipMode !== 'off') {
+            flaws = await authorshipFlaws(tx, req.taskId, req.runId ?? undefined, req.by ?? 'unknown', stored);
+            if (flaws.length > 0 && authorshipMode === 'on') return { ok: false as const, reason: flaws[0]!, state: null, rev: null };
+          }
         }
         const env = mkEnv(tx);
         const at = stamp(env);
+        // `warn`: each registration that `on` would have refused is a row of the events log, counted by `changeAuthorship` and by the health signal (never read from a thread text).
+        for (const reason of flaws) await tx.append('events', { v: ROW_V, type: 'change.would-refuse', taskId: req.taskId ?? 'unknown', actor: req.by ?? 'unknown', payload: { reason, ref: stored.ref, state: stored.state }, at });
         const id = env.ids();
         await tx.insert('artifacts', { id, taskId: req.taskId ?? null, projectId: req.projectId ?? null, runId: req.runId, kind: req.kind, path: req.path, hash: req.hash, meta: stored, registeredAt: at });
         await assertArtifact(tx, id);
@@ -1963,6 +2000,19 @@ export async function createLedger(opts: LedgerOptions): Promise<Ledger> {
         owners.push({ unitKey, taskId: owner, vcs: text(m.vcs), type: text(m.unitType), ref: text(m.ref), machine: text(m.machine), project: text(m.project) });
       }
       return { owners };
+    },
+
+    async changeAuthorship({ sinceHours }) {
+      const sinceMs = clock.now().getTime() - sinceHours * 3_600_000;
+      const since = new Date(sinceMs).toISOString();
+      return storage.transaction(async (tx) => {
+        const would = (await tx.find('events', { where: { type: 'change.would-refuse', at: { gte: since } } })) as unknown as Array<{ payload: Rec }>;
+        const byReason: Record<string, number> = {};
+        for (const e of would) byReason[String(e.payload.reason)] = (byReason[String(e.payload.reason)] ?? 0) + 1;
+        const rows = await tx.find('artifacts', { where: { kind: 'change', registeredAt: { gte: since } } });
+        const registrations = rows.filter((r) => (r.meta as Rec).vcs === 'p4' && (r.meta as Rec).via === undefined).length;
+        return { mode: authorshipMode, since, registrations, wouldRefuse: would.length, byReason, readyToSwitch: authorshipMode === 'warn' && registrations > 0 && would.length === 0 };
+      });
     },
 
     async artifactsList({ taskId, projectId, kind, since, limit }) {

@@ -1,0 +1,54 @@
+import { describe, expect, it } from 'vitest';
+import { boot, mk, ok, tr } from './helpers.js';
+
+// The rollout of the authorship rules (vcs-conflicts.md 14): `warn` records what `on` would refuse, counted from the stored rows.
+
+type H = Awaited<ReturnType<typeof boot>>;
+const checks = (reviewedBy: string) => ({ shelved: true, built: true, tested: true, reviewedBy });
+const reg = (h: H, taskId: string, by: string, meta: Record<string, unknown>, runId?: string) =>
+  h.c.registerArtifact({ commandId: h.cid(), taskId, kind: 'change', path: 'c', by, ...(runId !== undefined ? { runId } : {}), meta: { vcs: 'p4', ref: '100', ...meta } });
+async function withRun(h: H) {
+  const t = await mk(h);
+  await ok(tr(h, t.id, 'run-start', 'dispatcher', { runId: 'run-ext-1', claimedBy: 'declared:s1' }));
+  return t;
+}
+
+describe('change authorship rollout', () => {
+  it('warn (the default): a registration without a run, with another one\'s run, and a free-text reviewer are accepted and each is one counted record; a compliant one is not', async () => {
+    const h = await boot();
+    const t = await withRun(h);
+    expect((await h.c.changeAuthorship({ sinceHours: 168 })).readyToSwitch).toBe(false); // nothing seen yet
+    await ok(reg(h, t.id, 'declared:s1', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }, 'run-ext-1'));
+    expect(await h.c.changeAuthorship({ sinceHours: 168 })).toMatchObject({ mode: 'warn', registrations: 1, wouldRefuse: 0, readyToSwitch: true });
+    await ok(reg(h, t.id, 'declared:s1', { state: 'shelved' }));
+    await ok(reg(h, t.id, 'declared:s2', { state: 'shelved' }, 'run-ext-1'));
+    await ok(reg(h, t.id, 'declared:s3', { state: 'submit_ready', checks: checks('reviewer') }));
+    const r = await h.c.changeAuthorship({ sinceHours: 168 });
+    expect(r).toMatchObject({ wouldRefuse: 3, readyToSwitch: false, byReason: { 'change-run-missing': 1, 'change-run-not-caller': 1, 'change-reviewer-invalid': 1 } });
+  });
+
+  it('the owner, a coordinator and the dispatcher are not asked for a run; an actor reference as reviewer is fine', async () => {
+    const h = await boot();
+    const t = await mk(h);
+    await ok(reg(h, t.id, 'user', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }));
+    await ok(reg(h, t.id, 'coordinator', { state: 'shelved' }));
+    await ok(reg(h, t.id, 'declared:s9', { state: 'submit_ready', checks: checks('llm:codex') }));
+    expect(await h.c.changeAuthorship({ sinceHours: 168 })).toMatchObject({ wouldRefuse: 0 });
+  });
+
+  it('on: the same registrations are refused with the reason and nothing is stored; off: nothing is checked or counted', async () => {
+    const on = await boot({ changeAuthorship: 'on' });
+    const t = await withRun(on);
+    expect(await reg(on, t.id, 'declared:s1', { state: 'shelved', description: 'd' })).toMatchObject({ ok: false, reason: 'change-run-missing' });
+    expect(await reg(on, t.id, 'declared:s2', { state: 'shelved', description: 'd' }, 'run-ext-1')).toMatchObject({ ok: false, reason: 'change-run-not-caller' });
+    expect(await reg(on, t.id, 'declared:s1', { state: 'shelved', description: 'd' }, 'no-such-run')).toMatchObject({ ok: false, reason: 'change-run-not-caller' });
+    await ok(reg(on, t.id, 'declared:s1', { state: 'shelved', intent: 'deliverable', basis: 'T-1', description: 'd' }, 'run-ext-1'));
+    expect(await reg(on, t.id, 'declared:s2', { state: 'submit_ready', checks: checks('worker') })).toMatchObject({ ok: false, reason: 'change-reviewer-invalid' });
+    await ok(reg(on, t.id, 'declared:s2', { state: 'submit_ready', checks: checks('llm:codex') }));
+    expect(await on.c.changeAuthorship({ sinceHours: 168 })).toMatchObject({ mode: 'on', wouldRefuse: 0, readyToSwitch: false });
+    const off = await boot({ changeAuthorship: 'off' });
+    const u = await mk(off);
+    await ok(reg(off, u.id, 'declared:s1', { state: 'shelved' }));
+    expect(await off.c.changeAuthorship({ sinceHours: 168 })).toMatchObject({ mode: 'off', wouldRefuse: 0, readyToSwitch: false });
+  });
+});

@@ -595,6 +595,7 @@ interface HealthReport { overall: { level: Level; score: number }; modules: Reco
 | `resources.enum_check_pending` | resources | number of rows holding a value outside the list of an enum check that is not validated yet | ≥ 1 | — | collection and field | M7 |
 | `resources.yield_ignored` | resources | number of granted leases that did not release after a `yield` notice | ≥ 1 | — | lease ids | M7 |
 | `resources.would_end` | resources | number of granted leases of `reclaimMode: warn` resources that R11 would have ended (informational: no reachable threshold) | none | none | lease ids | M7 |
+| `ledger.change_would_refuse` | ledger | number of p4 change registrations of the last 7 days that the authorship rules would have refused (mode `warn` only; informational: yellow, never red; vcs-conflicts.md 14) | ≥ 1 | none | none | M7 |
 | `ledger.stalled_waits` | ledger | number of unresolved waits past `escalateAfter` | ≥ 1 | ≥ 5 | wait and task ids | M4 |
 | `sessions.failure_rate` | sessions | (failures + timeouts) ÷ finished runs (24 hours, samples ≥ 5) | > 10% | > 25% | run ids | M4 |
 | `tokens.budget_blocked` | tokens | number of tasks that could not start for more than 30 min because of a budget refusal | ≥ 1 | oldest > 2 h | refusal events | M4 |

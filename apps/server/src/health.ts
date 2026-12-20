@@ -83,6 +83,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
   );
   const machineIdle = await safe(() => host.resources.machineIdle({}));
   const resourceSignals = await safe(() => host.resources.healthSignals({}));
+  const changeAuthorship = await safe(() => host.ledger.changeAuthorship({ sinceHours: 168 }));
   const external = d.external ? await safe(() => d.external!.list()) : null;
   const trackerStatus = await safe(() => host.tracker.status({}));
   const target = d.backupTarget();
@@ -104,6 +105,7 @@ export async function gatherInputs(d: HealthDeps, unknownSince: Record<string, s
     endpointProtection: d.endpointProtection(),
     machineIdle,
     resourceSignals,
+    changeAuthorship: changeAuthorship ? { mode: changeAuthorship.mode, wouldRefuse: changeAuthorship.wouldRefuse, registrations: changeAuthorship.registrations } : null,
     external: external ? external.map((e) => ({ id: e.id, value: e.value, at: e.at, source: e.source })) : null,
     unknownSince,
   };

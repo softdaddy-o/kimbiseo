@@ -5,7 +5,7 @@ import { migrateWakes } from './migrate-wakes.js';
 import { describeWake, formatEvery, formatLocal, parseDuration, parseWhen } from './wake.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
+import { ActorRef, kindOf, actorOfRun, runMatchesBy, ACTION_KIND_NAMES, actionKindOfAsk, editableOfProject, milestoneTextOf, actorOfCaller, CREDENTIAL_REFUSED, CREDENTIAL_SESSION, assigneesFlaw, UnitType, workerOf, ConfigError, PortableGrantsV1, StorageLockedError, client, formatTaskId, healthContract, ledgerContract, parseTaskId, processStartTime, sleep, stateLabel } from '@kimbiseo/contracts';
 import { parseUsageFlag, readTranscript } from './session-usage.js';
 import type { HealthScoreSignal, ReleaseNext, RequestStatus, RunView, TransitionEvent } from '@kimbiseo/contracts';
 import { BackupError, PluginCommandError, addPlugin, backupHome, enqueue, listOutbox, listPlugins, loadConfig, makeLogger, probeServer, removePlugin, resolveStorage, restoreBackup, testPlugin } from '@kimbiseo/host';
@@ -439,11 +439,17 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
     .option('--built', 'the change was built (for submit_ready)')
     .option('--tested', 'the change was tested (for submit_ready)')
     .option('--shelved', 'the change list is shelved (for submit_ready)')
-    .option('--reviewed-by <name>', 'who reviewed it: not the one who made the change list (for submit_ready)')
+    .option('--reviewed-by <actor>', 'who reviewed it, as an actor reference (session:<id>, llm:<name>, person:<name>): not the one who made the change list (for submit_ready)')
+    .option('--run <runId>', 'the run that did the work (for opened and shelved); default: the live run of the task')
     .option('--author <name>', 'who made the change list, when the owner or a coordinator registers it for a worker (default: the caller); the reviewer must be someone else')
     .option('--json', 'print one JSON document')
     .description('register a change list as a change of a task; the ledger refuses a submit_ready one that is not a deliverable, not shelved, not built and tested, or reviewed by its own author')
-    .action(async (change: string, o: { task: string; state: string; description?: string; deliverable?: boolean; basis?: string; built?: boolean; tested?: boolean; shelved?: boolean; reviewedBy?: string; author?: string; json?: boolean }) => {
+    .action(async (change: string, o: { task: string; state: string; description?: string; deliverable?: boolean; basis?: string; built?: boolean; tested?: boolean; shelved?: boolean; reviewedBy?: string; author?: string; run?: string; json?: boolean }) => {
+      if (o.reviewedBy !== undefined && (!ActorRef.safeParse(o.reviewedBy).success || kindOf(o.reviewedBy) === undefined)) {
+        io.err(`error: --reviewed-by is an actor reference such as session:<id>, llm:<name> or person:<name>, not "${o.reviewedBy}"`);
+        process.exitCode = 2;
+        return;
+      }
       if (!/^[1-9][0-9]*$/.test(change)) {
         io.err('error: the change list must be a number');
         process.exitCode = 2;
@@ -460,12 +466,38 @@ export async function main(argv: string[], io: Io = stdio, deps: { openBackend?:
           const taskId = await resolveTaskId(b, o.task);
           const checks = o.state === 'submit_ready' ? { shelved: o.shelved === true, built: o.built === true, tested: o.tested === true, reviewedBy: o.reviewedBy ?? '' } : undefined;
           const meta = { vcs: 'p4', ref: change, state: o.state, ...(o.description !== undefined ? { description: o.description } : {}), ...(o.deliverable ? { intent: 'deliverable' } : {}), ...(o.basis !== undefined ? { basis: o.basis } : {}), ...(o.author !== undefined ? { author: o.author } : {}), ...(checks ? { checks } : {}) };
-          const r = await b.ledger.registerArtifact({ commandId: newCommandId('chg'), taskId, kind: 'change', path: `change:${change}`, by: callerName(), meta });
+          // The run that did the work: given, or the live run of the task (the task row names it while a run holds the task). Only an opened or shelved registration carries one.
+          const runId = o.state === 'opened' || o.state === 'shelved' ? o.run ?? ((await b.ledger.get({ id: taskId }))?.runId ?? undefined) : undefined;
+          const r = await b.ledger.registerArtifact({ commandId: newCommandId('chg'), taskId, kind: 'change', path: `change:${change}`, by: callerName(), ...(runId !== undefined ? { runId } : {}), meta });
           emit(io, o.json, r, () => {
             if (r.ok) io.out(`change list ${change} registered for ${formatTaskId(taskId)}: ${o.state}`);
             else io.err(`refused: ${r.reason}`);
           });
           if (!r.ok) process.exitCode = 2;
+        },
+        { quiet: true, json: o.json ?? false },
+      );
+    });
+  changeCmd
+    .command('authorship')
+    .option('--since-hours <n>', 'the window to count, in hours', '168')
+    .option('--json', 'print one JSON document')
+    .description('the rollout of the authorship rules: the mode, the registrations and the records of what the rules would have refused in the window, and whether the switch to `on` is due (mode warn, a registration seen, none would be refused)')
+    .action(async (o: { sinceHours: string; json?: boolean }) => {
+      const hours = Number(o.sinceHours);
+      if (!Number.isInteger(hours) || hours < 1 || hours > 24 * 90) {
+        io.err('error: --since-hours is a whole number of hours from 1 to 2160');
+        process.exitCode = 2;
+        return;
+      }
+      await withBackend(
+        io,
+        async (b) => {
+          const r = await b.ledger.changeAuthorship({ sinceHours: hours });
+          emit(io, o.json, r, () => {
+            io.out(`change authorship: mode ${r.mode}; since ${r.since}: ${r.registrations} registrations, ${r.wouldRefuse} would have been refused${Object.entries(r.byReason).map(([k, n]) => `, ${k} ${n}`).join('')}`);
+            io.out(r.readyToSwitch ? 'ready to switch to on: set {"mode":"on"} in change-authorship.json of the config folder, and record this output' : r.mode === 'warn' ? 'not ready: needs at least one registration and none would be refused' : `mode is ${r.mode}: nothing to switch`);
+          });
         },
         { quiet: true, json: o.json ?? false },
       );

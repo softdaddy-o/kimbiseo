@@ -34,7 +34,7 @@ describe('the signals the resources module owns', () => {
 describe('signals (a row per threshold)', () => {
   it('lists every signal of the table that this build measures (M4 and the tracker lag of M5), and all are unknown without inputs', () => {
     expect(SIGNALS.map((s) => s.id)).toEqual([
-      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
+      'dispatcher.cycle_p95', 'dispatcher.queue_age', 'ledger.inbox_age', 'resources.machine_idle', 'resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end', 'ledger.change_would_refuse', 'ledger.stalled_waits', 'sessions.failure_rate', 'tokens.budget_blocked',
       'server.backup_freshness', 'trace.write_failures', 'server.endpoint_protection', 'saga.inconsistency_age', 'tracker.sync_lag', 'tracker.plugin_missing',
       'context.base_tokens', 'context.after_mandatory_reads', 'context.compactions_per_run', 'context.reread_ratio', 'context.calls_after_blocked',
     ]);
@@ -182,6 +182,7 @@ describe('signals that cannot be measured here never turn yellow', () => {
       inconsistencies: [],
       endpointProtection: { ok: true },
       machineIdle: [],
+      changeAuthorship: { mode: 'warn', wouldRefuse: 0, registrations: 1 },
       resourceSignals: ['resources.lease_overrun', 'resources.lease_unstarted', 'resources.lease_leftover', 'resources.enum_check_pending', 'resources.yield_ignored', 'resources.would_end'].map((name) => ({ name, level: 'ok' as const, value: 0, reason: 'fine' })),
       backup: { lastBackupAt: null, lastRestoreTest: null, disabled: true },
       finishedRuns: [{ runId: 'a', failed: true }],
@@ -246,5 +247,16 @@ describe('percentile', () => {
     expect(percentile([5, 1, 3], 0)).toBe(1);
     expect(percentile([5, 1, 3], -1)).toBe(1);
     expect(percentile([5, 1, 3], 95)).toBe(5);
+  });
+});
+
+describe('ledger.change_would_refuse', () => {
+  it('counts the would-refuse records of mode warn as yellow (never red), is 0 in mode on, and is unknown when the state was not read', () => {
+    const lvl = (changeAuthorship: HealthInputs['changeAuthorship']) => signalsOf(evaluate({ inputs: base({ changeAuthorship }) })).find((x) => x.id === 'ledger.change_would_refuse')!;
+    expect(lvl({ mode: 'warn', wouldRefuse: 0, registrations: 3 }).level).toBe('green');
+    expect(lvl({ mode: 'warn', wouldRefuse: 2, registrations: 3 })).toMatchObject({ level: 'yellow', value: 2 });
+    expect(lvl({ mode: 'warn', wouldRefuse: 5000000, registrations: 3 }).level).toBe('yellow');
+    expect(lvl({ mode: 'on', wouldRefuse: 9, registrations: 3 }).level).toBe('green');
+    expect(lvl(null).level).toBe('unknown');
   });
 });

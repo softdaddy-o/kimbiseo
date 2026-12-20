@@ -975,6 +975,14 @@ export const ledgerContract = defineContract({
       /** Each owned unit with the facts of its newest registration, so no reader pages through the `change` rows to find them (`taskId` limits the answer to one task's units). */
       res: z.object({ owners: z.array(z.object({ unitKey: z.string(), taskId: z.string(), vcs: z.string().nullable().default(null), type: z.string().nullable().default(null), ref: z.string().nullable().default(null), machine: z.string().nullable().default(null), project: z.string().nullable().default(null) })) }),
     },
+    /**
+     * The state of the change-authorship rollout (vcs-conflicts.md 14): the mode (`warn` records every registration it would refuse, `on` refuses, `off` does neither), the registrations
+     * and would-refuse records of the last `sinceHours`, and `readyToSwitch`: mode `warn`, at least one registration seen, and none would have been refused. Counted from the stored rows, never from a thread text.
+     */
+    changeAuthorship: {
+      req: z.object({ sinceHours: z.number().int().min(1).max(24 * 90).default(168) }).default({ sinceHours: 168 }),
+      res: z.object({ mode: z.enum(['off', 'warn', 'on']), since: z.string(), registrations: z.number().int(), wouldRefuse: z.number().int(), byReason: z.record(z.string(), z.number().int()), readyToSwitch: z.boolean() }),
+    },
     /** `artifacts.list` of 09 4.15.11. */
     artifactsList: {
       req: z.object({ taskId: z.string().optional(), projectId: z.string().optional(), kind: ArtifactKind.optional(), since: z.string().optional(), limit: z.number().int().min(1).max(1000).default(200) }),

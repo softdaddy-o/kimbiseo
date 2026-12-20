@@ -60,6 +60,22 @@ function readExcludePhrases(file: string, log: Logger): string[] | 'unreadable' 
   }
 }
 
+/**
+ * The mode of the change-authorship rollout from `change-authorship.json` (`{"mode": "warn" | "on" | "off"}`): `warn` when the file is missing or cannot be read (a new rule never refuses by accident).
+ * The switch to `on` is a change of this file, made after `kim change authorship` says the conditions hold (vcs-conflicts.md 14).
+ */
+function readAuthorshipMode(file: string, log: Logger): 'off' | 'warn' | 'on' {
+  try {
+    if (!existsSync(file)) return 'warn';
+    const v = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) as { mode?: unknown };
+    if (v.mode === 'off' || v.mode === 'warn' || v.mode === 'on') return v.mode;
+    throw new Error('mode must be "off", "warn" or "on"');
+  } catch (e) {
+    log.warn('the change-authorship mode could not be read; warn is used', { event: 'ledger.change_authorship_unreadable', error: (e as Error).message });
+    return 'warn';
+  }
+}
+
 export * from './config.js';
 export * from './backup.js';
 export * from './backup-retention.js';
@@ -197,6 +213,7 @@ export async function createHost(opts: HostOptions = {}): Promise<Host> {
       clock,
       ids,
       submitExclude: readExcludePhrases(join(loaded.configDir, 'submit-exclude.json'), logger),
+      changeAuthorship: readAuthorshipMode(join(loaded.configDir, 'change-authorship.json'), logger),
       logger,
       retry: { baseMs: config.retry.baseSec * 1000, capMs: config.retry.capSec * 1000, maxAttempts: config.retry.maxAttempts },
       // M6 6.2: with the wait site J3 in place, a task that used its retries goes to a judgment wait (V11) instead of being refused and held.
