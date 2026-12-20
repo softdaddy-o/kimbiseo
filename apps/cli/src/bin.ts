@@ -1,6 +1,14 @@
 #!/usr/bin/env node
-import { CommanderError } from 'commander';
-import { main } from './main.js';
+import { enableCompileCache } from 'node:module';
+
+// The CLI is a fresh Node process for every command. Persisting V8's module
+// compilation result removes repeated parse/compile work while preserving the
+// existing command and error paths. Node versions without this API simply use
+// the normal loader.
+enableCompileCache?.();
+
+const { CommanderError } = await import('commander');
+const { main } = await import('./main.js');
 
 main(process.argv.slice(2)).catch((e: unknown) => {
   if (e instanceof CommanderError) {
