@@ -156,11 +156,11 @@ Every row of `artifacts` with `kind = 'decision'` (open, decided or withdrawn) b
 
 | Artifact (`DecisionMeta`, row) | Ask |
 |---|---|
-| row `id` | `asks.id` (the same string; the two tables are separate id spaces) and `asks.detail.sourceArtifactId` |
+| row `id` | `asks.id` (the same string; section 11.2a, 11.3) |
 | row `taskId` | `asks.taskId`, `ownerKind = 'task'`, `ownerId = taskId` |
 | `state = open` | `status = 'open'` |
 | `state = decided` | `status = 'answered'`; `answer = { choice: chosen }`; `answeredBy = decidedBy`; `answeredAt = decidedAt` |
-| `state = withdrawn` | `status = 'cancelled'`; `answeredAt = closedAt`; `answeredBy` = the `actor` of the one event `decision.withdrawn` whose payload `artifactId` is the row id (the handler writes it with the bound caller), and `null` when no such event exists; the rule has no other input |
+| `state = withdrawn` | `status = 'cancelled'`; `answeredAt = closedAt`; `answeredBy` = the `actor` of the one event `decision.withdrawn` whose payload `artifactId` is the row id (the handler writes it with the bound caller), and `null` when no such event exists; more than one event refuses the move (11.3) |
 | `question` | `question`; `subject` = the title of the task |
 | options (`id` letters) | `options` = the letters in order |
 | option `label`, `pros`, `cons` | `detail.options[]` |
@@ -169,27 +169,45 @@ Every row of `artifacts` with `kind = 'decision'` (open, decided or withdrawn) b
 | `context`, `by` (requester), `note` | `detail.context`, `detail.by`, `detail.note` |
 | owner of the decision | not stored: `assignee = null`, the item goes to the owners of the task's project (as section 2) |
 | `registeredAt` | `createdAt` |
-| kind | the non-blocking Ask kind of the Ask store (a kind that is in `NON_BLOCKING_ASK_KINDS`) |
+| kind | `choice`, the non-blocking kind of section 11.2a |
 
 A row whose `meta` does not parse as `DecisionMeta` is not moved and is listed in the move report; the move is refused as a whole (writes nothing) if any such row exists, so the owner decides what to do with it first.
 
+### 11.2a The Ask kind the move writes (added by the W3 implementation, not by this document)
+
+The Ask store does not have a kind for a decision request today. `ASK_KIND_NAMES` (`packages/contracts/src/action-items.ts`) is `direction`, `decision`, `user_action`, `result_review`, `spec_gap`, `notice`; the existing `decision` kind blocks its task. The W3 implementation adds one kind and one column, and the move runs only after both exist:
+
+| Item | Definition |
+|---|---|
+| Name | `choice` |
+| Blocks the task | No. It is added to `NON_BLOCKING_ASK_KINDS` (as `spec_gap` and `notice`), so I2 and V14 do not see it and a `backlog` task can hold one |
+| Columns used | `taskId`, `ownerKind = 'task'`, `ownerId`, `kind`, `subject`, `question`, `options`, `recommend`, `reversible`, `status`, `createdAt`, `answeredAt`, `answer`, `answeredBy`. `assignee`, `targets`, `dueAt`, `onDue`, `defaultOption`, `noticeKey`, `items`, `fromWait`, `conclusion` are `null` |
+| New column | `asks.detail`, nullable JSON with a closed schema (`v: 1`): `context`, `options[]` (`label`, `pros`, `cons`), `recommendWhy`, `by`, `note`. It does not exist now: `asks` has no such field. A ledger schema step (19) adds the column and the enum value and rewrites no row |
+| Uniqueness | None by the database: `asks` has `unique (taskId, noticeKey)` and `noticeKey` is `null` for this kind, so it never collides. One open `choice` per task is kept by the handler, with a find on `taskId`, `kind`, `status`, as `fileDecision` does today |
+| `todo` | `ACTION_OF_ASK` (a `Record` over the kinds, so a missing row is a compile error) maps `choice` to `decide`; `todoOf` builds the item from the Ask with `input = choice` over `options`, and, as `assignee` is `null`, gives it to the owners of the task's project |
+| Code that changes | `action-items.ts` (names, `NON_BLOCKING_ASK_KINDS`, `ACTION_OF_ASK`, `todoOf`), `modules/ledger.ts` (`AskView.detail`), `ledger/src/model.ts` (enum, column), `ledger/src/index.ts` (schema step, the three handlers, the `todo` read), `version.ts` (ledger 19) |
+
+The link between a decision and its Ask is the id alone: the Ask `id` equals the artifact `id` (the two tables are separate id spaces and both take their ids from one generator, `env.ids()`). There is no `detail` field in the link.
+
 ### 11.3 Bijection and checks
 
-- **Key.** The Ask `id` equals the artifact `id`. One artifact therefore has at most one Ask, and a second insert of the same id is refused by the primary key; there is no other way to link them. The test `packages/core/ledger/test/decision-ask-id.test.ts` pins it on the real storage: a decision and an Ask can share one id, each table returns its own row, and a second Ask with that id is refused.
-- **Re-run.** Before writing, the move reads which artifact ids already have an Ask. It inserts only the missing ones. A second run inserts nothing and reports `moved: 0`.
-- **Checks, run on a real backup before the real move and again after it:**
-  1. the count of decision artifacts equals the count of Asks of the new kind, per state (open to open, decided to answered, withdrawn to cancelled);
-  2. the set of artifact ids equals the set of Ask ids (no missing, no extra, no duplicate);
+- **Key and collision.** One artifact has at most one Ask, because the primary key refuses a second row with the same id. Before writing, for each artifact id the move reads the Ask with that id. None: insert. One of kind `choice`: it is the Ask of an earlier run, skip it (and compare it in the checks). One of any other kind: the id collides with a foreign Ask; the move is refused as a whole and writes nothing.
+- **Id test.** That a decision and an Ask can share one id, that each table returns its own row and that a second Ask with the id is refused is tested in the W3 implementation step, with the kind `choice` (`decision-ask-id.test.ts`, written when the kind exists). It is not written now with another kind as a stand-in.
+- **Re-run.** A second run finds every id already an Ask of kind `choice`, inserts nothing and reports `moved: 0`.
+- **Checks 1 to 5** (run on a real backup before the real move, and inside the transaction in the real move, see 11.3a):
+  1. the count of decision artifacts equals the count of `choice` Asks, per state (open to open, decided to answered, withdrawn to cancelled);
+  2. the set of artifact ids equals the set of `choice` Ask ids (no missing, no extra, no duplicate);
   3. for every decided one, `answer.choice = chosen`, `answeredBy = decidedBy`, `answeredAt = decidedAt`;
-  4. `todo` lists the same open decision items before and after (the item id changes from `decision:<id>` to `ask:<id>`; the set of ids behind it, the title and the options are equal);
-  5. a second run of the move writes nothing.
-  Any failed check stops the move; section 11.3a says what that undoes.
+  4. `todoOf` over the artifacts (the old input, kept for the move) and `todoOf` over the new Asks give the same open decision items: the set of ids behind the item ids (`decision:<id>` and `ask:<id>`), the titles and the options are equal;
+  5. a second run of the move would write nothing (every id is already moved).
+- **Withdrawn events.** For a withdrawn decision the move reads the events `decision.withdrawn` with that artifact id. Exactly one: its `actor` is `answeredBy`. None: `answeredBy = null`. More than one: the move is refused for that row, so as a whole, and lists the id.
 
 ### 11.3a Transaction scope and rollback
 
-- **One transaction.** The move is one ledger command (one fixed command id) and one storage transaction. Inside it, in this order: read all decision artifacts and the ids already present in `asks`; refuse (writing nothing) if an unparsable row exists or if an Ask with one of the ids exists that was not written by this move (its `detail.sourceArtifactId` differs or is absent); insert the missing Asks; run checks 1 to 3 and 5 of 11.3 on the rows now visible inside the transaction. A failed check throws, and the storage transaction rolls back every insert of the move. Nothing else is written, and the command id is not remembered, so the move can be run again after the cause is fixed.
-- **Existing Asks stay untouched.** The move only inserts. It never updates or deletes an `asks` row. Before the commit it reads the count and the sorted ids of the Asks that are not artifact ids and fails if they differ from the same read at its start; this proves it changed no other Ask.
-- **After the commit.** Check 4 (`todo`) cannot run inside the transaction, because the read path switches with the same landing (11.4). It runs after the commit, read-only. The move runs with the server drained (no filing or deciding during it) and a backup (`kim backup`) taken right before. If check 4 fails, stop the server and restore that backup: the decisions filed between the backup and the restore are none, because the server was drained.
+- **One command, one transaction, the normal remember path.** The move is one ledger command with a fixed command id and one storage transaction. The command result is written by the same `remember` call every ledger command uses, inside that transaction. A run that fails a check throws, the storage transaction rolls back (the inserts and the remembered result together), so a failed run leaves no record and can be run again with the same command id after the cause is fixed. A run that committed is remembered, and a re-run of the same command id returns that result.
+- **Order inside the transaction.** Read the decision artifacts, the events and the Asks with those ids; refuse (writing nothing) on an unparsable row, a foreign Ask with a colliding id, or a decision with more than one `decision.withdrawn` event; insert the missing Asks; run checks 1 to 5. Check 4 runs inside the transaction because `todoOf` is a pure function of the rows the `todo` read collects, and the move reads those rows from the transaction. The old artifact input of `todoOf` stays in the code until the move has run (11.4).
+- **Existing Asks stay untouched.** The move only inserts. It never updates or deletes an `asks` row. Before the commit it reads the sorted ids of the Asks that are not artifact ids and fails if they differ from the same read at its start.
+- **Undo after the commit.** Because the move is insert-only, its undo is one command in one transaction that deletes exactly the Asks whose ids the move result lists, and only those of kind `choice` that still equal what the move wrote (an Ask that was answered or withdrawn since is not deleted and the undo is refused, naming it). The artifact rows were never changed, so the old read path works again once the previous version is deployed. No whole-ledger backup restore is part of the plan; a backup (`kim backup`) is taken before the move, as for every schema step, and is for a failure no command can undo.
 - **No partial state.** Either the transaction committed and every decision has its Ask, or nothing was written. A crash inside the transaction leaves nothing.
 
 ### 11.4 Read boundary after the move
